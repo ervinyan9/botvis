@@ -9,14 +9,12 @@ import {
   FileDiffIcon,
   FolderGit2Icon,
   ListTodoIcon,
-  MessageSquareIcon,
   NetworkIcon,
   PlusIcon,
   RefreshCwIcon,
   Settings2Icon,
   SlidersHorizontalIcon,
   WrenchIcon,
-  XIcon,
 } from "lucide-react";
 import type {
   BotTemplate,
@@ -37,6 +35,7 @@ import { useUiStateStore } from "~/uiStateStore";
 
 import { sortBotsByCreatedAt } from "../sorting.ts";
 import type { BotRosterItem } from "../api.ts";
+import { BotConversationTabBar } from "../components/BotConversationTabBar.tsx";
 import { BotvisBotChatView } from "../components/BotvisBotChatView.tsx";
 import { BotEditorDialog, BotEditorForm } from "../components/BotEditorDialog.tsx";
 import { BotMemoriesTab } from "../components/BotMemoriesTab.tsx";
@@ -59,7 +58,6 @@ import {
   selectWorkspaceProjectsNeedingSync,
 } from "../components/projectIdentity.logic.ts";
 import {
-  type BotSidebarStatusKind,
   isBotCompletionUnread,
   resolveBotCharacterState,
   resolveBotSidebarStatus,
@@ -129,38 +127,6 @@ function saveClosedConversationIds(ids: ReadonlySet<string>): void {
 
 function sortBots(list: ReadonlyArray<BotRosterItem>): BotRosterItem[] {
   return sortBotsByCreatedAt(list);
-}
-
-function ConversationTabStatusDot({
-  status,
-  label,
-}: {
-  readonly status: Exclude<BotSidebarStatusKind, "idle">;
-  readonly label: string;
-}) {
-  if (status === "running" || status === "waiting") {
-    const haloClass = status === "running" ? "bg-sky-400/75" : "bg-muted-foreground/50";
-    const dotClass = status === "running" ? "bg-sky-500" : "bg-muted-foreground";
-    return (
-      <span
-        aria-label={label}
-        className="relative inline-flex size-3 shrink-0 items-center justify-center"
-      >
-        {status === "running" ? (
-          <span
-            className={`absolute inline-flex size-2 rounded-full opacity-75 motion-safe:animate-ping ${haloClass}`}
-          />
-        ) : null}
-        <span className={`relative inline-flex size-2 rounded-full ${dotClass}`} />
-      </span>
-    );
-  }
-  const dotClass = status === "attention" ? "bg-amber-500" : "bg-emerald-500";
-  return (
-    <span aria-label={label} className="inline-flex size-3 shrink-0 items-center justify-center">
-      <span className={`inline-flex size-2 rounded-full ${dotClass}`} />
-    </span>
-  );
 }
 
 const ROLE_LABELS: Readonly<Record<BotvisBotRole, readonly [string, string]>> = {
@@ -798,119 +764,22 @@ function BotvisHubViewContent() {
         </>
       ) : (
         <>
-          <div
-            role="tablist"
-            aria-label={gt("Bot conversations")}
-            className="relative isolate flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
-          >
-            <SlidingTabIndicator variant="accent" activeSelector='[data-conv-tab="active"]' />
-            {activeBotConversations.map((conv, index) => {
-              const isActive = !isDraftConversation && conv.id === selectedConversationId;
-              const isChildConv = isScheduleChildConversationId(conv.id);
-              const isClosable = index > 0 || isChildConv;
-              const convStatus = conversationStatusById.get(conv.id) ?? "idle";
-              const statusLabel =
-                convStatus === "running"
-                  ? t("Session running", "会话处理中")
-                  : convStatus === "waiting"
-                    ? t("Session waiting", "会话等待中")
-                    : convStatus === "attention"
-                      ? t("Needs attention", "待处理")
-                      : convStatus === "unread"
-                        ? t("New completed reply", "有新的已完成结果")
-                        : null;
-              return (
-                <div
-                  key={conv.id}
-                  data-conversation-status={convStatus}
-                  data-conv-tab={isActive ? "active" : undefined}
-                  className={`group relative z-1 inline-flex max-w-[14rem] shrink-0 items-center rounded-md text-xs transition-colors [-webkit-app-region:no-drag] ${
-                    isActive
-                      ? "bg-accent font-medium text-foreground in-[[data-sliding-indicator-ready]]:bg-transparent"
-                      : convStatus === "unread"
-                        ? "font-medium text-foreground/90 hover:bg-accent/50 hover:text-foreground"
-                        : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
-                  }`}
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={isActive}
-                    onClick={() => {
-                      markActiveBotReadOnInteraction();
-                      setBotvisDraftConversation(activeBot.id, false);
-                      selectBotvisConversation(activeBot.id, conv.id);
-                    }}
-                    className={`inline-flex min-w-0 items-center gap-1.5 py-1 pl-2.5 ${
-                      isClosable ? "pr-1" : "pr-2.5"
-                    }`}
-                  >
-                    {convStatus !== "idle" && statusLabel ? (
-                      <ConversationTabStatusDot status={convStatus} label={statusLabel} />
-                    ) : isChildConv ? (
-                      <CalendarClockIcon className="size-3 shrink-0 opacity-70" />
-                    ) : (
-                      <MessageSquareIcon className="size-3 shrink-0 opacity-70" />
-                    )}
-                    <span className="truncate">{conv.title}</span>
-                  </button>
-                  {isClosable ? (
-                    <button
-                      type="button"
-                      aria-label={gt("Close tab {title}", { title: conv.title })}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        closeConversationTab(activeBot.id, conv.id);
-                      }}
-                      className="mr-1 inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-70 transition-opacity hover:bg-background/70 hover:text-foreground hover:opacity-100"
-                    >
-                      <XIcon className="size-2.5" />
-                    </button>
-                  ) : null}
-                </div>
-              );
-            })}
-
-            {isDraftConversation ? (
-              <div
-                data-conv-tab="active"
-                className="relative z-1 inline-flex max-w-[12rem] shrink-0 items-center rounded-md bg-accent text-xs font-medium text-foreground in-[[data-sliding-indicator-ready]]:bg-transparent [-webkit-app-region:no-drag]"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected
-                  className={`inline-flex min-w-0 items-center gap-1.5 py-1 pl-2.5 ${
-                    activeBotConversations.length > 0 ? "pr-1" : "pr-2.5"
-                  }`}
-                >
-                  <MessageSquareIcon className="size-3 shrink-0 opacity-70" />
-                  <span className="truncate">{gt("New Chat")}</span>
-                </button>
-                {activeBotConversations.length > 0 ? (
-                  <button
-                    type="button"
-                    aria-label={gt("Close new chat tab")}
-                    onClick={() => setBotvisDraftConversation(activeBot.id, false)}
-                    className="mr-1 inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-70 transition-opacity hover:bg-background/70 hover:text-foreground hover:opacity-100"
-                  >
-                    <XIcon className="size-2.5" />
-                  </button>
-                ) : null}
-              </div>
-            ) : null}
-
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              className="shrink-0 [-webkit-app-region:no-drag]"
-              aria-label={gt("New Chat")}
-              title={gt("New Chat")}
-              onClick={() => setBotvisDraftConversation(activeBot.id, true)}
-            >
-              <PlusIcon className="size-3.5" />
-            </Button>
-          </div>
+          <BotConversationTabBar
+            conversations={activeBotConversations}
+            selectedConversationId={selectedConversationId}
+            isDraftConversation={isDraftConversation}
+            conversationStatusById={conversationStatusById}
+            onSelectConversation={(conversationId) => {
+              markActiveBotReadOnInteraction();
+              setBotvisDraftConversation(activeBot.id, false);
+              selectBotvisConversation(activeBot.id, conversationId);
+            }}
+            onCloseConversation={(conversationId) => {
+              closeConversationTab(activeBot.id, conversationId);
+            }}
+            onOpenNewChat={() => setBotvisDraftConversation(activeBot.id, true)}
+            onCloseNewChat={() => setBotvisDraftConversation(activeBot.id, false)}
+          />
 
           <div className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">
             {activeBotAttentionStatus ? (
