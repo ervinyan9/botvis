@@ -101,6 +101,16 @@ describe("botProjectAction", () => {
         "confirmed",
       );
 
+      expect(() =>
+        cp.resolveProjectAction(conv.id, msg.id, {
+          decision: "confirm",
+          projectIds: [projA.id],
+        }),
+      ).toThrow(/already resolved/);
+      expect(() => cp.resolveProjectAction(conv.id, msg.id, { decision: "cancel" })).toThrow(
+        /already resolved/,
+      );
+
       // Single-session mode across multiple projects creates 1 combined task in a new Bot conversation
       const msgSingle = cp.store.inbox.addConversationMessage({
         conversationId: conv.id,

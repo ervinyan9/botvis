@@ -36,6 +36,8 @@ Chat with a Bot without locking it to a repository. Use this for architecture re
 
 In a project or Bot chat, picking `@ProjectName` keeps the message in the current conversation. The agent uses the conversation to decide whether a separate task is needed. In “@Developer, compare our login flow with @Example,” the developer gets the assignment and the example project provides context. To assign work directly from a project chat, open **Botvis Handoff** and use **Cross-Project & Bot Dispatch**.
 
+When a task is needed, projects you explicitly @mention in this message can start without another confirmation. If the agent suggests any additional projects, review the selection in the conversation before work starts.
+
 ### 3. Portfolio Fan-Out & Dynamic Executors
 
 When a task spans multiple repositories (for example, updating a shared API contract across a backend service, web frontend, and mobile app), the Bot dynamically spawns temporary **per-task executors** with tailored role prompts, provider/model selections, and permission ceilings—without requiring you to manually pre-create worker definitions.

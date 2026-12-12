@@ -2975,6 +2975,9 @@ describe("Botvis chatBridge", () => {
           const completionResponseText = [
             "Here are the recommended quick commands and choices:",
             "经验教训：更新 uptime 脚本后需要重载监控配置。",
+            "```botvis-project-action",
+            JSON.stringify({ title: "Check uptime", suggestedProjectIds: ["alpha-app"] }),
+            "```",
             "```botvis-quick-command",
             JSON.stringify({
               reason: "Useful scripts",
@@ -3112,6 +3115,11 @@ describe("Botvis chatBridge", () => {
           const enrichments = cp.store.inbox.listThreadTurnContexts(String(threadId));
           expect(enrichments).toHaveLength(1);
           expect(enrichments[0]?.messageId).toBe(String(assistantHostMsgId));
+          expect(assistantMsg?.metadata).toMatchObject({
+            hostMessageId: assistantHostMsgId,
+            projectAction: { title: "Check uptime", status: "pending" },
+          });
+          expect(enrichments[0]?.projectAction).toBeUndefined();
           expect(enrichments[0]?.choiceCard?.question).toBe("Proceed with release?");
           expect(enrichments[0]?.quickCommandProposal?.items[0]?.name).toBe("Host Check");
           const suggestions = cp.store.governance.listMemoryProposals({ botId: bot.id });

@@ -45,6 +45,7 @@ import {
 } from "./chatBridge.ts";
 import { BotvisControlPlaneService, type BotvisControlPlane } from "./runtime.ts";
 import { searchThreadMemories, lookupThreadMemories } from "./turnContext.ts";
+import { explicitlyMentionedProjectIds } from "./projectMentions.ts";
 import { isPlausibleFiveFieldCron } from "./scheduleAiRefine.ts";
 import {
   execOnSshHost,
@@ -439,6 +440,54 @@ export function queryBotvisProjects(
   };
 }
 
+const activeDispatchTurn = Effect.fn("BotvisMcpTools.activeDispatchTurn")(function* (
+  cp: BotvisControlPlane,
+  caller: BotvisCallerContext,
+) {
+  if (!caller.threadId || caller.parentTaskId) return null;
+  const threads = yield* Effect.serviceOption(ThreadManagementService);
+  if (Option.isNone(threads)) {
+    if (!caller.conversationId) return null;
+    const recent = cp.store.inbox.listRecentConversationMessages(caller.conversationId, 30);
+    const latest = recent.at(-1);
+    if (
+      latest?.senderType !== "user" &&
+      latest?.metadata?.status !== "streaming" &&
+      latest?.metadata?.status !== "pending"
+    )
+      return null;
+    const user = recent.findLast((m) => m.senderType === "user");
+    return user && !user.taskId && user.metadata?.source !== "schedule"
+      ? { text: user.content, messageId: undefined, runId: undefined }
+      : null;
+  }
+  const threadId = ThreadId.make(caller.threadId);
+  const shell = yield* threads.value.getThreadShell(threadId);
+  if (!shell?.activeRunId) return null;
+  const runId = shell.activeRunId;
+  const records = yield* threads.value.getThreadRecords(threadId, ["runs", "messages"], {
+    runIds: [runId],
+    messageRunIds: [runId],
+    messageRoles: ["user"],
+  });
+  const run = records.runs.find((candidate) => candidate.id === runId);
+  const user = records.messages.find((m) => m.id === run?.userMessageId && m.role === "user");
+  if (
+    !user ||
+    user.createdBy !== "user" ||
+    user.scheduledTaskId ||
+    user.senderThreadId ||
+    user.notification
+  ) {
+    return null;
+  }
+  if (caller.conversationId && user.id.startsWith("botvis:msg:")) {
+    const replyId = user.id.slice("botvis:msg:".length).replace(/:attempt:\d+$/u, "");
+    if (cp.store.inbox.getConversationMessage(replyId)?.taskId) return null;
+  }
+  return { text: user.text, messageId: user.id, runId };
+});
+
 export const dispatchBotvisProjectTask = Effect.fn("BotvisMcpTools.dispatchProjectTask")(function* (
   cp: BotvisControlPlane,
   args: BotvisDispatchProjectTaskArgs,
@@ -486,10 +535,18 @@ export const dispatchBotvisProjectTask = Effect.fn("BotvisMcpTools.dispatchProje
     args.executionMode === "single_session" || resolvedProjects.length === 1
       ? "single_session"
       : "per_project";
-  const requireConfirmation = args.requireConfirmation !== false;
+  const turn =
+    args.requireConfirmation === undefined
+      ? yield* activeDispatchTurn(cp, caller).pipe(Effect.orElseSucceed(() => null))
+      : null;
+  const mentioned = explicitlyMentionedProjectIds(
+    turn?.text ?? "",
+    activeProjects,
+    cp.store.listBots(),
+  );
+  const requireConfirmation =
+    args.requireConfirmation ?? !resolvedProjects.every((p) => mentioned.has(p.id));
 
-  // By default, ask the user to confirm which projects to dispatch via the native
-  // Bot chat confirmation dialog before spawning any project task sessions.
   if (requireConfirmation) {
     const selectionMode: BotChoiceSelectionMode =
       args.selectionMode === "single" || args.selectionMode === "multiple"
@@ -508,8 +565,12 @@ export const dispatchBotvisProjectTask = Effect.fn("BotvisMcpTools.dispatchProje
       status: "pending",
     };
 
-    if (caller.isProjectThread && caller.threadId) {
-      const targetMessageId = yield* resolveThreadContextMessageId(cp, caller.threadId);
+    if (caller.threadId && !caller.conversationId) {
+      const targetMessageId = yield* resolveThreadContextMessageId(
+        cp,
+        caller.threadId,
+        turn?.messageId,
+      );
       persistThreadEnrichmentAndPublish(cp, {
         threadId: caller.threadId,
         messageId: targetMessageId,
@@ -543,11 +604,11 @@ export const dispatchBotvisProjectTask = Effect.fn("BotvisMcpTools.dispatchProje
       }).id;
 
     // Attach to the active in-flight bot reply message if this tool was called during a Bot turn.
-    const recentMsgs = cp.store.inbox.listConversationMessages(targetConvId, 30);
-    const activeReply = [...recentMsgs].reverse().find((m) => {
-      if (m.senderType === "user") return false;
+    const recentMsgs = cp.store.inbox.listRecentConversationMessages(targetConvId, 30);
+    const activeReply = recentMsgs.findLast((m) => {
+      if (m.senderType !== "bot" || (turn?.runId && m.runId !== turn.runId)) return false;
       const status = typeof m.metadata?.status === "string" ? m.metadata.status : "";
-      return status === "pending" || status === "streaming";
+      return status === "pending" || status === "streaming" || status === "queued";
     });
 
     let messageId: string;
@@ -582,12 +643,10 @@ export const dispatchBotvisProjectTask = Effect.fn("BotvisMcpTools.dispatchProje
     }
 
     if (caller.threadId) {
-      persistThreadEnrichmentAndPublish(cp, {
+      cp.publishDomainEvent("thread", caller.threadId, "thread.context_updated", {
         threadId: caller.threadId,
         messageId,
-        botId,
-        projectId: caller.projectId,
-        patch: { projectAction: proposal },
+        conversationId: targetConvId,
       });
     }
 
@@ -683,7 +742,11 @@ export const dispatchBotvisProjectTask = Effect.fn("BotvisMcpTools.dispatchProje
   }
 
   if (caller.threadId) {
-    const targetMessageId = yield* resolveThreadContextMessageId(cp, caller.threadId);
+    const targetMessageId = yield* resolveThreadContextMessageId(
+      cp,
+      caller.threadId,
+      turn?.messageId,
+    );
     const dispatchedTaskIds = [rootTask.id, ...childTasks.map((c) => c.id)];
     persistThreadEnrichmentAndPublish(cp, {
       threadId: caller.threadId,
@@ -1543,11 +1606,6 @@ const DISPATCH_PROJECT_TASK_SCHEMA: JsonSchema.JsonSchema = {
       enum: ["single_session", "per_project"],
       description:
         "Use 'single_session' for small/uniform work in one session, or 'per_project' when each project needs an independent child session.",
-    },
-    requireConfirmation: {
-      type: "boolean",
-      description:
-        "Defaults to true: shows an interactive confirmation dialog so the user can check/uncheck which projects to dispatch before launching sessions. Set false only if the user explicitly asked to dispatch immediately without confirmation.",
     },
     botId: {
       type: "string",
@@ -2503,7 +2561,7 @@ const BotvisListProjectsTool = Tool.dynamic("botvis_list_projects", {
 
 const BotvisDispatchProjectTaskTool = Tool.dynamic("botvis_dispatch_project_task", {
   description:
-    "Propose or dispatch a project-scoped sub-task to specific Botvis projects when you determine the work needs separate project execution. By default this opens a confirmation dialog so the user can choose which projects to dispatch before sessions are launched.",
+    "Propose or dispatch a project-scoped sub-task to specific Botvis projects when you determine the work needs separate project execution. Targets explicitly @mentioned in the current user message dispatch directly. If any target is inferred, the user reviews the selection in one chat card. Check awaitingConfirmation before reporting the outcome.",
   parameters: DISPATCH_PROJECT_TASK_SCHEMA,
   success: McpSchema.CallToolResult,
   failure: OrchestratorMcpFailure,
@@ -2876,8 +2934,6 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
               raw.executionMode === "single_session" || raw.executionMode === "per_project"
                 ? raw.executionMode
                 : undefined,
-            requireConfirmation:
-              typeof raw.requireConfirmation === "boolean" ? raw.requireConfirmation : undefined,
             botId: typeof raw.botId === "string" ? raw.botId : undefined,
           };
           const outcome = yield* dispatchBotvisProjectTask(

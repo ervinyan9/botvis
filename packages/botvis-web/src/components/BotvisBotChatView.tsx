@@ -251,15 +251,15 @@ export function BotvisBotChatView({
     () => new Map((projects ?? []).map((project) => [project.id, project] as const)),
     [projects],
   );
-  const threadOverlaySummary = useMemo(
-    () => summarizeThreadOverlayContext(threadContext),
-    [threadContext],
-  );
-
   const serverProjection =
     useQuietThreadProjection(
       isDraft || !primaryEnvId ? null : { environmentId: primaryEnvId, threadId: activeThreadId },
     )?.projection ?? null;
+
+  const threadOverlaySummary = useMemo(
+    () => summarizeThreadOverlayContext(threadContext, serverProjection?.messages),
+    [threadContext, serverProjection?.messages],
+  );
 
   const leadingEntries = useMemo(() => {
     if (isDraft) return null;

@@ -992,6 +992,7 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
             updateAndBroadcast(input.cp, input.conversationId, input.replyMessageId, {
               content: visibleText,
               metadata: {
+                hostMessageId: String(msg.id),
                 status: "streaming",
                 process: processTracker.snapshot(),
               },
@@ -1284,6 +1285,7 @@ interface RunLike {
 
 interface ThreadRecordsLike {
   readonly messages: ReadonlyArray<{
+    readonly id?: string;
     readonly role: string;
     readonly runId: RunId | null;
     readonly text: string;
@@ -1377,10 +1379,9 @@ function applyCompletedRunToConversationMessage(
   const finalProcess = tracker.finalize(runTurnItems, completedAt, "completed");
 
   const resolvedProjectAction =
-    parsedAction.projectAction ??
-    (msg.metadata?.projectAction && typeof msg.metadata.projectAction === "object"
+    msg.metadata?.projectAction && typeof msg.metadata.projectAction === "object"
       ? msg.metadata.projectAction
-      : null);
+      : parsedAction.projectAction;
   let resolvedQuickCommandProposal =
     msg.metadata?.quickCommandProposal && typeof msg.metadata.quickCommandProposal === "object"
       ? msg.metadata.quickCommandProposal
@@ -1429,7 +1430,9 @@ function applyCompletedRunToConversationMessage(
       process: finalProcess,
       ...(proposedPlanMarkdown ? { proposedPlanMarkdown } : {}),
       ...(parsedChoice.choiceCard ? { choiceCard: parsedChoice.choiceCard } : {}),
-      ...(resolvedProjectAction ? { projectAction: resolvedProjectAction } : {}),
+      ...(resolvedProjectAction
+        ? { projectAction: resolvedProjectAction, hostMessageId: chainMessages.at(-1)?.id }
+        : {}),
       ...(resolvedQuickCommandProposal
         ? { quickCommandProposal: resolvedQuickCommandProposal }
         : {}),
@@ -1538,6 +1541,7 @@ const attachToContinuedBotChatRun = Effect.fn("BotvisChatBridge.attachContinuedR
                   updateAndBroadcast(cp, msg.conversationId, msg.id, {
                     content: visibleText,
                     metadata: {
+                      hostMessageId: String(updated.id),
                       status: "streaming",
                       process: processTracker.snapshot(),
                     },
@@ -4069,13 +4073,12 @@ function finalizeBotAssistantCompletion(input: {
   });
   const parsedChoice = extractBotChoiceCard(parsedQuickCommand.text);
   const resolvedProjectAction =
-    parsedAction.projectAction ??
-    (input.existingMetadata?.projectAction &&
+    input.existingMetadata?.projectAction &&
     typeof input.existingMetadata.projectAction === "object"
       ? (input.existingMetadata.projectAction as NonNullable<
           ReturnType<typeof extractBotProjectAction>["projectAction"]
         >)
-      : null);
+      : parsedAction.projectAction;
   let resolvedQuickCommandProposal =
     input.existingMetadata?.quickCommandProposal &&
     typeof input.existingMetadata.quickCommandProposal === "object"
@@ -4122,7 +4125,9 @@ function finalizeBotAssistantCompletion(input: {
     process: input.finalProcess,
     ...(proposedPlanMarkdown ? { proposedPlanMarkdown } : {}),
     ...(choiceCard ? { choiceCard } : {}),
-    ...(resolvedProjectAction ? { projectAction: resolvedProjectAction } : {}),
+    ...(resolvedProjectAction
+      ? { projectAction: resolvedProjectAction, hostMessageId: input.enrichmentMessageId }
+      : {}),
     ...(resolvedQuickCommandProposal ? { quickCommandProposal: resolvedQuickCommandProposal } : {}),
   };
 
@@ -4142,13 +4147,7 @@ function finalizeBotAssistantCompletion(input: {
           text: input.memoryText,
         })
       : null;
-  if (
-    proposal ||
-    proposedPlanMarkdown ||
-    choiceCard ||
-    resolvedProjectAction ||
-    resolvedQuickCommandProposal
-  ) {
+  if (proposal || proposedPlanMarkdown || choiceCard || resolvedQuickCommandProposal) {
     input.cp.store.inbox.upsertThreadTurnContext({
       threadId: input.threadId,
       messageId: input.enrichmentMessageId,
@@ -4158,7 +4157,6 @@ function finalizeBotAssistantCompletion(input: {
         ...(proposal ? { memoryProposalIds: [proposal.id] } : {}),
         ...(proposedPlanMarkdown ? { proposedPlanMarkdown } : {}),
         ...(choiceCard ? { choiceCard } : {}),
-        ...(resolvedProjectAction ? { projectAction: resolvedProjectAction } : {}),
         ...(resolvedQuickCommandProposal
           ? {
               quickCommandProposal: resolvedQuickCommandProposal,
@@ -4306,7 +4304,7 @@ function ensureWatchedHostRun(
   const existing = state.mirroredRuns.get(key);
   if (existing) return existing;
 
-  const existingMsgs = cp.store.inbox.listConversationMessages(input.conversationId, 30);
+  const existingMsgs = cp.store.inbox.listRecentConversationMessages(input.conversationId, 30);
   const existingRow = [...existingMsgs]
     .reverse()
     .find((m) => m.senderType !== "user" && m.runId === String(input.runId));
@@ -4838,6 +4836,7 @@ const processWatchedHostThreadEvent = Effect.fn("BotvisChatBridge.processWatched
         updateAndBroadcast(cp, convId, runState.replyMessageId, {
           content: visibleText,
           metadata: {
+            hostMessageId: String(msg.id),
             status: "streaming",
             process: runState.tracker.snapshot(),
           },

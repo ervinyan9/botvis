@@ -64,7 +64,17 @@ describe("botvis MCP tools & clean prompt builders", () => {
       Effect.provide(
         BotvisMcpToolsLive.pipe(
           Layer.provideMerge(McpServer.McpServer.layer),
-          Layer.provide(Layer.mock(BotvisControlPlaneService)({})),
+          Layer.provide(
+            Layer.effect(
+              BotvisControlPlaneService,
+              Effect.acquireRelease(Effect.sync(setupControlPlaneWithProjects), ({ cp, tmpDir }) =>
+                Effect.sync(() => {
+                  cp.close();
+                  NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+                }),
+              ).pipe(Effect.map(({ cp }) => cp)),
+            ),
+          ),
         ),
       ),
     ),
@@ -151,6 +161,9 @@ describe("botvis MCP tools & clean prompt builders", () => {
           expect(proposed.conversationId).toBe(conv.id);
           expect(proposed.messageId).toBe(streamingReply.id);
           expect(proposed.projects).toHaveLength(6);
+          expect(
+            cp.store.inbox.listThreadTurnContexts(callerThreadId).some((row) => row.projectAction),
+          ).toBe(false);
 
           // No tasks have been spawned yet prior to user confirmation
           expect(cp.store.inbox.listTasks()).toHaveLength(0);
@@ -221,6 +234,69 @@ describe("botvis MCP tools & clean prompt builders", () => {
           NodeFS.rmSync(tmpDir, { recursive: true, force: true });
         }
       }),
+  );
+
+  it.effect("skips confirmation only for unique project mentions in the active user turn", () =>
+    Effect.gen(function* () {
+      const { tmpDir, cp, alpha, beta } = setupControlPlaneWithProjects();
+      try {
+        const conv = cp.store.inbox.createConversation({
+          title: "Mentions",
+          scope: "bot",
+          botId: "bot-default",
+        });
+        const threadId = `botvis:conv:${conv.id}`;
+        const dispatch = (text: string, projectIds: string[]) =>
+          dispatchBotvisProjectTask(
+            cp,
+            {
+              title: "Check routes",
+              prompt: "Check @alpha-web and @beta-api",
+              projectIds,
+            },
+            threadId,
+          ).pipe(
+            Effect.provide(
+              Layer.mock(ThreadManagementService)({
+                getThreadShell: () => Effect.succeed({ activeRunId: "active" } as never),
+                getThreadRecords: () =>
+                  Effect.succeed({
+                    runs: [{ id: "active", userMessageId: "current" }],
+                    messages: [
+                      { id: "old", role: "user", createdBy: "user", text: "@beta-api" },
+                      { id: "current", role: "user", createdBy: "user", text },
+                      { id: "reply", role: "assistant", text: "@beta-api" },
+                      { id: "queued", role: "user", createdBy: "user", text: "@beta-api" },
+                    ],
+                  } as never),
+              }),
+            ),
+          );
+        expect((yield* dispatch("@alpha-web 修改接口", [alpha.id])).awaitingConfirmation).toBe(
+          false,
+        );
+        expect(
+          (yield* dispatch('@"alpha-web"，@beta-api 检查', [alpha.id, beta.id]))
+            .awaitingConfirmation,
+        ).toBe(false);
+        expect(
+          (yield* dispatch("@alpha-web、@beta-api 检查", [alpha.id, beta.id])).awaitingConfirmation,
+        ).toBe(false);
+        const count = cp.store.inbox.listTasks().length;
+        expect(
+          (yield* dispatch("@alpha-web 修改接口", [alpha.id, beta.id])).awaitingConfirmation,
+        ).toBe(true);
+        expect((yield* dispatch("检查 beta-api", [beta.id])).awaitingConfirmation).toBe(true);
+        cp.updateProject(beta.id, { aliases: ["alpha-web"] });
+        expect((yield* dispatch("@alpha-web 修改接口", [alpha.id])).awaitingConfirmation).toBe(
+          true,
+        );
+        expect(cp.store.inbox.listTasks()).toHaveLength(count);
+      } finally {
+        cp.close();
+        NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    }),
   );
 
   it("keeps Bot chat and project task prompts clean without forced wrappers or catalog dumps", () => {

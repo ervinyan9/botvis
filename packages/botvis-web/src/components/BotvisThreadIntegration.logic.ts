@@ -121,25 +121,28 @@ function mergeTurnEnrichments(
   );
 
   let choiceCard = null as ThreadTurnEnrichment["choiceCard"];
-  let projectAction = null as ThreadTurnEnrichment["projectAction"];
+  const actionEntry =
+    enrichments.findLast(
+      ({ projectAction }) =>
+        projectAction?.status === "confirmed" || projectAction?.status === "cancelled",
+    ) ?? enrichments.findLast((entry) => entry.projectAction);
   let quickCommandProposal = null as ThreadTurnEnrichment["quickCommandProposal"];
   let proposedPlanMarkdown = null as ThreadTurnEnrichment["proposedPlanMarkdown"];
   for (const entry of enrichments) {
     if (entry.choiceCard) choiceCard = entry.choiceCard;
-    if (entry.projectAction) projectAction = entry.projectAction;
     if (entry.quickCommandProposal) quickCommandProposal = entry.quickCommandProposal;
     if (entry.proposedPlanMarkdown) proposedPlanMarkdown = entry.proposedPlanMarkdown;
   }
 
   return {
     threadId: base.threadId,
-    messageId: base.messageId,
+    messageId: actionEntry?.messageId ?? base.messageId,
     botId: base.botId,
     projectId: base.projectId,
     createdAt: enrichments[0]!.createdAt,
     updatedAt: base.updatedAt,
     ...(choiceCard ? { choiceCard } : {}),
-    ...(projectAction ? { projectAction } : {}),
+    ...(actionEntry ? { projectAction: actionEntry.projectAction } : {}),
     ...(quickCommandProposal ? { quickCommandProposal } : {}),
     ...(proposedPlanMarkdown ? { proposedPlanMarkdown } : {}),
     ...(citations.length > 0 ? { citations } : {}),
@@ -154,6 +157,7 @@ function mergeTurnEnrichments(
 }
 
 export interface FindTurnEnrichmentInput {
+  readonly legacyMessageId?: string | undefined;
   readonly enrichments: ReadonlyArray<ThreadTurnEnrichment>;
   readonly messageId: string;
   readonly runId?: string | null | undefined;
@@ -171,6 +175,8 @@ export function findTurnEnrichmentForMessage(
   if (input.enrichments.length === 0) return null;
 
   const directCandidates = new Set(normalizeBotvisMessageIdCandidates(input.messageId));
+  // The Bot reply owns the proposal even when the host renders a different assistant ID.
+  if (input.legacyMessageId) directCandidates.add(input.legacyMessageId);
   const runUserCandidates = new Set<string>();
   if (input.runId && input.runs && input.runs.length > 0) {
     const matchedRun = input.runs.find((run) => run.id === input.runId);
@@ -268,6 +274,11 @@ export interface ThreadOverlaySummary {
 
 export function summarizeThreadOverlayContext(
   context: ThreadBotvisContextResponse | null,
+  messages?: readonly {
+    readonly id: string;
+    readonly role: string;
+    readonly runId?: string | null | undefined;
+  }[],
 ): ThreadOverlaySummary {
   if (!context) {
     return {
@@ -286,7 +297,25 @@ export function summarizeThreadOverlayContext(
   );
   const pendingApprovalsCount = context.approvals.filter((a) => a.status === "pending").length;
 
-  const projectActionByMessage = new Map<string, BotProjectActionProposal>();
+  const actions = new Map<string, PendingThreadProjectAction>();
+  const replyByRun = new Map<string, string>();
+  const replyByHostId = new Map<string, string>();
+  for (const legacy of context.legacyMessages) {
+    const proposal = extractMessageProjectAction(legacy.metadata);
+    if (!proposal) continue;
+    actions.set(legacy.id, { messageId: legacy.id, proposal });
+    const hostId = legacy.metadata?.hostMessageId;
+    if (typeof hostId === "string") replyByHostId.set(hostId, legacy.id);
+    else if (legacy.runId) replyByRun.set(legacy.runId, legacy.id);
+  }
+  // Older Bot replies only carry the run ID linking them to the host assistant message.
+  if (replyByRun.size > 0) {
+    for (const message of messages ?? []) {
+      if (message.role !== "assistant" || !message.runId) continue;
+      const id = replyByRun.get(message.runId);
+      if (id) replyByHostId.set(message.id, id);
+    }
+  }
   const citationKeys = new Set<string>();
   const ontologyKeys = new Set<string>();
 
@@ -297,18 +326,12 @@ export function summarizeThreadOverlayContext(
     for (const highlight of enrichment.ontologyHighlights ?? []) {
       ontologyKeys.add(highlight.entityId);
     }
-    if (enrichment.projectAction && enrichment.projectAction.status === "pending") {
-      projectActionByMessage.set(enrichment.messageId, enrichment.projectAction);
-    }
-  }
-
-  for (const legacy of context.legacyMessages) {
-    const legacyMeta = legacy.metadata ?? undefined;
-    const action = extractMessageProjectAction(legacyMeta);
-    if (action && action.status === "pending") {
-      const normalized = `botvis:msg:${legacy.id}`;
-      if (!projectActionByMessage.has(normalized) && !projectActionByMessage.has(legacy.id)) {
-        projectActionByMessage.set(legacy.id, action);
+    if (enrichment.projectAction) {
+      const { messageId, projectAction: proposal } = enrichment;
+      const key = replyByHostId.get(messageId) ?? messageId.replace(/^botvis:msg:/, "");
+      const prior = actions.get(key);
+      if (!prior || prior.proposal.status === "pending") {
+        actions.set(key, { messageId, proposal });
       }
     }
   }
@@ -318,11 +341,8 @@ export function summarizeThreadOverlayContext(
     pendingApprovalsCount,
     pendingMemoryProposals,
     pendingQuickCommandProposals,
-    pendingProjectActions: Array.from(projectActionByMessage.entries()).map(
-      ([messageId, proposal]) => ({
-        messageId,
-        proposal,
-      }),
+    pendingProjectActions: [...actions.values()].filter(
+      ({ proposal }) => proposal.status === "pending",
     ),
     citationCount: citationKeys.size + ontologyKeys.size,
   };
@@ -337,7 +357,6 @@ export function hasProjectThreadOverlayContent(
     summary.pendingApprovalsCount > 0 ||
     summary.pendingMemoryProposals.length > 0 ||
     summary.pendingQuickCommandProposals.length > 0 ||
-    summary.pendingProjectActions.length > 0 ||
     summary.citationCount > 0
   );
 }

@@ -1360,7 +1360,7 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
 
         const legacyMessages =
           mode === "bot" && conversationId
-            ? cp.store.inbox.listConversationMessages(conversationId, 500)
+            ? cp.store.inbox.listRecentConversationMessages(conversationId, 500)
             : [];
 
         const payload: ThreadBotvisContextResponse = {
@@ -1642,6 +1642,9 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         }
 
         const proposal = existingEnrichment.projectAction;
+        if (proposal.status && proposal.status !== "pending") {
+          return yield* Effect.fail(new ValidationError("Project action already resolved"));
+        }
         if (decision === "cancel") {
           const updated = cp.store.inbox.upsertThreadTurnContext({
             threadId,

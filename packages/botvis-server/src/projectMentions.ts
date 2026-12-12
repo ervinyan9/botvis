@@ -24,7 +24,7 @@ function projectMatchesToken(project: ProjectInstance, token: string): boolean {
 }
 
 const QUOTED_MENTION_RE = /(?:^|[^A-Za-z0-9_.+-])@"((?:\\.|[^"\\])+)"/gu;
-const UNQUOTED_MENTION_RE = /(?:^|[^A-Za-z0-9_.+-])@([^\s,，。；;！!？?()（）[\]{}"']+)/gu;
+const UNQUOTED_MENTION_RE = /(?:^|[^A-Za-z0-9_.+-])@([^\s,，、。；;！!？?：()（）[\]{}"']+)/gu;
 
 export function extractInlineMentionTokens(text: string): string[] {
   const tokens: string[] = [];
@@ -37,6 +37,28 @@ export function extractInlineMentionTokens(text: string): string[] {
     if (raw) tokens.push(raw);
   }
   return tokens;
+}
+
+export function explicitlyMentionedProjectIds(
+  text: string,
+  activeProjects: readonly ProjectInstance[],
+  bots: readonly BotProfile[],
+): Set<string> {
+  const ids = new Set<string>();
+  for (const token of extractInlineMentionTokens(text)) {
+    const normalized = normalizeToken(token);
+    if (
+      bots.some(
+        (bot) =>
+          bot.enabled && [bot.name, bot.id].some((name) => normalizeToken(name) === normalized),
+      )
+    ) {
+      continue;
+    }
+    const matches = activeProjects.filter((project) => projectMatchesToken(project, token));
+    if (matches.length === 1) ids.add(matches[0]!.id);
+  }
+  return ids;
 }
 
 export function extractProjectHintsFromText(

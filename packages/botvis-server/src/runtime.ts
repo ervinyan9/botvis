@@ -821,6 +821,9 @@ export class BotvisControlPlane {
       throw new ValidationError("Message does not contain a pending project action proposal");
     }
 
+    if (proposal.status && proposal.status !== "pending") {
+      throw new ValidationError("Project action already resolved");
+    }
     if (input.decision === "cancel") {
       const updated = this.store.inbox.updateConversationMessage(messageId, {
         metadata: {

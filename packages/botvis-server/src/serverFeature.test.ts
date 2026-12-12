@@ -1149,6 +1149,15 @@ describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
     ).toBe("confirmed");
     expect((confirmRes.json.task as { id?: string } | null)?.id).toBeTruthy();
 
+    const repeated = await api(
+      BOTVIS_HTTP_ROUTES.threadProjectAction.replace(":threadId", projThreadId),
+      {
+        method: "POST",
+        body: { messageId: propMessageId, decision: "confirm", projectIds: [alpha.id] },
+      },
+    );
+    expect(repeated.status).toBe(400);
+
     // 4. POST conversations.ensureThread with runtime layers & unknown 404 check
     const missingEnsure = await api(
       BOTVIS_HTTP_ROUTES.conversationEnsureThread.replace(":conversationId", "missing-conv-id"),

@@ -23,7 +23,6 @@ import {
   XIcon,
 } from "lucide-react";
 import type {
-  BotProjectActionProposal,
   BotProjectExecutionMode,
   Conversation,
   MemoryProposal,
@@ -480,6 +479,7 @@ export function useBotvisThreadContext(
     }
     const exactKey = makeThreadContextKey(normalizedThreadId, normalizedProjectId, environmentId);
     const latestKey = makeThreadLatestKey(normalizedThreadId, environmentId);
+    if (!normalizedProjectId) return state.latestByThreadId[latestKey] ?? null;
     return state.byExactKey[exactKey] ?? state.latestByThreadId[latestKey] ?? null;
   }, [
     environmentId,
@@ -1333,12 +1333,6 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
   );
   const [busyMemoryId, setBusyMemoryId] = useState<string | null>(null);
   const [busyQuickCommandId, setBusyQuickCommandId] = useState<string | null>(null);
-  const [activeProjectAction, setActiveProjectAction] = useState<{
-    readonly messageId: string;
-    readonly proposal: BotProjectActionProposal;
-  } | null>(null);
-  const [submittingProjectAction, setSubmittingProjectAction] = useState(false);
-
   const projectsById = useMemo(
     () => new Map(snapshot.projects.map((project) => [project.id, project] as const)),
     [snapshot.projects],
@@ -1376,28 +1370,6 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
       await refresh();
     } finally {
       setBusyQuickCommandId(null);
-    }
-  };
-
-  const handleResolveProjectAction = async (
-    messageId: string,
-    decision: "confirm" | "cancel",
-    projectIds?: string[],
-    executionMode?: BotProjectExecutionMode,
-  ) => {
-    setSubmittingProjectAction(true);
-    try {
-      await api.resolveThreadProjectAction(rawThreadId, {
-        messageId,
-        decision,
-        ...(projectIds ? { projectIds } : {}),
-        ...(executionMode ? { executionMode } : {}),
-      });
-      setActiveProjectAction(null);
-      bumpBotvisEventVersion();
-      await refresh();
-    } finally {
-      setSubmittingProjectAction(false);
     }
   };
 
@@ -1475,9 +1447,7 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
 
   if (
     props.isBotMode
-      ? summary.pendingProjectActions.length === 0 &&
-        summary.pendingMemoryProposals.length === 0 &&
-        !activeProjectAction
+      ? summary.pendingMemoryProposals.length === 0
       : !hasProjectThreadOverlayContent(context)
   ) {
     return null;
@@ -1547,50 +1517,6 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
               </span>
             ) : null}
           </div>
-
-          {summary.pendingProjectActions.length > 0 ? (
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              onClick={() => setActiveProjectAction(summary.pendingProjectActions[0] ?? null)}
-            >
-              <FolderGit2Icon className="size-3 text-primary" />
-              {t(
-                `Confirm project action (${summary.pendingProjectActions.length})`,
-                `待确认跨项目操作（${summary.pendingProjectActions.length}）`,
-              )}
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
-
-      {props.isBotMode && summary.pendingProjectActions.length > 0 ? (
-        <div className="space-y-1.5">
-          {summary.pendingProjectActions.map((item) => (
-            <div
-              key={item.messageId}
-              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-xs"
-            >
-              <div className="flex min-w-0 items-center gap-1.5">
-                <FolderGit2Icon className="size-3.5 shrink-0 text-warning-foreground" />
-                <span className="truncate font-medium text-foreground">
-                  {t(
-                    `Confirm project dispatch: ${item.proposal.title}`,
-                    `待确认项目派发：${item.proposal.title}`,
-                  )}
-                </span>
-              </div>
-              <Button
-                type="button"
-                size="xs"
-                variant="default"
-                onClick={() => setActiveProjectAction(item)}
-              >
-                {t("Select Projects", "选择项目并确认")}
-              </Button>
-            </div>
-          ))}
         </div>
       ) : null}
 
@@ -1618,31 +1544,6 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
             />
           ))}
         </div>
-      ) : null}
-
-      {activeProjectAction ? (
-        <BotProjectActionDialog
-          key={activeProjectAction.messageId}
-          open
-          botName={effectiveBotName}
-          proposal={activeProjectAction.proposal}
-          projects={snapshot.projects}
-          submitting={submittingProjectAction}
-          onOpenChange={(open) => {
-            if (!open) setActiveProjectAction(null);
-          }}
-          onConfirm={(projectIds, executionMode) =>
-            void handleResolveProjectAction(
-              activeProjectAction.messageId,
-              "confirm",
-              projectIds,
-              executionMode,
-            )
-          }
-          onCancelAction={() =>
-            void handleResolveProjectAction(activeProjectAction.messageId, "cancel")
-          }
-        />
       ) : null}
     </div>
   );
@@ -1678,32 +1579,50 @@ export function BotvisThreadMessageFooter(props: ExperimentalWebChatMessageFoote
     [snapshot.bots],
   );
 
-  const enrichment = useMemo(
-    () =>
-      findTurnEnrichmentForMessage({
-        enrichments: context?.turnEnrichments ?? [],
-        messageId: rawMessageId,
-        runId: rawRunId,
-        runs: projection?.runs,
-      }),
-    [context?.turnEnrichments, projection?.runs, rawMessageId, rawRunId],
-  );
-
   const legacyFallback = useMemo(() => {
-    const legacy = context?.legacyMessages.find((msg) => msg.id === rawMessageId);
+    const legacy = context?.legacyMessages.find(
+      (msg) =>
+        msg.id === rawMessageId ||
+        msg.metadata?.hostMessageId === rawMessageId ||
+        (rawRunId &&
+          msg.runId === rawRunId &&
+          !msg.metadata?.hostMessageId &&
+          msg.metadata?.projectAction &&
+          context.turnEnrichments.some(
+            (entry) => entry.messageId === rawMessageId && entry.projectAction,
+          )),
+    );
     if (!legacy?.metadata) return null;
     const meta = legacy.metadata;
     return {
+      messageId: legacy.id,
       choiceCard: extractMessageChoiceCard(meta),
       projectAction: extractMessageProjectAction(meta),
       quickCommandProposal: extractMessageQuickCommandProposal(meta),
     };
-  }, [context?.legacyMessages, rawMessageId]);
+  }, [context, rawMessageId, rawRunId]);
+
+  const enrichment = useMemo(
+    () =>
+      findTurnEnrichmentForMessage({
+        enrichments: context?.turnEnrichments ?? [],
+        legacyMessageId: legacyFallback?.messageId,
+        messageId: rawMessageId,
+        runId: rawRunId,
+        runs: projection?.runs,
+      }),
+    [context?.turnEnrichments, legacyFallback?.messageId, projection?.runs, rawMessageId, rawRunId],
+  );
 
   const citations = enrichment?.citations ?? [];
   const ontologyHighlights = enrichment?.ontologyHighlights ?? [];
   const choiceCard = enrichment?.choiceCard ?? legacyFallback?.choiceCard ?? null;
-  const projectAction = enrichment?.projectAction ?? legacyFallback?.projectAction ?? null;
+  const useBotAction =
+    legacyFallback?.projectAction &&
+    (!enrichment?.projectAction || enrichment.projectAction.status === "pending");
+  const projectAction = useBotAction
+    ? legacyFallback.projectAction
+    : (enrichment?.projectAction ?? null);
 
   const directProposal =
     enrichment?.quickCommandProposal ?? legacyFallback?.quickCommandProposal ?? null;
@@ -1743,7 +1662,9 @@ export function BotvisThreadMessageFooter(props: ExperimentalWebChatMessageFoote
     return null;
   }
 
-  const targetActionMessageId = enrichment?.messageId ?? rawMessageId;
+  const targetActionMessageId = useBotAction
+    ? legacyFallback.messageId
+    : (enrichment?.messageId ?? rawMessageId);
   const effectiveBotName = context?.bot?.name ?? t("Bot", "Bot");
 
   const handleRetryTask = async (taskId: string) => {
@@ -2023,7 +1944,7 @@ export function BotvisThreadMessageFooter(props: ExperimentalWebChatMessageFoote
             onCancel={() => void handleResolveProjectAction("cancel")}
             onOpenTask={(taskId) => openBotvisTaskDrawer(taskId)}
           />
-          {projectActionDialogOpen ? (
+          {projectActionDialogOpen && projectAction.status === "pending" ? (
             <BotProjectActionDialog
               key={`${targetActionMessageId}:${projectAction.status}`}
               open

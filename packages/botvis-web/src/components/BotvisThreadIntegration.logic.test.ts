@@ -18,6 +18,7 @@ import {
   isBotModeThreadId,
   normalizeBotvisMessageIdCandidates,
   resolveLinkedTasksForEnrichment,
+  summarizeThreadOverlayContext,
 } from "./BotvisThreadIntegration.logic.ts";
 
 function makeBot(overrides: Partial<BotRosterItem> = {}): BotRosterItem {
@@ -226,6 +227,60 @@ describe("BotvisThreadIntegration logic", () => {
       turnEnrichments: [],
       legacyMessages: [],
     };
+    const proposal: NonNullable<ThreadTurnEnrichment["projectAction"]> = {
+      status: "pending",
+      title: "Check API",
+      taskPrompt: "Verify routes",
+      suggestedProjectIds: ["proj-1"],
+      selectionMode: "single",
+    };
+    const pending: ThreadTurnEnrichment = {
+      threadId: "thread-1",
+      messageId: "botvis:msg:m1",
+      botId: "bot-1",
+      projectId: null,
+      projectAction: proposal,
+      createdAt: "2026-12-07T01:00:00.000Z",
+      updatedAt: "2026-12-07T01:00:00.000Z",
+    };
+    const context = {
+      ...emptyContext,
+      turnEnrichments: [pending],
+      legacyMessages: [
+        makeLegacyMessage({
+          id: "m1",
+          metadata: { projectAction: proposal, hostMessageId: "assistant" },
+        }),
+      ],
+    };
+    expect(hasProjectThreadOverlayContent(context)).toBe(false);
+    expect(summarizeThreadOverlayContext(context).pendingProjectActions).toHaveLength(1);
+    for (const status of ["confirmed", "cancelled"] as const) {
+      const resolved = { ...pending, projectAction: { ...proposal, status } };
+      expect(
+        summarizeThreadOverlayContext({ ...context, turnEnrichments: [resolved] })
+          .pendingProjectActions,
+      ).toHaveLength(0);
+      const oldChat = {
+        ...context,
+        turnEnrichments: [pending, { ...resolved, messageId: "assistant" }],
+        legacyMessages: [
+          makeLegacyMessage({ id: "m1", runId: "run-1", metadata: { projectAction: proposal } }),
+        ],
+      };
+      expect(
+        summarizeThreadOverlayContext(oldChat, [
+          { id: "assistant", role: "assistant", runId: "run-1" },
+        ]).pendingProjectActions,
+      ).toHaveLength(0);
+      const matched = findTurnEnrichmentForMessage({
+        messageId: "assistant",
+        legacyMessageId: "m1",
+        enrichments: [resolved, { ...pending, messageId: "assistant" }],
+      });
+      expect(matched?.projectAction?.status).toBe(status);
+      expect(matched?.messageId).toBe(resolved.messageId);
+    }
     expect(hasProjectThreadOverlayContent(null)).toBe(false);
     expect(hasProjectThreadOverlayContent(emptyContext)).toBe(false);
     expect(
