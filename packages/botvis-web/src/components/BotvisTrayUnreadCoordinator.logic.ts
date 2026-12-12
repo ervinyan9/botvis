@@ -536,28 +536,137 @@ export function resolveTrayThreadProjectRef(
   };
 }
 
-export interface SidebarUnreadCategoryCounts {
-  readonly bots: number;
-  readonly projects: number;
-  readonly tasks: number;
+export interface SidebarCategoryBadgeCounts {
+  readonly pendingApproval: number;
+  readonly running: number;
+  readonly unread: number;
 }
 
-export function countTrayUnreadByCategory(
-  trayState: Pick<DesktopTrayUnreadState, "items">,
-  taskUnreadCount = 0,
+export interface SidebarUnreadCategoryCounts {
+  readonly bots: SidebarCategoryBadgeCounts;
+  readonly projects: SidebarCategoryBadgeCounts;
+  readonly tasks: SidebarCategoryBadgeCounts;
+}
+
+function isThreadPendingApprovalOrInput(thread: EnvironmentThreadShell): boolean {
+  return Boolean(
+    thread.hasPendingApprovals ||
+    thread.pendingSubagentRequest === "approval" ||
+    thread.hasPendingUserInput ||
+    thread.pendingSubagentRequest === "user_input",
+  );
+}
+
+export function buildSidebarCategoryBadgeCounts(
+  input: Omit<TrayUnreadBuildInput, "t"> & {
+    readonly taskCounts?: SidebarCategoryBadgeCounts | undefined;
+  },
 ): SidebarUnreadCategoryCounts {
-  let bots = 0;
-  let projects = 0;
-  for (const item of trayState.items) {
-    if (item.kind === "bot") {
-      bots += 1;
-    } else if (item.kind === "thread") {
-      projects += 1;
+  const {
+    bots: rawBots,
+    conversations,
+    localBotReadState,
+    threads,
+    projects,
+    claimedThreadKeys,
+    threadLastVisitedAtById,
+    livePreviewByThreadKey,
+    taskCounts,
+  } = input;
+  const nowMs = input.nowMs ?? Date.now();
+
+  const bots =
+    conversations && conversations.length > 0
+      ? mergeBotsWithLiveThreads({
+          bots: rawBots,
+          conversations,
+          threads,
+          livePreviewByThreadKey,
+        })
+      : rawBots;
+
+  const projectsByKey = buildProjectLookup(projects);
+
+  let botsPendingApproval = 0;
+  let botsRunning = 0;
+  let botsUnread = 0;
+
+  for (const bot of bots) {
+    if (bot.enabled === false) continue;
+    const attention = (bot.approvals ?? 0) + (bot.needsAction ?? 0);
+    if (attention > 0) {
+      botsPendingApproval += 1;
+    } else if (bot.running > 0 || (bot.waiting ?? 0) > 0) {
+      botsRunning += 1;
+    } else if (isBotCompletionUnread(bot, localBotReadState[bot.id])) {
+      botsUnread += 1;
     }
   }
+
+  let projectsPendingApproval = 0;
+  let projectsRunning = 0;
+  let projectsUnread = 0;
+
+  for (const thread of threads) {
+    if (
+      thread.archivedAt !== null ||
+      thread.deletedAt !== null ||
+      thread.sidebarHidden === true ||
+      !isListedThread(thread)
+    ) {
+      continue;
+    }
+
+    const key = `${thread.environmentId}:${thread.id}`;
+    if (extractConversationIdFromHostThreadId(thread.id)) continue;
+    if (isBotvisInternalThread(thread)) continue;
+    if (isThreadClaimed(claimedThreadKeys, thread.environmentId, key)) continue;
+
+    const project = projectsByKey.get(`${thread.environmentId}:${thread.projectId}`);
+    if (project?.archivedAt != null) continue;
+
+    if (isThreadPendingApprovalOrInput(thread)) {
+      projectsPendingApproval += 1;
+      continue;
+    }
+
+    const lastVisitedAt = resolveLastVisitedAt(thread.lastVisitedAt, threadLastVisitedAtById[key]);
+    const needsAttention = threadNeedsUserAttention(thread, lastVisitedAt);
+    if (!needsAttention && isThreadActiveRuntime(thread)) {
+      projectsRunning += 1;
+      continue;
+    }
+
+    if (
+      !needsAttention &&
+      (thread.settledOverride === "settled" || isThreadSnoozed(thread, nowMs))
+    ) {
+      continue;
+    }
+
+    const isUnread =
+      threadHasUnreadCompletion(thread, lastVisitedAt) ||
+      threadHasUnreadWake(thread, { nowMs, lastVisitedAt });
+    if (needsAttention || isUnread) {
+      projectsUnread += 1;
+    }
+  }
+
   return {
-    bots,
-    projects,
-    tasks: Math.max(0, Math.floor(taskUnreadCount)),
+    bots: {
+      pendingApproval: botsPendingApproval,
+      running: botsRunning,
+      unread: botsUnread,
+    },
+    projects: {
+      pendingApproval: projectsPendingApproval,
+      running: projectsRunning,
+      unread: projectsUnread,
+    },
+    tasks: {
+      pendingApproval: Math.max(0, Math.floor(taskCounts?.pendingApproval ?? 0)),
+      running: Math.max(0, Math.floor(taskCounts?.running ?? 0)),
+      unread: Math.max(0, Math.floor(taskCounts?.unread ?? 0)),
+    },
   };
 }

@@ -8,16 +8,30 @@ export interface SidebarProjectLocateRequest {
   readonly nonce: number;
 }
 
-export interface SidebarViewUnreadCounts {
-  readonly bots: number;
-  readonly projects: number;
-  readonly tasks: number;
+export type SidebarViewBadgeTone = "pending_approval" | "running" | "unread";
+
+export interface SidebarViewCategoryBadgeCounts {
+  readonly pendingApproval: number;
+  readonly running: number;
+  readonly unread: number;
 }
 
+export interface SidebarViewUnreadCounts {
+  readonly bots: SidebarViewCategoryBadgeCounts;
+  readonly projects: SidebarViewCategoryBadgeCounts;
+  readonly tasks: SidebarViewCategoryBadgeCounts;
+}
+
+export const EMPTY_SIDEBAR_VIEW_CATEGORY_BADGE_COUNTS: SidebarViewCategoryBadgeCounts = {
+  pendingApproval: 0,
+  running: 0,
+  unread: 0,
+};
+
 export const EMPTY_SIDEBAR_VIEW_UNREAD_COUNTS: SidebarViewUnreadCounts = {
-  bots: 0,
-  projects: 0,
-  tasks: 0,
+  bots: EMPTY_SIDEBAR_VIEW_CATEGORY_BADGE_COUNTS,
+  projects: EMPTY_SIDEBAR_VIEW_CATEGORY_BADGE_COUNTS,
+  tasks: EMPTY_SIDEBAR_VIEW_CATEGORY_BADGE_COUNTS,
 };
 
 export const SIDEBAR_VIEW_MODE_STORAGE_KEY = "botvis:sidebar-view-mode";
@@ -66,6 +80,38 @@ function normalizeUnreadCount(value: number): number {
   return Math.floor(value);
 }
 
+function normalizeCategoryCounts(
+  input: SidebarViewCategoryBadgeCounts,
+): SidebarViewCategoryBadgeCounts {
+  return {
+    pendingApproval: normalizeUnreadCount(input.pendingApproval),
+    running: normalizeUnreadCount(input.running),
+    unread: normalizeUnreadCount(input.unread),
+  };
+}
+
+function categoryCountsEqual(
+  a: SidebarViewCategoryBadgeCounts,
+  b: SidebarViewCategoryBadgeCounts,
+): boolean {
+  return (
+    a.pendingApproval === b.pendingApproval && a.running === b.running && a.unread === b.unread
+  );
+}
+
+export function getSidebarCategoryBadgeTotal(counts: SidebarViewCategoryBadgeCounts): number {
+  return counts.pendingApproval + counts.running + counts.unread;
+}
+
+export function resolveSidebarCategoryBadgeTone(
+  counts: SidebarViewCategoryBadgeCounts,
+): SidebarViewBadgeTone | null {
+  if (counts.pendingApproval > 0) return "pending_approval";
+  if (counts.running > 0) return "running";
+  if (counts.unread > 0) return "unread";
+  return null;
+}
+
 export function formatSidebarUnreadCount(count: number): string | null {
   const normalized = normalizeUnreadCount(count);
   if (normalized <= 0) return null;
@@ -77,13 +123,13 @@ export function getSidebarViewUnreadCounts(): SidebarViewUnreadCounts {
 }
 
 export function setSidebarViewUnreadCounts(next: SidebarViewUnreadCounts): void {
-  const bots = normalizeUnreadCount(next.bots);
-  const projects = normalizeUnreadCount(next.projects);
-  const tasks = normalizeUnreadCount(next.tasks);
+  const bots = normalizeCategoryCounts(next.bots);
+  const projects = normalizeCategoryCounts(next.projects);
+  const tasks = normalizeCategoryCounts(next.tasks);
   if (
-    unreadCounts.bots === bots &&
-    unreadCounts.projects === projects &&
-    unreadCounts.tasks === tasks
+    categoryCountsEqual(unreadCounts.bots, bots) &&
+    categoryCountsEqual(unreadCounts.projects, projects) &&
+    categoryCountsEqual(unreadCounts.tasks, tasks)
   ) {
     return;
   }

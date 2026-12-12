@@ -8,33 +8,49 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip"
 import { cn } from "../lib/utils";
 import {
   formatSidebarUnreadCount,
+  getSidebarCategoryBadgeTotal,
+  resolveSidebarCategoryBadgeTone,
+  type SidebarViewBadgeTone,
+  type SidebarViewCategoryBadgeCounts,
   type SidebarViewMode,
   useSidebarViewMode,
   useSidebarViewUnreadCounts,
 } from "./sidebarViewMode";
 
-const TAB_BADGE_TONE_CLASS: Record<SidebarViewMode, string> = {
-  bots: "bg-emerald-500/15 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300",
-  projects: "bg-sky-500/15 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300",
-  tasks: "bg-amber-500/15 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300",
+const BADGE_TONE_CLASS: Record<SidebarViewBadgeTone, string> = {
+  pending_approval: "bg-amber-500/15 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300",
+  running: "bg-sky-500/15 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300",
+  unread: "bg-emerald-500/15 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300",
 };
 
-function TabUnreadBadge({
+const COMPACT_BADGE_TONE_CLASS: Record<SidebarViewBadgeTone, string> = {
+  pending_approval: "bg-amber-500 text-white",
+  running: "bg-sky-500 text-white",
+  unread: "bg-emerald-500 text-white",
+};
+
+function TabStatusBadge({
   category,
-  count,
+  counts,
 }: {
   readonly category: SidebarViewMode;
-  readonly count: number;
+  readonly counts: SidebarViewCategoryBadgeCounts;
 }) {
-  const label = formatSidebarUnreadCount(count);
-  if (!label) return null;
+  const total = getSidebarCategoryBadgeTotal(counts);
+  const label = formatSidebarUnreadCount(total);
+  const tone = resolveSidebarCategoryBadgeTone(counts);
+  if (!label || !tone) return null;
   return (
     <span
       data-testid={`sidebar-view-mode-${category}-badge`}
       data-unread-category={category}
+      data-badge-tone={tone}
+      data-pending-approval={counts.pendingApproval}
+      data-running={counts.running}
+      data-unread={counts.unread}
       className={cn(
         "inline-flex h-3.5 min-w-3.5 shrink-0 items-center justify-center rounded-full px-1 font-mono text-3xs leading-none font-semibold tabular-nums",
-        TAB_BADGE_TONE_CLASS[category],
+        BADGE_TONE_CLASS[tone],
       )}
     >
       {label}
@@ -55,9 +71,16 @@ export function SidebarViewModeToggle() {
   const isBots = mode === "bots";
   const isProjects = mode === "projects";
   const isTasks = mode === "tasks";
-  const compactTotalBadge = formatSidebarUnreadCount(
-    unreadCounts.bots + unreadCounts.projects + unreadCounts.tasks,
-  );
+  const combinedCounts: SidebarViewCategoryBadgeCounts = {
+    pendingApproval:
+      unreadCounts.bots.pendingApproval +
+      unreadCounts.projects.pendingApproval +
+      unreadCounts.tasks.pendingApproval,
+    running: unreadCounts.bots.running + unreadCounts.projects.running + unreadCounts.tasks.running,
+    unread: unreadCounts.bots.unread + unreadCounts.projects.unread + unreadCounts.tasks.unread,
+  };
+  const compactTotalBadge = formatSidebarUnreadCount(getSidebarCategoryBadgeTotal(combinedCounts));
+  const compactTone = resolveSidebarCategoryBadgeTone(combinedCounts);
 
   const nextMode: SidebarViewMode = isBots ? "projects" : isProjects ? "tasks" : "bots";
   const compactSwitchLabel = isBots
@@ -92,7 +115,7 @@ export function SidebarViewModeToggle() {
         >
           <BotIcon aria-hidden className="size-3 shrink-0" />
           <span className="truncate">{gt("Bot", { $context: "sidebar view mode toggle" })}</span>
-          <TabUnreadBadge category="bots" count={unreadCounts.bots} />
+          <TabStatusBadge category="bots" counts={unreadCounts.bots} />
         </button>
         <button
           type="button"
@@ -110,7 +133,7 @@ export function SidebarViewModeToggle() {
         >
           <FolderIcon aria-hidden className="size-3 shrink-0" />
           <span className="truncate">{gt("Projects")}</span>
-          <TabUnreadBadge category="projects" count={unreadCounts.projects} />
+          <TabStatusBadge category="projects" counts={unreadCounts.projects} />
         </button>
         <button
           type="button"
@@ -128,7 +151,7 @@ export function SidebarViewModeToggle() {
         >
           <CalendarClockIcon aria-hidden className="size-3 shrink-0" />
           <span className="truncate">{gt("Tasks", { $context: "sidebar view mode toggle" })}</span>
-          <TabUnreadBadge category="tasks" count={unreadCounts.tasks} />
+          <TabStatusBadge category="tasks" counts={unreadCounts.tasks} />
         </button>
       </div>
 
@@ -145,10 +168,14 @@ export function SidebarViewModeToggle() {
                 onClick={() => setMode(nextMode)}
               >
                 {isProjects ? <FolderIcon /> : isTasks ? <CalendarClockIcon /> : <BotIcon />}
-                {compactTotalBadge ? (
+                {compactTotalBadge && compactTone ? (
                   <span
                     data-testid="sidebar-view-mode-compact-badge"
-                    className="pointer-events-none absolute -top-0.5 -right-0.5 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-1 font-mono text-4xs leading-none font-semibold text-primary-foreground tabular-nums"
+                    data-badge-tone={compactTone}
+                    className={cn(
+                      "pointer-events-none absolute -top-0.5 -right-0.5 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full px-1 font-mono text-4xs leading-none font-semibold tabular-nums",
+                      COMPACT_BADGE_TONE_CLASS[compactTone],
+                    )}
                   >
                     {compactTotalBadge}
                   </span>

@@ -954,6 +954,61 @@ export function resolveTaskRunRowStyle(input: {
   };
 }
 
+export interface TaskRunBadgeCounts {
+  readonly pendingApproval: number;
+  readonly running: number;
+  readonly unread: number;
+}
+
+export function countTaskRunBadgeCounts(
+  runs: ReadonlyArray<
+    Pick<
+      SidebarTaskRunItem,
+      | "key"
+      | "status"
+      | "needsApproval"
+      | "needsInput"
+      | "completedAt"
+      | "startedAt"
+      | "scheduledAt"
+      | "threadId"
+      | "environmentId"
+      | "threadLastVisitedAt"
+    >
+  >,
+  options: {
+    readonly localRunReadState: Readonly<Record<string, TaskRunLocalReadOverride>>;
+    readonly threadLastVisitedAtById: Readonly<Record<string, string>>;
+  },
+): TaskRunBadgeCounts {
+  let pendingApproval = 0;
+  let running = 0;
+  let unread = 0;
+  for (const run of runs) {
+    if (run.needsApproval || run.needsInput) {
+      pendingApproval += 1;
+      continue;
+    }
+    if (run.status === "running" || run.status === "pending") {
+      running += 1;
+      continue;
+    }
+    const localThreadLastVisitedAt =
+      run.threadId && run.environmentId
+        ? options.threadLastVisitedAtById[`${run.environmentId}:${run.threadId}`]
+        : undefined;
+    if (
+      isTaskRunUnread(run, {
+        localOverride: options.localRunReadState[run.key],
+        localThreadLastVisitedAt,
+      })
+    ) {
+      unread += 1;
+    }
+  }
+  return { pendingApproval, running, unread };
+}
+
 export function countUnreadTaskRuns(
   runs: ReadonlyArray<
     Pick<

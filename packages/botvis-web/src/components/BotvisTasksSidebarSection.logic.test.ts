@@ -7,6 +7,7 @@ import {
   buildSidebarTasksModel,
   buildTaskRunContextMenuItems,
   computeTaskRunCounts,
+  countTaskRunBadgeCounts,
   countUnreadTaskRuns,
   extractRootTaskIdFromScheduleConversationId,
   filterScheduleGroups,
@@ -404,6 +405,53 @@ describe("BotvisTasksSidebarSection.logic", () => {
         },
       ),
     ).toBe(1);
+
+    expect(
+      countTaskRunBadgeCounts(
+        [
+          {
+            ...run,
+            key: "occ:approval",
+            environmentId: "env-1",
+            status: "running",
+            needsApproval: true,
+            needsInput: false,
+          },
+          {
+            ...run,
+            key: "occ:running",
+            environmentId: "env-1",
+            status: "running",
+            needsApproval: false,
+            needsInput: false,
+          },
+          {
+            ...run,
+            key: "occ:unread",
+            environmentId: "env-1",
+            needsApproval: false,
+            needsInput: false,
+          },
+          {
+            ...run,
+            key: "occ:read",
+            environmentId: "env-1",
+            needsApproval: false,
+            needsInput: false,
+          },
+        ],
+        {
+          localRunReadState: {
+            "occ:read": { mode: "read", readAt: "2026-12-11T08:02:00.000Z" },
+          },
+          threadLastVisitedAtById: {},
+        },
+      ),
+    ).toEqual({
+      pendingApproval: 1,
+      running: 1,
+      unread: 1,
+    });
 
     const t = (en: string) => en;
     const unreadItems = buildTaskRunContextMenuItems({ run, isUnread: true, t });

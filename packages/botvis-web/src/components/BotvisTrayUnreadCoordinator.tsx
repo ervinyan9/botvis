@@ -26,10 +26,13 @@ import {
 } from "../context/BotvisContext.tsx";
 import { useBotvisLocale, useBotvisText } from "../i18n.ts";
 import { isBotCompletionUnread, resolveMarkReadTimestamp } from "./BotvisSidebarSection.logic.ts";
-import { buildSidebarTasksModel, countUnreadTaskRuns } from "./BotvisTasksSidebarSection.logic.ts";
 import {
+  buildSidebarTasksModel,
+  countTaskRunBadgeCounts,
+} from "./BotvisTasksSidebarSection.logic.ts";
+import {
+  buildSidebarCategoryBadgeCounts,
   buildTrayUnreadState,
-  countTrayUnreadByCategory,
   resolveTrayThreadProjectRef,
 } from "./BotvisTrayUnreadCoordinator.logic.ts";
 import {
@@ -102,7 +105,7 @@ function BotvisTrayUnreadCoordinatorActive() {
     ],
   );
 
-  const taskUnreadCount = useMemo(() => {
+  const taskBadgeCounts = useMemo(() => {
     const { allRuns } = buildSidebarTasksModel({
       schedules,
       occurrences,
@@ -113,7 +116,7 @@ function BotvisTrayUnreadCoordinatorActive() {
       environmentId: activeEnvironmentId,
       locale,
     });
-    return countUnreadTaskRuns(allRuns, {
+    return countTaskRunBadgeCounts(allRuns, {
       localRunReadState,
       threadLastVisitedAtById,
     });
@@ -131,8 +134,29 @@ function BotvisTrayUnreadCoordinatorActive() {
   ]);
 
   const sidebarUnreadCounts = useMemo(
-    () => countTrayUnreadByCategory(trayState, taskUnreadCount),
-    [taskUnreadCount, trayState],
+    () =>
+      buildSidebarCategoryBadgeCounts({
+        bots,
+        conversations,
+        localBotReadState,
+        threads,
+        projects,
+        claimedThreadKeys,
+        threadLastVisitedAtById,
+        livePreviewByThreadKey,
+        taskCounts: taskBadgeCounts,
+      }),
+    [
+      bots,
+      claimedThreadKeys,
+      conversations,
+      livePreviewByThreadKey,
+      localBotReadState,
+      projects,
+      taskBadgeCounts,
+      threadLastVisitedAtById,
+      threads,
+    ],
   );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pushes categorized unread counts to the sidebar bottom mode tabs

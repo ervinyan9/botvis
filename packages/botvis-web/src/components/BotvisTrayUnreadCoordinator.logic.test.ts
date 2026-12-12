@@ -7,8 +7,8 @@ import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 
 import type { BotRosterItem } from "../api.ts";
 import {
+  buildSidebarCategoryBadgeCounts,
   buildTrayUnreadState,
-  countTrayUnreadByCategory,
   resolveTrayThreadProjectRef,
 } from "./BotvisTrayUnreadCoordinator.logic.ts";
 
@@ -547,18 +547,25 @@ describe("BotvisTrayUnreadCoordinator.logic", () => {
     ).toBeNull();
   });
 
-  it("splits tray unread items into bots, projects, and tasks counts", () => {
-    const state = buildTrayUnreadState({
+  it("splits pendingApproval, running, and unread counts across bots, projects, and tasks", () => {
+    const counts = buildSidebarCategoryBadgeCounts({
       bots: [
         makeBot({
-          id: "bot-1",
-          name: "Ops Bot",
+          id: "bot-approval",
+          name: "Approval Bot",
+          approvals: 1,
+          running: 1,
           lastCompletedAt: "2026-12-08T02:00:00.000Z",
           lastReadAt: "2026-12-08T01:00:00.000Z",
         }),
         makeBot({
-          id: "bot-2",
-          name: "Design Bot",
+          id: "bot-running",
+          name: "Running Bot",
+          running: 1,
+        }),
+        makeBot({
+          id: "bot-unread",
+          name: "Unread Bot",
           lastCompletedAt: "2026-12-08T02:05:00.000Z",
           lastReadAt: "2026-12-08T01:00:00.000Z",
         }),
@@ -566,7 +573,19 @@ describe("BotvisTrayUnreadCoordinator.logic", () => {
       localBotReadState: {},
       threads: [
         makeThread({
-          id: "thread-proj-1",
+          id: "thread-proj-approval",
+          title: "Needs approval",
+          hasPendingApprovals: true,
+          runtime: { status: "running" } as EnvironmentThreadShell["runtime"],
+        }),
+        makeThread({
+          id: "thread-proj-running",
+          title: "Running work",
+          runtime: { status: "running" } as EnvironmentThreadShell["runtime"],
+          latestRun: null,
+        }),
+        makeThread({
+          id: "thread-proj-unread",
           title: "Fix badge layout",
           latestMessageText: "Done",
         }),
@@ -574,13 +593,13 @@ describe("BotvisTrayUnreadCoordinator.logic", () => {
       projects: [makeProject({ id: "proj-1", title: "botvis" })],
       claimedThreadKeys: new Set(),
       threadLastVisitedAtById: {},
-      t: zh,
+      taskCounts: { pendingApproval: 1, running: 2, unread: 4 },
     });
 
-    expect(countTrayUnreadByCategory(state, 4)).toEqual({
-      bots: 2,
-      projects: 1,
-      tasks: 4,
+    expect(counts).toEqual({
+      bots: { pendingApproval: 1, running: 1, unread: 1 },
+      projects: { pendingApproval: 1, running: 1, unread: 1 },
+      tasks: { pendingApproval: 1, running: 2, unread: 4 },
     });
   });
 });

@@ -6,10 +6,12 @@ import {
   EMPTY_SIDEBAR_VIEW_UNREAD_COUNTS,
   formatSidebarUnreadCount,
   getPendingSidebarProjectLocate,
+  getSidebarCategoryBadgeTotal,
   getSidebarViewMode,
   getSidebarViewUnreadCounts,
   requestSidebarProjectLocate,
   resetSidebarViewModeForTest,
+  resolveSidebarCategoryBadgeTone,
   setSidebarViewMode,
   setSidebarViewUnreadCounts,
   toggleSidebarViewMode,
@@ -70,12 +72,38 @@ describe("sidebarViewMode", () => {
     resetSidebarViewModeForTest();
     expect(getSidebarViewUnreadCounts()).toEqual(EMPTY_SIDEBAR_VIEW_UNREAD_COUNTS);
 
-    setSidebarViewUnreadCounts({ bots: 2, projects: 5, tasks: 120 });
-    expect(getSidebarViewUnreadCounts()).toEqual({ bots: 2, projects: 5, tasks: 120 });
+    setSidebarViewUnreadCounts({
+      bots: { pendingApproval: 1, running: 2, unread: 3 },
+      projects: { pendingApproval: 0, running: 2, unread: 5 },
+      tasks: { pendingApproval: 0, running: 0, unread: 120 },
+    });
+    expect(getSidebarViewUnreadCounts()).toEqual({
+      bots: { pendingApproval: 1, running: 2, unread: 3 },
+      projects: { pendingApproval: 0, running: 2, unread: 5 },
+      tasks: { pendingApproval: 0, running: 0, unread: 120 },
+    });
+
+    expect(getSidebarCategoryBadgeTotal(getSidebarViewUnreadCounts().bots)).toBe(6);
+    expect(resolveSidebarCategoryBadgeTone(getSidebarViewUnreadCounts().bots)).toBe(
+      "pending_approval",
+    );
+    expect(resolveSidebarCategoryBadgeTone(getSidebarViewUnreadCounts().projects)).toBe("running");
+    expect(resolveSidebarCategoryBadgeTone(getSidebarViewUnreadCounts().tasks)).toBe("unread");
+    expect(
+      resolveSidebarCategoryBadgeTone({ pendingApproval: 0, running: 0, unread: 0 }),
+    ).toBeNull();
 
     // Clamps invalid / negative numbers to 0.
-    setSidebarViewUnreadCounts({ bots: -3, projects: Number.NaN, tasks: 1.9 });
-    expect(getSidebarViewUnreadCounts()).toEqual({ bots: 0, projects: 0, tasks: 1 });
+    setSidebarViewUnreadCounts({
+      bots: { pendingApproval: -3, running: Number.NaN, unread: 1.9 },
+      projects: { pendingApproval: 0, running: 0, unread: 0 },
+      tasks: { pendingApproval: 0, running: 0, unread: 0 },
+    });
+    expect(getSidebarViewUnreadCounts().bots).toEqual({
+      pendingApproval: 0,
+      running: 0,
+      unread: 1,
+    });
 
     expect(formatSidebarUnreadCount(0)).toBeNull();
     expect(formatSidebarUnreadCount(-1)).toBeNull();

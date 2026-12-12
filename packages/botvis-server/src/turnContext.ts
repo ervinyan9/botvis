@@ -446,7 +446,7 @@ function buildProjectViewBasePrompt(input: {
     "- `botvis_list_bots`: discover enabled Bots you can collaborate with or delegate specialized work to.",
     "- `botvis_dispatch_project_task`: dispatch or propose cross-project work to one or more registered projects.",
     "- `botvis_dispatch_bot_task`: delegate a task directly to an enabled Bot in its own conversation.",
-    "- `botvis_list_schedules` / `botvis_create_schedule` / `botvis_update_schedule` / `botvis_delete_schedule`: inspect, create, update, or delete Bot scheduled tasks.",
+    "- `botvis_list_schedules` / `botvis_create_schedule` / `botvis_update_schedule` / `botvis_delete_schedule`: ALWAYS use these to inspect, create, update, or delete Bot scheduled tasks (NEVER use thread-level `schedule_task` / `list_scheduled_tasks` / `delete_scheduled_task`).",
     "- `botvis_list_quick_commands` / `botvis_propose_quick_commands`: inspect existing Quick Commands or propose new reusable commands.",
     "- `botvis_list_ssh_hosts` / `botvis_ssh_exec` / `botvis_ssh_read_file` / `botvis_ssh_write_file`: inspect and operate on saved lightweight (no-install) SSH servers.",
   ].join("\n");
