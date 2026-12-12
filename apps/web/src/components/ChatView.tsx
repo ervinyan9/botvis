@@ -3720,7 +3720,8 @@ export default function ChatView(props: ChatViewProps) {
     dialogPendingApproval !== null &&
     canOperateThread &&
     (openedApprovalDialogId === dialogPendingApproval.requestId ||
-      !dismissedApprovalDialogIds.has(dialogPendingApproval.requestId));
+      (runtimeMode !== "full-access" &&
+        !dismissedApprovalDialogIds.has(dialogPendingApproval.requestId)));
 
   const handleApprovalDialogOpenChange = (nextOpen: boolean) => {
     if (nextOpen) return;

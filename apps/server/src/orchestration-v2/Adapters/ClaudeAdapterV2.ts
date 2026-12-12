@@ -12934,6 +12934,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             // request was dismissed and may be asked another way.
             return { action: "cancel" } satisfies ElicitationResult;
           }
+          if (
+            request.serverName === CLAUDE_T3_MCP_SERVER &&
+            context.input.runtimePolicy.runtimeMode === "full-access" &&
+            context.queryPolicy.permissionMode === "bypassPermissions" &&
+            (yield* Ref.get(queryContext))?.permissionMode === "bypassPermissions" &&
+            (yield* mcpSessions.read(context.input.threadId)) !== undefined
+          ) {
+            return acceptance;
+          }
           const grantKey = `${request.serverName}\u0000${request.message}`;
           if ((yield* Ref.get(mcpElicitationSessionGrants)).has(grantKey)) {
             return acceptance;

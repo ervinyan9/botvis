@@ -679,6 +679,19 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
   });
 });
 
+const mcpSessionFor = (
+  threadId: ThreadId,
+  authorizationHeader = "Bearer secret-claude-token",
+): McpProviderSession.McpProviderSessionConfig => ({
+  environmentId: EnvironmentId.make(`environment-${threadId}`),
+  threadId,
+  providerSessionId: `mcp-session-${threadId}`,
+  providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+  endpoint: "http://127.0.0.1:43123/mcp",
+  authorizationHeader,
+  browserToolsAvailable: true,
+});
+
 describe("ClaudeAdapterV2 MCP query overrides", () => {
   const T3_MCP_SERVERS = {
     "t3-code": {
@@ -690,19 +703,6 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
       timeout: ClaudeAdapterV2.CLAUDE_T3_MCP_TOOL_TIMEOUT_MS,
     },
   } as const;
-
-  const mcpSessionFor = (
-    threadId: ThreadId,
-    authorizationHeader = "Bearer secret-claude-token",
-  ): McpProviderSession.McpProviderSessionConfig => ({
-    environmentId: EnvironmentId.make(`environment-${threadId}`),
-    threadId,
-    providerSessionId: `mcp-session-${threadId}`,
-    providerInstanceId: ProviderInstanceId.make("claudeAgent"),
-    endpoint: "http://127.0.0.1:43123/mcp",
-    authorizationHeader,
-    browserToolsAvailable: true,
-  });
 
   it("pre-approves only read-only t3-code tools in a read-only sandbox", () => {
     const threadId = ThreadId.make("thread-claude-mcp-read-only");
@@ -7813,13 +7813,17 @@ describe("ClaudeAdapterV2 background wake turns", () => {
 
     const startElicitationTurn = Effect.fnUntraced(function* (
       options?: Parameters<typeof makeWakeHarnessWithOptions>[0],
+      runtimeMode: "full-access" | "approval-required" = "full-access",
     ) {
       const harness = yield* makeWakeHarnessWithOptions(options);
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      yield* sessions.set(mcpSessionFor(harness.threadId));
       yield* harness.runtime.startTurn(
         makeClaudeTestTurnInput({
           threadId: harness.threadId,
           providerThread: harness.providerThread,
           now: yield* DateTime.now,
+          runtimePolicy: { ...CLAUDE_TEST_RUNTIME_POLICY, runtimeMode },
           attemptId: RunAttemptId.make("attempt-claude-elicitation"),
           text: "Deploy web.",
           attachments: [],
@@ -7843,6 +7847,35 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       });
       return { harness, elicit, awaitCard, runtimeRequests };
     });
+
+    it.effect.each(["full-access", "approval-required"] as const)(
+      "handles built-in MCP tool approval in %s",
+      (mode) =>
+        Effect.gen(function* () {
+          const { harness, elicit, runtimeRequests } = yield* startElicitationTurn(undefined, mode);
+          const answer = yield* elicit({
+            serverName: "t3-code",
+            message: 'Allow the t3-code MCP server to run tool "botvis_create_schedule"?',
+            mode: "form",
+            requestedSchema: { type: "object", properties: {} },
+          });
+          const card = yield* Effect.raceFirst(
+            Queue.take(harness.runtimeRequestReceipts),
+            Fiber.join(answer).pipe(Effect.as(undefined)),
+          );
+          if (mode === "full-access") {
+            assert.isUndefined(card);
+            assert.isEmpty(runtimeRequests());
+          } else {
+            assert.isDefined(card);
+            yield* harness.runtime.respondToRuntimeRequest({
+              requestId: card.runtimeRequest.id,
+              decision: "accept",
+            });
+          }
+          assert.deepEqual(yield* Fiber.join(answer), { action: "accept", content: {} });
+        }).pipe(Effect.scoped, Effect.provide(testLayer)),
+    );
 
     it.effect("shows an approval-only form and accepts only after Approve", () =>
       Effect.gen(function* () {

@@ -3,7 +3,10 @@ import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environ
 import {
   EnvironmentId,
   IssueTrackerKind,
+  NodeId,
   ORCHESTRATION_V2_WS_METHODS,
+  ProviderSessionId,
+  RuntimeRequestId,
   RunId,
   ThreadId,
   WS_METHODS,
@@ -260,6 +263,69 @@ it("opens a linked Linear issue from an inactive thread's sidebar badge", async 
       }),
     )
     .toBeVisible();
+});
+
+it("keeps a full-access approval in the timeline until the user opens it", async () => {
+  const thread = threadWithHistory("full-access-approval", 1);
+  const requestId = RuntimeRequestId.make("app-access");
+  const nodeId = NodeId.make("app-access-node");
+  const item = assistantItem(thread.id, thread.runs[0]!.id, "app-access", 1, "");
+  using _environment = installFakeEnvironment([
+    {
+      ...thread,
+      items: [
+        thread.items[0]!,
+        {
+          ...item,
+          nodeId,
+          type: "approval_request",
+          status: "waiting",
+          completedAt: null,
+          requestId,
+          requestKind: "mcp-elicitation",
+          appName: "t3-code",
+          prompt: 'Allow the t3-code MCP server to run tool "botvis_create_schedule"?',
+        },
+      ],
+      runtimeRequests: [
+        {
+          id: requestId,
+          nodeId,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "mcp-elicitation",
+          status: "pending",
+          responseCapability: {
+            type: "live",
+            providerSessionId: ProviderSessionId.make("session"),
+          },
+          createdAt: item.updatedAt,
+          resolvedAt: null,
+        },
+      ],
+    },
+  ]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  const open = page.getByTestId("timeline-open-approval-dialog");
+  const dialog = page.getByTestId("pending-approval-dialog");
+  await expect.element(open).toBeInTheDocument();
+  expect(dialog.query()).toBeNull();
+  await userEvent.click(open);
+  await expect.element(dialog).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(dialog).not.toBeInTheDocument();
+  await expect.element(open).toBeVisible();
 });
 
 it("a machine chip stashed in one thread restores with its machine in another", async () => {
