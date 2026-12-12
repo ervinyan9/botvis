@@ -611,11 +611,15 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
               threadId,
               projectId: externalProjectId,
               messageId: MessageId.make("proj-msg-3"),
-              text: `把这些评审点记录下来，@${seoBot.name} 也同步记一下`,
+              text: `@"${seoBot.name}" 记录这些评审点，参考 @${beta.name} 的实现`,
             }),
             projectStoreOpt,
             threadsOpt,
           );
+          expect(withBotMention.text).toContain(
+            `${beta.name} (${beta.id}, path: ${beta.realPath})`,
+          );
+          expect(withBotMention.text).toContain("Treat mentioned projects as context first");
           expect(withBotMention.text).toContain("[Mentioned Bot Context]");
           expect(withBotMention.text).toContain(seoBot.name);
           expect(withBotMention.text).toContain(seoBot.id);

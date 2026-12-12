@@ -826,7 +826,9 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
   const activeHints = hintProjects.slice(0, 5);
   if (activeHints.length > 0) {
     const names = activeHints.map((p) => `${p.name} (${p.id}, path: ${p.realPath})`).join(", ");
-    dynamicSections.push(`[Cross-Project Reference Hint(s)] ${names}`);
+    dynamicSections.push(
+      `[Cross-Project Reference Hint(s)] ${names}. Treat mentioned projects as context first. Use the full conversation to decide what to do here. A reference for examples or comparison does not request a task. Only call \`botvis_dispatch_project_task\` when the user requests delegation or the project needs independent work. If a Bot is asked to use a reference project, include the relevant context in the Bot's instructions.`,
+    );
   }
   if (mentionedBots.length > 0) {
     dynamicSections.push(formatMentionedBotHintSection(mentionedBots));

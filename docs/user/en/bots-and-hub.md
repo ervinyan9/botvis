@@ -29,17 +29,20 @@ Each Bot maintains a continuous conversation backed by its own layered memory, i
 ## Three Modes of Working with a Bot
 
 ### 1. Direct Unbound Chat
+
 Chat with a Bot without locking it to a repository. Use this for architecture reviews, release planning, cross-repo dependency questions, or drafting specifications.
 
-### 2. Targeted `@Project` Execution
-Mention any registered project with `@ProjectName` in your message. Botvis resolves the project via its intent router, loads the project's shared memory and ontology context, acquires a **git worktree lease** so parallel tasks never clobber your working tree, and executes safely inside that project's boundaries.
+### 2. Reference a project with `@ProjectName`
+
+In a project or Bot chat, picking `@ProjectName` keeps the message in the current conversation. The agent uses the conversation to decide whether a separate task is needed. In “@Developer, compare our login flow with @Example,” the developer gets the assignment and the example project provides context. To assign work directly from a project chat, open **Botvis Handoff** and use **Cross-Project & Bot Dispatch**.
 
 ### 3. Portfolio Fan-Out & Dynamic Executors
+
 When a task spans multiple repositories (for example, updating a shared API contract across a backend service, web frontend, and mobile app), the Bot dynamically spawns temporary **per-task executors** with tailored role prompts, provider/model selections, and permission ceilings—without requiring you to manually pre-create worker definitions.
 
 ## Collaborating Across Bots with `@Bot`
 
-You can create specialized Bots—such as a *Release Manager*, *SEO & Docs Auditor*, or *Infra Ops Bot*—and invoke them from any conversation:
+You can create specialized Bots—such as a _Release Manager_, _SEO & Docs Auditor_, or _Infra Ops Bot_—and invoke them from any conversation:
 
 - Start a message with `@BotName` or pick a Bot from the `@` mention menu.
 - Bots can also delegate specialized subtasks directly to another enabled Bot via `botvis_dispatch_bot_task`, keeping each Bot's memory and audit trail cleanly separated.
@@ -47,5 +50,5 @@ You can create specialized Bots—such as a *Release Manager*, *SEO & Docs Audit
 ## Best Practices for Designing Bots
 
 - **Start small**: Use the default `Botvis` Bot until you notice a workflow you repeat every week with distinct rules or secret permissions.
-- **Scope secrets tightly**: Give a *Deploy Bot* access only to deployment credentials in the Secret Vault, while keeping coding Bots read-only on production infrastructure.
+- **Scope secrets tightly**: Give a _Deploy Bot_ access only to deployment credentials in the Secret Vault, while keeping coding Bots read-only on production infrastructure.
 - **Combine with Schedules**: Attach Bot-exclusive cron schedules so a Bot runs recurring audits or digests using its latest memory and skills. See [Bot Schedules, Quick Commands & Global Inbox](/docs/schedules-and-commands).

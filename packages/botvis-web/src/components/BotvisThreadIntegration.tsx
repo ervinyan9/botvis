@@ -492,14 +492,6 @@ export function useBotvisThreadContext(
   return { context, refresh };
 }
 
-interface DispatchedTargetRecord {
-  readonly botId?: string | undefined;
-  readonly conversationId?: string | undefined;
-  readonly taskId?: string | undefined;
-}
-
-const lastDispatchedTargetByRecipientId = new Map<string, DispatchedTargetRecord>();
-
 function getBotvisApiForEnvironment(environmentId: EnvironmentId): BotvisApiClient {
   const baseUrl = baseUrlByEnvironmentId.get(String(environmentId)) ?? "";
   return createBotvisApiClient({ baseUrl, fetchImpl: createEnvironmentFetch(environmentId) });
@@ -655,70 +647,13 @@ export function botvisComposerRecipients(
     projectIcon: FolderGit2Icon,
     getProjectIcon: (project) => getProjectRecipientIcon(project, context.environmentId),
     scheduleIcon: CalendarClockIcon,
-    sendToBot: async (bot, text) => {
-      const targetThreadId =
-        rawThreadId && !rawThreadId.startsWith("botvis:draft:") ? rawThreadId : "botvis:global";
-      // Do NOT pass the current Bot's conversationId as the target Bot's conversationId;
-      // targetThreadId already identifies the calling thread for sourceThreadId tracking,
-      // and the server will reuse or create a conversation owned by `bot.id`.
-      const result = await api.dispatchThreadMention(targetThreadId, {
-        targetType: "bot",
-        botId: bot.id,
-        ...(currentProjectId ? { projectId: currentProjectId } : {}),
-        prompt: text,
-      });
-      if (result.kind === "bot") {
-        lastDispatchedTargetByRecipientId.set(`botvis-bot:${bot.id}`, {
-          botId: result.botId,
-          conversationId: result.conversationId,
-          taskId: result.taskId,
-        });
-      }
-      bumpBotvisEventVersion(context.environmentId);
-      if (rawThreadId && !rawThreadId.startsWith("botvis:draft:")) {
-        await refreshBotvisThreadContext(api, rawThreadId, currentProjectId, context.environmentId);
-      }
-      return { repliesHere: false };
-    },
     openBot: (bot, actionCtx) => {
-      const target = lastDispatchedTargetByRecipientId.get(`botvis-bot:${bot.id}`);
       selectBotvisBot(bot.id);
-      if (target?.conversationId) {
-        selectBotvisConversation(bot.id, target.conversationId);
-      }
       setBotvisWorkspaceMode("bot");
       void actionCtx.navigate({ to: "/$", params: { _splat: "botvis" } });
     },
-    sendToProject: async (project, text) => {
-      const targetThreadId =
-        rawThreadId && !rawThreadId.startsWith("botvis:draft:")
-          ? rawThreadId
-          : `botvis:project:${project.id}`;
-      const result = await api.dispatchThreadMention(targetThreadId, {
-        targetType: "project",
-        projectId: project.id,
-        prompt: text,
-      });
-      if (result.kind === "project" && !result.awaitingConfirmation) {
-        lastDispatchedTargetByRecipientId.set(`botvis-project:${project.id}`, {
-          taskId: result.taskId,
-        });
-      }
-      bumpBotvisEventVersion();
-      if (rawThreadId && !rawThreadId.startsWith("botvis:draft:")) {
-        await refreshBotvisThreadContext(api, rawThreadId, currentProjectId);
-      }
-      return {
-        repliesHere: result.kind === "project" && result.awaitingConfirmation,
-      };
-    },
-    openProject: (project, actionCtx) => {
-      const target = lastDispatchedTargetByRecipientId.get(`botvis-project:${project.id}`);
-      if (target?.taskId) {
-        openBotvisTaskDrawer(target.taskId);
-      } else {
-        setBotvisWorkspaceMode("projects");
-      }
+    openProject: (_project, actionCtx) => {
+      setBotvisWorkspaceMode("projects");
       void actionCtx.navigate({ to: "/$", params: { _splat: "botvis" } });
     },
     openSchedule: (schedule) => {

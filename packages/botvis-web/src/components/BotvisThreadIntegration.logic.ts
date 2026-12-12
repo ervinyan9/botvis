@@ -479,15 +479,7 @@ export interface BuildBotvisComposerRecipientsInput {
   readonly projectIcon?: ExperimentalWebComposerRecipient["icon"];
   readonly getProjectIcon?: (project: ProjectInstance) => ExperimentalWebComposerRecipient["icon"];
   readonly scheduleIcon?: ExperimentalWebComposerRecipient["icon"];
-  readonly sendToBot: (
-    bot: BotRosterItem,
-    text: string,
-  ) => Promise<{ readonly repliesHere: boolean }>;
   readonly openBot: (bot: BotRosterItem, ctx: ExperimentalWebThreadActionContext) => void;
-  readonly sendToProject: (
-    project: ProjectInstance,
-    text: string,
-  ) => Promise<{ readonly repliesHere: boolean }>;
   readonly openProject: (project: ProjectInstance, ctx: ExperimentalWebThreadActionContext) => void;
   readonly openSchedule?: (schedule: Schedule, ctx: ExperimentalWebThreadActionContext) => void;
 }
@@ -574,54 +566,48 @@ export function buildBotvisComposerRecipients(
     return Array.from(terms);
   };
 
+  const managedSet = isBotMode ? input.managedProjectIds : null;
+  const availableProjects: ProjectInstance[] = [];
+  const unmanagedProjects: ProjectInstance[] = [];
+  for (const project of uniqueActiveProjects) {
+    if (
+      !isBotMode &&
+      isSameProject(project, input.currentProjectId, input.currentProjectWorkspaceRoot)
+    ) {
+      continue;
+    }
+    if (managedSet && !managedSet.has(project.id)) {
+      unmanagedProjects.push(project);
+    } else {
+      availableProjects.push(project);
+    }
+  }
+
+  const pushProjects = (projects: ProjectInstance[], disabledReason?: string) => {
+    for (const { project } of rankProjectCandidates(projects, rankingContext, emptyActivity)) {
+      const icon = input.getProjectIcon?.(project) ?? input.projectIcon;
+      recipients.push({
+        id: `botvis-project:${project.id}`,
+        name: project.name,
+        description: project.workspaceRoot || project.realPath,
+        group: "project",
+        searchTerms: buildProjectSearchTerms(project),
+        ...(icon ? { icon } : {}),
+        behavior: "inline-mention",
+        ...(disabledReason ? { disabled: true, disabledReason } : {}),
+        send: async () => ({ repliesHere: true }),
+        open: (ctx) => input.openProject(project, ctx),
+      });
+    }
+  };
+  pushProjects(availableProjects);
   if (isBotMode) {
-    const managedSet = input.managedProjectIds ?? null;
-    const managedProjects = managedSet
-      ? uniqueActiveProjects.filter((project) => managedSet.has(project.id))
-      : uniqueActiveProjects;
-    const otherProjects = managedSet
-      ? uniqueActiveProjects.filter((project) => !managedSet.has(project.id))
-      : [];
-    const unmanagedProjectReason =
+    pushProjects(
+      unmanagedProjects,
       input.locale === "zh"
         ? "当前项目不属于当前 Bot 管辖"
-        : "This project is not managed by the current Bot";
-    const rankedManagedProjects = rankProjectCandidates(
-      managedProjects,
-      rankingContext,
-      emptyActivity,
+        : "This project is not managed by the current Bot",
     );
-    const rankedOtherProjects = rankProjectCandidates(otherProjects, rankingContext, emptyActivity);
-    for (const { project } of rankedManagedProjects) {
-      const icon = input.getProjectIcon?.(project) ?? input.projectIcon;
-      recipients.push({
-        id: `botvis-project:${project.id}`,
-        name: project.name,
-        description: project.workspaceRoot || project.realPath,
-        group: "project",
-        searchTerms: buildProjectSearchTerms(project),
-        ...(icon ? { icon } : {}),
-        behavior: "inline-mention",
-        send: async () => ({ repliesHere: true }),
-        open: (ctx) => input.openProject(project, ctx),
-      });
-    }
-    for (const { project } of rankedOtherProjects) {
-      const icon = input.getProjectIcon?.(project) ?? input.projectIcon;
-      recipients.push({
-        id: `botvis-project:${project.id}`,
-        name: project.name,
-        description: project.workspaceRoot || project.realPath,
-        group: "project",
-        searchTerms: buildProjectSearchTerms(project),
-        ...(icon ? { icon } : {}),
-        behavior: "inline-mention",
-        disabled: true,
-        disabledReason: unmanagedProjectReason,
-        send: async () => ({ repliesHere: true }),
-        open: (ctx) => input.openProject(project, ctx),
-      });
-    }
 
     const uniqueSchedules: Schedule[] = [];
     const seenScheduleIds = new Set<string>();
@@ -686,40 +672,6 @@ export function buildBotvisComposerRecipients(
     for (const schedule of unmanagedSchedules) {
       pushScheduleRecipient(schedule, true);
     }
-
-    return recipients;
-  }
-
-  const rankedOtherProjects = rankProjectCandidates(
-    uniqueActiveProjects.filter(
-      (project) =>
-        !isSameProject(
-          project,
-          input.currentProjectId ?? null,
-          input.currentProjectWorkspaceRoot ?? null,
-        ),
-    ),
-    rankingContext,
-    emptyActivity,
-  );
-  for (const { project } of rankedOtherProjects) {
-    const baseDescription =
-      input.locale === "zh" ? "跨项目派发任务" : "Dispatch cross-project task";
-    const description = project.workspaceRoot
-      ? `${baseDescription} (${project.workspaceRoot})`
-      : baseDescription;
-    const icon = input.getProjectIcon?.(project) ?? input.projectIcon;
-    recipients.push({
-      id: `botvis-project:${project.id}`,
-      name: project.name,
-      description,
-      group: "project",
-      searchTerms: buildProjectSearchTerms(project),
-      ...(icon ? { icon } : {}),
-      behavior: "reroute",
-      send: (text) => input.sendToProject(project, text),
-      open: (ctx) => input.openProject(project, ctx),
-    });
   }
 
   return recipients;

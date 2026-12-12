@@ -312,7 +312,7 @@ describe("BotvisThreadIntegration logic", () => {
     });
   });
 
-  it("builds @Bot and @Project composer recipients differently for Project View vs Bot View", async () => {
+  it("keeps @Bot and @Project in the current thread in both views", () => {
     const bots = [
       makeBot({ id: "bot-1", name: "Planner", enabled: true }),
       makeBot({ id: "bot-2", name: "Reviewer", enabled: true }),
@@ -329,9 +329,7 @@ describe("BotvisThreadIntegration logic", () => {
       }),
     ];
 
-    const sendToBot = vi.fn(async () => ({ repliesHere: false }));
     const openBot = vi.fn();
-    const sendToProject = vi.fn(async () => ({ repliesHere: true }));
     const openProject = vi.fn();
     const openSchedule = vi.fn();
     const schedules = [
@@ -393,26 +391,21 @@ describe("BotvisThreadIntegration logic", () => {
       getBotIcon: (bot) => botIconById.get(bot.id),
       projectIcon: fallbackProjectIcon,
       getProjectIcon: (project) => projectIconById.get(project.id),
-      sendToBot,
       openBot,
-      sendToProject,
       openProject,
       openSchedule,
     });
 
     // Excludes disabled bot, excludes current project & ignored project.
-    // @Bot stays inline-mention in both Project View and Bot View so the active agent keeps full context.
     expect(projectViewRecipients.map((r) => `${r.name}:${r.behavior}`)).toEqual([
       "Planner:inline-mention",
       "Reviewer:inline-mention",
-      "other-repo:reroute",
+      "other-repo:inline-mention",
     ]);
     expect(projectViewRecipients[0]?.icon).toBe(botIconById.get("bot-1"));
     expect(projectViewRecipients[1]?.icon).toBe(botIconById.get("bot-2"));
     expect(projectViewRecipients[2]?.icon).toBe(projectIconById.get("proj-2"));
     expect(projectViewRecipients[0]?.description).toBe("提及此 Bot 协作或同步任务");
-    await projectViewRecipients[2]?.send("Run tests");
-    expect(sendToProject).toHaveBeenCalledWith(projects[1], "Run tests");
 
     const botViewRecipients = buildBotvisComposerRecipients({
       threadId: "botvis:conv:conv-1",
@@ -426,9 +419,7 @@ describe("BotvisThreadIntegration logic", () => {
       locale: "zh",
       botIcon: undefined,
       projectIcon: undefined,
-      sendToBot,
       openBot,
-      sendToProject,
       openProject,
       openSchedule,
     });
@@ -486,9 +477,7 @@ describe("BotvisThreadIntegration logic", () => {
       getBotIcon: (bot) => botIconById.get(bot.id),
       projectIcon: fallbackProjectIcon,
       getProjectIcon: (project) => projectIconById.get(project.id),
-      sendToBot,
       openBot,
-      sendToProject,
       openProject,
       openSchedule,
     });
