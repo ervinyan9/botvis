@@ -699,6 +699,14 @@ function codexPlanStepStatus(
   }
 }
 
+function hasUnrestrictedCodexAccess(policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy) {
+  return (
+    policy.runtimeMode === "full-access" &&
+    policy.approvalPolicy === undefined &&
+    policy.sandboxPolicy === undefined
+  );
+}
+
 function approvalDecisionToLegacyReviewDecision(
   decision: ProviderApprovalDecision,
 ): CodexSchema.ExecCommandApprovalResponse__ReviewDecision {
@@ -6188,6 +6196,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 payload,
               );
             }
+            if (hasUnrestrictedCodexAccess(context.input.runtimePolicy)) {
+              return { decision: "accept" } as const;
+            }
             const allowance = sessionAllowance(payload.threadId, context);
             if (allowance.has("command")) {
               return {
@@ -6258,6 +6269,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 `No active Codex turn context for file change approval turn ${payload.turnId}.`,
                 payload,
               );
+            }
+            if (hasUnrestrictedCodexAccess(context.input.runtimePolicy)) {
+              return { decision: "accept" } as const;
             }
             const allowance = sessionAllowance(payload.threadId, context);
             if (allowance.has("file-change")) {
@@ -6476,6 +6490,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 payload,
               );
             }
+            if (hasUnrestrictedCodexAccess(context.input.runtimePolicy)) {
+              return { decision: "approved" } as const;
+            }
             const allowance = sessionAllowance(payload.conversationId, context);
             if (allowance.has("command")) {
               return {
@@ -6544,6 +6561,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 `No active Codex turn context for apply patch approval thread ${payload.conversationId}.`,
                 payload,
               );
+            }
+            if (hasUnrestrictedCodexAccess(context.input.runtimePolicy)) {
+              return { decision: "approved" } as const;
             }
             const allowance = sessionAllowance(payload.conversationId, context);
             if (allowance.has("file-change")) {

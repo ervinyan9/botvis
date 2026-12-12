@@ -3795,7 +3795,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       ),
   );
 
-  it.effect("stops asking for commands the user allowed for the session", () =>
+  it.effect("respects session approvals and full access only while their mode is active", () =>
     Effect.gen(function* () {
       const nativeThreadId = "session-approval-thread";
       const turnIds = [
@@ -3924,6 +3924,44 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           turnEvent("turn/completed", turnIds[0]!),
           ...startTurn(1),
           patchDecision!,
+          ...approval({
+            id: 105,
+            turnId: turnIds[1]!,
+            kind: "commandExecution",
+            itemId: "full-access-command",
+            decision: "accept",
+          }),
+          ...approval({
+            id: 106,
+            turnId: turnIds[1]!,
+            kind: "fileChange",
+            itemId: "full-access-patch",
+            decision: "accept",
+          }),
+          {
+            type: "emit_inbound",
+            frame: {
+              id: 107,
+              method: "execCommandApproval",
+              params: {
+                conversationId: nativeThreadId,
+                callId: "legacy-command",
+                command: ["/bin/zsh", "-lc", "git status"],
+                cwd: "/workspace",
+                parsedCmd: [],
+              },
+            },
+          },
+          { type: "expect_outbound", frame: { id: 107, result: { decision: "approved" } } },
+          {
+            type: "emit_inbound",
+            frame: {
+              id: 108,
+              method: "applyPatchApproval",
+              params: { conversationId: nativeThreadId, callId: "legacy-patch", fileChanges: {} },
+            },
+          },
+          { type: "expect_outbound", frame: { id: 108, result: { decision: "approved" } } },
           turnEvent("turn/completed", turnIds[1]!),
           ...startTurn(2),
           ...approval({
@@ -3987,7 +4025,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       yield* harness.awaitTerminal(1);
       yield* runTurn(1);
       yield* answer(2, "file-change", "acceptForSession");
-      yield* harness.awaitTerminal(2);
+      yield* harness.until(() => requests().length > 2 || harness.terminalEvents().length === 2);
+      assert.lengthOf(requests(), 2, "Full access must not prompt for commands or edits");
+      assert.equal(harness.terminalEvents()[1]?.status, "completed");
       yield* runTurn(2);
       yield* answer(3, "command", "accept");
       yield* answer(4, "file-change", "accept");
@@ -12669,22 +12709,31 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         const harness = yield* makeCodexReplayHarness(
           makeCodexReplayTranscript({
             scenario,
-            entries: [...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }), ...entries],
+            entries: [
+              ...codexReplayPreamble({
+                nativeThreadId,
+                nativeTurnId,
+                prompt,
+                turnPolicy: { approvalPolicy: "untrusted", sandboxPolicy: { type: "readOnly" } },
+              }),
+              ...entries,
+            ],
           }),
           (event) =>
             event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending"
               ? Queue.offer(pending, event.runtimeRequest)
               : Effect.void,
         );
-        yield* harness.runtime.startTurn(
-          makeCodexTestTurnInput({
+        yield* harness.runtime.startTurn({
+          ...makeCodexTestTurnInput({
             threadId: harness.threadId,
             providerThread: harness.providerThread,
             now: yield* DateTime.now,
             attemptId: RunAttemptId.make(`${scenario}-attempt`),
             text: prompt,
           }),
-        );
+          runtimePolicy: { ...CODEX_TEST_RUNTIME_POLICY, runtimeMode: "approval-required" },
+        });
         return {
           harness,
           answerNext: Queue.take(pending).pipe(
