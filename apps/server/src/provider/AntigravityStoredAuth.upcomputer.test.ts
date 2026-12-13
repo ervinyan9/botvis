@@ -11,6 +11,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import type * as EffectAcpSchema from "effect-acp/compat";
@@ -19,7 +20,10 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { inspectAntigravityStoredAuth } from "./antigravityAuthSupport.ts";
+import {
+  inspectAntigravityStoredAuth,
+  type AntigravityStoredAuth,
+} from "./antigravityAuthSupport.ts";
 import { parseAntigravityPlanTier } from "./antigravityUsageLimits.ts";
 import { makeAntigravityProvider } from "./AntigravityProvider.ts";
 import * as ProviderHostLive from "./ProviderHostLive.ts";
@@ -267,6 +271,39 @@ describe("AntigravityProvider stored auth probe", () => {
           expect(afterSignOutRefresh.status).toBe("warning");
           expect(afterSignOutRefresh.modelsPending).toBeUndefined();
         }),
+    );
+
+    it.effect("refreshes authenticated email when stored credentials switch accounts", () =>
+      Effect.gen(function* () {
+        const storedAuth = yield* Ref.make<AntigravityStoredAuth | undefined>({
+          authenticated: true,
+          email: "old@example.com",
+        });
+        const provider = yield* makeAntigravityProvider(decodeSettings({ enabled: true }), {
+          stampIdentity: (snapshot) => Effect.succeed({ ...snapshot, instanceId, driver }),
+          auth: { type: "oauth-personal", label: "Google account" },
+          probe: Effect.succeed(initializeResult),
+          probeStoredAuth: Ref.get(storedAuth),
+          supportsTextGeneration: Effect.succeed(true),
+        });
+
+        const initialReady = yield* provider.snapshot.streamChanges.pipe(
+          Stream.filter((snapshot) => snapshot.installed && snapshot.status === "ready"),
+          Stream.runHead,
+        );
+        expect(initialReady._tag).toBe("Some");
+        if (initialReady._tag !== "Some") return;
+        expect(initialReady.value.auth.email).toBe("old@example.com");
+
+        yield* Ref.set(storedAuth, { authenticated: true, email: "new@example.com" });
+        const refreshed = yield* provider.snapshot.refresh;
+        expect(refreshed.auth.email).toBe("new@example.com");
+
+        // Missing email in a later stored-auth probe keeps the last known account email.
+        yield* Ref.set(storedAuth, { authenticated: true });
+        const preserved = yield* provider.snapshot.refresh;
+        expect(preserved.auth.email).toBe("new@example.com");
+      }),
     );
   });
 });

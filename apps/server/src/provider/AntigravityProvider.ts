@@ -343,7 +343,11 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
             ...(storedAuth.email ? { email: storedAuth.email } : {}),
           };
           detectedStoredAuth = true;
-        } else if (draft.auth.status === "authenticated" && !draft.auth.email && storedAuth.email) {
+        } else if (
+          draft.auth.status === "authenticated" &&
+          storedAuth.email &&
+          draft.auth.email !== storedAuth.email
+        ) {
           nextAuth = { ...draft.auth, email: storedAuth.email };
         }
       }
@@ -433,7 +437,8 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     observeThinkingLevels(started.sessionSetupResult.configOptions);
     const before = yield* SubscriptionRef.get(metadata);
     const recovered =
-      before.signOutReason === "authRequired" && options.probeStoredAuth
+      (before.signOutReason === "authRequired" || !before.draft.auth.email) &&
+      options.probeStoredAuth
         ? yield* options.probeStoredAuth
         : undefined;
     const supportsTextGeneration = yield* options.supportsTextGeneration;

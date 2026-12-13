@@ -447,6 +447,7 @@ export const makeAntigravityCliUsageProbe = Effect.fn("makeAntigravityCliUsagePr
             });
           }
 
+          const completedAt = DateTime.formatIso(yield* DateTime.now);
           const localEmail = yield* readLocalProfileEmail(input.profileDirectory, spec.authDir);
           const fingerprint = yield* sha256Hex(
             localEmail
@@ -454,7 +455,7 @@ export const makeAntigravityCliUsageProbe = Effect.fn("makeAntigravityCliUsagePr
               : `antigravity-profile\0${input.profileDirectory}`,
           );
           return {
-            ...makeUsageLimits({ checkedAt, windows }),
+            ...makeUsageLimits({ checkedAt: completedAt, windows }),
             credentialFingerprint: fingerprint,
           };
         }),
