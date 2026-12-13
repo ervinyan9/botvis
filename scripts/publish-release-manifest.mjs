@@ -415,25 +415,53 @@ async function main() {
     );
   }
 
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${args.token}`,
-    },
-    body: JSON.stringify(payload),
-  });
+  const maxAttempts = 3;
+  let lastError;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${args.token}`,
+        },
+        body: JSON.stringify(payload),
+      });
 
-  const responseText = await response.text();
-  if (!response.ok) {
-    throw new Error(
-      `Release publish failed (HTTP ${response.status} from ${endpoint}): ${responseText.slice(0, 500)}`,
+      const responseText = await response.text();
+      if (response.ok) {
+        console.log(
+          `Published Botvis ${version} (${args.channel}) with ${artifactKeys.length} artifact(s) [${artifactKeys.join(", ")}] to ${endpoint}.`,
+        );
+        return;
+      }
+
+      lastError = new Error(
+        `Release publish failed (HTTP ${response.status} from ${endpoint}): ${responseText.slice(0, 500)}`,
+      );
+      const retryable = response.status === 429 || response.status >= 500;
+      if (!retryable || attempt === maxAttempts) {
+        throw lastError;
+      }
+    } catch (error) {
+      lastError = error instanceof Error ? error : new Error(String(error));
+      if (
+        attempt === maxAttempts ||
+        lastError.message.startsWith("Release publish failed (HTTP ")
+      ) {
+        if (attempt === maxAttempts || !/HTTP (429|5\d\d) /.test(lastError.message)) {
+          throw lastError;
+        }
+      }
+    }
+
+    const delayMs = attempt * 3000;
+    console.warn(
+      `[publish-release-manifest] Attempt ${attempt}/${maxAttempts} failed (${lastError.message}); retrying in ${delayMs / 1000}s...`,
     );
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
   }
-
-  console.log(
-    `Published Botvis ${version} (${args.channel}) with ${artifactKeys.length} artifact(s) [${artifactKeys.join(", ")}] to ${endpoint}.`,
-  );
+  throw lastError;
 }
 
 main().catch((err) => {
