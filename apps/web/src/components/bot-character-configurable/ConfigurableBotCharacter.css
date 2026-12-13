@@ -498,8 +498,7 @@
   stroke-width: 0;
 }
 .cbc[data-detail="compact"] .cbc-body-sheen,
-.cbc[data-detail="compact"] .cbc-eye-glint,
-.cbc[data-detail="compact"] .cbc-brand-badge {
+.cbc[data-detail="compact"] .cbc-eye-glint {
   display: none;
 }
 .cbc[data-detail="compact"] .cbc-shadow {

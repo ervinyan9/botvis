@@ -1,4 +1,4 @@
-import { T, useGT, useLocale } from "gt-react-native";
+import { T, useGT } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import * as Application from "expo-application";
@@ -11,6 +11,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useDeadlinePassed } from "../../lib/clock";
+import { useBotvisMobileLocale } from "../botvis/i18n";
 import {
   type AppUpdateCheckState,
   isAppUpdateCheckAvailable,
@@ -42,12 +43,7 @@ export function SettingsAboutRouteScreen() {
 
 function AppSettingsSection() {
   const gt = useGT();
-  const locale = useLocale();
-  const isSimplifiedChinese =
-    typeof locale === "string" &&
-    /^zh(?:[-_]|$)/i.test(locale) &&
-    !/^zh[-_](hant|tw|hk|mo)\b/i.test(locale);
-  const docsUrl = isSimplifiedChinese ? "https://botvis.dev/zh-CN/docs" : "https://botvis.dev/docs";
+  const docsAddress = useBotvisMobileLocale() === "zh" ? "botvis.dev/zh/docs" : "botvis.dev/docs";
   const [checkState, setCheckState] = useState<{
     readonly state: AppUpdateCheckState;
     // "Up to date" is a confirmation that fades back to idle.
@@ -138,9 +134,9 @@ function AppSettingsSection() {
       <SettingsRow
         icon="doc.text"
         label={gt("Documentation")}
-        value="botvis.dev/docs"
+        value={docsAddress}
         onPress={() => {
-          void Linking.openURL(docsUrl).catch(() => undefined);
+          void Linking.openURL(`https://${docsAddress}`).catch(() => undefined);
         }}
       />
       <SettingsRow
