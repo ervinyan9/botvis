@@ -263,7 +263,7 @@ func requestMetadataMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-const defaultCORSAllowedHeaders = "Accept, Authorization, B3, Content-Type, DPoP, Idempotency-Key, Last-Event-ID, Traceparent, Tracestate, X-Botvis-Bootstrap-Token, X-Botvis-Local-Secret, X-Desktop-Bootstrap-Token, X-Request-Id, X-T3-Orchestration-Protocol"
+const defaultCORSAllowedHeaders = "Accept, Authorization, B3, Content-Range, Content-Type, DPoP, Idempotency-Key, Last-Event-ID, Traceparent, Tracestate, X-Botvis-Bootstrap-Token, X-Botvis-Local-Secret, X-Desktop-Bootstrap-Token, X-Request-Id, X-T3-Orchestration-Protocol, X-Upload-Offset"
 
 func mergeCORSAllowedHeaders(requested string) string {
 	if strings.TrimSpace(requested) == "" {
@@ -297,8 +297,9 @@ func corsMiddleware(cfg config.Config, next http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", mergeCORSAllowedHeaders(r.Header.Get("Access-Control-Request-Headers")))
+			w.Header().Set("Access-Control-Expose-Headers", "X-Upload-Offset, X-Upload-Complete")
 			w.Header().Set("Access-Control-Max-Age", "600")
 		} else if cfg.DevURL != "" {
 			w.Header().Set("Access-Control-Allow-Origin", cfg.DevURL)

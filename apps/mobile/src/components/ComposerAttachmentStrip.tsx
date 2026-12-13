@@ -1,4 +1,5 @@
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
+import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
 import { FilePreviewGallery, useFilePreviewGallery } from "./ui/FilePreviewGallery";
 import { composerImageGallery } from "../lib/composerImageGallery";
 import { SymbolView } from "./ui/AppSymbol";
@@ -63,46 +64,70 @@ type ComposerAttachmentThumbnailProps = {
 export function ComposerAttachmentThumbnail(props: ComposerAttachmentThumbnailProps) {
   const gt = useGT();
   const upload = useComposerAttachmentUploadState(props.environmentId, props.attachment.id);
+  const percent =
+    upload?.status === "uploading"
+      ? Math.min(100, Math.max(0, Math.floor(upload.progress * 100)))
+      : 0;
   return (
     <View style={{ width: props.size, height: props.size }}>
       <ComposerAttachmentContent {...props} />
-      {upload?.status === "failed" ? (
+      {upload?.status === "uploading" ? (
         <View
           pointerEvents="none"
-          className="absolute inset-0 border-2 border-danger-foreground"
-          style={{ borderRadius: props.borderRadius }}
-        />
-      ) : null}
-      {upload && upload.status !== "ready" ? (
-        <Pressable
-          accessibilityRole={upload.status === "failed" ? "button" : "text"}
-          accessibilityLabel={
-            upload.status === "failed"
-              ? gt("Retry uploading {name}", { name: props.attachment.name })
-              : gt("Uploading {name}, {percent}%", {
-                  name: props.attachment.name,
-                  percent: Math.floor(upload.progress * 100),
-                })
+          accessibilityRole="text"
+          accessibilityLabel={gt("Uploading {name}, {percent}%", {
+            name: props.attachment.name,
+            percent,
+          })}
+          className={
+            props.compact
+              ? "absolute inset-0 items-center justify-end overflow-hidden bg-black/45 px-1 pb-1"
+              : "absolute inset-0 items-center justify-end overflow-hidden bg-black/45 px-2 pb-2"
           }
-          accessibilityHint={upload.status === "failed" ? upload.reason : undefined}
-          disabled={upload.status !== "failed"}
+          style={{ borderRadius: props.borderRadius }}
+        >
+          <View className="flex-row items-center gap-0.5 rounded-full bg-black/55 px-1.5 py-0.5">
+            <SymbolView
+              name={upload.retrying ? "arrow.clockwise" : "arrow.up"}
+              size={props.compact ? 8 : 9}
+              tintColor="#ffffff"
+              type="monochrome"
+            />
+            {!props.compact ? (
+              <Text className="font-t3-medium text-2xs tabular-nums text-white">{percent}%</Text>
+            ) : null}
+          </View>
+          <View className="mt-1 h-[3px] w-full overflow-hidden rounded-full bg-white/25">
+            <View
+              className="h-full rounded-full bg-white"
+              style={{ width: `${Math.max(8, percent)}%` }}
+            />
+          </View>
+        </View>
+      ) : null}
+      {upload?.status === "failed" ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt("Retry uploading {name}", { name: props.attachment.name })}
+          accessibilityHint={upload.reason}
           onPress={() =>
             props.environmentId &&
             retryComposerAttachmentUpload(props.environmentId, props.attachment.id)
           }
-          className="absolute bottom-0.5 left-0.5 flex-row items-center gap-0.5 rounded-full bg-black/70 px-1 py-0.5"
+          className="absolute inset-0 items-center justify-center overflow-hidden border-2 border-danger-foreground bg-black/60 active:bg-black/75"
+          style={{ borderRadius: props.borderRadius }}
         >
-          <SymbolView
-            name={upload.status === "failed" ? "arrow.clockwise" : "arrow.up"}
-            size={props.compact ? 8 : 10}
-            tintColor="#ffffff"
-            type="monochrome"
-          />
-          {!props.compact ? (
-            <Text className="text-2xs text-white">
-              {upload.status === "failed" ? gt("Retry") : `${Math.floor(upload.progress * 100)}%`}
-            </Text>
-          ) : null}
+          <View className="flex-row items-center gap-1 rounded-full bg-danger px-2 py-0.5">
+            <SymbolView
+              name="arrow.clockwise"
+              size={props.compact ? 9 : 10}
+              tintColorClassName="accent-danger-foreground"
+              type="monochrome"
+            />
+            {!props.compact ? (
+              <Text className="font-t3-medium text-2xs text-danger-foreground">{gt("Retry")}</Text>
+            ) : null}
+          </View>
         </Pressable>
       ) : null}
     </View>
@@ -217,13 +242,13 @@ function ComposerFileAttachment(
   props: ComposerAttachmentThumbnailProps & { readonly attachment: DraftComposerFileAttachment },
 ) {
   const gt = useGT();
+  const messages = useMessages();
   const { attachment } = props;
   const style = { width: props.size, height: props.size, borderRadius: props.borderRadius };
   const canPreview = isPdfFile(attachment) && props.onPressPreview !== undefined;
   const sourceIdentifier = `draft-file:${attachment.id}`;
   const onPressDocument = props.onPressDocument;
-  const upload = useComposerAttachmentUploadState(props.environmentId, attachment.id);
-  const showsUploadBadge = upload !== undefined && upload.status !== "ready";
+  const sizeLabel = formatAttachmentSize(attachment.sizeBytes, messages);
   return (
     <>
       <PresentationSource identifier={sourceIdentifier}>
@@ -243,16 +268,27 @@ function ComposerFileAttachment(
           }
           className={
             props.compact
-              ? "items-center justify-center bg-subtle"
-              : `items-center justify-center gap-1 bg-subtle px-2${showsUploadBadge ? " pb-4" : ""}`
+              ? "items-center justify-center border border-border/60 bg-subtle"
+              : "items-center justify-center gap-0.5 border border-border/60 bg-subtle px-2"
           }
           style={style}
         >
-          <PierreEntryIcon path={attachment.name} kind="file" size={props.compact ? 15 : 22} />
+          <PierreEntryIcon path={attachment.name} kind="file" size={props.compact ? 15 : 20} />
           {!props.compact ? (
-            <Text className="w-full text-center text-2xs text-foreground" numberOfLines={1}>
-              {attachment.name}
-            </Text>
+            <>
+              <Text
+                className="w-full text-center font-t3-medium text-2xs text-foreground"
+                numberOfLines={1}
+              >
+                {attachment.name}
+              </Text>
+              <Text
+                className="w-full text-center text-[10px] tabular-nums text-foreground-muted"
+                numberOfLines={1}
+              >
+                {sizeLabel}
+              </Text>
+            </>
           ) : null}
         </Pressable>
       </PresentationSource>

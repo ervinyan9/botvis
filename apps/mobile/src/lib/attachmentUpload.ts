@@ -206,6 +206,267 @@ async function composerImageAttachmentDataUrl(
   }
 }
 
+const CHUNKED_UPLOAD_THRESHOLD_BYTES = 2 * 1024 * 1024;
+const CHUNKED_UPLOAD_CHUNK_BYTES = 2 * 1024 * 1024;
+const CHUNKED_UPLOAD_MAX_RETRIES = 4;
+const CHUNKED_UPLOAD_RETRY_BASE_DELAY_MS = 800;
+
+function isRetryableUploadStatus(status: number): boolean {
+  return status === 408 || status === 429 || (status >= 500 && status <= 504);
+}
+
+function readCaseInsensitiveHeader(
+  headers: Readonly<Record<string, string>> | undefined,
+  name: string,
+): string | undefined {
+  if (!headers) return undefined;
+  const target = name.toLowerCase();
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === target) return value;
+  }
+  return undefined;
+}
+
+function parseUploadOffset(raw: string | null | undefined, maxBytes: number): number | null {
+  if (!raw) return null;
+  const parsed = Number(raw.trim());
+  if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > maxBytes) return null;
+  return parsed;
+}
+
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(new Error("Upload cancelled."));
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error("Upload cancelled."));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function probeServerUploadOffset(
+  url: string,
+  totalBytes: number,
+  signal: AbortSignal,
+): Promise<{ readonly complete: boolean; readonly offset: number } | null> {
+  if (typeof fetch !== "function" || signal.aborted) return null;
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  signal.addEventListener("abort", onAbort, { once: true });
+  const timer = setTimeout(() => controller.abort(), 8_000);
+  try {
+    const response = await fetch(url, {
+      method: "HEAD",
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    if (!response.ok) return null;
+    if (response.headers.get("x-upload-complete") === "1") {
+      return { complete: true, offset: totalBytes };
+    }
+    const offset = parseUploadOffset(response.headers.get("x-upload-offset"), totalBytes);
+    if (offset === null) return null;
+    return { complete: offset >= totalBytes, offset };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
+function buildUploadHttpError(attachmentName: string, status: number): Error {
+  if (status === 408 || status === 504) {
+    return new Error(
+      m(msg("Upload timed out for ''{name}''. Tap to retry.", { name: attachmentName })),
+    );
+  }
+  if (status === 413) {
+    return new Error(m(msg("''{name}'' is too large to upload.", { name: attachmentName })));
+  }
+  return new Error(
+    m(
+      msg("Upload failed for ''{name}'' ({status}).", {
+        name: attachmentName,
+        status: String(status),
+      }),
+    ),
+  );
+}
+
+async function uploadSingleShot(
+  file: InstanceType<typeof import("expo-file-system").File>,
+  attachment: DraftComposerAttachment,
+  url: string,
+  mimeType: string,
+  uploadType: (typeof import("expo-file-system").UploadType)["BINARY_CONTENT"],
+  signal: AbortSignal,
+  onProgress?: (progress: number) => void,
+): Promise<void> {
+  const result = await file.upload(url, {
+    httpMethod: "POST",
+    uploadType,
+    headers: { "Content-Type": mimeType },
+    signal,
+    ...(onProgress
+      ? {
+          // Native events carry Int64 counts, which expo-modules-jsi delivers as BigInt despite the `number` type.
+          onProgress: ({ bytesSent, totalBytes }) => {
+            const total = Number(totalBytes);
+            if (total > 0) onProgress(Number(bytesSent) / total);
+          },
+        }
+      : {}),
+  });
+  if (result.status < 200 || result.status >= 300) {
+    throw buildUploadHttpError(attachment.name, result.status);
+  }
+}
+
+async function uploadFileBytesChunked(
+  sourceFile: InstanceType<typeof import("expo-file-system").File>,
+  attachment: DraftComposerAttachment,
+  url: string,
+  mimeType: string,
+  expoFS: typeof import("expo-file-system"),
+  signal: AbortSignal,
+  onProgress?: (progress: number) => void,
+): Promise<"uploaded" | "fallback-single-shot"> {
+  const totalBytes = attachment.sizeBytes;
+  const handle = sourceFile.open(expoFS.FileMode?.ReadOnly);
+  const chunkFile = new expoFS.File(expoFS.Paths.cache, `t3-chunk-${uuidv4()}`);
+  let offset = 0;
+  let attempt = 0;
+
+  try {
+    while (offset < totalBytes) {
+      if (signal.aborted) throw new Error("Upload cancelled.");
+      const chunkLength = Math.min(CHUNKED_UPLOAD_CHUNK_BYTES, totalBytes - offset);
+      handle.offset = offset;
+      const chunkBytes = await handle.readBytes(chunkLength);
+      if (chunkBytes.byteLength === 0) {
+        throw new Error(`'${attachment.name}' is no longer available. Attach the file again.`);
+      }
+      const actualEnd = offset + chunkBytes.byteLength - 1;
+
+      chunkFile.create({ overwrite: true });
+      await chunkFile.write(chunkBytes);
+
+      let result: Awaited<ReturnType<typeof chunkFile.upload>> | null = null;
+      let caughtError: unknown = null;
+      try {
+        result = await chunkFile.upload(url, {
+          httpMethod: "POST",
+          uploadType: expoFS.UploadType.BINARY_CONTENT,
+          headers: {
+            "Content-Type": mimeType,
+            "Content-Range": `bytes ${offset}-${actualEnd}/${totalBytes}`,
+          },
+          signal,
+          ...(onProgress
+            ? {
+                onProgress: ({ bytesSent }) => {
+                  const sentInChunk = Math.min(chunkBytes.byteLength, Number(bytesSent));
+                  onProgress(Math.min(1, (offset + sentInChunk) / totalBytes));
+                },
+              }
+            : {}),
+        });
+      } catch (error) {
+        caughtError = error;
+      }
+
+      if (signal.aborted) {
+        throw new Error("Upload cancelled.");
+      }
+
+      if (result !== null) {
+        if (result.status === 204) {
+          onProgress?.(1);
+          return "uploaded";
+        }
+        if (result.status >= 200 && result.status < 300) {
+          const serverOffset = parseUploadOffset(
+            readCaseInsensitiveHeader(result.headers, "x-upload-offset"),
+            totalBytes,
+          );
+          offset = Math.max(actualEnd + 1, serverOffset ?? 0);
+          attempt = 0;
+          onProgress?.(Math.min(1, offset / totalBytes));
+          continue;
+        }
+        // Older servers do not recognize Content-Range and reject chunk 0 with 400.
+        if (offset === 0 && result.status === 400) {
+          return "fallback-single-shot";
+        }
+        if (result.status === 409) {
+          const headerOffset = parseUploadOffset(
+            readCaseInsensitiveHeader(result.headers, "x-upload-offset"),
+            totalBytes,
+          );
+          if (headerOffset !== null && headerOffset !== offset) {
+            offset = headerOffset;
+            attempt = 0;
+            onProgress?.(Math.min(1, offset / totalBytes));
+            continue;
+          }
+          const probed = await probeServerUploadOffset(url, totalBytes, signal);
+          if (probed?.complete) {
+            onProgress?.(1);
+            return "uploaded";
+          }
+          if (probed !== null && probed.offset !== offset) {
+            offset = probed.offset;
+            attempt = 0;
+            onProgress?.(Math.min(1, offset / totalBytes));
+            continue;
+          }
+        }
+        if (!isRetryableUploadStatus(result.status) || attempt >= CHUNKED_UPLOAD_MAX_RETRIES) {
+          throw buildUploadHttpError(attachment.name, result.status);
+        }
+      } else if (attempt >= CHUNKED_UPLOAD_MAX_RETRIES) {
+        throw caughtError instanceof Error
+          ? caughtError
+          : new Error(
+              m(msg("Upload timed out for ''{name}''. Tap to retry.", { name: attachment.name })),
+            );
+      }
+
+      attempt += 1;
+      await sleepAbortable(CHUNKED_UPLOAD_RETRY_BASE_DELAY_MS * 2 ** (attempt - 1), signal);
+      const probed = await probeServerUploadOffset(url, totalBytes, signal);
+      if (probed?.complete) {
+        onProgress?.(1);
+        return "uploaded";
+      }
+      if (probed !== null) {
+        offset = probed.offset;
+        onProgress?.(Math.min(1, offset / totalBytes));
+      }
+    }
+    return "uploaded";
+  } finally {
+    try {
+      handle.close();
+    } catch {
+      // Ignore already-closed handle errors.
+    }
+    if (chunkFile.exists) {
+      try {
+        chunkFile.delete();
+      } catch {
+        // Best-effort cleanup of temp chunk slice.
+      }
+    }
+  }
+}
+
 async function uploadFileBytes(
   environmentId: EnvironmentId,
   attachment: DraftComposerAttachment,
@@ -213,7 +474,8 @@ async function uploadFileBytes(
   signal: AbortSignal,
   onProgress?: (progress: number) => void,
 ): Promise<void> {
-  const { File, Paths, UploadType } = await import("expo-file-system");
+  const expoFS = await import("expo-file-system");
+  const { File, Paths, UploadType } = expoFS;
   if (signal.aborted) throw new Error("Upload cancelled.");
   if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) {
     throw new Error(m(msg("This connection cannot upload attachments.")));
@@ -223,6 +485,7 @@ async function uploadFileBytes(
   if (fileUri === undefined && inlineDataUrl === undefined) {
     throw new Error(`'${attachment.name}' is no longer available. Attach the image again.`);
   }
+  const mimeType = composerAttachmentWireMimeType(attachment);
   const file =
     fileUri === undefined
       ? new File(Paths.cache, `t3-upload-${uuidv4()}`)
@@ -234,31 +497,33 @@ async function uploadFileBytes(
         encoding: "base64",
       });
     }
-    const result = await file.upload(url, {
-      httpMethod: "POST",
-      uploadType: UploadType.BINARY_CONTENT,
-      headers: { "Content-Type": composerAttachmentWireMimeType(attachment) },
-      signal,
-      ...(onProgress
-        ? {
-            // Native events carry Int64 counts, which expo-modules-jsi delivers as BigInt despite the `number` type.
-            onProgress: ({ bytesSent, totalBytes }) => {
-              const total = Number(totalBytes);
-              if (total > 0) onProgress(Number(bytesSent) / total);
-            },
-          }
-        : {}),
-    });
-    if (result.status < 200 || result.status >= 300) {
-      throw new Error(
-        m(
-          msg("Upload failed for ''{name}'' ({status}).", {
-            name: attachment.name,
-            status: String(result.status),
-          }),
-        ),
+    const shouldChunk =
+      fileUri !== undefined &&
+      attachment.sizeBytes > CHUNKED_UPLOAD_THRESHOLD_BYTES &&
+      typeof file.open === "function";
+    if (shouldChunk) {
+      const outcome = await uploadFileBytesChunked(
+        file,
+        attachment,
+        url,
+        mimeType,
+        expoFS,
+        signal,
+        onProgress,
       );
+      if (outcome === "uploaded") {
+        return;
+      }
     }
+    await uploadSingleShot(
+      file,
+      attachment,
+      url,
+      mimeType,
+      UploadType.BINARY_CONTENT,
+      signal,
+      onProgress,
+    );
   } finally {
     if (fileUri === undefined && file.exists) file.delete();
   }

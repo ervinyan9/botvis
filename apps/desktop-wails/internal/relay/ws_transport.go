@@ -14,7 +14,7 @@ import (
 	"github.com/yaakua/botvis/apps/desktop-wails/internal/domain"
 )
 
-const wsTunnelReadLimitBytes = 64 << 20 // 64 MiB
+const wsTunnelReadLimitBytes = 96 << 20 // 96 MiB safety ceiling (covers 50 MiB raw + base64 fallback)
 
 // WebSocketTransport implements TunnelTransport over a real WebSocket connection to botvis-relay.
 type WebSocketTransport struct {

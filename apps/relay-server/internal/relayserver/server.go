@@ -20,10 +20,14 @@ import (
 )
 
 const (
-	wsReadLimitBytes   = 64 << 20 // 64 MiB
-	authHelloTimeout   = 10 * time.Second
-	streamOpenTimeout  = 15 * time.Second
-	maxStreamChunkChan = 128
+	wsReadLimitBytes         = 96 << 20 // 96 MiB safety ceiling (covers 50 MiB raw + base64 fallback)
+	authHelloTimeout         = 10 * time.Second
+	streamOpenTimeout        = 15 * time.Second
+	httpStreamChunkBytes     = 256 << 10 // 256 KiB per frame so heartbeats & WS interleave freely
+	httpStreamThresholdBytes = 256 << 10 // Stream HTTP bodies above 256 KiB
+	httpStreamChunkTimeout   = 30 * time.Second
+	httpStreamMaxDuration    = 10 * time.Minute
+	maxStreamChunkChan       = 128
 )
 
 var validMachineIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
@@ -41,10 +45,11 @@ type Server struct {
 }
 
 type hostTunnel struct {
-	machineID string
-	conn      *websocket.Conn
-	ctx       context.Context
-	cancel    context.CancelFunc
+	machineID          string
+	conn               *websocket.Conn
+	ctx                context.Context
+	cancel             context.CancelFunc
+	supportsHTTPStream bool
 
 	sendMu sync.Mutex
 
@@ -209,12 +214,13 @@ func (s *Server) handleTunnel(w http.ResponseWriter, r *http.Request) {
 
 	tunnelCtx, tunnelCancel := context.WithCancel(context.Background())
 	t := &hostTunnel{
-		machineID:   machineID,
-		conn:        conn,
-		ctx:         tunnelCtx,
-		cancel:      tunnelCancel,
-		pendingHTTP: make(map[string]chan HTTPResponsePayload),
-		streams:     make(map[string]*relayStream),
+		machineID:          machineID,
+		conn:               conn,
+		ctx:                tunnelCtx,
+		cancel:             tunnelCancel,
+		supportsHTTPStream: hasCapability(hello.Capabilities, "http_stream"),
+		pendingHTTP:        make(map[string]chan HTTPResponsePayload),
+		streams:            make(map[string]*relayStream),
 	}
 
 	// Register tunnel and cleanly replace any stale connection for the same machineId.
@@ -376,6 +382,10 @@ func (s *Server) handleMachineProxy(w http.ResponseWriter, r *http.Request) {
 		s.proxySSE(w, r, tunnel, targetPath)
 		return
 	}
+	if tunnel.supportsHTTPStream && shouldStreamHTTPRequest(r, targetPath) {
+		s.proxyHTTPStream(w, r, tunnel, targetPath)
+		return
+	}
 	s.proxyHTTP(w, r, tunnel, targetPath)
 }
 
@@ -386,9 +396,20 @@ func (s *Server) proxyHTTP(w http.ResponseWriter, r *http.Request, t *hostTunnel
 		var err error
 		bodyBytes, err = io.ReadAll(limited)
 		if err != nil {
-			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{
-				"error": "request body exceeds relay limit",
-				"code":  "PAYLOAD_TOO_LARGE",
+			var maxBytesErr *http.MaxBytesError
+			if errors.As(err, &maxBytesErr) {
+				writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{
+					"error": "request body exceeds relay limit",
+					"code":  "PAYLOAD_TOO_LARGE",
+				})
+				return
+			}
+			if r.Context().Err() != nil {
+				return
+			}
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "failed to read request body",
+				"code":  "BAD_REQUEST",
 			})
 			return
 		}
@@ -455,6 +476,198 @@ func (s *Server) proxyHTTP(w http.ResponseWriter, r *http.Request, t *hostTunnel
 		w.WriteHeader(status)
 		if len(resp.Body) > 0 {
 			_, _ = w.Write(resp.Body)
+		}
+	}
+}
+
+func (s *Server) proxyHTTPStream(w http.ResponseWriter, r *http.Request, t *hostTunnel, targetPath string) {
+	streamID := fmt.Sprintf("http_%d_%s", s.streamSeq.Add(1), uuid.NewString()[:8])
+	st := t.registerStream(streamID, "http_stream")
+	if st == nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "host tunnel closed", "code": "TUNNEL_CLOSED"})
+		return
+	}
+	defer t.removeStream(streamID)
+
+	streamCtx, streamCancel := context.WithTimeout(r.Context(), httpStreamMaxDuration)
+	defer streamCancel()
+
+	openFrame, err := NewFrame(FrameStreamOpen, "", streamID, StreamOpenPayload{
+		Kind:      "http_stream",
+		Method:    r.Method,
+		Path:      targetPath,
+		Query:     r.URL.RawQuery,
+		Headers:   cloneForwardHeaders(r.Header),
+		Direction: "request",
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to encode stream_open", "code": "INTERNAL_ERROR"})
+		return
+	}
+	openSendCtx, openSendCancel := context.WithTimeout(streamCtx, httpStreamChunkTimeout)
+	err = t.send(openSendCtx, openFrame)
+	openSendCancel()
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "failed to forward request to host", "code": "TUNNEL_SEND_FAILED"})
+		return
+	}
+
+	// Stream the request body in small chunks so heartbeats and WebSocket frames interleave freely.
+	bodyDone := make(chan error, 1)
+	go func() {
+		defer close(bodyDone)
+		var seq int64
+		if r.Body != nil {
+			limited := http.MaxBytesReader(w, r.Body, s.cfg.MaxBodyBytes)
+			buf := make([]byte, httpStreamChunkBytes)
+			for {
+				n, readErr := limited.Read(buf)
+				if n > 0 {
+					seq++
+					chunk := make([]byte, n)
+					copy(chunk, buf[:n])
+					cf, frameErr := NewFrame(FrameStreamChunk, "", streamID, StreamChunkPayload{
+						Sequence: seq,
+						Data:     chunk,
+						Binary:   true,
+					})
+					if frameErr != nil {
+						bodyDone <- frameErr
+						return
+					}
+					chunkCtx, chunkCancel := context.WithTimeout(streamCtx, httpStreamChunkTimeout)
+					sendErr := t.send(chunkCtx, cf)
+					chunkCancel()
+					if sendErr != nil {
+						bodyDone <- sendErr
+						return
+					}
+				}
+				if readErr != nil {
+					if errors.Is(readErr, io.EOF) {
+						break
+					}
+					bodyDone <- readErr
+					return
+				}
+			}
+		}
+		seq++
+		eofFrame, frameErr := NewFrame(FrameStreamChunk, "", streamID, StreamChunkPayload{
+			Sequence: seq,
+			EOF:      true,
+		})
+		if frameErr != nil {
+			bodyDone <- frameErr
+			return
+		}
+		eofCtx, eofCancel := context.WithTimeout(streamCtx, httpStreamChunkTimeout)
+		sendErr := t.send(eofCtx, eofFrame)
+		eofCancel()
+		if sendErr != nil {
+			bodyDone <- sendErr
+		}
+	}()
+
+	// Wait for host response headers (or an early host rejection / body error).
+	var respTimer *time.Timer
+	var respTimerCh <-chan time.Time
+	defer func() {
+		if respTimer != nil {
+			respTimer.Stop()
+		}
+	}()
+
+	bodyDoneCh := bodyDone
+	for {
+		select {
+		case <-st.openReady:
+			goto writeResponse
+		case err, ok := <-bodyDoneCh:
+			bodyDoneCh = nil
+			if ok && err != nil {
+				var maxBytesErr *http.MaxBytesError
+				if errors.As(err, &maxBytesErr) {
+					s.sendStreamClose(t, streamID, http.StatusRequestEntityTooLarge, "request body exceeds relay limit")
+					writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{
+						"error": "request body exceeds relay limit",
+						"code":  "PAYLOAD_TOO_LARGE",
+					})
+					return
+				}
+				if r.Context().Err() != nil {
+					s.sendStreamClose(t, streamID, 1000, "client disconnected")
+					return
+				}
+				s.sendStreamClose(t, streamID, http.StatusBadGateway, "request stream failed")
+				writeJSON(w, http.StatusBadGateway, map[string]string{
+					"error": "failed to stream request body to host",
+					"code":  "TUNNEL_SEND_FAILED",
+				})
+				return
+			}
+			// Request body finished streaming; now bound the host response wait by RequestTimeout.
+			respTimer = time.NewTimer(s.cfg.RequestTimeout)
+			respTimerCh = respTimer.C
+		case <-respTimerCh:
+			s.sendStreamClose(t, streamID, 1008, "host request timed out")
+			writeJSON(w, http.StatusGatewayTimeout, map[string]string{"error": "host request timed out", "code": "GATEWAY_TIMEOUT"})
+			return
+		case <-streamCtx.Done():
+			s.sendStreamClose(t, streamID, 1008, "stream timeout or cancelled")
+			if errors.Is(streamCtx.Err(), context.DeadlineExceeded) {
+				writeJSON(w, http.StatusGatewayTimeout, map[string]string{"error": "host request timed out", "code": "GATEWAY_TIMEOUT"})
+			}
+			return
+		case <-t.ctx.Done():
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "host disconnected", "code": "HOST_DISCONNECTED"})
+			return
+		}
+	}
+
+writeResponse:
+	copyResponseHeaders(w.Header(), st.headers)
+	status := st.status
+	if status <= 0 {
+		status = http.StatusOK
+	}
+	w.WriteHeader(status)
+	flusher, _ := w.(http.Flusher)
+
+	for {
+		select {
+		case <-streamCtx.Done():
+			s.sendStreamClose(t, streamID, 1000, "client disconnected")
+			return
+		case <-t.ctx.Done():
+			return
+		case chunk, ok := <-st.chunks:
+			if !ok {
+				return
+			}
+			if len(chunk.Data) > 0 {
+				if _, err := w.Write(chunk.Data); err != nil {
+					s.sendStreamClose(t, streamID, 1001, "client write error")
+					return
+				}
+				if flusher != nil {
+					flusher.Flush()
+				}
+			}
+		case <-st.closed:
+			for {
+				select {
+				case chunk, ok := <-st.chunks:
+					if !ok {
+						return
+					}
+					if len(chunk.Data) > 0 {
+						_, _ = w.Write(chunk.Data)
+					}
+				default:
+					return
+				}
+			}
 		}
 	}
 }
@@ -892,6 +1105,29 @@ func isWebSocketUpgrade(r *http.Request) bool {
 				return true
 			}
 		}
+	}
+	return false
+}
+
+func hasCapability(capabilities []string, name string) bool {
+	for _, cap := range capabilities {
+		if strings.EqualFold(strings.TrimSpace(cap), name) {
+			return true
+		}
+	}
+	return false
+}
+
+func shouldStreamHTTPRequest(r *http.Request, targetPath string) bool {
+	if strings.HasPrefix(targetPath, "/api/attachments/upload/") &&
+		(r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch) {
+		return true
+	}
+	if r.ContentLength > httpStreamThresholdBytes {
+		return true
+	}
+	if r.ContentLength < 0 && (r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch) {
+		return true
 	}
 	return false
 }

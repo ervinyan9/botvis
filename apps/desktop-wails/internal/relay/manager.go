@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,6 +29,7 @@ const (
 	defaultInitialBackoff    = 500 * time.Millisecond
 	defaultMaxBackoff        = 30 * time.Second
 	defaultHeartbeatInterval = 15 * time.Second
+	streamWriteChunkBytes    = 256 << 10 // 256 KiB max per outbound stream_chunk frame
 )
 
 // ManagerOptions configures RelayManager timings and callbacks.
@@ -366,7 +369,7 @@ func (m *RelayManager) serveConnection(ctx context.Context, conn TunnelConnectio
 		Issuer:          cfg.Issuer,
 		CredentialRef:   cfg.CredentialRef,
 		Proof:           strings.TrimSpace(os.Getenv("BOTVIS_RELAY_SHARED_SECRET")),
-		Capabilities:    []string{"http", "sse", "ws"},
+		Capabilities:    []string{"http", "sse", "ws", "http_stream"},
 	})
 	if err != nil {
 		return false, err
@@ -418,15 +421,15 @@ func (m *RelayManager) serveConnection(ctx context.Context, conn TunnelConnectio
 
 	var streamsMu sync.Mutex
 	activeStreams := make(map[string]context.CancelFunc)
-	activeWSIn := make(map[string]chan StreamChunkPayload)
+	activeStreamIn := make(map[string]chan StreamChunkPayload)
 	defer func() {
 		streamsMu.Lock()
 		for id, cancel := range activeStreams {
 			cancel()
 			delete(activeStreams, id)
 		}
-		for id := range activeWSIn {
-			delete(activeWSIn, id)
+		for id := range activeStreamIn {
+			delete(activeStreamIn, id)
 		}
 		streamsMu.Unlock()
 	}()
@@ -499,17 +502,21 @@ func (m *RelayManager) serveConnection(ctx context.Context, conn TunnelConnectio
 				continue
 			}
 			sCtx, sCancel := context.WithCancel(connCtx)
-			var wsInCh chan StreamChunkPayload
-			if strings.EqualFold(openPayload.Kind, "ws") {
-				wsInCh = make(chan StreamChunkPayload, 128)
+			var inCh chan StreamChunkPayload
+			isWS := strings.EqualFold(openPayload.Kind, "ws")
+			isHTTPStream := strings.EqualFold(openPayload.Kind, "http_stream")
+			if isWS {
+				inCh = make(chan StreamChunkPayload, 128)
+			} else if isHTTPStream {
+				inCh = make(chan StreamChunkPayload, 32)
 			}
 			streamsMu.Lock()
 			if prev, exists := activeStreams[streamID]; exists {
 				prev()
 			}
 			activeStreams[streamID] = sCancel
-			if wsInCh != nil {
-				activeWSIn[streamID] = wsInCh
+			if inCh != nil {
+				activeStreamIn[streamID] = inCh
 			}
 			streamsMu.Unlock()
 
@@ -520,12 +527,15 @@ func (m *RelayManager) serveConnection(ctx context.Context, conn TunnelConnectio
 					sCancel()
 					streamsMu.Lock()
 					delete(activeStreams, streamID)
-					delete(activeWSIn, streamID)
+					delete(activeStreamIn, streamID)
 					streamsMu.Unlock()
 				}()
-				if wsInCh != nil {
-					m.handleWebSocketStream(sCtx, safeSend, streamID, openPayload, wsInCh)
-				} else {
+				switch {
+				case isWS:
+					m.handleWebSocketStream(sCtx, safeSend, streamID, openPayload, inCh)
+				case isHTTPStream:
+					m.handleHTTPStream(sCtx, safeSend, streamID, openPayload, inCh)
+				default:
 					m.handleStreamOpen(sCtx, safeSend, streamID, openPayload)
 				}
 			}()
@@ -535,7 +545,7 @@ func (m *RelayManager) serveConnection(ctx context.Context, conn TunnelConnectio
 				continue
 			}
 			streamsMu.Lock()
-			ch := activeWSIn[frame.StreamID]
+			ch := activeStreamIn[frame.StreamID]
 			streamsMu.Unlock()
 			if ch != nil {
 				select {
@@ -550,7 +560,7 @@ func (m *RelayManager) serveConnection(ctx context.Context, conn TunnelConnectio
 			if ok {
 				delete(activeStreams, frame.StreamID)
 			}
-			delete(activeWSIn, frame.StreamID)
+			delete(activeStreamIn, frame.StreamID)
 			streamsMu.Unlock()
 			if ok && cancel != nil {
 				cancel()
@@ -629,10 +639,81 @@ func (m *RelayManager) handleStreamOpen(
 	req := buildInboundHTTPRequest(ctx, method, payload.Path, payload.Query, hdrs, nil)
 	sw := &tunnelStreamWriter{
 		streamID: streamID,
+		kind:     "sse",
 		header:   make(http.Header),
 		send:     send,
 	}
 	handler.ServeHTTP(sw, req)
+	sw.ensureOpenSent(http.StatusOK)
+
+	cf, err := NewFrame(FrameStreamClose, "", streamID, StreamClosePayload{
+		Code:   200,
+		Reason: "stream ended",
+	})
+	if err == nil {
+		_ = send(cf)
+	}
+}
+
+func (m *RelayManager) handleHTTPStream(
+	ctx context.Context,
+	send func(RelayFrame) error,
+	streamID string,
+	payload StreamOpenPayload,
+	inCh <-chan StreamChunkPayload,
+) {
+	m.mu.RLock()
+	handler := m.handler
+	m.mu.RUnlock()
+
+	if handler == nil {
+		cf, _ := NewFrame(FrameStreamClose, "", streamID, StreamClosePayload{
+			Code:  http.StatusServiceUnavailable,
+			Error: "gateway handler unavailable",
+		})
+		_ = send(cf)
+		return
+	}
+
+	pr, pw := io.Pipe()
+	pumpCtx, pumpCancel := context.WithCancel(ctx)
+	pumpDone := make(chan struct{})
+	go func() {
+		defer close(pumpDone)
+		for {
+			select {
+			case <-pumpCtx.Done():
+				_ = pw.CloseWithError(pumpCtx.Err())
+				return
+			case chunk, ok := <-inCh:
+				if !ok {
+					_ = pw.Close()
+					return
+				}
+				if len(chunk.Data) > 0 {
+					if _, err := pw.Write(chunk.Data); err != nil {
+						return
+					}
+				}
+				if chunk.EOF {
+					_ = pw.Close()
+					return
+				}
+			}
+		}
+	}()
+
+	req := buildInboundHTTPRequestReader(ctx, payload.Method, payload.Path, payload.Query, payload.Headers, pr)
+	sw := &tunnelStreamWriter{
+		streamID: streamID,
+		kind:     "http_stream",
+		header:   make(http.Header),
+		send:     send,
+	}
+	handler.ServeHTTP(sw, req)
+	pumpCancel()
+	_ = pr.Close()
+	<-pumpDone
 	sw.ensureOpenSent(http.StatusOK)
 
 	cf, err := NewFrame(FrameStreamClose, "", streamID, StreamClosePayload{
@@ -822,6 +903,23 @@ func buildInboundHTTPRequest(
 	headers map[string][]string,
 	body []byte,
 ) *http.Request {
+	var reader io.Reader
+	if len(body) > 0 {
+		reader = bytes.NewReader(body)
+	}
+	req := buildInboundHTTPRequestReader(ctx, method, path, rawQuery, headers, reader)
+	req.ContentLength = int64(len(body))
+	return req
+}
+
+func buildInboundHTTPRequestReader(
+	ctx context.Context,
+	method string,
+	path string,
+	rawQuery string,
+	headers map[string][]string,
+	body io.Reader,
+) *http.Request {
 	if method == "" {
 		method = http.MethodGet
 	}
@@ -829,10 +927,15 @@ func buildInboundHTTPRequest(
 		path = "/"
 	}
 	u := &url.URL{Path: path, RawQuery: rawQuery}
-	req, _ := http.NewRequestWithContext(ctx, method, u.String(), bytes.NewReader(body))
+	req, _ := http.NewRequestWithContext(ctx, method, u.String(), body)
 	for k, vals := range headers {
 		for _, v := range vals {
 			req.Header.Add(k, v)
+		}
+	}
+	if clHeader := strings.TrimSpace(req.Header.Get("Content-Length")); clHeader != "" {
+		if cl, err := strconv.ParseInt(clHeader, 10, 64); err == nil && cl >= 0 {
+			req.ContentLength = cl
 		}
 	}
 	// Mark request as relay-forwarded so Auth middleware never treats it as local loopback.
@@ -843,6 +946,7 @@ func buildInboundHTTPRequest(
 
 type tunnelStreamWriter struct {
 	streamID string
+	kind     string
 	header   http.Header
 	send     func(RelayFrame) error
 
@@ -874,8 +978,12 @@ func (w *tunnelStreamWriter) ensureOpenSent(statusCode int) {
 	hdrCopy := w.header.Clone()
 	w.mu.Unlock()
 
+	kind := w.kind
+	if kind == "" {
+		kind = "sse"
+	}
 	f, err := NewFrame(FrameStreamOpen, "", w.streamID, StreamOpenPayload{
-		Kind:      "sse",
+		Kind:      kind,
 		Status:    statusCode,
 		Headers:   hdrCopy,
 		Direction: "response",
@@ -890,19 +998,29 @@ func (w *tunnelStreamWriter) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	chunk := append([]byte(nil), p...)
-	seq := w.seq.Add(1)
-	f, err := NewFrame(FrameStreamChunk, "", w.streamID, StreamChunkPayload{
-		Sequence: seq,
-		Data:     chunk,
-	})
-	if err != nil {
-		return 0, err
+	written := 0
+	for len(p) > 0 {
+		n := len(p)
+		if n > streamWriteChunkBytes {
+			n = streamWriteChunkBytes
+		}
+		chunk := append([]byte(nil), p[:n]...)
+		seq := w.seq.Add(1)
+		f, err := NewFrame(FrameStreamChunk, "", w.streamID, StreamChunkPayload{
+			Sequence: seq,
+			Data:     chunk,
+			Binary:   w.kind == "http_stream",
+		})
+		if err != nil {
+			return written, err
+		}
+		if err := w.send(f); err != nil {
+			return written, err
+		}
+		written += n
+		p = p[n:]
 	}
-	if err := w.send(f); err != nil {
-		return 0, err
-	}
-	return len(p), nil
+	return written, nil
 }
 
 func (w *tunnelStreamWriter) Flush() {

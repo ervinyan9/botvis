@@ -27,8 +27,11 @@ import {
 import {
   ATTACHMENT_UPLOAD_ROUTE_PREFIX,
   deletePendingAttachment,
+  getAttachmentUploadOffset,
   issueAttachmentUploadUrl,
+  parseContentRangeHeader,
   storeAttachmentUpload,
+  storeAttachmentUploadChunk,
   validateAttachmentUploadToken,
 } from "./AttachmentUpload.ts";
 
@@ -335,5 +338,108 @@ describe("AttachmentUpload", () => {
       expect(NodeFS.existsSync(pendingPath)).toBe(false);
       expect(NodeFS.existsSync(claimedPath)).toBe(true);
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  it("parses strict Content-Range byte headers", () => {
+    expect(parseContentRangeHeader("bytes 0-1023/4096")).toEqual({
+      start: 0,
+      end: 1023,
+      total: 4096,
+    });
+    expect(parseContentRangeHeader("bytes 10-5/20")).toBeNull();
+    expect(parseContentRangeHeader("bytes 0-20/20")).toBeNull();
+    expect(parseContentRangeHeader("items 0-5/10")).toBeNull();
+    expect(parseContentRangeHeader(undefined)).toBeNull();
+  });
+
+  it.effect(
+    "persists chunked uploads, supports resume/idempotent retries, and rolls back short chunks",
+    () =>
+      Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        const fullBytes = new TextEncoder().encode("chunk-one|chunk-two|chunk-three");
+        const issued = yield* issueAttachmentUploadUrl({
+          type: "file",
+          name: "song.wav",
+          mimeType: "audio/wav",
+          sizeBytes: fullBytes.length,
+        });
+        const token = issued.relativeUrl.slice(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`.length);
+        const claims = yield* validateAttachmentUploadToken(token);
+        if (!claims) throw new Error("Expected valid upload claims.");
+
+        expect(yield* getAttachmentUploadOffset(claims)).toEqual({
+          complete: false,
+          receivedBytes: 0,
+        });
+
+        // Out-of-order future chunk returns 409 with offset 0.
+        expect(
+          yield* storeAttachmentUploadChunk(
+            claims,
+            { start: 10, end: 19, total: fullBytes.length },
+            fullBytes.subarray(10, 20),
+          ),
+        ).toMatchObject({ ok: false, status: 409, receivedBytes: 0 });
+
+        // Chunk 1: bytes 0..9
+        expect(
+          yield* storeAttachmentUploadChunk(
+            claims,
+            { start: 0, end: 9, total: fullBytes.length },
+            fullBytes.subarray(0, 10),
+          ),
+        ).toEqual({ ok: true, complete: false, receivedBytes: 10 });
+        expect(yield* getAttachmentUploadOffset(claims)).toEqual({
+          complete: false,
+          receivedBytes: 10,
+        });
+
+        // Idempotent retry of chunk 1 returns 202 with current offset.
+        expect(
+          yield* storeAttachmentUploadChunk(
+            claims,
+            { start: 0, end: 9, total: fullBytes.length },
+            fullBytes.subarray(0, 10),
+          ),
+        ).toEqual({ ok: true, complete: false, receivedBytes: 10 });
+
+        // Short streamed chunk 2 rolls back partial bytes and preserves offset 10.
+        expect(
+          yield* storeAttachmentUploadChunk(
+            claims,
+            { start: 10, end: 19, total: fullBytes.length },
+            Stream.make(fullBytes.subarray(10, 14)),
+          ),
+        ).toMatchObject({ ok: false, status: 400, receivedBytes: 10 });
+        expect(yield* getAttachmentUploadOffset(claims)).toEqual({
+          complete: false,
+          receivedBytes: 10,
+        });
+
+        // Chunk 2 succeeds, then Chunk 3 finalizes and removes .chunked.part.
+        expect(
+          yield* storeAttachmentUploadChunk(
+            claims,
+            { start: 10, end: 19, total: fullBytes.length },
+            fullBytes.subarray(10, 20),
+          ),
+        ).toEqual({ ok: true, complete: false, receivedBytes: 20 });
+        expect(
+          yield* storeAttachmentUploadChunk(
+            claims,
+            { start: 20, end: fullBytes.length - 1, total: fullBytes.length },
+            fullBytes.subarray(20),
+          ),
+        ).toEqual({ ok: true, complete: true, receivedBytes: fullBytes.length });
+
+        expect(yield* getAttachmentUploadOffset(claims)).toEqual({
+          complete: true,
+          receivedBytes: fullBytes.length,
+        });
+        const finalPath = NodePath.join(config.attachmentsDir, `${issued.attachmentId}.wav`);
+        expect(NodeFS.readFileSync(finalPath)).toEqual(Buffer.from(fullBytes));
+        expect(NodeFS.existsSync(`${finalPath}.chunked.part`)).toBe(false);
+      }).pipe(Effect.provide(layerTest)),
   );
 });

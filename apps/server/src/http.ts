@@ -37,7 +37,10 @@ import { sourceControlMediaResponse } from "./assets/sourceControlMediaResponse.
 import { statMediaFile, streamMediaFile, type OpenMediaFile } from "./assets/MediaFile.ts";
 import {
   ATTACHMENT_UPLOAD_ROUTE_PREFIX,
+  getAttachmentUploadOffset,
+  parseContentRangeHeader,
   storeAttachmentUpload,
+  storeAttachmentUploadChunk,
   validateAttachmentUploadToken,
 } from "./assets/AttachmentUpload.ts";
 import * as BrowserTraceCollector from "./observability/BrowserTraceCollector.ts";
@@ -526,7 +529,45 @@ export const layerAssetRoute = HttpRouter.add(
   }),
 );
 
-export const layerAttachmentUploadRoute = HttpRouter.add(
+// Effect HttpRouter dispatches HEAD requests to GET routes automatically.
+const layerAttachmentUploadProbeRoute = HttpRouter.add(
+  "GET",
+  `${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/*`,
+  Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const url = requestUrl(request);
+    if (Option.isNone(url)) {
+      return HttpServerResponse.text("Bad Request", { status: 400 });
+    }
+    const token = url.value.pathname.slice(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`.length);
+    if (!token) {
+      return HttpServerResponse.text("Not Found", { status: 404 });
+    }
+    const claims = yield* validateAttachmentUploadToken(token);
+    if (!claims) {
+      return HttpServerResponse.text("Not Found", { status: 404 });
+    }
+    const offset = yield* getAttachmentUploadOffset(claims);
+    const headers = {
+      "x-upload-offset": String(offset.receivedBytes),
+      "x-upload-complete": offset.complete ? "1" : "0",
+      "cache-control": "no-store",
+    };
+    if (request.method === "HEAD") {
+      return HttpServerResponse.empty({ status: 200, headers });
+    }
+    return HttpServerResponse.jsonUnsafe(
+      {
+        receivedBytes: offset.receivedBytes,
+        totalBytes: claims.sizeBytes,
+        complete: offset.complete,
+      },
+      { status: 200, headers },
+    );
+  }),
+);
+
+const layerAttachmentUploadPostRoute = HttpRouter.add(
   "POST",
   `${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/*`,
   Effect.gen(function* () {
@@ -545,7 +586,65 @@ export const layerAttachmentUploadRoute = HttpRouter.add(
       return HttpServerResponse.text("Not Found", { status: 404 });
     }
 
+    const contentRangeHeader = request.headers["content-range"];
     const contentLengthHeader = request.headers["content-length"];
+    if (contentRangeHeader !== undefined) {
+      const range = parseContentRangeHeader(contentRangeHeader);
+      if (!range || range.total !== claims.sizeBytes) {
+        return HttpServerResponse.text("Invalid Content-Range header.", { status: 400 });
+      }
+      const expectedChunkBytes = range.end - range.start + 1;
+      if (
+        contentLengthHeader !== undefined &&
+        (!Number.isInteger(Number(contentLengthHeader)) ||
+          Number(contentLengthHeader) !== expectedChunkBytes)
+      ) {
+        return HttpServerResponse.text("Content-Length must match the chunk range size.", {
+          status: 400,
+        });
+      }
+      const bodyPull = yield* Stream.toPull(request.stream);
+      const stored = yield* storeAttachmentUploadChunk(
+        claims,
+        range,
+        Stream.fromPull(Effect.succeed(bodyPull)),
+      );
+      if (stored.ok) {
+        if (stored.complete) {
+          return HttpServerResponse.empty({
+            status: 204,
+            headers: {
+              "x-upload-offset": String(claims.sizeBytes),
+              "x-upload-complete": "1",
+            },
+          });
+        }
+        return HttpServerResponse.jsonUnsafe(
+          {
+            receivedBytes: stored.receivedBytes,
+            totalBytes: claims.sizeBytes,
+            complete: false,
+          },
+          {
+            status: 202,
+            headers: {
+              "x-upload-offset": String(stored.receivedBytes),
+              "x-upload-complete": "0",
+              "cache-control": "no-store",
+            },
+          },
+        );
+      }
+      const offsetHeader =
+        "receivedBytes" in stored && stored.receivedBytes !== undefined
+          ? { "x-upload-offset": String(stored.receivedBytes) }
+          : undefined;
+      return HttpServerResponse.text(stored.detail, {
+        status: stored.status,
+        ...(offsetHeader ? { headers: offsetHeader } : {}),
+      });
+    }
+
     if (
       contentLengthHeader !== undefined &&
       (!Number.isInteger(Number(contentLengthHeader)) ||
@@ -563,6 +662,11 @@ export const layerAttachmentUploadRoute = HttpRouter.add(
       ? HttpServerResponse.empty({ status: 204 })
       : HttpServerResponse.text(stored.detail, { status: stored.status });
   }),
+);
+
+export const layerAttachmentUploadRoute = Layer.mergeAll(
+  layerAttachmentUploadProbeRoute,
+  layerAttachmentUploadPostRoute,
 );
 
 const decodeBuildManifest = Schema.decodeUnknownEffect(

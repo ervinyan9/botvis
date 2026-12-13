@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   writeFile: vi.fn(),
   deleteFile: vi.fn(),
   readBase64: vi.fn(),
+  fileBytes: new Map<string, Uint8Array>(),
   // Verification and minting run as Effects; tests steer them with the settled results above.
   settledEffect: (
     Effect: typeof import("effect/Effect"),
@@ -90,9 +91,34 @@ vi.mock("expo-file-system", () => ({
     exists = true;
     constructor(uri: string, name?: string) {
       this.uri = name ? `${uri}/${name}` : uri;
+      if (mocks.fileBytes.has(this.uri)) {
+        this.open = () => {
+          const data = mocks.fileBytes.get(this.uri)!;
+          let currentOffset = 0;
+          return {
+            get offset() {
+              return currentOffset;
+            },
+            set offset(next: number | null) {
+              currentOffset = next ?? 0;
+            },
+            async readBytes(length: number) {
+              const slice = data.subarray(currentOffset, currentOffset + length);
+              currentOffset += slice.byteLength;
+              return slice;
+            },
+            close() {},
+          };
+        };
+      }
     }
+    open?: () => {
+      offset: number | null;
+      readBytes(length: number): Promise<Uint8Array>;
+      close(): void;
+    };
     create() {}
-    write(bytes: string, options: unknown) {
+    write(bytes: string | Uint8Array, options?: unknown) {
       mocks.writeFile(this.uri, bytes, options);
     }
     delete() {
@@ -107,6 +133,7 @@ vi.mock("expo-file-system", () => ({
       return mocks.upload(this.uri, url, options);
     }
   },
+  FileMode: { ReadOnly: 0 },
   Paths: {
     cache: "file:///cache",
     get document() {
@@ -210,6 +237,7 @@ describe("prepareTurnAttachments", () => {
     mocks.deleteFile.mockReset();
     mocks.readBase64.mockReset();
     mocks.readBase64.mockResolvedValue("YWJj");
+    mocks.fileBytes.clear();
     mocks.readAtom.mockReturnValue(Option.some({ httpBaseUrl: "https://environment.example/" }));
     mocks.runAtomCommand.mockImplementation(async (_registry: unknown, command: unknown) =>
       command === mocks.createUploadUrl
@@ -821,6 +849,141 @@ describe("prepareTurnAttachments", () => {
       ).toContain("Upload failed for 'report.pdf' (500).");
 
       expect(removeCallsFor("pending-existing-pdf")).toBe(0);
+    }),
+  );
+
+  it.effect("uploads files over 2 MiB in resumable chunks with Content-Range and progress", () =>
+    Effect.gen(function* () {
+      const totalBytes = 5 * 1024 * 1024;
+      const largeFile = {
+        id: "file-large",
+        type: "file",
+        name: "song.wav",
+        mimeType: "audio/wav",
+        sizeBytes: totalBytes,
+        fileUri: "file:///documents/song.wav",
+      } as const satisfies DraftComposerAttachment;
+      mocks.fileBytes.set(largeFile.fileUri, new Uint8Array(totalBytes));
+
+      const ranges: string[] = [];
+      const progressValues: number[] = [];
+      mocks.upload.mockImplementation(
+        async (
+          _uri: string,
+          _url: string,
+          options: {
+            headers?: Record<string, string>;
+            onProgress?: (event: { bytesSent: number; totalBytes: number }) => void;
+          },
+        ) => {
+          const range = options.headers?.["Content-Range"] ?? "";
+          ranges.push(range);
+          const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(range);
+          const start = Number(match?.[1] ?? 0);
+          const end = Number(match?.[2] ?? 0);
+          const total = Number(match?.[3] ?? 0);
+          const len = end - start + 1;
+          options.onProgress?.({ bytesSent: Math.floor(len / 2), totalBytes: len });
+          if (end + 1 >= total) {
+            return { status: 204, body: "", headers: {} };
+          }
+          return {
+            status: 202,
+            body: "",
+            headers: { "x-upload-offset": String(end + 1) },
+          };
+        },
+      );
+
+      const prepared = yield* prepare({
+        environmentId,
+        attachments: [largeFile],
+        onUploadProgress: (_id, progress) => progressValues.push(progress),
+      });
+
+      expect(prepared.status).toBe("ready");
+      expect(ranges).toEqual([
+        `bytes 0-${2 * 1024 * 1024 - 1}/${totalBytes}`,
+        `bytes ${2 * 1024 * 1024}-${4 * 1024 * 1024 - 1}/${totalBytes}`,
+        `bytes ${4 * 1024 * 1024}-${totalBytes - 1}/${totalBytes}`,
+      ]);
+      expect(progressValues.at(-1)).toBe(1);
+      expect(mocks.deleteFile).toHaveBeenCalledWith("file:///cache/t3-chunk-uuid");
+    }),
+  );
+
+  it.effect("falls back to single-shot upload when an older server rejects chunk 0 with 400", () =>
+    Effect.gen(function* () {
+      const totalBytes = 3 * 1024 * 1024;
+      const largeFile = {
+        id: "file-legacy",
+        type: "file",
+        name: "legacy.wav",
+        mimeType: "audio/wav",
+        sizeBytes: totalBytes,
+        fileUri: "file:///documents/legacy.wav",
+      } as const satisfies DraftComposerAttachment;
+      mocks.fileBytes.set(largeFile.fileUri, new Uint8Array(totalBytes));
+
+      mocks.upload
+        .mockResolvedValueOnce({ status: 400, body: "Content-Length mismatch", headers: {} })
+        .mockResolvedValueOnce({ status: 204, body: "", headers: {} });
+
+      const prepared = yield* prepare({
+        environmentId,
+        attachments: [largeFile],
+      });
+
+      expect(prepared.status).toBe("ready");
+      expect(mocks.upload).toHaveBeenCalledTimes(2);
+      expect(mocks.upload.mock.calls[0]?.[0]).toBe("file:///cache/t3-chunk-uuid");
+      expect(mocks.upload.mock.calls[1]?.[0]).toBe(largeFile.fileUri);
+    }),
+  );
+
+  it.effect("recovers from a 409 offset mismatch and resumes from the server offset", () =>
+    Effect.gen(function* () {
+      const totalBytes = 4 * 1024 * 1024;
+      const largeFile = {
+        id: "file-resume",
+        type: "file",
+        name: "resume.wav",
+        mimeType: "audio/wav",
+        sizeBytes: totalBytes,
+        fileUri: "file:///documents/resume.wav",
+      } as const satisfies DraftComposerAttachment;
+      mocks.fileBytes.set(largeFile.fileUri, new Uint8Array(totalBytes));
+
+      const ranges: string[] = [];
+      mocks.upload
+        .mockImplementationOnce(
+          async (_uri: string, _url: string, options: { headers?: Record<string, string> }) => {
+            ranges.push(options.headers?.["Content-Range"] ?? "");
+            // Server says first 2 MiB are already stored.
+            return {
+              status: 409,
+              body: "offset mismatch",
+              headers: { "X-Upload-Offset": String(2 * 1024 * 1024) },
+            };
+          },
+        )
+        .mockImplementationOnce(
+          async (_uri: string, _url: string, options: { headers?: Record<string, string> }) => {
+            ranges.push(options.headers?.["Content-Range"] ?? "");
+            return { status: 204, body: "", headers: {} };
+          },
+        );
+
+      const prepared = yield* prepare({
+        environmentId,
+        attachments: [largeFile],
+      });
+
+      expect(prepared.status).toBe("ready");
+      expect(ranges).toEqual([
+        `bytes 0-${2 * 1024 * 1024 - 1}/${totalBytes}`,
+        `bytes ${2 * 1024 * 1024}-${totalBytes - 1}/${totalBytes}`,
+      ]);
     }),
   );
 });

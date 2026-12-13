@@ -191,6 +191,10 @@ import { FONT_FAMILIES } from "../../lib/fontFamilies";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { downloadAndShareAttachment } from "../../lib/attachmentDownload";
+import {
+  retryComposerAttachmentUpload,
+  useComposerAttachmentUploadState,
+} from "../../state/composer-attachment-uploads";
 import { splitMarkdownDetails } from "../../lib/markdownDetails";
 import { markdownReferenceDefinitions, withReferenceDefinitions } from "../../lib/markdownDocument";
 import { hasWideMarkdownBlock } from "../../lib/wideMarkdownBlocks";
@@ -920,6 +924,113 @@ function MessageAttachmentFile(props: {
         ) : null}
       </View>
     </PresentationSource>
+  );
+}
+
+function PendingMessageUploadStatusRow(props: {
+  readonly environmentId: EnvironmentId;
+  readonly attachment: QueuedThreadMessage["attachments"][number];
+}) {
+  const gt = useGT();
+  const messages = useMessages();
+  const upload = useComposerAttachmentUploadState(props.environmentId, props.attachment.id);
+  if (!upload || upload.status === "ready") {
+    return null;
+  }
+
+  const isFailed = upload.status === "failed";
+  const percent =
+    upload.status === "uploading"
+      ? Math.min(100, Math.max(0, Math.floor(upload.progress * 100)))
+      : 0;
+  const totalLabel = formatAttachmentSize(props.attachment.sizeBytes, messages);
+  const sentLabel =
+    upload.status === "uploading"
+      ? formatAttachmentSize(Math.round(props.attachment.sizeBytes * upload.progress), messages)
+      : null;
+
+  return (
+    <View
+      className={cn(
+        "mt-1.5 overflow-hidden rounded-2xl border bg-card px-3 py-2.5",
+        isFailed ? "border-danger-foreground/50" : "border-border",
+      )}
+    >
+      <View className="flex-row items-center gap-2.5">
+        <View className="h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-subtle">
+          <PierreEntryIcon path={props.attachment.name} kind="file" size={18} />
+        </View>
+        <View className="min-w-0 flex-1 gap-0.5">
+          <Text className="font-t3-medium text-xs text-foreground" numberOfLines={1}>
+            {props.attachment.name}
+          </Text>
+          {isFailed ? (
+            <Text className="text-2xs text-danger-foreground" numberOfLines={2}>
+              {upload.reason}
+            </Text>
+          ) : (
+            <Text className="text-2xs tabular-nums text-foreground-muted" numberOfLines={1}>
+              {upload.retrying
+                ? gt("Retrying · {sent} / {total}", {
+                    sent: sentLabel ?? totalLabel,
+                    total: totalLabel,
+                  })
+                : gt("Uploading · {sent} / {total}", {
+                    sent: sentLabel ?? totalLabel,
+                    total: totalLabel,
+                  })}
+            </Text>
+          )}
+        </View>
+        {isFailed ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt("Retry uploading {name}", { name: props.attachment.name })}
+            onPress={() => retryComposerAttachmentUpload(props.environmentId, props.attachment.id)}
+            className="flex-row items-center gap-1 rounded-full bg-danger px-2.5 py-1 active:opacity-75"
+          >
+            <SymbolView
+              name="arrow.clockwise"
+              size={11}
+              tintColorClassName="accent-danger-foreground"
+              type="monochrome"
+            />
+            <Text className="font-t3-medium text-xs text-danger-foreground">{gt("Retry")}</Text>
+          </Pressable>
+        ) : (
+          <Text className="font-t3-medium text-xs tabular-nums text-foreground-secondary">
+            {percent}%
+          </Text>
+        )}
+      </View>
+      {!isFailed ? (
+        <View className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-subtle">
+          <View
+            className="h-full rounded-full bg-primary"
+            style={{ width: `${Math.max(4, percent)}%` }}
+          />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function PendingMessageUploadStatusList(props: {
+  readonly environmentId: EnvironmentId;
+  readonly attachments: QueuedThreadMessage["attachments"];
+  readonly maxWidth: number | `${number}%`;
+}) {
+  if (props.attachments.length === 0) return null;
+  return (
+    <View style={{ width: props.maxWidth, maxWidth: "100%" }}>
+      {props.attachments.map((attachment) => (
+        <PendingMessageUploadStatusRow
+          key={attachment.id}
+          environmentId={props.environmentId}
+          attachment={attachment}
+        />
+      ))}
+    </View>
   );
 }
 
@@ -2582,6 +2693,13 @@ function renderFeedEntry(
                 </View>
               ) : null}
             </View>
+          ) : null}
+          {entry.pendingMessage && !entry.acknowledged && pendingAttachments.length > 0 ? (
+            <PendingMessageUploadStatusList
+              environmentId={props.environmentId}
+              attachments={pendingAttachments}
+              maxWidth={props.duoColumns ? "85%" : props.userBubbleMaxWidth}
+            />
           ) : null}
           {bubbleBodyVisible ? (
             <View className="mt-1 flex-row items-center justify-end gap-1 pr-0.5">

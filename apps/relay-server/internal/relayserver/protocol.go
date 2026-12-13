@@ -85,8 +85,9 @@ type StreamOpenPayload struct {
 // StreamChunkPayload carries an ordered chunk of bytes on an open multiplexed stream.
 type StreamChunkPayload struct {
 	Sequence int64  `json:"seq"`
-	Data     []byte `json:"data"`
+	Data     []byte `json:"data,omitempty"`
 	Binary   bool   `json:"binary,omitempty"`
+	EOF      bool   `json:"eof,omitempty"`
 }
 
 // StreamClosePayload closes an open multiplexed stream cleanly or with an error.

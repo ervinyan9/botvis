@@ -93,6 +93,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   fileAttachments: Schema.optionalKey(
     Schema.Struct({
       maxUploadBytes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+      /** Server accepts `Content-Range` chunked POSTs and `HEAD` offset probes on signed upload URLs. */
+      chunkedUploads: Schema.optionalKey(Schema.Boolean),
     }),
   ),
   pullRequests: Schema.optionalKey(Schema.Boolean),

@@ -371,3 +371,107 @@ func TestProxySSEAndWebSocketBidirectional(t *testing.T) {
 		t.Fatalf("unexpected binary echo: type=%v data=%x", msgType, data)
 	}
 }
+
+func TestHTTPStreamUploadChunksAndResponse(t *testing.T) {
+	srv := NewServer(Config{Region: "cn", PublicURL: "https://botvis.youidian.com"})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Dial host tunnel advertising http_stream capability.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	hostConn, _, err := websocket.Dial(ctx, wsURL(ts.URL, "/v1/tunnel?machineId=mac-upload"), nil)
+	if err != nil {
+		t.Fatalf("dial tunnel: %v", err)
+	}
+	hostConn.SetReadLimit(wsReadLimitBytes)
+	defer func() { _ = hostConn.Close(websocket.StatusNormalClosure, "") }()
+
+	hello, _ := NewFrame(FrameAuthHello, "hello-upload", "", AuthHelloPayload{
+		ProtocolVersion: ProtocolVersion,
+		EnvironmentID:   "mac-upload",
+		Capabilities:    []string{"http", "sse", "ws", "http_stream"},
+	})
+	rawHello, _ := json.Marshal(hello)
+	if err := hostConn.Write(ctx, websocket.MessageText, rawHello); err != nil {
+		t.Fatalf("write auth_hello: %v", err)
+	}
+	if ackFrame, err := readFrame(ctx, hostConn); err != nil || ackFrame.Type != FrameAuthAck {
+		t.Fatalf("expected auth_ack, got frame=%v err=%v", ackFrame.Type, err)
+	}
+
+	var receivedChunks int
+	var receivedBody bytes.Buffer
+	var mu sync.Mutex
+	hostSend := func(f RelayFrame) {
+		raw, _ := json.Marshal(f)
+		mu.Lock()
+		defer mu.Unlock()
+		_ = hostConn.Write(context.Background(), websocket.MessageText, raw)
+	}
+
+	go func() {
+		for {
+			f, err := readFrame(context.Background(), hostConn)
+			if err != nil {
+				return
+			}
+			switch f.Type {
+			case FrameStreamOpen:
+				openP, _ := DecodePayload[StreamOpenPayload](f)
+				if openP.Kind != "http_stream" {
+					t.Errorf("expected http_stream open, got %q", openP.Kind)
+				}
+			case FrameStreamChunk:
+				chunkP, _ := DecodePayload[StreamChunkPayload](f)
+				if len(chunkP.Data) > 0 {
+					receivedChunks++
+					receivedBody.Write(chunkP.Data)
+				}
+				if chunkP.EOF {
+					respOpen, _ := NewFrame(FrameStreamOpen, "", f.StreamID, StreamOpenPayload{
+						Kind:      "http_stream",
+						Status:    http.StatusAccepted,
+						Headers:   map[string][]string{"X-Upload-Offset": {"1048576"}},
+						Direction: "response",
+					})
+					hostSend(respOpen)
+					respBody, _ := NewFrame(FrameStreamChunk, "", f.StreamID, StreamChunkPayload{
+						Sequence: 1,
+						Data:     []byte(`{"receivedBytes":1048576}`),
+					})
+					hostSend(respBody)
+					respClose, _ := NewFrame(FrameStreamClose, "", f.StreamID, StreamClosePayload{
+						Code:   200,
+						Reason: "done",
+					})
+					hostSend(respClose)
+				}
+			}
+		}
+	}()
+
+	payload := bytes.Repeat([]byte("A"), 1<<20) // 1 MiB (> 256 KiB -> at least 4 chunks)
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/m/mac-upload/api/attachments/upload/tok.sig", bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "audio/wav")
+	req.Header.Set("Content-Range", "bytes 0-1048575/2097152")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST upload: %v", err)
+	}
+	defer resp.Body.Close()
+	respBytes, _ := io.ReadAll(resp.Body)
+
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d body=%s", resp.StatusCode, string(respBytes))
+	}
+	if resp.Header.Get("X-Upload-Offset") != "1048576" {
+		t.Fatalf("expected X-Upload-Offset=1048576, got %q", resp.Header.Get("X-Upload-Offset"))
+	}
+	if receivedChunks < 4 {
+		t.Fatalf("expected >= 4 streamed chunks for 1 MiB payload, got %d", receivedChunks)
+	}
+	if !bytes.Equal(receivedBody.Bytes(), payload) {
+		t.Fatalf("streamed body mismatch: got %d bytes, want %d", receivedBody.Len(), len(payload))
+	}
+}

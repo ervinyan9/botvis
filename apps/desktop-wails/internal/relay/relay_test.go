@@ -56,15 +56,15 @@ func TestRelayConfigPersistenceAndPlaintextSecretRejection(t *testing.T) {
 
 	// Valid credentialRef persists cleanly.
 	saved, err := svc.SaveRelayConfig(ctx, domain.RelayConfig{
-		RelayURL:               "https://relay.example.com/tunnel",
-		Issuer:                 "https://relay.example.com",
-		EnvironmentID:          "env-test-1",
-		CredentialRef:          "keychain://botvis/relay/default",
-		Enabled:                false,
-		PublishAgentActivity:   true,
+		RelayURL:                 "https://relay.example.com/tunnel",
+		Issuer:                   "https://relay.example.com",
+		EnvironmentID:            "env-test-1",
+		CredentialRef:            "keychain://botvis/relay/default",
+		Enabled:                  false,
+		PublishAgentActivity:     true,
 		HoldWebhooksWhileOffline: true,
-		TailscaleServeEnabled:  true,
-		TailscaleServePort:     8443,
+		TailscaleServeEnabled:    true,
+		TailscaleServePort:       8443,
 	})
 	if err != nil {
 		t.Fatalf("SaveRelayConfig: %v", err)
@@ -295,5 +295,68 @@ func TestLoopbackTunnelHTTPAndLiveSSEForwarding(t *testing.T) {
 	case <-stream.Closed:
 	case <-time.After(2 * time.Second):
 		t.Fatalf("timed out waiting for stream close confirmation")
+	}
+}
+
+func TestRelayManagerHTTPStreamUpload(t *testing.T) {
+	var gotBody []byte
+	var gotContentLength int64
+	var gotContentRange string
+
+	mgr := NewRelayManager(ManagerOptions{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotContentLength = r.ContentLength
+			gotContentRange = r.Header.Get("Content-Range")
+			var err error
+			gotBody, err = io.ReadAll(r.Body)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("X-Upload-Offset", fmt.Sprintf("%d", len(gotBody)))
+			w.WriteHeader(http.StatusNoContent)
+		}),
+	})
+
+	inCh := make(chan StreamChunkPayload, 4)
+	inCh <- StreamChunkPayload{Sequence: 1, Data: []byte("hello "), Binary: true}
+	inCh <- StreamChunkPayload{Sequence: 2, Data: []byte("streaming world"), Binary: true}
+	inCh <- StreamChunkPayload{Sequence: 3, EOF: true}
+
+	var sent []RelayFrame
+	mgr.handleHTTPStream(
+		context.Background(),
+		func(f RelayFrame) error {
+			sent = append(sent, f)
+			return nil
+		},
+		"http_1",
+		StreamOpenPayload{
+			Kind:   "http_stream",
+			Method: http.MethodPost,
+			Path:   "/api/attachments/upload/tok.sig",
+			Headers: map[string][]string{
+				"Content-Length": {"21"},
+				"Content-Range":  {"bytes 0-20/21"},
+			},
+		},
+		inCh,
+	)
+
+	if string(gotBody) != "hello streaming world" {
+		t.Fatalf("unexpected streamed body: %q", string(gotBody))
+	}
+	if gotContentLength != 21 {
+		t.Fatalf("expected ContentLength=21, got %d", gotContentLength)
+	}
+	if gotContentRange != "bytes 0-20/21" {
+		t.Fatalf("expected Content-Range preserved, got %q", gotContentRange)
+	}
+	if len(sent) < 2 || sent[0].Type != FrameStreamOpen || sent[len(sent)-1].Type != FrameStreamClose {
+		t.Fatalf("expected stream_open + stream_close frames, got %d frames", len(sent))
+	}
+	openResp, err := DecodePayload[StreamOpenPayload](sent[0])
+	if err != nil || openResp.Status != http.StatusNoContent {
+		t.Fatalf("expected 204 stream_open response, got status=%d err=%v", openResp.Status, err)
 	}
 }
