@@ -11,7 +11,7 @@ import {
   type EnvironmentId,
   type MessageId,
   type ScopedThreadRef,
-  type ThreadId,
+  ThreadId,
   type RunId,
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -37,6 +37,7 @@ import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import { rewindToMessage } from "./chatViewSend";
 import { makeThreadErrorSetter } from "../ChatView.logic";
 interface TimelineRewindInput {
+  readonly onForkCreated?: ((conversationId: string) => Promise<boolean>) | undefined;
   readonly environmentId: EnvironmentId;
   readonly routeThreadRef: ScopedThreadRef;
   readonly routeThreadKey: string;
@@ -62,6 +63,7 @@ interface TimelineRewindInput {
  */
 export function useTimelineRewind(input: TimelineRewindInput) {
   const {
+    onForkCreated,
     environmentId,
     routeThreadRef,
     routeThreadKey,
@@ -190,7 +192,9 @@ export function useTimelineRewind(input: TimelineRewindInput) {
     readonly runId: RunId;
   }) => {
     if (!activeThread || activeEnvironmentUnavailable) return;
-    const targetThreadId = newThreadId();
+    const forkId = newThreadId();
+    const conversationId = onForkCreated ? `conv_fork_${forkId}` : null;
+    const targetThreadId = conversationId ? ThreadId.make(`botvis:conv:${conversationId}`) : forkId;
     const targetThreadRef = scopeThreadRef(environmentId, targetThreadId);
     const result = await forkThreadFromRun({
       environmentId,
@@ -210,6 +214,10 @@ export function useTimelineRewind(input: TimelineRewindInput) {
         );
       }
       return;
+    }
+    if (conversationId && onForkCreated) {
+      if (currentRouteThreadKeyRef.current !== routeThreadKey) return;
+      if (await onForkCreated(conversationId).catch(() => false)) return;
     }
     const targetThreadReady = await waitForThreadShell(targetThreadRef);
     if (!targetThreadReady) {

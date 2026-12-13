@@ -232,6 +232,16 @@ export interface BotTemplate {
   suggestedTags?: string[] | undefined;
 }
 
+// Older clients and MCP create raw fork IDs. Reuse those IDs so existing links keep their history.
+export function isLegacyBotForkId(id: string): boolean {
+  const raw = id.startsWith("mcp:") && id.endsWith(":fork") ? id.slice(4, -5) : id;
+  return /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu.test(raw);
+}
+
+export function botConversationThreadId(id: string): string {
+  return isLegacyBotForkId(id) ? id : `botvis:conv:${id}`;
+}
+
 export interface Conversation {
   id: string;
   botId: string | null;

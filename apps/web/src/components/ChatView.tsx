@@ -480,6 +480,7 @@ export interface ChatViewBotModeConfig {
         firstMessageText: string,
       ) => Promise<{ readonly conversationId: string; readonly threadId: ThreadId }>)
     | undefined;
+  readonly onForkCreated?: ((conversationId: string) => Promise<boolean>) | undefined;
   readonly onFirstSendCompleted?:
     | ((conversationId: string, threadId: ThreadId) => void)
     | undefined;
@@ -3127,6 +3128,7 @@ export default function ChatView(props: ChatViewProps) {
   const sendSideChatStable = useStableCallback(sideChat.open);
   const { onConfirmRevertStable, onForkFromRunStable, onRevertTimelineTurnStable } =
     useTimelineRewind({
+      onForkCreated: botMode?.onForkCreated,
       environmentId,
       routeThreadRef,
       routeThreadKey,

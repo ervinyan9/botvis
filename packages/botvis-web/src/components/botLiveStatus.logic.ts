@@ -6,7 +6,7 @@ import type {
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
 
 import type { BotRosterItem } from "../api.ts";
-import { extractConversationIdFromHostThreadId } from "../scheduledTasksAdapter.ts";
+import { conversationIdForHostThread } from "../scheduledTasksAdapter.ts";
 import {
   type BotSidebarStatusKind,
   formatSidebarPreviewText,
@@ -232,7 +232,7 @@ export function mergeBotsWithLiveThreads(
 
   for (const thread of threads) {
     if (!isListedBotHostThread(thread)) continue;
-    const convId = extractConversationIdFromHostThreadId(thread.id);
+    const convId = conversationIdForHostThread(thread);
     if (!convId) continue;
     const botId = botIdByConvId.get(convId);
     if (!botId) continue;
@@ -432,7 +432,7 @@ export function resolveConversationTabStatusMap(
 
   for (const thread of threads) {
     if (!isListedBotHostThread(thread)) continue;
-    const convId = extractConversationIdFromHostThreadId(thread.id);
+    const convId = conversationIdForHostThread(thread);
     if (!convId) continue;
 
     const runtimeStatus = thread.runtime?.status ?? null;

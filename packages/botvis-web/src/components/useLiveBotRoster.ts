@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { botConversationThreadId } from "@botvis/contracts";
 import { ThreadId } from "@t3tools/contracts";
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
@@ -26,7 +27,7 @@ export function useLiveBotRoster() {
     : null;
   const activeSelectedThreadRef = useMemo(() => {
     if (!activeEnvId || !selectedConversationId) return null;
-    const expectedPrefix = `botvis:conv:${selectedConversationId}`;
+    const expectedPrefix = botConversationThreadId(selectedConversationId);
     const matching = threads.find(
       (thread) =>
         thread.environmentId === activeEnvId &&

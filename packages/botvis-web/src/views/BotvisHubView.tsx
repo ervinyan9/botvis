@@ -97,7 +97,7 @@ import {
   sortBotConversations,
 } from "../hubSelection.ts";
 import { BOTVIS_V02_LABELS, useBotvisLocale, useBotvisText } from "../i18n.ts";
-import { extractConversationIdFromHostThreadId } from "../scheduledTasksAdapter.ts";
+import { conversationIdForHostThread } from "../scheduledTasksAdapter.ts";
 import { BotvisInboxContent } from "./BotvisInboxView.tsx";
 import { BotvisPortfolioContent } from "./BotvisPortfolioView.tsx";
 
@@ -344,11 +344,11 @@ function BotvisHubViewContent() {
       const pendingThread = liveThreads.find((thread) => {
         if (thread.archivedAt !== null || thread.deletedAt !== null) return false;
         if (!thread.hasPendingApprovals && !thread.hasPendingUserInput) return false;
-        const convId = extractConversationIdFromHostThreadId(thread.id);
+        const convId = conversationIdForHostThread(thread);
         return convId !== null && botConvIds.has(convId);
       });
       if (pendingThread) {
-        const convId = extractConversationIdFromHostThreadId(pendingThread.id);
+        const convId = conversationIdForHostThread(pendingThread);
         if (convId) {
           setBotvisDraftConversation(activeBotForReadCheck.id, false);
           selectBotvisConversation(activeBotForReadCheck.id, convId);

@@ -24,7 +24,7 @@ import type {
 
 import type { BotRosterItem } from "../api.ts";
 import type { BotLocalReadOverride } from "../context/BotvisContext.tsx";
-import { extractConversationIdFromHostThreadId } from "../scheduledTasksAdapter.ts";
+import { conversationIdForHostThread } from "../scheduledTasksAdapter.ts";
 import { mergeBotsWithLiveThreads } from "./botLiveStatus.logic.ts";
 import {
   formatSidebarPreviewText,
@@ -154,7 +154,7 @@ export function buildTrayUnreadState(input: TrayUnreadBuildInput): DesktopTrayUn
     }
 
     const key = `${thread.environmentId}:${thread.id}`;
-    const convId = extractConversationIdFromHostThreadId(thread.id);
+    const convId = conversationIdForHostThread(thread);
     if (convId) {
       const conv = convById.get(convId);
       const bot = conv?.botId ? botsById.get(conv.botId) : undefined;

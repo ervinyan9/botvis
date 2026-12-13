@@ -1199,12 +1199,6 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           try: () => requireParam(params, "conversationId"),
           catch: (err) => err,
         });
-        const conv = cp.store.inbox.listConversations().find((c) => c.id === conversationId);
-        if (!conv) {
-          return yield* Effect.fail(
-            new NotFoundError(`Conversation "${conversationId}" not found`),
-          );
-        }
         const result = yield* ensureBotvisConversationThread(cp, conversationId);
         return jsonResponse(result, 200);
       }).pipe(

@@ -124,6 +124,8 @@ export interface BatchTaskActionInput {
 }
 
 export interface CreateConversationInput {
+  createdAt?: string | undefined;
+  updatedAt?: string | undefined;
   id?: string | undefined;
   botId?: string | null | undefined;
   title: string;
@@ -867,8 +869,8 @@ export class InboxStore {
       title: input.title.trim(),
       scope: input.scope ?? (input.projectId ? "project" : "global"),
       projectId: input.projectId ?? null,
-      createdAt: nowIso,
-      updatedAt: nowIso,
+      createdAt: input.createdAt ?? nowIso,
+      updatedAt: input.updatedAt ?? nowIso,
     };
     this.db
       .prepare(

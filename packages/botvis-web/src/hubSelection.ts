@@ -2,7 +2,7 @@ import type { Conversation } from "@botvis/contracts";
 
 import type { BotRosterItem } from "./api.ts";
 import { hashAvatarKey } from "./customBotAvatar.ts";
-import { extractConversationIdFromHostThreadId } from "./scheduledTasksAdapter.ts";
+import { conversationIdForHostThread } from "./scheduledTasksAdapter.ts";
 
 export interface BotHubSelection {
   readonly botId: string | null;
@@ -40,7 +40,7 @@ export function buildConversationActivityMap(
 ): ReadonlyMap<string, string> {
   const activityByConvId = new Map<string, string>();
   for (const thread of threads) {
-    const convId = extractConversationIdFromHostThreadId(thread.id);
+    const convId = conversationIdForHostThread(thread);
     if (!convId) continue;
     let latest: string | null = activityByConvId.get(convId) ?? null;
     latest = pickLaterTimestamp(latest, thread.latestUserMessageAt);

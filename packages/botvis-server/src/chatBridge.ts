@@ -2,6 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import { botConversationThreadId, isLegacyBotForkId } from "@botvis/contracts";
 import type {
   AssembledBotContext,
   BotProfile,
@@ -27,6 +28,7 @@ import {
   type ChatAttachment,
   type ModelSelection,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2ThreadShell,
   type OrchestrationV2TurnItem,
   type RuntimeMode,
   type ServerProvider,
@@ -81,6 +83,7 @@ import {
   type BotChatProcessSummary,
 } from "./chatProcess.ts";
 import type { BotvisControlPlane } from "./runtime.ts";
+import { NotFoundError } from "./errors.ts";
 import { inheritedSchedulePolicy, proposeCompletionMemory } from "./memoryCapture.ts";
 import { isBotvisTurnContextRegistered } from "./turnContext.ts";
 
@@ -772,7 +775,7 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
     const project = yield* ensureBotvisChatHostProject(projects, workspaceRoot);
     activeTurn.projectId = project.id;
 
-    const rawThreadKey = input.threadIdOverride ?? `botvis:conv:${input.conversationId}`;
+    const rawThreadKey = input.threadIdOverride ?? botConversationThreadId(input.conversationId);
     const baseThreadId = ThreadId.make(rawThreadKey);
     const attemptSuffix = input.attempt && input.attempt > 1 ? `:attempt:${input.attempt}` : "";
     const runtimeMode = resolveRequestedRuntimeMode(
@@ -1992,7 +1995,7 @@ const reconcileSingleTaskSession = Effect.fn("BotvisChatBridge.reconcileSingleTa
           ? taskReply.metadata.threadId
           : typeof task.metadata?.threadId === "string"
             ? task.metadata.threadId
-            : `botvis:conv:${targetConversationId}`;
+            : botConversationThreadId(targetConversationId);
       const prevRunId =
         taskReply?.runId ??
         (typeof taskReply?.metadata?.runId === "string" ? taskReply.metadata.runId : null) ??
@@ -2107,7 +2110,7 @@ const reconcileSingleTaskSession = Effect.fn("BotvisChatBridge.reconcileSingleTa
           ? taskReply.metadata.threadId
           : typeof task.metadata?.threadId === "string"
             ? task.metadata.threadId
-            : `botvis:conv:${targetConversationId}`;
+            : botConversationThreadId(targetConversationId);
       const rawRunId =
         taskReply.runId ??
         (typeof taskReply.metadata?.runId === "string" ? taskReply.metadata.runId : null);
@@ -2699,7 +2702,7 @@ export const launchBotvisTaskSession = Effect.fn("BotvisChatBridge.launchTaskSes
       },
     });
 
-    const convThreadId = `botvis:conv:${targetConversationId}`;
+    const convThreadId = botConversationThreadId(targetConversationId);
     patchTaskMetadata(input.cp, input.task.id, {
       targetConversationId,
       threadId: convThreadId,
@@ -3561,7 +3564,7 @@ export function makeBotWebhookHandler(cp: BotvisControlPlane): BotWebhookHandler
         .digest("hex");
       const id = "task_hook_" + key;
       const conversationId = "conv_hook_" + key;
-      const threadId = ThreadId.make("botvis:conv:" + conversationId);
+      const threadId = ThreadId.make(botConversationThreadId(conversationId));
       if (cp.store.inbox.getTask(id)) return threadId;
       const active = running.get(task.id) ?? new Set<string>();
       const permission = resolveBotRuntimeMode(bot.permissionMode, "approval-required");
@@ -3948,12 +3951,12 @@ export const ensureScheduleOccurrenceSession = Effect.fn(
   if (rootTask) {
     patchTaskMetadata(cp, rootTask.id, {
       targetConversationId: conversation.id,
-      threadId: `botvis:conv:${conversation.id}`,
+      threadId: botConversationThreadId(conversation.id),
     });
   }
 
   const hasRuntime = yield* hasHostChatRuntime;
-  let threadId = `botvis:conv:${conversation.id}`;
+  let threadId = botConversationThreadId(conversation.id);
   if (hasRuntime) {
     const ensured = yield* ensureBotvisConversationThread(cp, conversation.id).pipe(
       Effect.orElseSucceed(() => null),
@@ -4295,17 +4298,88 @@ function finalizeBotAssistantCompletion(input: {
   };
 }
 
-/** Idempotently bootstraps `botvis-chat-project` and creates `botvis:conv:<conversationId>`. */
+function forkConversationId(threadId: string): string | null {
+  if (isLegacyBotForkId(threadId)) return threadId;
+  return /^botvis:conv:(conv_fork_[^:]+)$/u.exec(threadId)?.[1] ?? null;
+}
+
+function registerBotFork(
+  cp: BotvisControlPlane,
+  thread: Pick<
+    OrchestrationV2ThreadShell,
+    | "id"
+    | "projectId"
+    | "title"
+    | "lineage"
+    | "createdAt"
+    | "updatedAt"
+    | "archivedAt"
+    | "deletedAt"
+  >,
+) {
+  const { lineage, id } = thread;
+  if (
+    thread.projectId !== BOTVIS_CHAT_PROJECT_ID ||
+    thread.archivedAt ||
+    thread.deletedAt ||
+    lineage.relationshipToParent !== "fork" ||
+    lineage.sideChat ||
+    !lineage.parentThreadId
+  )
+    return null;
+  const conversationId = forkConversationId(id);
+  if (!conversationId) return null;
+  const conversations = cp.store.inbox.listConversations();
+  const existing = conversations.find((c) => c.id === conversationId);
+  if (existing) return existing;
+  const parent = lineage.parentThreadId;
+  const sourceId = parent.startsWith("botvis:conv:")
+    ? parent.slice("botvis:conv:".length).split(":")[0]
+    : isLegacyBotForkId(parent)
+      ? String(parent)
+      : null;
+  const source = conversations.find((c) => c.id === sourceId);
+  if (!source?.botId) return null;
+  const conversation = cp.store.inbox.createConversation({
+    id: conversationId,
+    title: thread.title,
+    botId: source.botId,
+    scope: source.scope,
+    projectId: source.projectId,
+    createdAt: DateTime.formatIso(thread.createdAt),
+    updatedAt: DateTime.formatIso(thread.updatedAt),
+  });
+  cp.publishDomainEvent("conversation", conversation.id, "conversation.created", { conversation });
+  return conversation;
+}
+
 export const ensureBotvisConversationThread = Effect.fn(
   "BotvisChatBridge.ensureConversationThread",
 )(function* (cp: BotvisControlPlane, conversationId: string) {
+  const threadsOpt = yield* Effect.serviceOption(ThreadManagementService);
+  // The client can see the committed fork before the event watcher consumes thread.created.
+  if (conversationId.startsWith("conv_fork_") || isLegacyBotForkId(conversationId)) {
+    const threadId = ThreadId.make(botConversationThreadId(conversationId));
+    const shell = Option.isSome(threadsOpt)
+      ? yield* threadsOpt.value.getThreadShell(threadId)
+      : null;
+    const conversation = shell && registerBotFork(cp, shell);
+    if (!conversation || conversation.id !== conversationId) {
+      return yield* Effect.fail(new NotFoundError(`Conversation "${conversationId}" not found.`));
+    }
+    return {
+      projectId: String(shell.projectId),
+      threadId: String(threadId),
+      created: false,
+      conversation,
+    };
+  }
   const conv = cp.store.inbox.listConversations().find((c) => c.id === conversationId);
   if (!conv) {
-    return yield* Effect.fail(new Error(`Conversation "${conversationId}" not found.`));
+    return yield* Effect.fail(new NotFoundError(`Conversation "${conversationId}" not found.`));
   }
   const bot = conv.botId ? cp.store.getBot(conv.botId) : null;
 
-  const threadsOpt = yield* Effect.serviceOption(ThreadManagementService);
   const projectsOpt = yield* Effect.serviceOption(ProjectService);
   const providersOpt = yield* Effect.serviceOption(ProviderRegistry);
   const serverConfigOpt = yield* Effect.serviceOption(ServerConfig);
@@ -4344,7 +4418,7 @@ export const ensureBotvisConversationThread = Effect.fn(
       ? conv.title.trim()
       : (bot?.name ?? "Botvis");
 
-  const baseThreadId = ThreadId.make(`botvis:conv:${conversationId}`);
+  const baseThreadId = ThreadId.make(botConversationThreadId(conversationId));
   const baseCommandId = CommandId.make(`botvis:thread:create:${conversationId}`);
   const { threadId: resolvedThreadId, created } = yield* resolveOrCreateBotvisHostThread({
     threads,
@@ -4380,6 +4454,7 @@ interface WatchedHostRunState {
 }
 
 interface WatchedHostThreadState {
+  readonly legacyForkIds: Set<string>;
   readonly mirroredUserMessages: Set<string>;
   readonly mirroredRuns: Map<string, WatchedHostRunState>;
   readonly latestRunByThread: Map<string, RunId>;
@@ -4490,7 +4565,7 @@ export const syncBotReadWatermarkToHostThreads = Effect.fn(
   const nonce = Date.now().toString(36);
   const visitedAt = options.readAt ?? new Date().toISOString();
   for (const conv of botConversations) {
-    const threadId = ThreadId.make(`botvis:conv:${conv.id}`);
+    const threadId = ThreadId.make(botConversationThreadId(conv.id));
     const threadIdKey = String(threadId);
     const commandId = CommandId.make(
       `${BOTVIS_BOT_READ_SYNC_COMMAND_PREFIX}${options.unread ? "unread" : "visit"}:${conv.id}:${nonce}`,
@@ -4630,10 +4705,17 @@ const processWatchedHostThreadEvent = Effect.fn("BotvisChatBridge.processWatched
       yield* syncWatchedBotvisTaskRunEvent(cp, threads, taskId, threadIdStr, event);
       return;
     }
-    if (!threadIdStr.startsWith("botvis:conv:")) return;
-    const rest = threadIdStr.slice("botvis:conv:".length);
-    const colonIdx = rest.indexOf(":");
-    const convId = colonIdx >= 0 ? rest.slice(0, colonIdx) : rest;
+    if (event.type === "thread.created") {
+      const fork = registerBotFork(cp, event.payload);
+      if (fork && fork.id === threadIdStr) state.legacyForkIds.add(threadIdStr);
+      return;
+    }
+    const convId = threadIdStr.startsWith("botvis:conv:")
+      ? threadIdStr.slice("botvis:conv:".length).split(":")[0]
+      : state.legacyForkIds.has(threadIdStr)
+        ? threadIdStr
+        : null;
+    if (!convId) return;
     const conv = cp.store.inbox.listConversations().find((c) => c.id === convId);
     if (!conv) return;
 
@@ -4967,15 +5049,44 @@ export const watchBotvisHostThreads = Effect.fn("BotvisChatBridge.watchHostThrea
   if (Option.isNone(threadsOpt)) return;
   const threads = threadsOpt.value;
   const state: WatchedHostThreadState = {
+    legacyForkIds: new Set<string>(),
     mirroredUserMessages: new Set<string>(),
     mirroredRuns: new Map<string, WatchedHostRunState>(),
     latestRunByThread: new Map<string, RunId>(),
   };
 
-  yield* threads.streamDomainEvents.pipe(
-    Stream.runForEach((event) =>
-      processWatchedHostThreadEvent(cp, threads, state, event).pipe(Effect.ignore),
-    ),
+  const restoreForks = Effect.gen(function* () {
+    const active = yield* threads.listProjectThreads({
+      projectId: BOTVIS_CHAT_PROJECT_ID,
+      includeSubagents: false,
+    });
+    const missing: ThreadId[] = [];
+    for (const thread of active) {
+      if (thread.lineage.relationshipToParent !== "fork" || thread.lineage.sideChat) continue;
+      const id = forkConversationId(thread.id);
+      if (!id) continue;
+      if (!cp.store.inbox.getConversationOwner(id)) missing.push(thread.id);
+      else if (id === thread.id) state.legacyForkIds.add(id);
+    }
+    if (!missing.length) return;
+    const snapshot = yield* threads.getShellSnapshot({ threadIds: missing });
+    for (const thread of snapshot.threads.toSorted(
+      (a, b) => DateTime.toEpochMillis(a.createdAt) - DateTime.toEpochMillis(b.createdAt),
+    )) {
+      const conversation = registerBotFork(cp, thread);
+      if (conversation?.id === thread.id) state.legacyForkIds.add(thread.id);
+    }
+  }).pipe(Effect.catch((cause) => Effect.logError("Could not restore Bot forks", { cause })));
+  yield* Effect.all(
+    [
+      threads.streamDomainEvents.pipe(
+        Stream.runForEach((event) =>
+          processWatchedHostThreadEvent(cp, threads, state, event).pipe(Effect.ignore),
+        ),
+      ),
+      restoreForks,
+    ],
+    { concurrency: "unbounded", discard: true },
   );
 });
 

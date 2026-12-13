@@ -471,6 +471,7 @@ export interface StreamQuickCommandRunLogsHandlers {
 }
 
 export interface EnsureConversationThreadResponse {
+  readonly conversation?: Conversation | undefined;
   readonly conversationId: string;
   readonly projectId: string;
   readonly threadId: string;
@@ -1811,12 +1812,14 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         projectId: string;
         threadId: string;
         created: boolean;
+        conversation?: Conversation;
       }>(fillRoute(BOTVIS_HTTP_ROUTES.conversationEnsureThread, { conversationId }), {
         method: "POST",
         body: {},
       });
       return {
         conversationId,
+        conversation: raw.conversation,
         projectId: raw.projectId,
         threadId: raw.threadId,
         created: Boolean(raw.created),

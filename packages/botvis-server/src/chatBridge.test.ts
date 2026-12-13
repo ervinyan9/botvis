@@ -13,6 +13,7 @@ import {
   type ModelSelection,
   type ServerProvider,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -44,7 +45,7 @@ import {
   watchBotvisRestartContinuations,
 } from "./chatBridge.ts";
 import { BotvisControlPlane, BotvisControlPlaneService } from "./runtime.ts";
-import { BotvisTurnContextLive } from "./turnContext.ts";
+import { BotvisTurnContextLive, resolveBotvisThreadTarget } from "./turnContext.ts";
 
 function makeFakeProvider(
   instanceId: string,
@@ -2997,6 +2998,99 @@ describe("Botvis chatBridge", () => {
       }),
   );
 
+  it.effect("restores Bot forks and links live forks to their original threads exactly once", () =>
+    Effect.gen(function* () {
+      const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-fork-"));
+      const cp = new BotvisControlPlane({ dataDir: tmpDir });
+      try {
+        const bot = cp.store.saveBot({ id: "bot-fork", name: "Fork Bot", enabled: true });
+        const source = cp.store.inbox.createConversation({
+          title: "Source",
+          scope: "project",
+          projectId: "alpha",
+          botId: bot.id,
+        });
+        const parentThreadId = ThreadId.make(`botvis:conv:${source.id}:r123`);
+        const legacy = {
+          id: ThreadId.make("ba731c85-3928-4afb-be54-19516df54d7b"),
+          projectId: ProjectId.make("botvis-chat-project"),
+          title: "Earlier fork",
+          createdAt: DateTime.makeUnsafe("2026-07-01T00:00:00Z"),
+          updatedAt: DateTime.makeUnsafe("2026-07-01T00:00:00Z"),
+          lineage: { relationshipToParent: "fork", parentThreadId, rootThreadId: parentThreadId },
+          archivedAt: null,
+          deletedAt: null,
+        };
+        const live = {
+          ...legacy,
+          id: ThreadId.make("botvis:conv:conv_fork_live"),
+          title: "Nested fork",
+          lineage: { ...legacy.lineage, parentThreadId: legacy.id },
+        };
+        const skipped = [
+          { ...legacy, lineage: { ...legacy.lineage, sideChat: true } },
+          { ...legacy, lineage: { ...legacy.lineage, relationshipToParent: "subagent" } },
+          {
+            ...legacy,
+            lineage: { ...legacy.lineage, parentThreadId: "other", rootThreadId: "other" },
+          },
+          { ...legacy, projectId: ProjectId.make("another-project") },
+          { ...legacy, archivedAt: legacy.createdAt },
+          { ...legacy, deletedAt: legacy.createdAt },
+        ].map((thread, i) => ({ ...thread, id: ThreadId.make(`botvis:conv:conv_fork_skip_${i}`) }));
+        const fakeThreads = Layer.mock(ThreadManagementService)({
+          listProjectThreads: () => Effect.succeed([legacy, ...skipped] as never),
+          getShellSnapshot: () =>
+            Effect.succeed({ threads: [legacy, ...skipped], archivedThreads: [] } as never),
+          getThreadShell: (id) =>
+            Effect.succeed((id === legacy.id ? legacy : id === live.id ? live : null) as never),
+          streamDomainEvents: Stream.fromIterable(
+            [live, live].map((payload) => ({
+              type: "thread.created",
+              threadId: payload.id,
+              payload,
+            })),
+          ) as never,
+        });
+        const created: string[] = [];
+        cp.subscribe((event) => {
+          if (event.type === "conversation.created") created.push(event.aggregateId);
+        });
+        const watch = watchBotvisHostThreads(cp).pipe(Effect.provide(fakeThreads));
+        yield* watch;
+        expect(cp.store.inbox.getConversationOwner(legacy.id)?.botId).toBe(bot.id);
+        yield* watch;
+        const forks = cp.store.inbox
+          .listConversations()
+          .filter((c) => c.botId === bot.id && c.id !== source.id);
+        expect(forks).toHaveLength(2);
+        expect(created).toHaveLength(2);
+        for (const thread of [legacy, live]) {
+          const fork = forks.find((c) => c.title === thread.title);
+          expect(fork).toMatchObject({
+            botId: bot.id,
+            scope: "project",
+            projectId: "alpha",
+            createdAt: DateTime.formatIso(thread.createdAt),
+          });
+          const opened = yield* ensureBotvisConversationThread(cp, fork!.id).pipe(
+            Effect.provide(fakeThreads),
+          );
+          expect(opened).toMatchObject({ threadId: thread.id, created: false });
+          const target = yield* resolveBotvisThreadTarget(cp, thread.id);
+          expect(target).toMatchObject({
+            kind: "bot",
+            bot: { id: bot.id },
+            conversation: { id: fork!.id },
+          });
+        }
+      } finally {
+        cp.close();
+        NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    }),
+  );
+
   it.effect(
     "watchBotvisHostThreads mirrors user messages, auto-titles untitled conversations, and parses structured enrichments on completion",
     () =>
@@ -3059,6 +3153,7 @@ describe("Botvis chatBridge", () => {
           ].join("\n\n");
 
           const fakeThreads = Layer.mock(ThreadManagementService)({
+            listProjectThreads: () => Effect.succeed([]),
             streamDomainEvents: Stream.fromQueue(eventQueue) as never,
             getThreadRecords: () =>
               Effect.succeed({
@@ -3273,6 +3368,7 @@ describe("Botvis chatBridge", () => {
           });
 
           const fakeThreads = Layer.mock(ThreadManagementService)({
+            listProjectThreads: () => Effect.succeed([]),
             streamDomainEvents: Stream.fromQueue(eventQueue) as never,
             getThreadRecords: () =>
               Effect.succeed({
@@ -3506,6 +3602,7 @@ describe("Botvis chatBridge", () => {
           });
 
           const fakeThreads = Layer.mock(ThreadManagementService)({
+            listProjectThreads: () => Effect.succeed([]),
             streamDomainEvents: Stream.fromQueue(eventQueue) as never,
             getThreadRecords: () =>
               Effect.succeed({

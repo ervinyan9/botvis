@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import { botConversationThreadId } from "@botvis/contracts";
 import * as NodeCrypto from "node:crypto";
 import type {
   BotChoiceSelectionMode,
@@ -971,7 +972,7 @@ export const dispatchBotvisBotTask = Effect.fn("BotvisMcpTools.dispatchBotTask")
   const ensuredThread = yield* ensureBotvisConversationThread(cp, targetConversation.id).pipe(
     Effect.orElseSucceed(() => null),
   );
-  const targetThreadId = ensuredThread?.threadId ?? `botvis:conv:${targetConversation.id}`;
+  const targetThreadId = ensuredThread?.threadId ?? botConversationThreadId(targetConversation.id);
 
   const task = cp.store.inbox.createTask({
     title,

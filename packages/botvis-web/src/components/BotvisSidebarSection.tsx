@@ -103,7 +103,7 @@ import {
   useBotvisStore,
 } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
-import { extractConversationIdFromHostThreadId } from "../scheduledTasksAdapter.ts";
+import { conversationIdForHostThread } from "../scheduledTasksAdapter.ts";
 import { useLiveBotRoster } from "./useLiveBotRoster.ts";
 
 const DEFAULT_BOT_ID = "bot-default";
@@ -416,11 +416,11 @@ function BotvisBotsSidebarSection() {
       const pendingThread = threads.find((thread) => {
         if (thread.archivedAt !== null || thread.deletedAt !== null) return false;
         if (!thread.hasPendingApprovals && !thread.hasPendingUserInput) return false;
-        const convId = extractConversationIdFromHostThreadId(thread.id);
+        const convId = conversationIdForHostThread(thread);
         return convId !== null && botConvIds.has(convId);
       });
       if (pendingThread) {
-        const convId = extractConversationIdFromHostThreadId(pendingThread.id);
+        const convId = conversationIdForHostThread(pendingThread);
         if (convId) {
           setBotvisDraftConversation(bot.id, false);
           selectBotvisConversation(bot.id, convId);

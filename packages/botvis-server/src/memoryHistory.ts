@@ -1,3 +1,4 @@
+import { botConversationThreadId } from "@botvis/contracts";
 import type { MemoryHistoryOptimizationStatus } from "@botvis/contracts";
 import {
   type BotvisProjectionsStore,
@@ -50,7 +51,7 @@ function compare(a: MemoryHistoryCursor, b: MemoryHistoryCursor) {
 
 function resolveSource(store: BotvisProjectionsStore, msg: Message) {
   const inbox = "conversationId" in msg;
-  const threadId = inbox ? "botvis:conv:" + msg.conversationId : msg.threadId;
+  const threadId = inbox ? botConversationThreadId(msg.conversationId) : msg.threadId;
   const sourceRef = inbox
     ? `conversation:${msg.conversationId}:${msg.messageId}`
     : `turn:${threadId}:${msg.messageId}`;

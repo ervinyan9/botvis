@@ -1,5 +1,6 @@
+import { isLegacyBotForkId } from "@botvis/contracts";
 import type { Conversation, InboxTask, ProjectInstance } from "@botvis/contracts";
-import type { ModelSelection } from "@t3tools/contracts";
+import type { ModelSelection, OrchestrationV2AppThreadLineage } from "@t3tools/contracts";
 
 import type { BotRosterItem } from "./api.ts";
 import { formatShortTimestamp } from "./sorting.ts";
@@ -99,6 +100,20 @@ export function formatHostScheduleSummary(
     case "webhook":
       return "Webhook";
   }
+}
+
+export function conversationIdForHostThread(thread: {
+  readonly id: string;
+  readonly lineage?: OrchestrationV2AppThreadLineage | undefined;
+}): string | null {
+  if (
+    thread.lineage?.relationshipToParent === "fork" &&
+    !thread.lineage.sideChat &&
+    thread.lineage.rootThreadId?.startsWith("botvis:conv:") &&
+    isLegacyBotForkId(thread.id)
+  )
+    return thread.id;
+  return extractConversationIdFromHostThreadId(thread.id);
 }
 
 export function extractConversationIdFromHostThreadId(threadId: string | null): string | null {

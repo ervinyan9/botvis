@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SparklesIcon } from "lucide-react";
+import { botConversationThreadId } from "@botvis/contracts";
 import type { BotStarterPrompt, Conversation, ProjectInstance } from "@botvis/contracts";
 import {
   ProviderInstanceId,
@@ -94,7 +95,8 @@ export function BotvisBotChatView({
   const resolvedServerThreadId = useMemo(() => {
     if (!effectiveConversationId) return null;
     const rawId =
-      ensuredThreadByConv[effectiveConversationId] ?? `botvis:conv:${effectiveConversationId}`;
+      ensuredThreadByConv[effectiveConversationId] ??
+      botConversationThreadId(effectiveConversationId);
     return ThreadId.make(rawId);
   }, [effectiveConversationId, ensuredThreadByConv]);
 
@@ -431,6 +433,13 @@ export function BotvisBotChatView({
       leadingEntries,
       onEnsureBotThreadForFirstSend: handleEnsureBotThreadForFirstSend,
       onFirstSendCompleted: handleFirstSendCompleted,
+      onForkCreated: async (conversationId) => {
+        const { conversation, threadId } = await api.ensureConversationThread(conversationId);
+        if (!conversation || conversation.botId !== activeBot.id) return false;
+        setEnsuredThreadByConv((prev) => ({ ...prev, [conversationId]: threadId }));
+        onConversationCreated(conversation);
+        return true;
+      },
       onOpenChangedFiles: () => onChangedFilesOpenChange(true),
     }),
     [
@@ -442,6 +451,8 @@ export function BotvisBotChatView({
       effectiveConversationId,
       handleEnsureBotThreadForFirstSend,
       handleFirstSendCompleted,
+      api,
+      onConversationCreated,
       leadingEntries,
       onChangedFilesOpenChange,
     ],
