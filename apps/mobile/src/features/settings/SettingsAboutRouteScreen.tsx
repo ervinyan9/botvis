@@ -1,23 +1,18 @@
-import { T, useGT } from "gt-react-native";
-import * as Dialog from "../../components/ui/Dialog";
-import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
-import * as Application from "expo-application";
-import Constants from "expo-constants";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
-import { useRef, useState } from "react";
-import { Linking, Pressable, View } from "react-native";
+import * as Application from "expo-application";
+import { useGT, useLocale } from "gt-react-native";
+import { useRef } from "react";
+import { Linking } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { AppText as Text } from "../../components/ui/AppText";
-import { SymbolView } from "../../components/ui/AppSymbol";
-import { useDeadlinePassed } from "../../lib/clock";
+import * as Dialog from "../../components/ui/Dialog";
+import { ListActionRow } from "../../components/ui/ListActionRow";
+import { ListRowLayout } from "../../components/ui/ListRowLayout";
+import { Progress } from "../../components/ui/Progress";
+import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { useBotvisMobileLocale } from "../botvis/i18n";
-import {
-  type AppUpdateCheckState,
-  isAppUpdateCheckAvailable,
-  registerHiddenUpdateTap,
-  runAppUpdateCheck,
-} from "../updates/app-updates";
+import { runAppUpdateCheck } from "../updates/app-updates";
+import { useAppUpdateStatus } from "../updates/useAppUpdateStatus";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsScreen } from "./components/SettingsScreen";
@@ -35,100 +30,85 @@ export function SettingsAboutRouteScreen() {
         contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
+        <UpdatesSection />
         <AppSettingsSection />
       </ScrollView>
     </SettingsScreen>
   );
 }
 
-function AppSettingsSection() {
+function UpdatesSection() {
   const gt = useGT();
-  const docsAddress = useBotvisMobileLocale() === "zh" ? "botvis.dev/zh/docs" : "botvis.dev/docs";
-  const [checkState, setCheckState] = useState<{
-    readonly state: AppUpdateCheckState;
-    // "Up to date" is a confirmation that fades back to idle.
-    readonly settledUntil: number | null;
-  }>({ state: "idle", settledUntil: null });
-  const confirmationExpired = useDeadlinePassed(checkState.settledUntil);
-  const updateState =
-    checkState.state === "current" && confirmationExpired ? "idle" : checkState.state;
+  const locale = useLocale();
+  const { versionLabel, status, statusLabel, lastChecked, progress } = useAppUpdateStatus();
+  const busy = status === "checking" || status === "downloading" || status === "restarting";
   const updateInFlight = useRef(false);
-  const hiddenUpdateTapCount = useRef(0);
-
-  const version = Constants.expoConfig?.version ?? "0.0.0";
-  // Match app.config.ts's production fallback to avoid mislabeling builds as development.
-  const variant = (Constants.expoConfig?.extra?.appVariant as string | undefined) ?? "production";
-  const variantLabel = variant === "production" ? "" : capitalize(variant);
-  // EAS assigns build numbers remotely; only the installed binary knows its own.
+  const native = Application.nativeApplicationVersion;
   const build = Application.nativeBuildVersion;
-  const versionWithBuild = build ? `${version} (${build})` : version;
-  const versionLabel = variantLabel ? `${versionWithBuild} · ${variantLabel}` : versionWithBuild;
-  const updateCheckAvailable = isAppUpdateCheckAvailable();
-  const busy =
-    updateState === "checking" || updateState === "downloading" || updateState === "restarting";
+  const nativeLabel = native && build ? `${native} (${build})` : (native ?? gt("Unavailable"));
 
   async function checkForUpdate() {
-    // disabled updates next render; the ref blocks same-frame double taps.
-    if (updateInFlight.current) return;
+    if (updateInFlight.current || busy || status === "disabled") return;
     updateInFlight.current = true;
-    // Failures arrive through onFailure; the settled result only matters for unlocking.
-    await settlePromise(() =>
+    const result = await settlePromise(() =>
       runAppUpdateCheck({
-        applyMode: "immediate",
+        applyMode: status === "ready" ? "immediate" : "background",
+        nativeUpdatePending: status === "ready",
         onFailure: (message) => Dialog.alert(gt("Update failed"), message),
-        onStateChange: (state) =>
-          setCheckState({
-            state,
-            settledUntil: state === "current" ? Date.now() + 3000 : null,
-          }),
       }),
     );
     updateInFlight.current = false;
+    if (result._tag === "Failure") Dialog.alert(gt("Update failed"));
   }
 
-  function handleVersionPress() {
-    if (!updateCheckAvailable || updateInFlight.current) return;
-    const tap = registerHiddenUpdateTap(hiddenUpdateTapCount.current);
-    hiddenUpdateTapCount.current = tap.nextCount;
-    if (tap.shouldCheck) {
-      void checkForUpdate();
-    }
-  }
-
-  const statusLabel =
-    updateState === "checking"
-      ? gt("Checking…")
-      : updateState === "downloading"
-        ? gt("Downloading…")
-        : updateState === "ready"
-          ? gt("Update ready")
-          : updateState === "restarting"
-            ? gt("Restarting…")
-            : updateState === "current"
-              ? gt("Up to date")
-              : null;
-
-  const versionRow = (
-    <View className="flex-row items-center gap-4 p-4">
-      <SymbolView
-        name="info.circle"
-        size={22}
-        tintColorClassName="accent-icon"
-        type="monochrome"
-        weight="regular"
+  return (
+    <SettingsSection title={gt("Updates")}>
+      <ListRowLayout
+        icon="info.circle"
+        label={gt("Running version")}
+        detail={versionLabel}
+        description={statusLabel}
+        meta={
+          status === "downloading" ? <Progress value={progress} label={statusLabel} /> : undefined
+        }
       />
-      <Text className="flex-1 text-lg text-foreground">
-        <T>Version</T>
-      </Text>
-      <View className="items-end">
-        <Text className="text-lg text-foreground-muted">{versionLabel}</Text>
-        {statusLabel ? (
-          <Text className="text-xs text-foreground-muted/70">{statusLabel}</Text>
-        ) : null}
-      </View>
-    </View>
+      <ListRowLayout
+        icon="internaldrive"
+        label={gt("Installed app version")}
+        detail={nativeLabel}
+      />
+      <ListRowLayout
+        icon="clock"
+        label={gt("Last checked")}
+        description={
+          lastChecked
+            ? lastChecked.toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" })
+            : gt("Not checked yet")
+        }
+      />
+      <ListActionRow
+        icon="arrow.clockwise"
+        label={status === "ready" ? gt("Install Now") : gt("Check for updates")}
+        loading={busy}
+        disabled={status === "disabled"}
+        onPress={() => void checkForUpdate()}
+      />
+      <SettingsRow
+        icon="arrow.up.right"
+        label={gt("Release notes")}
+        onPress={() => {
+          void Linking.openURL("https://github.com/yaakua/botvis/releases").catch(() =>
+            Dialog.alert(gt("Could not open release notes.")),
+          );
+        }}
+      />
+    </SettingsSection>
   );
+}
 
+function AppSettingsSection() {
+  const gt = useGT();
+  const docsAddress = useBotvisMobileLocale() === "zh" ? "botvis.dev/zh/docs" : "botvis.dev/docs";
   return (
     <SettingsSection title={gt("App", { $context: "settings section about this mobile app" })}>
       <SettingsRow
@@ -151,22 +131,6 @@ function AppSettingsSection() {
         target="SettingsOpenSourceLicenses"
       />
       <SettingsRow icon="doc.text" label={gt("Legal")} fullScreenTarget="SettingsLegal" />
-      {updateCheckAvailable ? (
-        <Pressable
-          accessibilityLabel={gt("Version {version}", { version: versionLabel })}
-          accessibilityRole="text"
-          disabled={busy}
-          onPress={handleVersionPress}
-        >
-          {versionRow}
-        </Pressable>
-      ) : (
-        versionRow
-      )}
     </SettingsSection>
   );
-}
-
-function capitalize(value: string): string {
-  return value.length > 0 ? value.charAt(0).toUpperCase() + value.slice(1) : value;
 }

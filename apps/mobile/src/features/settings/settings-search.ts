@@ -160,6 +160,9 @@ const SETTINGS_SEARCH_TERMS = {
     msg("manage environments", { $context: "settings search keyword" }),
   ],
   SettingsAbout: [
+    "OTA",
+    msg("Check for updates"),
+    msg("Release notes"),
     msg("version", { $context: "settings search keyword" }),
     msg("diagnostics", { $context: "settings search keyword" }),
     msg("client storage", { $context: "settings search keyword" }),

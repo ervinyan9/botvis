@@ -6,6 +6,7 @@ import {
   buildRelayUpdateManifestUrl,
   createAppUpdateDeferral,
   extractRelayOriginFromEnvironmentUrl,
+  getAppUpdateStatus,
   installAppUpdateChecks,
   resetAppliedRelayUpdateUrlForTests,
   runAppUpdateCheck,
@@ -79,6 +80,40 @@ function makeAvailableUpdateClient(overrides: Partial<AppUpdateClient> = {}): Ap
   });
 }
 
+describe("getAppUpdateStatus", () => {
+  const idle = {
+    isRestarting: false,
+    isUpdatePending: false,
+    isUpdateAvailable: false,
+    isChecking: false,
+    isDownloading: false,
+    isStartupProcedureRunning: false,
+  };
+  const checked = { ...idle, lastCheckForUpdateTimeSinceRestart: new Date("2026-12-12T09:10:21Z") };
+
+  it("requires a completed check before confirming the running version", () => {
+    expect(getAppUpdateStatus(false, checked)).toBe("disabled");
+    expect(getAppUpdateStatus(true, idle)).toBe("idle");
+    expect(getAppUpdateStatus(true, checked)).toBe("current");
+    expect(getAppUpdateStatus(true, { ...checked, checkError: new Error("offline") })).toBe(
+      "failed",
+    );
+    expect(getAppUpdateStatus(true, { ...checked, isChecking: true })).toBe("checking");
+  });
+
+  it("keeps native downloads and pending installs visible across checks", () => {
+    const available = { ...checked, isUpdateAvailable: true };
+    expect(getAppUpdateStatus(true, available)).toBe("available");
+    const failed = { ...available, downloadError: new Error("offline") };
+    expect(getAppUpdateStatus(true, failed)).toBe("failed");
+    expect(getAppUpdateStatus(true, { ...failed, isDownloading: true })).toBe("downloading");
+    expect(getAppUpdateStatus(true, { ...checked, isUpdatePending: true })).toBe("ready");
+    expect(
+      getAppUpdateStatus(true, { ...checked, isUpdatePending: true, isRestarting: true }),
+    ).toBe("restarting");
+  });
+});
+
 describe("runAppUpdateCheck", () => {
   it("flushes pending writes before restarting", async () => {
     const client = makeAvailableUpdateClient();
@@ -96,17 +131,26 @@ describe("runAppUpdateCheck", () => {
     expect(flushOrder).toBeLessThan(reloadOrder);
   });
 
-  it("restarts into an already-downloaded update when the user asks to install", async () => {
-    const client = makeUpdateClient();
-    const { environment } = makeUpdateEnvironment();
-    const deferral = createAppUpdateDeferral();
-    deferral.pendingInstall = true;
+  it.each(["native", "deferred"])(
+    "installs a pending %s download without another network check",
+    async (source) => {
+      const client = makeUpdateClient();
+      const { environment } = makeUpdateEnvironment();
+      const deferral = createAppUpdateDeferral();
+      deferral.pendingInstall = source === "deferred";
 
-    await runAppUpdateCheck({ applyMode: "immediate", client, deferral, environment });
+      await runAppUpdateCheck({
+        applyMode: "immediate",
+        nativeUpdatePending: source === "native",
+        client,
+        deferral,
+        environment,
+      });
 
-    expect(client.checkForUpdateAsync).not.toHaveBeenCalled();
-    expect(client.reloadAsync).toHaveBeenCalledOnce();
-  });
+      expect(client.checkForUpdateAsync).not.toHaveBeenCalled();
+      expect(client.reloadAsync).toHaveBeenCalledOnce();
+    },
+  );
 
   it("honors an immediate request that joined an in-flight background check", async () => {
     let resolveCheck!: (result: {
@@ -323,9 +367,9 @@ describe("installAppUpdateChecks", () => {
 
 describe("relay OTA update URL override", () => {
   it("extracts relay origin from /m/<machineId> URLs and known relay nodes", () => {
-    expect(
-      extractRelayOriginFromEnvironmentUrl("https://botvis.youidian.com/m/mac-studio-1"),
-    ).toBe("https://botvis.youidian.com");
+    expect(extractRelayOriginFromEnvironmentUrl("https://botvis.youidian.com/m/mac-studio-1")).toBe(
+      "https://botvis.youidian.com",
+    );
     expect(extractRelayOriginFromEnvironmentUrl("http://192.168.1.20:8080/m/dev-box")).toBe(
       "http://192.168.1.20:8080",
     );

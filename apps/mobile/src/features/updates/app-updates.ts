@@ -64,6 +64,7 @@ const appUpdateDeferral = createAppUpdateDeferral();
 
 interface AppUpdateCheckOptions {
   readonly applyMode?: "background" | "immediate";
+  readonly nativeUpdatePending?: boolean;
   readonly client?: AppUpdateClient;
   readonly deferral?: AppUpdateDeferral;
   readonly environment?: AppUpdateEnvironment;
@@ -89,7 +90,6 @@ interface Deferred {
   readonly resolve: () => void;
 }
 
-const HIDDEN_UPDATE_TAP_COUNT = 5;
 const UPDATE_CHECK_UNAVAILABLE_ERROR_CODES = new Set([
   "ERR_NOT_AVAILABLE_IN_DEV_CLIENT",
   "ERR_UPDATES_DISABLED",
@@ -167,21 +167,29 @@ export function isAppUpdateCheckAvailable(client: Pick<AppUpdateClient, "isEnabl
   return client.isEnabled && !(typeof __DEV__ !== "undefined" && __DEV__);
 }
 
-export function registerHiddenUpdateTap(count: number): {
-  readonly nextCount: number;
-  readonly shouldCheck: boolean;
-} {
-  const nextCount = count + 1;
-  if (nextCount >= HIDDEN_UPDATE_TAP_COUNT) {
-    return {
-      nextCount: 0,
-      shouldCheck: true,
-    };
-  }
-  return {
-    nextCount,
-    shouldCheck: false,
-  };
+export function getAppUpdateStatus(
+  enabled: boolean,
+  update: Pick<
+    Updates.UseUpdatesReturnType,
+    | "isRestarting"
+    | "isDownloading"
+    | "isChecking"
+    | "isStartupProcedureRunning"
+    | "isUpdatePending"
+    | "isUpdateAvailable"
+    | "checkError"
+    | "downloadError"
+    | "lastCheckForUpdateTimeSinceRestart"
+  >,
+) {
+  if (!enabled) return "disabled";
+  if (update.isRestarting) return "restarting";
+  if (update.isDownloading) return "downloading";
+  if (update.isChecking || update.isStartupProcedureRunning) return "checking";
+  if (update.isUpdatePending) return "ready";
+  if (update.checkError || (update.isUpdateAvailable && update.downloadError)) return "failed";
+  if (update.isUpdateAvailable) return "available";
+  return update.lastCheckForUpdateTimeSinceRestart ? "current" : "idle";
 }
 
 export async function runAppUpdateCheck(options: AppUpdateCheckOptions = {}): Promise<void> {
@@ -192,7 +200,7 @@ export async function runAppUpdateCheck(options: AppUpdateCheckOptions = {}): Pr
     await observeAppUpdateCheck(appUpdateCheckInFlight, options);
     if (options.applyMode === "immediate") {
       const deferral = options.deferral ?? appUpdateDeferral;
-      if (deferral.pendingInstall) {
+      if (deferral.pendingInstall || options.nativeUpdatePending) {
         const environment = options.environment ?? defaultAppUpdateEnvironment;
         await installPendingAppUpdate(client, environment, deferral, options);
       }
@@ -221,6 +229,7 @@ export async function runAppUpdateCheck(options: AppUpdateCheckOptions = {}): Pr
 
   const execution = performAppUpdateCheck(client, {
     applyMode: options.applyMode,
+    nativeUpdatePending: options.nativeUpdatePending,
     deferral: options.deferral,
     environment: options.environment,
     onFailure: (message) => {
@@ -291,7 +300,10 @@ async function performAppUpdateCheck(
   const environment = options.environment ?? defaultAppUpdateEnvironment;
   const deferral = options.deferral ?? appUpdateDeferral;
 
-  if (options.applyMode === "immediate" && deferral.pendingInstall) {
+  if (
+    options.applyMode === "immediate" &&
+    (deferral.pendingInstall || options.nativeUpdatePending)
+  ) {
     await installPendingAppUpdate(client, environment, deferral, options);
     return;
   }

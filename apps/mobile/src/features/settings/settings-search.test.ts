@@ -4,6 +4,7 @@ import { filterSettingsSections } from "./settings-search";
 
 const SECTIONS = [
   { rows: [{ id: "usage", label: "Usage" }] },
+  { rows: [{ id: "SettingsAbout", label: "About" }] },
   {
     title: "Connections",
     rows: [
@@ -58,6 +59,8 @@ describe("filterSettingsSections", () => {
       query: "accounts",
       expected: [["Server settings", ["Provider accounts"]]],
     },
+    { query: "OTA", expected: [[null, ["About"]]] },
+    { query: "check for updates", expected: [[null, ["About"]]] },
     { query: "usage", expected: [[null, ["Usage"]]] },
     { query: "zzzz", expected: [] },
   ])("$query", ({ query, expected }) => {

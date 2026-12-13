@@ -22,6 +22,7 @@ import { SUPPORTED_LOCALES } from "../../i18n/locales";
 import { cn } from "../../lib/cn";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { useSettingsEnvironmentFilter } from "../settings/settings-environment-filter";
+import { useAppUpdateStatus } from "../updates/useAppUpdateStatus";
 import { useBotvisMobileText } from "./i18n";
 import {
   closeQuickSettingsDrawer,
@@ -72,6 +73,38 @@ function DrawerRow(props: { readonly item: QuickSettingItem; readonly isLast: bo
           {item.value}
         </Text>
       ) : null}
+      <SymbolView name="chevron.right" size={12} tintColorClassName="accent-icon-muted" />
+    </Pressable>
+  );
+}
+
+function VersionFooter({ onPress }: { readonly onPress: () => void }) {
+  const { versionLabel, status, statusLabel } = useAppUpdateStatus();
+  const t = useBotvisMobileText();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${t("About Botvis", "关于 Botvis")}, ${versionLabel}, ${statusLabel}`}
+      onPress={onPress}
+      className="flex-row items-center gap-3 border-t border-border-subtle px-5 py-3 active:opacity-70"
+    >
+      <View className="min-w-0 flex-1 gap-1">
+        <Text textRole="footnote" className="font-t3-medium text-foreground">
+          Botvis {versionLabel}
+        </Text>
+        <View className="flex-row items-center gap-1.5">
+          {status === "current" ? (
+            <SymbolView
+              name="checkmark.circle.fill"
+              size={14}
+              tintColorClassName="accent-adaptive-emerald-600-400"
+            />
+          ) : null}
+          <Text textRole="caption" className="shrink text-foreground-muted">
+            {statusLabel}
+          </Text>
+        </View>
+      </View>
       <SymbolView name="chevron.right" size={12} tintColorClassName="accent-icon-muted" />
     </Pressable>
   );
@@ -359,6 +392,7 @@ export function QuickSettingsDrawer() {
                     </View>
                   </View>
                 </ScrollView>
+                <VersionFooter onPress={() => navigateDirect("SettingsAbout")} />
               </SafeAreaView>
             </View>
           </Animated.View>
