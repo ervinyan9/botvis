@@ -626,7 +626,7 @@ export function BotvisTasksSidebarSection() {
       closeBotvisTaskDrawer();
       closeBotvisScheduleDrawer();
 
-      if (run.source === "host") {
+      if (run.source === "host" && !(run.conversationId && run.botId)) {
         if (run.threadId && run.environmentId) {
           void navigate({
             to: "/$environmentId/$threadId",
@@ -1717,29 +1717,31 @@ export function BotvisTasksSidebarSection() {
 
                       {/* Schedule hover actions */}
                       <div className="pointer-events-none absolute top-1.5 right-1.5 hidden items-center gap-0.5 rounded-md bg-sidebar/95 p-0.5 shadow-2xs group-hover/sched-row:pointer-events-auto group-hover/sched-row:flex">
-                        <Tooltip>
-                          <TooltipTrigger
-                            render={
-                              <button
-                                type="button"
-                                aria-label={t("Run now", "立即执行")}
-                                disabled={isTriggering}
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  void handleTriggerSchedule(group);
-                                }}
-                                className="inline-flex size-5 cursor-pointer items-center justify-center rounded text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground disabled:opacity-50"
-                              >
-                                {isTriggering ? (
-                                  <Loader2Icon className="size-3 animate-spin" />
-                                ) : (
-                                  <PlayIcon className="size-3" />
-                                )}
-                              </button>
-                            }
-                          />
-                          <TooltipPopup side="right">{t("Run now", "立即触发一次")}</TooltipPopup>
-                        </Tooltip>
+                        {!group.webhook && (
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <button
+                                  type="button"
+                                  aria-label={t("Run now", "立即执行")}
+                                  disabled={isTriggering}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    void handleTriggerSchedule(group);
+                                  }}
+                                  className="inline-flex size-5 cursor-pointer items-center justify-center rounded text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground disabled:opacity-50"
+                                >
+                                  {isTriggering ? (
+                                    <Loader2Icon className="size-3 animate-spin" />
+                                  ) : (
+                                    <PlayIcon className="size-3" />
+                                  )}
+                                </button>
+                              }
+                            />
+                            <TooltipPopup side="right">{t("Run now", "立即触发一次")}</TooltipPopup>
+                          </Tooltip>
+                        )}
                         <Tooltip>
                           <TooltipTrigger
                             render={
@@ -1769,15 +1771,17 @@ export function BotvisTasksSidebarSection() {
                         {visibleRuns.length === 0 ? (
                           <div className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-[11px] text-sidebar-muted-foreground">
                             <span>{t("No runs yet", "暂无执行记录")}</span>
-                            <button
-                              type="button"
-                              disabled={isTriggering}
-                              onClick={() => void handleTriggerSchedule(group)}
-                              className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium text-sidebar-foreground/85 hover:bg-sidebar-row-hover"
-                            >
-                              <PlayIcon className="size-2.5" />
-                              <span>{t("Run", "立即运行")}</span>
-                            </button>
+                            {!group.webhook && (
+                              <button
+                                type="button"
+                                disabled={isTriggering}
+                                onClick={() => void handleTriggerSchedule(group)}
+                                className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium text-sidebar-foreground/85 hover:bg-sidebar-row-hover"
+                              >
+                                <PlayIcon className="size-2.5" />
+                                <span>{t("Run", "立即运行")}</span>
+                              </button>
+                            )}
                           </div>
                         ) : (
                           <>

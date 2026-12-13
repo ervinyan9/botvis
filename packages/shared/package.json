@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./webhookTemplate": {
+      "types": "./src/webhookTemplate.ts",
+      "import": "./src/webhookTemplate.ts"
+    },
     "./png": {
       "types": "./src/png.ts",
       "import": "./src/png.ts"

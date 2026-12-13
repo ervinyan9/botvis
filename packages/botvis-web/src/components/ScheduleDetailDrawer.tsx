@@ -712,8 +712,14 @@ export function ScheduleDetailDrawer() {
               {isHost && hostTask ? (
                 <>
                   <span>{formatHostScheduleSummary(hostTask.schedule, locale)}</span>
-                  {hostTimeZone ? <span>· {hostTimeZone}</span> : null}
-                  {hostProjectName ? (
+                  {hostTimeZone && hostTask.schedule.type !== "webhook" ? (
+                    <span>· {hostTimeZone}</span>
+                  ) : null}
+                  {hostTask.schedule.type === "webhook" && hostTask.schedule.bot ? (
+                    <span>
+                      {t("Bot", "Bot")} · {hostTask.schedule.bot.id}
+                    </span>
+                  ) : hostProjectName ? (
                     <span>
                       · {t("Project", "项目")}: {hostProjectName}
                     </span>
@@ -735,15 +741,19 @@ export function ScheduleDetailDrawer() {
 
           {hasRecord ? (
             <div className="flex flex-wrap items-center gap-2 pt-2">
-              <Button
-                size="xs"
-                variant="default"
-                disabled={busyAction !== null}
-                onClick={() => void handleTriggerNow()}
-              >
-                <PlayIcon className="size-3.5" />
-                {busyAction === "trigger" ? t("Running...", "执行中...") : t("Run Now", "立即触发")}
-              </Button>
+              {hostTask?.schedule.type !== "webhook" && (
+                <Button
+                  size="xs"
+                  variant="default"
+                  disabled={busyAction !== null}
+                  onClick={() => void handleTriggerNow()}
+                >
+                  <PlayIcon className="size-3.5" />
+                  {busyAction === "trigger"
+                    ? t("Running...", "执行中...")
+                    : t("Run Now", "立即触发")}
+                </Button>
+              )}
               <Button
                 size="xs"
                 variant="outline"

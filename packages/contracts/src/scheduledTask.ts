@@ -155,7 +155,14 @@ const ScheduledTaskWebhookFilters = Schema.Array(ScheduledTaskWebhookFilter)
     description: "All must match. Max 16. Omitted: keep stored. [] clears.",
   });
 
+const BotWebhookTarget = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  concurrency: Schema.Literals(["queue", "skip", "allow"]),
+  useBotModel: Schema.Boolean,
+});
+
 const ScheduledTaskWebhookSchedule = Schema.Struct({
+  bot: Schema.optionalKey(BotWebhookTarget),
   type: Schema.Literal("webhook"),
   signature: Schema.NullOr(ScheduledTaskWebhookSignature),
   maxDeliveryAgeMinutes: Schema.optional(Schema.NullOr(WebhookMaxDeliveryAgeMinutes)),
@@ -166,6 +173,7 @@ const ScheduledTaskWebhookSchedule = Schema.Struct({
 });
 
 const ScheduledTaskUpsertWebhookSchedule = Schema.Struct({
+  bot: Schema.optionalKey(BotWebhookTarget),
   type: Schema.Literal("webhook"),
   signature: Schema.optional(
     Schema.NullOr(

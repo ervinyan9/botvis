@@ -7,7 +7,12 @@ import {
   forkParked,
   ThreadManagementService,
 } from "../../../apps/server/src/extensionApi.ts";
-import { watchBotvisHostThreads, watchCoreProjectMetadataUpdates } from "./chatBridge.ts";
+import { ScheduledTaskService } from "../../../apps/server/src/scheduledTasks/ScheduledTaskService.ts";
+import {
+  makeBotWebhookHandler,
+  watchBotvisHostThreads,
+  watchCoreProjectMetadataUpdates,
+} from "./chatBridge.ts";
 import { BOTVIS_HTTP_ROUTE_CONTRIBUTIONS } from "./httpRoutes.ts";
 import { BotvisMcpToolsLive } from "./mcpTools.ts";
 import { BOTVIS_RPC_CONTRIBUTION } from "./rpc.ts";
@@ -22,6 +27,15 @@ const BotvisTurnContextFeatureLive = BotvisTurnContextLive.pipe(
 const BotvisHostThreadWatcherLive = Layer.effectDiscard(
   Effect.gen(function* () {
     const cp = yield* BotvisControlPlaneService;
+    const schedules = yield* Effect.serviceOption(ScheduledTaskService);
+    if (schedules._tag === "Some" && schedules.value.registerBotWebhooks) {
+      const context = yield* Effect.context<never>();
+      const handler = makeBotWebhookHandler(cp);
+      yield* schedules.value.registerBotWebhooks({
+        ...handler,
+        launch: (input) => handler.launch(input).pipe(Effect.provideContext(context)),
+      });
+    }
     const threads = yield* Effect.serviceOption(ThreadManagementService);
     if (threads._tag === "Some") {
       yield* forkParked(

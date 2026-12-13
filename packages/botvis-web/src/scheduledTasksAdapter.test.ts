@@ -83,6 +83,18 @@ const sampleConversation: Conversation = {
   updatedAt: "2026-12-06T00:00:00.000Z",
 };
 
+it("keeps Bot hooks with their explicit owner regardless of shared project scope", () => {
+  const task = makeHostTask({ schedule: { type: "webhook", bot: { id: sampleBot.id } } });
+  const context = { bots: [sampleBot], conversations: [], botvisProjects: [sampleProject] };
+  expect(resolveHostScheduledTaskAssociation(task, context).botId).toBe(sampleBot.id);
+  expect(
+    filterHostScheduledTasksForBot([task], { ...context, bot: { ...sampleBot, id: "other" } }),
+  ).toEqual([]);
+  expect(filterHostScheduledTasksForBot([task], { bot: sampleBot, conversations: [] })).toEqual([
+    task,
+  ]);
+});
+
 describe("scheduledTasksAdapter", () => {
   it("formats host schedule variants in zh and en", () => {
     expect(formatHostScheduleSummary({ type: "interval", everyMs: 30 * 60_000 }, "zh")).toBe(

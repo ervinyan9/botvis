@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 
 import { findFailedWebhookFilter } from "./webhookFilter.ts";
-import type { WebhookRequest } from "./webhookTemplate.ts";
+import type { WebhookRequest } from "@t3tools/shared/webhookTemplate";
 
 const issueComment: WebhookRequest = {
   method: "POST",

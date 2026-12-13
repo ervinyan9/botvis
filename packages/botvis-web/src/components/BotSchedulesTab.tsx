@@ -9,6 +9,7 @@ import type {
   ScheduleProjectScopeMode,
 } from "@botvis/contracts";
 
+import { useNavigate } from "@tanstack/react-router";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
@@ -40,6 +41,7 @@ export function BotSchedulesTab({
   defaultConversationId,
 }: BotSchedulesTabProps) {
   const api = useBotvisApi();
+  const navigate = useNavigate();
   const t = useBotvisText();
 
   const [schedules, setSchedules] = useState<Schedule[]>([]);
@@ -212,6 +214,16 @@ export function BotSchedulesTab({
             `归属于 ${botName} 的专属定时任务。默认每次触发自动继承该 Bot 最新的管辖项目、分层记忆与启用技能。`,
           )}
         </p>
+        <Button
+          size="xs"
+          variant="outline"
+          onClick={() =>
+            void navigate({ to: "/$", params: { _splat: "schedules" }, search: { botId } as never })
+          }
+        >
+          <ExternalLinkIcon className="size-3.5" />
+          {t("Webhooks and schedules", "Webhook 与定时任务")}
+        </Button>
         <Button size="xs" variant="outline" onClick={() => setShowCreate((prev) => !prev)}>
           <PlusIcon className="size-3.5" />
           {t("New Bot Schedule", "新建 Bot 定时任务")}

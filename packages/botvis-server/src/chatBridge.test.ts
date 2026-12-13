@@ -4,6 +4,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "@effect/vitest";
 import {
+  ScheduledTaskId,
   MessageId,
   ProjectId,
   ProviderInstanceId,
@@ -32,6 +33,7 @@ import {
   resolveBotRuntimeMode,
   resolveScheduleRuntimeMode,
   launchBotvisScheduleOccurrence,
+  makeBotWebhookHandler,
   launchBotvisTaskSession,
   reconcileBotvisTaskStatus,
   reconcileBotvisTasksForConversation,
@@ -1873,6 +1875,10 @@ describe("Botvis chatBridge", () => {
             hasReceipt: () => Effect.succeed(false),
             dispatch: () => Effect.succeed({ sequence: 1 } as never),
             sendToThread: (input) => {
+              if (input.scheduledTaskId) {
+                expect(input.scheduledTaskId).toBe("scheduled-task:alerts");
+                expect(input.messageId).toMatch(/^webhook-delivery:/);
+              }
               if (input.modelSelection) sentSelections.push(input.modelSelection);
               return Effect.succeed({
                 run: { id: runId, status: "running" },
@@ -1949,6 +1955,62 @@ describe("Botvis chatBridge", () => {
           expect(updatedTask?.status).toBe("done");
           expect(updatedTask?.metadata?.targetConversationId).toBe(expectedChildConvId);
           expect(updatedTask?.metadata?.reportConversationId).toBe(mainConv.id);
+
+          const handler = makeBotWebhookHandler(cp);
+          const hook = {
+            id: ScheduledTaskId.make("scheduled-task:alerts"),
+            title: "Alerts",
+            enabled: true,
+            prompt: "Review {{body.domain}}",
+            schedule: { type: "webhook", signature: null },
+            projectId: ProjectId.make("botvis-chat-project"),
+            threadId: null,
+            workspaceStrategy: { type: "root" },
+            modelSelection: systemSelection,
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            createdBy: "user",
+            creationSource: "web",
+            createdAt: schedule.createdAt,
+            updatedAt: schedule.createdAt,
+            lastRunAt: null,
+            lastRunError: null,
+            lastRunStatus: "never",
+            nextRunAt: null,
+            runCount: 0,
+          } as const;
+          const runHook = (deliveryId: string) =>
+            handler
+              .launch({
+                task: hook,
+                messageId: MessageId.make("webhook-" + deliveryId),
+                target: { id: bot.id, concurrency: "queue", useBotModel: true },
+                prompt: "Review example.com",
+                deliveryId,
+                startedAt: schedule.createdAt,
+              })
+              .pipe(
+                Effect.provide(Layer.mergeAll(settings, fakeProviders, fakeProjects, fakeThreads)),
+              );
+          const first = yield* runHook("delivery:1");
+          expect(yield* runHook("delivery:1")).toBe(first);
+          const second = yield* runHook("delivery:2");
+          expect(second).not.toBe(first);
+          expect(sentSelections).toHaveLength(3);
+          expect(sentSelections[1]?.model).toBe("gemini-4-neon");
+          const hookTasks = cp.store.inbox
+            .listTasks({ botId: bot.id })
+            .filter((t) => t.source === "webhook");
+          expect(hookTasks).toHaveLength(2);
+          expect(hookTasks.map((t) => [t.status, t.description, t.metadata?.error])).toEqual([
+            ["done", "Review example.com", undefined],
+            ["done", "Review example.com", undefined],
+          ]);
+          expect(cp.store.inbox.listConversationMessages(mainConv.id).at(-1)?.content).toContain(
+            'Webhook "Alerts" completed.',
+          );
+          cp.updateBot(bot.id, { enabled: false });
+          expect(yield* Effect.isFailure(runHook("delivery:3"))).toBe(true);
         } finally {
           cp.close();
           NodeFS.rmSync(tmpDir, { recursive: true, force: true });

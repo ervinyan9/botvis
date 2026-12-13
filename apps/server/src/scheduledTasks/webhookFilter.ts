@@ -1,6 +1,6 @@
 import type { ScheduledTaskWebhookFilter } from "@t3tools/contracts";
 
-import { webhookExpressionResolver, type WebhookRequest } from "./webhookTemplate.ts";
+import { webhookExpressionResolver, type WebhookRequest } from "@t3tools/shared/webhookTemplate";
 
 export interface FailedWebhookFilter {
   readonly index: number;

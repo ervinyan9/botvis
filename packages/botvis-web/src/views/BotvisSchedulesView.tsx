@@ -37,7 +37,13 @@ import type {
 } from "@t3tools/contracts";
 
 import { requestConfirmDialog } from "~/confirmDialog";
-import { ScheduledTaskEditorDialog } from "~/components/settings/ScheduledTasksSettings";
+import { useEnvironment } from "~/state/environments";
+import { isProductFeatureShown } from "~/product/productFlags";
+import {
+  ScheduledTaskEditorDialog,
+  WebhookEndpointField,
+  WebhookDeliveriesDialog,
+} from "~/components/settings/ScheduledTasksSettings";
 import { Button } from "~/components/ui/button";
 import { Checkbox } from "~/components/ui/checkbox";
 import {
@@ -159,13 +165,17 @@ export function BotvisSchedulesContent({
   readonly initialEnvironmentId?: EnvironmentId | undefined;
   readonly initialTaskId?: ScheduledTaskId | undefined;
 }) {
-  const api = useBotvisApi();
+  const api = useBotvisApi(initialEnvironmentId);
   const t = useBotvisText();
   const locale = useBotvisLocale();
   const navigate = useNavigate();
   const { chatReturnTarget } = useBotvisStore();
-  const primaryEnvironmentId = useBotvisEnvironmentId();
-  const activeEnvironmentId = initialEnvironmentId ?? primaryEnvironmentId;
+  const currentEnvironmentId = useBotvisEnvironmentId();
+  const activeEnvironmentId = initialEnvironmentId ?? currentEnvironmentId;
+  const supportsBotHooks =
+    useEnvironment(activeEnvironmentId)?.serverConfig?.environment.capabilities.botWebhooks &&
+    isProductFeatureShown("scheduledTaskWebhooks");
+  const [deliveriesId, setDeliveriesId] = useState<string | null>(null);
   const hostProjects = useProjects();
   const executorCtx = useScheduleExecutorContext();
 
@@ -199,6 +209,7 @@ export function BotvisSchedulesContent({
         readonly kind: "bot";
         readonly environmentId: EnvironmentId;
         readonly schedule: Schedule | null;
+        readonly webhook?: boolean;
       }
     | {
         readonly kind: "project";
@@ -457,12 +468,12 @@ export function BotvisSchedulesContent({
   };
 
   const handleToggleHostTask = async (task: HostScheduledTaskLike) => {
-    if (!primaryEnvironmentId) return;
+    if (!activeEnvironmentId) return;
     setBusyKey(`host-toggle:${task.id}`);
     setError(null);
     try {
       await setHostTaskEnabled({
-        environmentId: primaryEnvironmentId,
+        environmentId: activeEnvironmentId,
         input: { id: task.id as never, enabled: !task.enabled },
       });
     } catch (err) {
@@ -473,13 +484,13 @@ export function BotvisSchedulesContent({
   };
 
   const handleRunHostTaskNow = async (taskId: string) => {
-    if (!primaryEnvironmentId) return;
+    if (!activeEnvironmentId) return;
     setBusyKey(`host-trigger:${taskId}`);
     setError(null);
     try {
       setSelectedScheduleKey(`host:${taskId}`);
       await runHostTaskNow({
-        environmentId: primaryEnvironmentId,
+        environmentId: activeEnvironmentId,
         input: { id: taskId as never },
       });
     } catch (err) {
@@ -530,7 +541,7 @@ export function BotvisSchedulesContent({
   };
 
   const handleDeleteHostTask = async (taskId: string, taskTitle?: string) => {
-    if (!primaryEnvironmentId) return;
+    if (!activeEnvironmentId) return;
     const confirmed = await confirmAction(
       t(
         `Delete scheduled task "${taskTitle ?? taskId}"? This cannot be undone.`,
@@ -543,7 +554,7 @@ export function BotvisSchedulesContent({
     setNotice(null);
     try {
       await deleteHostTask({
-        environmentId: primaryEnvironmentId,
+        environmentId: activeEnvironmentId,
         input: { id: taskId as never },
       });
       setCheckedKeys((prev) => {
@@ -660,7 +671,7 @@ export function BotvisSchedulesContent({
       readonly modelSelection?: ModelSelection | null | undefined;
     },
   ) => {
-    if (!primaryEnvironmentId) return;
+    if (!activeEnvironmentId) return;
     const fallbackSystemModelSelection: ModelSelection | null =
       executorCtx.systemDefaultSelection ??
       (executorCtx.fallbackEntry && executorCtx.fallbackModel
@@ -673,8 +684,8 @@ export function BotvisSchedulesContent({
       next.modelSelection !== undefined
         ? (next.modelSelection ?? fallbackSystemModelSelection ?? task.modelSelection)
         : task.modelSelection;
-    await upsertHostTask({
-      environmentId: primaryEnvironmentId,
+    const result = await upsertHostTask({
+      environmentId: activeEnvironmentId,
       input: {
         id: task.id,
         requireExisting: true,
@@ -682,9 +693,12 @@ export function BotvisSchedulesContent({
         prompt: next.prompt.trim(),
         enabled: next.enabled,
         schedule:
-          task.schedule.type === "webhook"
-            ? ({ type: "webhook" } as never)
-            : (task.schedule as never),
+          task.schedule.type === "webhook" && task.schedule.bot && next.modelSelection !== undefined
+            ? {
+                ...task.schedule,
+                bot: { ...task.schedule.bot, useBotModel: next.modelSelection === null },
+              }
+            : task.schedule,
         projectId: task.projectId,
         threadId: task.threadId,
         ...(task.threadMode !== undefined ? { threadMode: task.threadMode } : {}),
@@ -694,6 +708,7 @@ export function BotvisSchedulesContent({
         interactionMode: task.interactionMode,
       },
     });
+    if (result._tag === "Failure") throw new Error(t("Could not save task", "任务保存失败"));
   };
 
   const handleSaveHostEdit = async (event: React.FormEvent) => {
@@ -756,10 +771,10 @@ export function BotvisSchedulesContent({
 
     const results = await Promise.allSettled([
       ...botvisIds.map((id) => api.updateSchedule(id, { enabled })),
-      ...(primaryEnvironmentId
+      ...(activeEnvironmentId
         ? hostIds.map((id) =>
             setHostTaskEnabled({
-              environmentId: primaryEnvironmentId,
+              environmentId: activeEnvironmentId,
               input: { id: id as never, enabled },
             }),
           )
@@ -884,10 +899,10 @@ export function BotvisSchedulesContent({
 
     const results = await Promise.allSettled([
       ...botvisIds.map((id) => api.deleteSchedule(id)),
-      ...(primaryEnvironmentId
+      ...(activeEnvironmentId
         ? hostIds.map((id) =>
             deleteHostTask({
-              environmentId: primaryEnvironmentId,
+              environmentId: activeEnvironmentId,
               input: { id: id as never },
             }),
           )
@@ -1061,7 +1076,24 @@ export function BotvisSchedulesContent({
   }, [botId, bots, t]);
 
   const headerActions = (
-    <div className="flex items-center gap-1.5">
+    <div className="flex flex-wrap items-center gap-1.5">
+      {activeEnvironmentId && supportsBotHooks ? (
+        <Button
+          size="xs"
+          variant="outline"
+          onClick={() =>
+            setEditorDialog({
+              kind: "bot",
+              environmentId: activeEnvironmentId,
+              schedule: null,
+              webhook: true,
+            })
+          }
+        >
+          <PlusIcon className="size-3.5" />
+          {t("New webhook", "新建 Webhook")}
+        </Button>
+      ) : null}
       <Button
         size="xs"
         variant="outline"
@@ -1114,8 +1146,8 @@ export function BotvisSchedulesContent({
             </h2>
             <p className="text-xs text-muted-foreground">
               {t(
-                "Manage scheduled tasks across Bots and projects.",
-                "集中管理 Bot 与项目的定时任务及执行记录。",
+                "Manage schedules, webhooks and runs across Bots and projects.",
+                "管理 Bot 与项目的定时任务、Webhook 和执行记录。",
               )}
             </p>
           </div>
@@ -1887,14 +1919,20 @@ export function BotvisSchedulesContent({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5 pl-6">
-                      <ScheduleExecutorBadge
-                        selection={hostModelSelectionToSelection(task.modelSelection)}
-                        entries={executorCtx.entries}
-                        systemDefaultSelection={executorCtx.systemDefaultSelection}
-                        fallbackEntry={executorCtx.fallbackEntry}
-                        fallbackModel={executorCtx.fallbackModel}
-                        compact
-                      />
+                      {task.schedule.type === "webhook" && task.schedule.bot?.useBotModel ? (
+                        <span className="text-xs text-muted-foreground">
+                          {t("Bot default", "跟随 Bot 模型")}
+                        </span>
+                      ) : (
+                        <ScheduleExecutorBadge
+                          selection={hostModelSelectionToSelection(task.modelSelection)}
+                          entries={executorCtx.entries}
+                          systemDefaultSelection={executorCtx.systemDefaultSelection}
+                          fallbackEntry={executorCtx.fallbackEntry}
+                          fallbackModel={executorCtx.fallbackModel}
+                          compact
+                        />
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-2 pl-6 text-[11px] text-muted-foreground">
@@ -1905,20 +1943,22 @@ export function BotvisSchedulesContent({
                             {t("Next", "下次")} {formatRelativeTime(task.nextRunAt)}
                           </span>
                         ) : null}
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          disabled={busyKey !== null}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleRunHostTaskNow(task.id);
-                          }}
-                        >
-                          <PlayIcon className="size-3" />
-                          {busyKey === `host-trigger:${task.id}`
-                            ? t("Running...", "执行中...")
-                            : t("Run Now", "立即运行")}
-                        </Button>
+                        {task.schedule.type !== "webhook" && (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={busyKey !== null}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleRunHostTaskNow(task.id);
+                            }}
+                          >
+                            <PlayIcon className="size-3" />
+                            {busyKey === `host-trigger:${task.id}`
+                              ? t("Running...", "执行中...")
+                              : t("Run Now", "立即运行")}
+                          </Button>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -1995,37 +2035,45 @@ export function BotvisSchedulesContent({
                   </div>
 
                   <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                    <Button
-                      size="xs"
-                      variant={aiPanelKey === `host:${selectedHostTask.id}` ? "default" : "outline"}
-                      disabled={busyKey !== null}
-                      onClick={() =>
-                        setAiPanelKey((prev) =>
-                          prev === `host:${selectedHostTask.id}`
-                            ? null
-                            : `host:${selectedHostTask.id}`,
-                        )
-                      }
-                    >
-                      <SparklesIcon className="size-3" />
-                      {t("AI Adjust", "AI 调整")}
-                    </Button>
-                    <Button
-                      size="xs"
-                      variant={editingKey === `host:${selectedHostTask.id}` ? "default" : "outline"}
-                      disabled={busyKey !== null}
-                      onClick={() => {
-                        if (editingKey === `host:${selectedHostTask.id}`) {
-                          setEditingKey(null);
-                          setHostEditDraft(null);
-                        } else {
-                          startEditingHostTask(selectedHostTask);
+                    {selectedHostTask.schedule.type !== "webhook" && (
+                      <Button
+                        size="xs"
+                        variant={
+                          aiPanelKey === `host:${selectedHostTask.id}` ? "default" : "outline"
                         }
-                      }}
-                    >
-                      <PencilIcon className="size-3" />
-                      {t("Edit", "编辑")}
-                    </Button>
+                        disabled={busyKey !== null}
+                        onClick={() =>
+                          setAiPanelKey((prev) =>
+                            prev === `host:${selectedHostTask.id}`
+                              ? null
+                              : `host:${selectedHostTask.id}`,
+                          )
+                        }
+                      >
+                        <SparklesIcon className="size-3" />
+                        {t("AI Adjust", "AI 调整")}
+                      </Button>
+                    )}
+                    {selectedHostTask.schedule.type !== "webhook" && (
+                      <Button
+                        size="xs"
+                        variant={
+                          editingKey === `host:${selectedHostTask.id}` ? "default" : "outline"
+                        }
+                        disabled={busyKey !== null}
+                        onClick={() => {
+                          if (editingKey === `host:${selectedHostTask.id}`) {
+                            setEditingKey(null);
+                            setHostEditDraft(null);
+                          } else {
+                            startEditingHostTask(selectedHostTask);
+                          }
+                        }}
+                      >
+                        <PencilIcon className="size-3" />
+                        {t("Edit", "编辑")}
+                      </Button>
+                    )}
                     <Button
                       size="xs"
                       variant="outline"
@@ -2034,16 +2082,18 @@ export function BotvisSchedulesContent({
                     >
                       {selectedHostTask.enabled ? t("Pause", "暂停") : t("Enable", "启用")}
                     </Button>
-                    <Button
-                      size="xs"
-                      disabled={busyKey !== null}
-                      onClick={() => void handleRunHostTaskNow(selectedHostTask.id)}
-                    >
-                      <PlayIcon className="size-3" />
-                      {busyKey === `host-trigger:${selectedHostTask.id}`
-                        ? t("Running...", "执行中...")
-                        : t("Run Now", "立即运行")}
-                    </Button>
+                    {selectedHostTask.schedule.type !== "webhook" && (
+                      <Button
+                        size="xs"
+                        disabled={busyKey !== null}
+                        onClick={() => void handleRunHostTaskNow(selectedHostTask.id)}
+                      >
+                        <PlayIcon className="size-3" />
+                        {busyKey === `host-trigger:${selectedHostTask.id}`
+                          ? t("Running...", "执行中...")
+                          : t("Run Now", "立即运行")}
+                      </Button>
+                    )}
                     {activeEnvironmentId ? (
                       <Button
                         size="xs"
@@ -2062,7 +2112,9 @@ export function BotvisSchedulesContent({
                         }}
                       >
                         <Settings2Icon className="size-3" />
-                        {t("Advanced", "高级")}
+                        {selectedHostTask.schedule.type === "webhook"
+                          ? t("Edit", "编辑")
+                          : t("Advanced", "高级")}
                       </Button>
                     ) : null}
                     <Button
@@ -2079,6 +2131,28 @@ export function BotvisSchedulesContent({
                   </div>
                 </div>
 
+                {selectedHostTask.schedule.type === "webhook" && activeEnvironmentId ? (
+                  <div className="space-y-2">
+                    <WebhookEndpointField
+                      environmentId={activeEnvironmentId}
+                      task={selectedHostTask}
+                    />
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() => setDeliveriesId(selectedHostTask.id)}
+                    >
+                      {t("Deliveries", "投递记录")}
+                    </Button>
+                    {deliveriesId === selectedHostTask.id ? (
+                      <WebhookDeliveriesDialog
+                        environmentId={activeEnvironmentId}
+                        task={selectedHostTask}
+                        onClose={() => setDeliveriesId(null)}
+                      />
+                    ) : null}
+                  </div>
+                ) : null}
                 {editingKey === `host:${selectedHostTask.id}` && hostEditDraft ? (
                   <form
                     onSubmit={(e) => void handleSaveHostEdit(e)}
@@ -2202,14 +2276,21 @@ export function BotvisSchedulesContent({
                 ) : null}
 
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 font-mono text-[11px] text-muted-foreground">
-                  <ScheduleExecutorBadge
-                    selection={hostModelSelectionToSelection(selectedHostTask.modelSelection)}
-                    entries={executorCtx.entries}
-                    systemDefaultSelection={executorCtx.systemDefaultSelection}
-                    fallbackEntry={executorCtx.fallbackEntry}
-                    fallbackModel={executorCtx.fallbackModel}
-                    compact
-                  />
+                  {selectedHostTask.schedule.type === "webhook" &&
+                  selectedHostTask.schedule.bot?.useBotModel ? (
+                    <span className="text-xs text-muted-foreground">
+                      {t("Bot default", "跟随 Bot 模型")}
+                    </span>
+                  ) : (
+                    <ScheduleExecutorBadge
+                      selection={hostModelSelectionToSelection(selectedHostTask.modelSelection)}
+                      entries={executorCtx.entries}
+                      systemDefaultSelection={executorCtx.systemDefaultSelection}
+                      fallbackEntry={executorCtx.fallbackEntry}
+                      fallbackModel={executorCtx.fallbackModel}
+                      compact
+                    />
+                  )}
                   <span className="tabular-nums">
                     {t("next run", "下次触发")}:{" "}
                     {selectedHostTask.nextRunAt
@@ -2267,7 +2348,7 @@ export function BotvisSchedulesContent({
                         </div>
                       ) : null}
                     </div>
-                    {selectedHostTask.threadId && primaryEnvironmentId ? (
+                    {selectedHostTask.threadId && activeEnvironmentId ? (
                       <Button
                         size="xs"
                         variant="outline"
@@ -2275,7 +2356,7 @@ export function BotvisSchedulesContent({
                           void navigate({
                             to: "/$environmentId/$threadId",
                             params: {
-                              environmentId: primaryEnvironmentId,
+                              environmentId: activeEnvironmentId,
                               threadId: selectedHostTask.threadId as never,
                             },
                           });
@@ -3022,6 +3103,9 @@ export function BotvisSchedulesContent({
       }
       initialEnvironmentId={editorDialog.environmentId}
       initialTargetKind={editorDialog.kind}
+      initialBotId={botFilterId ?? undefined}
+      onWebhookSaved={(id) => setSelectedScheduleKey(`host:${id}`)}
+      initialWebhook={editorDialog.kind === "bot" && editorDialog.webhook === true}
       task={editorDialog.kind === "project" ? editorDialog.task : null}
       botSchedule={editorDialog.kind === "bot" ? editorDialog.schedule : null}
       onClose={() => {

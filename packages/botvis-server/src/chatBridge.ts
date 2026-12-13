@@ -30,6 +30,8 @@ import {
   type OrchestrationV2TurnItem,
   type RuntimeMode,
   type ServerProvider,
+  type ScheduledTaskId,
+  isRuntimeModeAbove,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -37,6 +39,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import type { BotWebhookHandler } from "../../../apps/server/src/scheduledTasks/ScheduledTaskService.ts";
 import { ServerConfig } from "../../../apps/server/src/config.ts";
 import {
   isActiveRun,
@@ -384,6 +387,7 @@ function finalizeExistingProcessMetadata(
 }
 
 export interface BotvisChatTurnInput {
+  readonly webhook?: { readonly id: ScheduledTaskId; readonly messageId: MessageId } | undefined;
   readonly cp: BotvisControlPlane;
   readonly conversationId: string;
   readonly replyMessageId: string;
@@ -839,13 +843,16 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
           }));
 
     const turnCommandId = CommandId.make(`botvis:msg:${input.replyMessageId}${attemptSuffix}`);
-    const turnMessageId = MessageId.make(`botvis:msg:${input.replyMessageId}${attemptSuffix}`);
+    const turnMessageId =
+      input.webhook?.messageId ??
+      MessageId.make(`botvis:msg:${input.replyMessageId}${attemptSuffix}`);
 
     const sent = yield* threads.sendToThread({
       projectId: project.id,
       commandId: turnCommandId,
       threadId,
       messageId: turnMessageId,
+      ...(input.webhook ? { scheduledTaskId: input.webhook.id } : {}),
       text: promptText,
       attachments: turnAttachments,
       modelSelection: resolved.modelSelection,
@@ -3421,14 +3428,26 @@ function formatScheduleRunStamp(isoTimestamp: string): string {
   return `${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())} ${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`;
 }
 
-function resolveScheduleReportConversationId(cp: BotvisControlPlane, schedule: Schedule): string {
+type Automation = Pick<
+  Schedule,
+  "id" | "name" | "botId" | "promptTemplate" | "reportConversationId" | "executorOverride"
+>;
+type AutomationRun = Pick<
+  ScheduleOccurrence,
+  "id" | "resolvedProjectIds" | "contextSummary" | "scheduledAt"
+>;
+
+function resolveScheduleReportConversationId(cp: BotvisControlPlane, schedule: Automation): string {
   const allConversations = cp.store.inbox.listConversations();
   if (schedule.reportConversationId) {
     const existing = allConversations.find((c) => c.id === schedule.reportConversationId);
     if (existing) return existing.id;
   }
   const botConversation = allConversations.find(
-    (c) => c.botId === schedule.botId && !isScheduleChildConversationId(c.id),
+    (c) =>
+      c.botId === schedule.botId &&
+      !isScheduleChildConversationId(c.id) &&
+      !c.id.startsWith("conv_hook_"),
   );
   if (botConversation) {
     return botConversation.id;
@@ -3446,8 +3465,8 @@ function ensureScheduleTriggerCardInReportConversation(input: {
   readonly cp: BotvisControlPlane;
   readonly reportConversationId: string;
   readonly childConversationId: string;
-  readonly schedule: Schedule;
-  readonly occurrence: ScheduleOccurrence;
+  readonly schedule: Automation;
+  readonly occurrence: AutomationRun;
   readonly rootTask: Task;
 }): void {
   const existingMessages = input.cp.store.inbox.listConversationMessages(
@@ -3458,6 +3477,7 @@ function ensureScheduleTriggerCardInReportConversation(input: {
   );
   if (alreadyHasCard) return;
 
+  const label = `${input.rootTask.source === "webhook" ? "Webhook" : "Schedule"} "${input.schedule.name}"`;
   input.cp.store.inbox.addConversationMessage({
     conversationId: input.reportConversationId,
     senderType: "bot",
@@ -3465,8 +3485,8 @@ function ensureScheduleTriggerCardInReportConversation(input: {
     taskId: input.rootTask.id,
     kind: "task_card",
     content: input.occurrence.contextSummary
-      ? `Schedule "${input.schedule.name}" triggered. ${input.occurrence.contextSummary}`
-      : `Schedule "${input.schedule.name}" triggered.`,
+      ? `${label} triggered. ${input.occurrence.contextSummary}`
+      : `${label} triggered.`,
     metadata: {
       scheduleId: input.schedule.id,
       scheduleName: input.schedule.name,
@@ -3482,24 +3502,25 @@ function postScheduleOutcomeReminder(input: {
   readonly cp: BotvisControlPlane;
   readonly reportConversationId: string;
   readonly childConversationId: string;
-  readonly schedule: Schedule;
-  readonly occurrence: ScheduleOccurrence;
+  readonly schedule: Automation;
+  readonly occurrence: AutomationRun;
   readonly rootTask: Task;
   readonly status: "completed" | "failed" | "cancelled";
   readonly summary?: string | undefined;
   readonly error?: string | undefined;
 }): void {
+  const label = `${input.rootTask.source === "webhook" ? "Webhook" : "Schedule"} "${input.schedule.name}"`;
   const trimmedSummary = input.summary?.trim() ?? "";
   const content =
     input.status === "completed"
       ? trimmedSummary
-        ? `Schedule "${input.schedule.name}" completed. ${trimmedSummary}`
-        : `Schedule "${input.schedule.name}" completed.`
+        ? `${label} completed. ${trimmedSummary}`
+        : `${label} completed.`
       : input.status === "cancelled"
-        ? `Schedule "${input.schedule.name}" cancelled.`
+        ? `${label} cancelled.`
         : trimmedSummary
-          ? `Schedule "${input.schedule.name}" failed (${input.error ?? "error"}). ${trimmedSummary}`
-          : `Schedule "${input.schedule.name}" failed (${input.error ?? "error"}).`;
+          ? `${label} failed (${input.error ?? "error"}). ${trimmedSummary}`
+          : `${label} failed (${input.error ?? "error"}).`;
 
   input.cp.store.inbox.addConversationMessage({
     conversationId: input.reportConversationId,
@@ -3520,14 +3541,99 @@ function postScheduleOutcomeReminder(input: {
   });
 }
 
+export function makeBotWebhookHandler(cp: BotvisControlPlane): BotWebhookHandler {
+  const running = new Map<string, Set<string>>();
+  return {
+    isRunning: (id) => running.has(id),
+    enabled: (id) => cp.store.getBot(id)?.enabled === true,
+    launch: Effect.fn("BotvisChatBridge.launchWebhook")(function* ({
+      task,
+      target,
+      messageId,
+      deliveryId,
+      prompt,
+      startedAt,
+    }: Parameters<BotWebhookHandler["launch"]>[0]) {
+      const bot = cp.store.getBot(target.id);
+      if (!bot?.enabled) return yield* Effect.fail(new Error("Bot unavailable."));
+      const key = NodeCrypto.createHash("sha256")
+        .update(JSON.stringify([task.id, deliveryId]))
+        .digest("hex");
+      const id = "task_hook_" + key;
+      const conversationId = "conv_hook_" + key;
+      const threadId = ThreadId.make("botvis:conv:" + conversationId);
+      if (cp.store.inbox.getTask(id)) return threadId;
+      const active = running.get(task.id) ?? new Set<string>();
+      const permission = resolveBotRuntimeMode(bot.permissionMode, "approval-required");
+      const runtimeMode = isRuntimeModeAbove(task.runtimeMode, permission)
+        ? permission
+        : task.runtimeMode;
+      const done = yield* Deferred.make<void>();
+      const rootTask = cp.store.inbox.createTask({
+        id,
+        title: task.title,
+        description: prompt,
+        scope: "bot",
+        assignedBotId: bot.id,
+        source: "webhook",
+        metadata: { webhookId: task.id, deliveryId, scheduledAt: startedAt },
+      });
+      const onSettled = () => {
+        active.delete(id);
+        if (!active.size && running.get(task.id) === active) running.delete(task.id);
+        Deferred.doneUnsafe(done, Effect.void);
+      };
+      active.add(id);
+      running.set(task.id, active);
+      const launched = yield* launchBotvisScheduleOccurrence({
+        cp,
+        rootTask,
+        childTasks: [],
+        conversationId,
+        webhook: { id: task.id, messageId, onSettled },
+        schedule: {
+          id: task.id,
+          name: task.title,
+          botId: bot.id,
+          promptTemplate: prompt,
+          executorOverride: {
+            runtimeMode,
+            ...(target.useBotModel
+              ? {}
+              : {
+                  instanceId: task.modelSelection.instanceId,
+                  model: task.modelSelection.model,
+                  modelOptions: task.modelSelection.options,
+                }),
+          },
+        },
+        occurrence: { id: deliveryId, scheduledAt: startedAt },
+      }).pipe(Effect.onError(() => Effect.sync(onSettled)));
+      if (!launched) {
+        onSettled();
+        safeTransitionTaskStatus(cp, id, "failed", "Bot runtime unavailable");
+        return yield* Effect.fail(new Error("Bot runtime unavailable."));
+      }
+      // The host holds its per-hook delivery permit until this effect finishes.
+      if (target.concurrency === "queue") yield* Deferred.await(done);
+      return threadId;
+    }),
+  };
+}
+
 export const launchBotvisScheduleOccurrence = Effect.fn(
   "BotvisChatBridge.launchScheduleOccurrence",
 )(function* (input: {
   readonly cp: BotvisControlPlane;
-  readonly schedule: Schedule;
-  readonly occurrence: ScheduleOccurrence;
+  readonly schedule: Automation;
+  readonly occurrence: AutomationRun;
   readonly rootTask: Task;
   readonly childTasks: ReadonlyArray<Task>;
+  readonly webhook?: {
+    readonly id: ScheduledTaskId;
+    readonly messageId: MessageId;
+    readonly onSettled: () => void;
+  };
   readonly conversationId?: string | undefined;
 }) {
   const hasRuntime = yield* hasHostChatRuntime;
@@ -3586,7 +3692,7 @@ export const launchBotvisScheduleOccurrence = Effect.fn(
       scheduleName: schedule.name,
       occurrenceId: occurrence.id,
       reportConversationId,
-      source: "schedule",
+      source: input.webhook ? "webhook" : "schedule",
     },
   });
 
@@ -3605,11 +3711,10 @@ export const launchBotvisScheduleOccurrence = Effect.fn(
     },
   });
 
-  // Stamp hostMessageId so BotvisBotChatView deduplicates this legacy inbox row
-  // against the host thread's user_message (which uses `botvis:msg:${pendingReply.id}`).
+  // BotvisBotChatView deduplicates the inbox row against the host thread by message id.
   cp.store.inbox.updateConversationMessage(userMessage.id, {
     metadata: {
-      hostMessageId: `botvis:msg:${pendingReply.id}`,
+      hostMessageId: input.webhook?.messageId ?? `botvis:msg:${pendingReply.id}`,
     },
   });
 
@@ -3635,52 +3740,57 @@ export const launchBotvisScheduleOccurrence = Effect.fn(
     bot,
     userContent: promptBody,
     hintProjects,
-    modelDefaults: "system",
+    webhook: input.webhook,
+    modelDefaults: input.webhook ? "bot" : "system",
     executorSpec: {
       ...executorSpec,
       runtimeMode: effectiveScheduleRuntimeMode,
     },
     onComplete: (outcome) => {
-      activeScheduleTaskIds.delete(rootTask.id);
-      const summary = outcome.text.trim().slice(0, 240);
-      if (outcome.status === "completed") {
-        if (summary) {
-          patchTaskMetadata(cp, rootTask.id, { resultSummary: summary });
+      try {
+        activeScheduleTaskIds.delete(rootTask.id);
+        const summary = outcome.text.trim().slice(0, 240);
+        if (outcome.status === "completed") {
+          if (summary) {
+            patchTaskMetadata(cp, rootTask.id, { resultSummary: summary });
+          }
+          postScheduleOutcomeReminder({
+            cp,
+            reportConversationId,
+            childConversationId,
+            schedule,
+            occurrence,
+            rootTask,
+            status: "completed",
+            summary,
+          });
+          safeTransitionTaskStatus(cp, rootTask.id, "done");
+        } else {
+          const errMsg =
+            outcome.error === "timeout"
+              ? "Scheduled run timed out"
+              : outcome.status === "cancelled"
+                ? "Scheduled run cancelled"
+                : `Scheduled run ${outcome.error ?? "failed"}`;
+          patchTaskMetadata(cp, rootTask.id, {
+            ...(summary ? { resultSummary: summary } : {}),
+            error: outcome.error ?? outcome.status,
+          });
+          postScheduleOutcomeReminder({
+            cp,
+            reportConversationId,
+            childConversationId,
+            schedule,
+            occurrence,
+            rootTask,
+            status: outcome.status === "cancelled" ? "cancelled" : "failed",
+            summary,
+            error: outcome.error ?? outcome.status,
+          });
+          safeTransitionTaskStatus(cp, rootTask.id, "failed", errMsg);
         }
-        postScheduleOutcomeReminder({
-          cp,
-          reportConversationId,
-          childConversationId,
-          schedule,
-          occurrence,
-          rootTask,
-          status: "completed",
-          summary,
-        });
-        safeTransitionTaskStatus(cp, rootTask.id, "done");
-      } else {
-        const errMsg =
-          outcome.error === "timeout"
-            ? "Scheduled run timed out"
-            : outcome.status === "cancelled"
-              ? "Scheduled run cancelled"
-              : `Scheduled run ${outcome.error ?? "failed"}`;
-        patchTaskMetadata(cp, rootTask.id, {
-          ...(summary ? { resultSummary: summary } : {}),
-          error: outcome.error ?? outcome.status,
-        });
-        postScheduleOutcomeReminder({
-          cp,
-          reportConversationId,
-          childConversationId,
-          schedule,
-          occurrence,
-          rootTask,
-          status: outcome.status === "cancelled" ? "cancelled" : "failed",
-          summary,
-          error: outcome.error ?? outcome.status,
-        });
-        safeTransitionTaskStatus(cp, rootTask.id, "failed", errMsg);
+      } finally {
+        input.webhook?.onSettled();
       }
     },
   });

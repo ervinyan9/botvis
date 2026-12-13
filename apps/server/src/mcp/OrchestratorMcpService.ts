@@ -305,7 +305,10 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
     schedule: task.schedule,
     nextRunAt: task.nextRunAt,
     lastRunStatus: task.lastRunStatus,
-    ...(task.webhook?.url == null || !mayRun || task.blockedByPolicy !== undefined
+    ...((task.schedule.type === "webhook" && task.schedule.bot) ||
+    task.webhook?.url == null ||
+    !mayRun ||
+    task.blockedByPolicy !== undefined
       ? {}
       : { webhookUrl: task.webhook.url }),
     ...(task.webhook === undefined
@@ -2407,6 +2410,9 @@ const make = Effect.gen(function* () {
     if (task === undefined) {
       return yield* failure("task_not_found", `Scheduled task ${scheduledTaskId} was not found.`);
     }
+    if (task.schedule.type === "webhook" && task.schedule.bot) {
+      return yield* failure("invalid_request", "Manage Bot webhooks with botvis_manage_webhook.");
+    }
     for (const modes of yield* scheduledTaskRunModes(task)) {
       yield* resolveRuntimeMode(limits.runtimeMode, modes.runtimeMode);
       yield* resolveInteractionMode(limits.interactionMode, modes.interactionMode);
@@ -2417,6 +2423,9 @@ const make = Effect.gen(function* () {
   return OrchestratorMcpService.of({
     scheduleTask: Effect.fn("OrchestratorMcpService.scheduleTask")(function* (scope, input) {
       const { parent, limits } = yield* loadCaller(scope, ["runs"]);
+      if (input.schedule.type === "webhook" && input.schedule.bot) {
+        return yield* failure("invalid_request", "Create Bot webhooks with botvis_manage_webhook.");
+      }
       const projectId = yield* resolveProjectTarget(parent, input.projectId);
       yield* assertLiveCallerForOtherProject(scope, parent, projectId);
       const project = yield* requireProject(projectId);
@@ -2492,6 +2501,7 @@ const make = Effect.gen(function* () {
           tasks: tasks
             .filter(
               (task) =>
+                !(task.schedule.type === "webhook" && task.schedule.bot) &&
                 (projectId === undefined || task.projectId === projectId) &&
                 (input.scheduledTaskId === undefined || task.id === input.scheduledTaskId),
             )

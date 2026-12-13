@@ -2,8 +2,11 @@
 import * as NodeCrypto from "node:crypto";
 
 import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
+import { manageBotWebhook } from "../../../../packages/botvis-server/src/botWebhooks.ts";
 import { assert, it } from "@effect/vitest";
 import {
+  BOTVIS_CHAT_PROJECT_ID,
+  ThreadId,
   type ManagedPolicyDocument,
   ScheduledTaskUpsertInput,
   ScheduledTaskWebhookDeliveryId,
@@ -34,7 +37,7 @@ import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 import { UPCOMPUTER_PRODUCT_FLAGS } from "@t3tools/shared/productFlags";
 import { ServerProduct, composeExperimentalServerFeatures } from "../product/ServerProduct.ts";
-import { renderWebhookPrompt } from "./webhookTemplate.ts";
+import { renderWebhookPrompt } from "@t3tools/shared/webhookTemplate";
 
 const decodeUpsertInput = Schema.decodeUnknownEffect(ScheduledTaskUpsertInput);
 
@@ -287,6 +290,94 @@ const withService = <A, E>(
     ),
   );
 
+it.effect("routes Bot hooks to their owner only and rejects stale project edits", () =>
+  withService(({ service, launches }) =>
+    Effect.gen(function* () {
+      const bot = { id: "bot-one", concurrency: "queue", useBotModel: true } as const;
+      const input = yield* webhookTaskInput({
+        schedule: { type: "webhook", bot, dedupe: { replayKey: "{{body.pull_request.url}}" } },
+        projectId: BOTVIS_CHAT_PROJECT_ID,
+      });
+      const sent = yield* Queue.make<string>();
+      yield* service.registerBotWebhooks!({
+        isRunning: () => false,
+        enabled: (id) => id === bot.id,
+        launch: ({ prompt, target }) =>
+          Queue.offer(sent, target.id + prompt).pipe(Effect.as(ThreadId.make("botvis:conv:hook"))),
+      });
+      const caller = {
+        botId: bot.id,
+        runtimeMode: input.runtimeMode,
+        modelSelection: input.modelSelection,
+      };
+      const created = yield* manageBotWebhook(service, caller, {
+        action: "create",
+        name: "Deployment",
+        promptTemplate: "Check {{body.domain}}",
+      });
+      assert.isTrue("id" in created);
+      if (!("id" in created)) return;
+      const saved = (yield* service.list()).tasks[0]!;
+      assert.isFalse(JSON.stringify(created).includes(saved.webhook!.path.split("/").at(-1)!));
+      const bodyText = JSON.stringify({ eventId: "deploy-1", domain: "example.com" });
+      const notification = requestFor(saved, {
+        bodyText,
+        body: new TextEncoder().encode(bodyText),
+      });
+      assert.equal((yield* service.triggerWebhook(notification))._tag, "accepted");
+      assert.match(yield* Queue.take(sent), /^bot-oneCheck <webhook-data-[a-f0-9]+>example\.com</);
+      const replay = yield* service.triggerWebhook(notification);
+      assert.equal(replay._tag === "accepted" && replay.outcome, "duplicate");
+      assert.isTrue(
+        yield* Effect.isFailure(
+          manageBotWebhook(
+            service,
+            { ...caller, botId: "other" },
+            {
+              action: "delete",
+              id: created.id,
+            },
+          ),
+        ),
+      );
+      yield* manageBotWebhook(service, caller, {
+        action: "update",
+        id: created.id,
+        enabled: false,
+      });
+      assert.equal((yield* service.triggerWebhook(requestFor(saved)))._tag, "disabled");
+      yield* manageBotWebhook(service, caller, { action: "rotate", id: created.id });
+      assert.equal((yield* service.triggerWebhook(requestFor(saved)))._tag, "not_found");
+      yield* manageBotWebhook(service, caller, { action: "delete", id: created.id });
+      assert.deepEqual(yield* manageBotWebhook(service, caller, { action: "list" }), {
+        webhooks: [],
+      });
+      const { task } = yield* service.upsert(input);
+      assert.equal(task.schedule.type === "webhook" && task.schedule.bot?.id, bot.id);
+      assert.equal(
+        (yield* service.triggerWebhook(requestFor(task, { method: "GET" })))._tag,
+        "not_found",
+      );
+      assert.equal((yield* service.triggerWebhook(requestFor(task)))._tag, "accepted");
+      assert.match(yield* Queue.take(sent), /^bot-oneReview this PR: <webhook-data-/);
+      const duplicate = yield* service.triggerWebhook(requestFor(task));
+      assert.equal(duplicate._tag === "accepted" && duplicate.outcome, "duplicate");
+      assert.equal(yield* Queue.size(launches), 0);
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(service.upsert(yield* webhookTaskInput()))));
+      assert.isTrue(
+        Exit.isFailure(
+          yield* Effect.exit(
+            service.upsert({
+              ...input,
+              schedule: { type: "webhook", bot: { ...bot, id: "bot-two" } },
+            }),
+          ),
+        ),
+      );
+    }).pipe(Effect.scoped),
+  ),
+);
+
 it.effect("dispatches exactly the rendered prompt and logs the delivery", () =>
   withService(({ service, launches }) =>
     Effect.gen(function* () {
@@ -436,10 +527,7 @@ it.effect("refuses webhook schedules in a product that hides them", () =>
     Effect.gen(function* () {
       const input = yield* webhookTaskInput();
       const error = yield* service.upsert(input).pipe(Effect.flip);
-      assert.equal(
-        error.message,
-        "Webhook triggers aren't available in this version of Up.computer.",
-      );
+      assert.equal(error.message, "Webhook triggers aren't available in this version of Botvis.");
     }).pipe(
       Effect.provideService(
         ServerProduct,
@@ -1236,7 +1324,7 @@ it.effect("a coalesced window fails its delivery when the task row cannot be rea
         // Failing before dispatch means a later successful read cannot send the stale snapshot.
         assert.equal(
           delivery?.error,
-          "A request arrived but Up.computer couldn't read it after a restart. Send the request again.",
+          "A request arrived but Botvis couldn't read it after a restart. Send the request again.",
         );
       }),
     { workers },
@@ -2007,7 +2095,7 @@ it.effect("removes a window with a render defect and dispatches the task's next 
         assert.equal(failed.outcome, "dispatch_failed");
         assert.equal(
           failed.error,
-          "A request arrived but Up.computer couldn't read it after a restart. Send the request again.",
+          "A request arrived but Botvis couldn't read it after a restart. Send the request again.",
         );
         yield* workers.get("webhook-coalescing")!;
         assert.equal((yield* service.list()).tasks[0]!.runCount, 1);

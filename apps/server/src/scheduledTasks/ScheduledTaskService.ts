@@ -1,4 +1,5 @@
 import {
+  BOTVIS_CHAT_PROJECT_ID,
   CommandId,
   MessageId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
@@ -70,7 +71,7 @@ import {
   redactQuery,
   renderWebhookPrompt,
   type WebhookRequest,
-} from "./webhookTemplate.ts";
+} from "@t3tools/shared/webhookTemplate";
 import {
   acceptWebhookDedupe,
   acceptImmediateWebhookDedupe,
@@ -138,7 +139,14 @@ class WebhookDeliverySkipped extends Schema.TaggedError<WebhookDeliverySkipped>(
   "WebhookDeliverySkipped",
   {
     reason: Schema.String,
-    code: Schema.Literals(["deleted", "replaced", "trigger_changed", "policy_blocked", "paused"]),
+    code: Schema.Literals([
+      "deleted",
+      "replaced",
+      "trigger_changed",
+      "policy_blocked",
+      "paused",
+      "already_running",
+    ]),
   },
 ) {}
 
@@ -290,9 +298,25 @@ interface WebhookDeliveryRow {
   readonly error: string | null;
 }
 
+export interface BotWebhookHandler {
+  readonly isRunning: (id: ScheduledTaskId) => boolean;
+  readonly enabled: (botId: string) => boolean;
+  readonly launch: (input: {
+    readonly task: ScheduledTask;
+    readonly messageId: MessageId;
+    readonly target: NonNullable<Extract<ScheduledTask["schedule"], { type: "webhook" }>["bot"]>;
+    readonly prompt: string;
+    readonly deliveryId: string;
+    readonly startedAt: string;
+  }) => Effect.Effect<ThreadId, Error>;
+}
+
 export class ScheduledTaskService extends Context.Service<
   ScheduledTaskService,
   {
+    readonly registerBotWebhooks?: (
+      handler: BotWebhookHandler,
+    ) => Effect.Effect<void, never, import("effect/Scope").Scope>;
     readonly list: () => Effect.Effect<ScheduledTaskListResult, ScheduledTaskError>;
     readonly subscribeList: () => Stream.Stream<ScheduledTaskListResult, ScheduledTaskError>;
     readonly upsert: (
@@ -624,6 +648,11 @@ export const layer = Layer.effect(
         : Effect.void;
     const scheduler = yield* Scheduler.Scheduler;
     const readWebhookOrigin = yield* ScheduledTaskWebhookOrigin;
+    const botHooks = yield* Ref.make<BotWebhookHandler | null>(null);
+    const registerBotWebhooks = (handler: BotWebhookHandler) =>
+      Effect.acquireRelease(Ref.set(botHooks, handler), () =>
+        Ref.update(botHooks, (current) => (current === handler ? null : current)),
+      );
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
     const webhookPolicyOrganization = ManagedPolicy.deniedBy(managedPolicy, "webhookTasks");
     // Existing webhook tasks stay stored but report why they do not run.
@@ -1198,6 +1227,16 @@ export const layer = Layer.effect(
                       } as const)
                     : null;
           if (skipped !== null) return yield* new WebhookDeliverySkipped(skipped);
+          if (
+            active.schedule.type === "webhook" &&
+            active.schedule.bot?.concurrency === "skip" &&
+            (yield* Ref.get(botHooks))?.isRunning(active.id)
+          ) {
+            return yield* new WebhookDeliverySkipped({
+              code: "already_running",
+              reason: "Skipped while a previous webhook run was active.",
+            });
+          }
         }
 
         if (webhook === undefined) yield* markRunning(active.id, startedAtIso);
@@ -1266,8 +1305,22 @@ export const layer = Layer.effect(
             );
 
         // Capture defects and interrupts too so dispatch failures still reach markCompleted.
-        const result =
-          active.threadId === null
+        const target = active.schedule.type === "webhook" ? active.schedule.bot : undefined;
+        const handler = target ? yield* Ref.get(botHooks) : null;
+        const result = target
+          ? yield* Effect.exit(
+              handler?.enabled(target.id) && webhook
+                ? handler.launch({
+                    task: active,
+                    messageId,
+                    target,
+                    prompt,
+                    deliveryId: webhook.deliveryId,
+                    startedAt: startedAtIso,
+                  })
+                : Effect.fail(taskError("Bot webhook is unavailable.")),
+            )
+          : active.threadId === null
             ? yield* Effect.exit(
                 threadLaunch
                   .launch({
@@ -1648,9 +1701,7 @@ export const layer = Layer.effect(
         input.schedule.type === "webhook" &&
         !(yield* isProductFeatureShown("scheduledTaskWebhooks"))
       ) {
-        return yield* taskError(
-          "Webhook triggers aren't available in this version of Botvis.",
-        );
+        return yield* taskError("Webhook triggers aren't available in this version of Botvis.");
       }
       // A webhook task the policy blocks can still be edited while it is off.
       if (input.enabled && input.schedule.type === "webhook" && webhookPolicyBlock !== undefined) {
@@ -1679,6 +1730,24 @@ export const layer = Layer.effect(
       // keep their run history, and so real load failures propagate instead
       // of silently resetting an existing row.
       const existingTask = yield* findTask(id);
+      const target = input.schedule.type === "webhook" ? input.schedule.bot : undefined;
+      const priorTarget =
+        existingTask?.schedule.type === "webhook" ? existingTask.schedule.bot : undefined;
+      if (existingTask && priorTarget?.id !== target?.id) {
+        return yield* taskError("Create a new webhook to change its owner.", { taskId: id });
+      }
+      if (
+        target &&
+        (input.projectId !== BOTVIS_CHAT_PROJECT_ID ||
+          input.threadId != null ||
+          (input.threadMode !== undefined && input.threadMode !== "new_thread") ||
+          input.workspaceStrategy.type !== "root" ||
+          (input.enabled && !(yield* Ref.get(botHooks))?.enabled(target.id)))
+      ) {
+        return yield* taskError("Bot webhook requires an enabled Bot and a new conversation.", {
+          taskId: id,
+        });
+      }
       const threadMode = resolveThreadMode(input, existingTask);
       const keptThreadId = input.threadId ?? existingTask?.threadId ?? null;
       // A bound thread belongs to its project, so moving the task leaves it for a new one.
@@ -1707,6 +1776,7 @@ export const layer = Layer.effect(
         input.schedule.type === "webhook"
           ? {
               type: "webhook",
+              ...(target ? { bot: target } : {}),
               signature:
                 input.schedule.signature == null
                   ? null
@@ -1839,6 +1909,14 @@ export const layer = Layer.effect(
     )(function* (input) {
       const existing = yield* loadTask(input.id);
       if (existing.enabled === input.enabled) return { task: existing };
+      if (
+        input.enabled &&
+        existing.schedule.type === "webhook" &&
+        existing.schedule.bot &&
+        !(yield* Ref.get(botHooks))?.enabled(existing.schedule.bot.id)
+      ) {
+        return yield* taskError("Enable the owning Bot first.", { taskId: existing.id });
+      }
       if (
         input.enabled &&
         existing.schedule.type === "webhook" &&
@@ -2459,7 +2537,8 @@ export const layer = Layer.effect(
       const task = yield* decodeRow(row);
       yield* Effect.annotateCurrentSpan({ "scheduled_task.id": task.id });
       const schedule = task.schedule;
-      if (schedule.type !== "webhook") return yield* notFound;
+      if (schedule.type !== "webhook" || (schedule.bot && request.method !== "POST"))
+        return yield* notFound;
 
       const now = yield* localNow;
       // Anyone can reach the tunnel directly and set the relay's header, so
@@ -2558,7 +2637,10 @@ export const layer = Layer.effect(
             yield* observe("rate_limited");
             return yield* releaseClaim({ _tag: "rate_limited", outcome: "rate_limited" } as const);
           }
-          if (!task.enabled) {
+          if (
+            !task.enabled ||
+            (schedule.bot && !(yield* Ref.get(botHooks))?.enabled(schedule.bot.id))
+          ) {
             yield* log("disabled");
             yield* observe("disabled");
             return { _tag: "disabled" as const };
@@ -2947,6 +3029,7 @@ export const layer = Layer.effect(
       listWebhookDeliveries,
       getWebhookDelivery,
       triggerWebhook,
+      registerBotWebhooks,
     });
   }),
 );

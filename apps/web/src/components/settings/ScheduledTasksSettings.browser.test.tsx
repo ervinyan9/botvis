@@ -60,6 +60,7 @@ const state = vi.hoisted(() => ({
   tasksLoaded: true,
   secondary: false,
   remove: vi.fn(),
+  save: vi.fn(),
   bots: [{ id: "bot-1", name: "Ops Bot", role: "engineer", customRoleLabel: null }],
   botSchedules: [] as Array<Record<string, unknown>>,
   createBotSchedule: vi.fn(),
@@ -73,6 +74,7 @@ const permissions = new Map<string, Atom.Writable<boolean>>();
 function setup() {
   state.connected = true;
   state.tasksLoaded = true;
+  state.save.mockReset().mockReturnValue(Effect.succeed({ task }));
   state.remove.mockReset().mockReturnValue(Effect.succeed({ id: task.id }));
   state.secondary = false;
   state.bots = [{ id: "bot-1", name: "Ops Bot", role: "engineer", customRoleLabel: null }];
@@ -102,7 +104,12 @@ function environment() {
     label: "Laptop",
     connection: { phase: state.connected ? "connected" : "disconnected" },
     serverConfig: state.connected
-      ? { environment: { platform: "linux", capabilities: { oneTimeSchedules: true } } }
+      ? {
+          environment: {
+            platform: "linux",
+            capabilities: { oneTimeSchedules: true, botWebhooks: true },
+          },
+        }
       : null,
   };
 }
@@ -141,6 +148,7 @@ vi.mock(import("../../state/server"), async (original) => {
       },
       upsertScheduledTask: {
         ...actual.serverEnvironment.upsertScheduledTask,
+        run: state.save,
         permissionAtom: (id: string | null) => permissions.get(id ?? "")!,
       },
     },
@@ -314,6 +322,36 @@ describe("ScheduledTasksSettings", () => {
       .element(dialog.getByRole("heading", { name: "New scheduled task" }))
       .toBeInTheDocument();
     await expect.element(name).toHaveValue("My draft");
+  });
+
+  it("previews a Bot webhook without running it and saves a new-conversation target", async () => {
+    setup();
+    await using screen = await render(<ScheduledTasksSettings />);
+    await userEvent.click(screen.getByRole("button", { name: "New scheduled task" }));
+    const dialog = page.getByRole("dialog");
+    await userEvent.click(dialog.getByRole("button", { name: "Bot", exact: true }));
+    await userEvent.click(dialog.getByRole("button", { name: "On webhook" }));
+    await userEvent.fill(dialog.getByRole("textbox", { name: "Name" }), "Deployment");
+    await userEvent.fill(dialog.getByRole("textbox", { name: "Prompt" }), "Check {{body.domain}}");
+    await userEvent.click(dialog.getByRole("button", { name: "Preview", exact: true }));
+    await expect.element(dialog.getByText(/Check <webhook-data-preview>example.com/)).toBeVisible();
+    expect(state.save).not.toHaveBeenCalled();
+    await userEvent.click(dialog.getByRole("button", { name: "Create task", exact: true }));
+    await vi.waitFor(() =>
+      expect(state.save).toHaveBeenCalledWith(expect.anything(), {
+        environmentId,
+        input: expect.objectContaining({
+          title: "Deployment",
+          prompt: "Check {{body.domain}}",
+          threadMode: "new_thread",
+          schedule: expect.objectContaining({
+            type: "webhook",
+            bot: { id: "bot-1", useBotModel: true, concurrency: "queue" },
+          }),
+        }),
+      }),
+    );
+    expect(state.createBotSchedule).not.toHaveBeenCalled();
   });
 
   it("creates a Bot-based scheduled task through the Botvis schedule API", async () => {

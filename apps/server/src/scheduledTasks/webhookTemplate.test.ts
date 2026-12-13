@@ -2,7 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { collectComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 
-import { renderWebhookPrompt, type WebhookRequest } from "./webhookTemplate.ts";
+import { renderWebhookPrompt, type WebhookRequest } from "@t3tools/shared/webhookTemplate";
 
 const githubPullRequest: WebhookRequest = {
   method: "POST",

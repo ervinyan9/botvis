@@ -14,7 +14,7 @@ export type HostScheduledTaskSchedule =
       readonly weekdays?: ReadonlyArray<number> | undefined;
     }
   | { readonly type: "once"; readonly runAt: string }
-  | { readonly type: "webhook" };
+  | { readonly type: "webhook"; readonly bot?: { readonly id: string } };
 
 export interface HostScheduledTaskLike {
   readonly id: string;
@@ -163,6 +163,10 @@ export function resolveHostScheduledTaskAssociation(
   },
 ): HostScheduledTaskAssociation {
   const botById = new Map(context.bots.map((bot) => [bot.id, bot]));
+  if (task.schedule.type === "webhook" && task.schedule.bot) {
+    const botId = task.schedule.bot.id;
+    return { botId, botName: botById.get(botId)?.name ?? botId, projectName: null };
+  }
   const hostProject = context.hostProjects?.find((p) => p.id === task.projectId) ?? null;
   const hostRoot = normalizePathKey(hostProject?.workspaceRoot);
   const matchedBotvisProject =
@@ -243,6 +247,8 @@ export function filterHostScheduledTasksForBot(
   const hostProjectById = new Map((context.hostProjects ?? []).map((p) => [p.id, p]));
 
   return tasks.filter((task) => {
+    if (task.schedule.type === "webhook" && task.schedule.bot)
+      return task.schedule.bot.id === context.bot.id;
     const convId = extractConversationIdFromHostThreadId(task.threadId);
     if (convId && botConversationIds.has(convId)) return true;
 

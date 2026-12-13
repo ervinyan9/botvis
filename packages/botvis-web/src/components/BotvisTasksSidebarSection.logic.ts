@@ -12,6 +12,7 @@ import type {
 import type { BotRosterItem } from "../api.ts";
 import { SCHEDULE_CHILD_CONVERSATION_PREFIX } from "../hubSelection.ts";
 import {
+  extractConversationIdFromHostThreadId,
   formatHostScheduleSummary,
   resolveHostScheduledTaskAssociation,
   type HostScheduledTaskLike,
@@ -116,6 +117,7 @@ export interface SidebarTaskRunItem {
 }
 
 export interface SidebarScheduleGroup {
+  readonly webhook?: boolean;
   readonly key: string;
   readonly source: "botvis" | "host";
   readonly scheduleId: string;
@@ -414,7 +416,10 @@ export function buildSidebarTasksModel(input: {
             ? thread.title.trim()
             : null,
         rootTaskId: null,
-        conversationId: null,
+        conversationId:
+          hostTask.schedule.type === "webhook" && hostTask.schedule.bot
+            ? extractConversationIdFromHostThreadId(thread.id)
+            : null,
         threadId: thread.id,
         threadLastVisitedAt: thread.lastVisitedAt ?? null,
         environmentId: thread.environmentId,
@@ -464,6 +469,7 @@ export function buildSidebarTasksModel(input: {
     scheduleGroups.push(
       buildScheduleGroupSummary({
         key: `host:${hostTask.id}`,
+        webhook: hostTask.schedule.type === "webhook",
         source: "host",
         scheduleId: hostTask.id,
         name: hostTask.title,
@@ -490,6 +496,7 @@ export function buildSidebarTasksModel(input: {
 }
 
 function buildScheduleGroupSummary(input: {
+  readonly webhook?: boolean;
   readonly key: string;
   readonly source: "botvis" | "host";
   readonly scheduleId: string;
@@ -531,6 +538,7 @@ function buildScheduleGroupSummary(input: {
     scheduleId: input.scheduleId,
     name: input.name,
     cronLabel: input.cronLabel,
+    ...(input.webhook ? { webhook: true } : {}),
     enabled: input.enabled,
     nextRunAt: input.nextRunAt,
     lastRunAt: input.lastRunAt,

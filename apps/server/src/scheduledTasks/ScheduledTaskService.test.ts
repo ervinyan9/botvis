@@ -299,7 +299,7 @@ it.effect(
           row?.last_run_error ?? "",
           id === "stuck-corrupt" || id === null
             ? /saved data is damaged/
-            : /This run was cut off because Up\.computer closed/,
+            : /This run was cut off because Botvis closed/,
         );
         assert.equal(row?.run_count, 1);
       }

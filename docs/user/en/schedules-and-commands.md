@@ -22,9 +22,19 @@ Instead of fragile standalone scripts that forget your latest rules, schedules i
 - **Flexible cron triggers**: Configure recurring intervals (for example, daily dependency/SEO audits at 09:00, weekly release summaries on Fridays, or periodic health checks).
 - **Manage conversationally or via UI**: Create, pause, edit, or delete schedules directly in the Bot's schedule panel—or ask the Bot itself to manage its own schedules.
 
+## Start Bot conversations with a webhook
+
+In a regular chat with the target Bot, ask “Create a webhook called Deployment. Check `{{body.domain}}`, deduplicate by `{{body.eventId}}`, queue requests and report the result.” You can also choose **Settings → Scheduled tasks → New webhook**, select a Bot and preview the prompt with sample JSON. Preview does not start a run.
+
+Select the saved webhook and copy its URL. Each Bot can have multiple URLs. Store the URL as a secret on the sender. Configure signature verification in the editor if needed. Rotating the URL immediately retires the old address, so update the sender too.
+
+Send a POST with content type `application/json` and a body such as `{"eventId":"deploy-42","domain":"example.com"}`. Each matching new event gets a separate conversation. The Bot reports a summary in its main conversation. By default the same event ID runs once per webhook over seven days. Omitted IDs bypass this rule. HTTP 202 acknowledges receipt. Check **Deliveries** for filtered and duplicate requests.
+
+Only local senders can use a loopback address. For external senders, use a reachable address such as a public Botvis Connect URL. Ask the Bot to list, pause, resume or delete its webhooks in chat.
+
 ## Quick Commands
 
-Have prompts or multi-step checklists you run every week (such as *"Release check"*, *"Audit API breaking changes"*, or *"Generate weekly changelog"*)?
+Have prompts or multi-step checklists you run every week (such as _"Release check"_, _"Audit API breaking changes"_, or _"Generate weekly changelog"_)?
 
 - Save them as **Quick Commands** to trigger them in one click or slash-style selection from the composer.
 - Bots can also inspect existing commands and propose new reusable Quick Commands when they detect a workflow you repeat frequently.

@@ -2,14 +2,27 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { it } from "@effect/vitest";
-import { MessageId, ProjectId, ThreadId } from "@t3tools/contracts";
-import { McpServer } from "effect/ai";
+import {
+  MessageId,
+  ProjectId,
+  ThreadId,
+  EnvironmentId,
+  ProviderInstanceId,
+  ScheduledTaskId,
+} from "@t3tools/contracts";
+import { McpSchema, McpServer } from "effect/ai";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { describe, expect } from "vite-plus/test";
 import type { DomainEvent } from "@botvis/contracts";
-import { ProjectStoreV2, ThreadManagementService } from "../../../apps/server/src/extensionApi.ts";
+import { ScheduledTaskService } from "../../../apps/server/src/scheduledTasks/ScheduledTaskService.ts";
+import { liveThreadShell } from "../../../apps/server/src/mcp/McpToolAccess.testkit.ts";
+import {
+  McpInvocationContext,
+  ProjectStoreV2,
+  ThreadManagementService,
+} from "../../../apps/server/src/extensionApi.ts";
 
 import { buildChatTurnPrompt, buildProjectTaskPrompt } from "./chatBridge.ts";
 import {
@@ -53,6 +66,7 @@ describe("botvis MCP tools & clean prompt builders", () => {
       const server = yield* McpServer.McpServer;
       expect(server.tools.map(({ tool }) => tool.name)).toEqual(
         expect.arrayContaining([
+          "botvis_manage_webhook",
           "botvis_list_memory_topics",
           "botvis_get_memory_topic",
           "botvis_read_memory",
@@ -78,6 +92,101 @@ describe("botvis MCP tools & clean prompt builders", () => {
         ),
       ),
     ),
+  );
+
+  it.effect("allows webhook creation only in a user-initiated Bot chat", () =>
+    Effect.gen(function* () {
+      const { tmpDir, cp } = setupControlPlaneWithProjects();
+      try {
+        const botId = "bot-default";
+        const id = cp.store.inbox.createConversation({ title: "Main", scope: "bot", botId }).id;
+        const hook = cp.store.inbox.createConversation({
+          id: "conv_hook_alert",
+          title: "Alert",
+          scope: "bot",
+          botId,
+        }).id;
+        const info = { name: "test", version: "1" };
+        const protocolVersion = "2025-06-18";
+        const client = McpSchema.McpServerClient.of({
+          clientId: 1,
+          clientInfo: info,
+          protocolVersion,
+          clientCapabilities: {},
+          initializePayload: { protocolVersion, capabilities: {}, clientInfo: info },
+          getClient: Effect.die("unused"),
+        });
+        const call = (threadId: ThreadId) =>
+          Effect.gen(function* () {
+            const server = yield* McpServer.McpServer;
+            return yield* server
+              .callTool({
+                name: "botvis_manage_webhook",
+                arguments: {
+                  action: "create",
+                  name: "Deploy",
+                  promptTemplate: "Check {{body.domain}}",
+                },
+              })
+              .pipe(
+                Effect.provideService(McpInvocationContext, {
+                  environmentId: EnvironmentId.make("local"),
+                  requestNamespace: "bot-chat",
+                  thread: {
+                    threadId,
+                    providerSessionId: "bot-chat",
+                    providerInstanceId: ProviderInstanceId.make("codex"),
+                  },
+                  client: undefined,
+                  capabilities: new Set(["orchestration"] as const),
+                  issuedAt: 1,
+                }),
+                Effect.provideService(McpSchema.McpServerClient, client),
+              );
+          });
+        const layer = BotvisMcpToolsLive.pipe(
+          Layer.provideMerge(McpServer.McpServer.layer),
+          Layer.provideMerge(Layer.succeed(BotvisControlPlaneService, cp)),
+          Layer.provideMerge(
+            Layer.mock(ThreadManagementService)({
+              getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
+              getThreadRecords: () =>
+                Effect.succeed({
+                  runs: [{ id: "run:mcp-test", userMessageId: "message" }],
+                  messages: [
+                    { id: "message", role: "user", createdBy: "user", text: "Create a webhook" },
+                  ],
+                } as never),
+            }),
+          ),
+          Layer.provideMerge(
+            Layer.mock(ScheduledTaskService)({
+              list: () => Effect.succeed({ tasks: [] }),
+              upsert: (input) =>
+                Effect.succeed({
+                  task: {
+                    ...input,
+                    id: ScheduledTaskId.make("hook"),
+                    webhook: { path: "/secret", url: "https://example.com/secret" },
+                  },
+                } as never),
+            }),
+          ),
+        );
+        yield* Effect.gen(function* () {
+          const result = yield* call(ThreadId.make("botvis:conv:" + id));
+          expect(result.content).toEqual([
+            { type: "text", text: expect.stringContaining('"botId":"bot-default"') },
+          ]);
+          expect(JSON.stringify(result.content)).not.toContain("/secret");
+          expect((yield* call(ThreadId.make("botvis:conv:" + hook))).isError).toBe(true);
+          expect((yield* call(ThreadId.make("project-thread"))).isError).toBe(true);
+        }).pipe(Effect.provide(layer));
+      } finally {
+        cp.close();
+        NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    }),
   );
 
   it("queries projects on demand with keyword, tag, and Bot scope filters", () => {

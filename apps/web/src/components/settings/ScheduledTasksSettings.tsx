@@ -1,3 +1,4 @@
+import { renderWebhookPrompt } from "@t3tools/shared/webhookTemplate";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { useAtomValue } from "@effect/atom-react";
@@ -18,6 +19,7 @@ import {
   Trash2Icon,
 } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import {
   BotvisProjectPicker,
   bumpBotvisEventVersion,
@@ -49,6 +51,7 @@ import {
 import { scheduleTimeZoneLabel } from "@t3tools/client-runtime/scheduled-task-time-zone";
 import { scheduledTaskWorktreeBaseRef } from "@t3tools/client-runtime/scheduled-task-worktree";
 import {
+  BOTVIS_CHAT_PROJECT_ID,
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
   MAX_WEBHOOK_FILTERS,
   MIN_SCHEDULED_TASK_INTERVAL_MS,
@@ -1214,7 +1217,7 @@ function ScheduledTaskThreadLink({
   );
 }
 
-function WebhookDeliveriesDialog({
+export function WebhookDeliveriesDialog({
   environmentId,
   task,
   onClose,
@@ -1411,7 +1414,7 @@ function DeliveryBlock({ title, children }: { title: string; children: ReactNode
   );
 }
 
-function WebhookEndpointField({
+export function WebhookEndpointField({
   environmentId,
   task,
 }: {
@@ -1471,6 +1474,7 @@ function WebhookEndpointField({
       <div className="flex items-center gap-2">
         <Input
           readOnly
+          type={task.schedule.type === "webhook" && task.schedule.bot ? "password" : "text"}
           aria-label={gt("Webhook URL")}
           value={url}
           onFocus={(event) => event.currentTarget.select()}
@@ -1517,15 +1521,84 @@ function WebhookDeliveryMode({ environmentId }: { readonly environmentId: Enviro
   );
 }
 
+function WebhookPreview({ prompt }: { readonly prompt: string }) {
+  const gt = useGT();
+  const [body, setBody] = useState('{"eventId":"test-1","domain":"example.com"}');
+  const [open, setOpen] = useState(false);
+  const preview = () => {
+    try {
+      JSON.parse(body);
+      const result = renderWebhookPrompt(
+        prompt,
+        {
+          method: "POST",
+          path: "/api/hooks/preview",
+          query: "",
+          headers: { "content-type": "application/json" },
+          bodyText: body,
+        },
+        "preview",
+      );
+      return (
+        <>
+          {result.missing.length > 0 ? (
+            <p className="text-xs text-muted-foreground">
+              {gt("Empty placeholders: {fields}", { fields: result.missing.join(", ") })}
+            </p>
+          ) : null}
+          <DeliveryBlock title={gt("Prompt")}>{result.prompt || gt("(empty)")}</DeliveryBlock>
+        </>
+      );
+    } catch {
+      return (
+        <p role="alert" className="text-xs text-destructive">
+          {gt("{description} is not valid JSON.", { description: gt("Body") })}
+        </p>
+      );
+    }
+  };
+  return (
+    <div className="space-y-2">
+      <Button
+        type="button"
+        size="xs"
+        variant="outline"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        {gt("Preview")}
+      </Button>
+      {open ? (
+        <>
+          <Field label={gt("Body")} htmlFor="bot-hook-preview">
+            <Textarea
+              id="bot-hook-preview"
+              value={body}
+              onChange={(event) => setBody(event.target.value)}
+            />
+          </Field>
+          {preview()}
+        </>
+      ) : null}
+    </div>
+  );
+}
+
 export function ScheduledTaskEditorDialog({
   initialEnvironmentId,
   initialTargetKind = "project",
+  initialBotId,
+  initialWebhook = false,
+  onWebhookSaved,
   task = null,
   botSchedule = null,
   onClose,
 }: {
   readonly initialEnvironmentId: EnvironmentId;
   readonly initialTargetKind?: ScheduledTaskTargetKind;
+  readonly initialBotId?: string | undefined;
+  readonly initialWebhook?: boolean;
+  readonly onWebhookSaved?: ((id: ScheduledTaskId) => void) | undefined;
   readonly task?: ScheduledTask | null;
   readonly botSchedule?: BotScheduleItem | null;
   readonly onClose: () => void;
@@ -1543,6 +1616,9 @@ export function ScheduledTaskEditorDialog({
         <ScheduledTaskEditorForm
           initialEnvironmentId={initialEnvironmentId}
           initialTargetKind={initialTargetKind}
+          initialBotId={initialBotId}
+          initialWebhook={initialWebhook}
+          onWebhookSaved={onWebhookSaved}
           task={task}
           botSchedule={botSchedule}
           saving={saving}
@@ -1729,6 +1805,9 @@ function ScheduledTaskDestination({
 }
 
 function ScheduledTaskEditorForm({
+  initialBotId,
+  initialWebhook,
+  onWebhookSaved,
   initialEnvironmentId,
   initialTargetKind,
   task,
@@ -1739,6 +1818,9 @@ function ScheduledTaskEditorForm({
 }: {
   readonly initialEnvironmentId: EnvironmentId;
   readonly initialTargetKind: ScheduledTaskTargetKind;
+  readonly initialBotId: string | undefined;
+  readonly initialWebhook: boolean;
+  readonly onWebhookSaved: ((id: ScheduledTaskId) => void) | undefined;
   readonly task: ScheduledTask | null;
   readonly botSchedule: BotScheduleItem | null;
   readonly saving: boolean;
@@ -1748,7 +1830,7 @@ function ScheduledTaskEditorForm({
   const messages = useMessages();
   const locale = useLocale();
   const gt = useGT();
-  const botvisApi = useBotvisApi();
+  const savedBotHook = task?.schedule.type === "webhook" ? task.schedule.bot : undefined;
   const optionalSettingsScope = useOptionalSettingsScope();
   const { environments: allEnvironments } = useEnvironments();
   const scope: ResolvedSettingsScope = optionalSettingsScope?.scope ?? {
@@ -1764,10 +1846,16 @@ function ScheduledTaskEditorForm({
     );
   const isEditing = task !== null || botSchedule !== null;
   const [targetKind, setTargetKind] = useState<ScheduledTaskTargetKind>(
-    hasBotvisFeature ? initialTargetKind : "project",
+    savedBotHook ? "bot" : hasBotvisFeature ? initialTargetKind : "project",
   );
   const [environmentId, setEnvironmentId] = useState(initialEnvironmentId);
   const environment = useEnvironment(environmentId);
+  const botvisApi = useBotvisApi(environmentId);
+  const supportsBotHooks =
+    environment?.serverConfig?.environment.capabilities.botWebhooks === true &&
+    isProductFeatureShown("scheduledTaskWebhooks");
+  const [hookMode, setHookMode] = useState(Boolean(savedBotHook) || initialWebhook);
+  const botHook = targetKind === "bot" && hookMode;
   const [bots, setBots] = useState<ReadonlyArray<BotRosterItem>>([]);
   const [botvisProjects, setBotvisProjects] = useState<ReadonlyArray<BotvisProjectItem>>([]);
   // Older servers reject one-time schedules, so offer Once only where it can save.
@@ -1807,13 +1895,27 @@ function ScheduledTaskEditorForm({
       ? taskToDraft(task)
       : {
           ...EMPTY_DRAFT,
+          ...(initialWebhook ? { replayKey: "{{body.eventId}}" } : {}),
           projectId: defaultScheduledTaskProjectId(scopedProjects, scope),
         },
   );
   const [botDraft, setBotDraft] = useState<BotScheduleDraft>(() =>
-    botSchedule ? botScheduleToDraft(botSchedule, []) : createEmptyBotDraft(),
+    botSchedule
+      ? botScheduleToDraft(botSchedule, [])
+      : {
+          ...createEmptyBotDraft(savedBotHook?.id ?? initialBotId),
+          concurrencyPolicy: savedBotHook?.concurrency ?? (initialWebhook ? "queue" : "skip"),
+          ...(savedBotHook && task
+            ? {
+                name: task.title,
+                promptTemplate: task.prompt,
+                enabled: task.enabled,
+                modelKey: savedBotHook.useBotModel ? "" : taskToDraft(task).modelKey,
+              }
+            : {}),
+        },
   );
-  const loadBotContext = async () => {
+  const loadBotContext = useStableCallback(async () => {
     if (!hasBotvisFeature) return;
     const [botList, projectList] = await Promise.all([
       botvisApi.listBots().catch(() => [] as BotRosterItem[]),
@@ -1822,12 +1924,13 @@ function ScheduledTaskEditorForm({
     setBots(botList);
     setBotvisProjects(projectList);
     setBotDraft((current) => {
-      if (current.botId && botList.some((b) => b.id === current.botId)) return current;
+      if (savedBotHook || (current.botId && botList.some((b) => b.id === current.botId)))
+        return current;
       const firstBotId = botList[0]?.id ?? "";
       return firstBotId === current.botId ? current : { ...current, botId: firstBotId };
     });
-  };
-  useBotvisRefreshEffect(loadBotContext);
+  });
+  useBotvisRefreshEffect(loadBotContext, environmentId);
   // Pinned first. The chosen project stays listed after it is archived.
   const projects = scopedProjects
     .filter(
@@ -1848,7 +1951,7 @@ function ScheduledTaskEditorForm({
     : task;
   const selectedProjectId = draft.projectId || projects[0]?.id || "";
   const selectedProject = projects.find((project) => project.id === selectedProjectId);
-  const automaticBaseRef = draft.workspaceMode === "worktree" && !draft.baseRef.trim();
+  const automaticBaseRef = !botHook && draft.workspaceMode === "worktree" && !draft.baseRef.trim();
   const automaticBaseRefs = usePaginatedBranches({
     environmentId,
     cwd: automaticBaseRef ? (selectedProject?.workspaceRoot ?? null) : null,
@@ -2060,7 +2163,7 @@ function ScheduledTaskEditorForm({
   };
 
   const submit = async () => {
-    if (targetKind === "bot") {
+    if (targetKind === "bot" && !botHook) {
       await submitBotSchedule();
       return;
     }
@@ -2074,27 +2177,44 @@ function ScheduledTaskEditorForm({
       automaticBaseRefLoading
     )
       return;
-    const selection = activeSelection;
+    const selection = botHook
+      ? (botModelSelection ??
+        task?.modelSelection ??
+        settings.defaultModelSelection ??
+        activeSelection ?? {
+          // The host row needs a selection even when the Bot resolves its model at delivery time.
+          instanceId: ProviderInstanceId.make("bot-default"),
+          model: "default",
+        })
+      : activeSelection;
+    const title = (botHook ? botDraft.name : draft.title).trim();
+    const prompt = (botHook ? botDraft.promptTemplate : draft.prompt).trim();
     if (
-      !draft.title.trim() ||
-      !draft.prompt.trim() ||
-      !projects.some((project) => project.id === selectedProjectId) ||
+      !title ||
+      !prompt ||
+      (botHook
+        ? !supportsBotHooks || !botDraft.botId
+        : !projects.some((project) => project.id === selectedProjectId)) ||
       selection === null
     ) {
       reportFailure(
         gt("Scheduled task is incomplete"),
-        gt("Add a title, prompt, project, and model."),
+        botHook
+          ? gt("Add a name, Bot, and prompt.")
+          : gt("Add a title, prompt, project, and model."),
       );
       return;
     }
     const parsedFilters = parseWebhookFilterDrafts(draft.filters, m);
-    if (draft.scheduleMode === "webhook" && "error" in parsedFilters) {
+    if ((botHook || draft.scheduleMode === "webhook") && "error" in parsedFilters) {
       reportFailure(gt("Invalid filter"), parsedFilters.error);
       return;
     }
-    const schedule = scheduleFromDraft(draft);
+    const triggerDraft = botHook ? { ...draft, scheduleMode: "webhook" as const } : draft;
+    const schedule = scheduleFromDraft(triggerDraft);
     if (schedule === null) {
-      for (const error of scheduleDraftErrors(draft)) reportFailure(error.title, error.description);
+      for (const error of scheduleDraftErrors(triggerDraft))
+        reportFailure(error.title, error.description);
       return;
     }
     if (
@@ -2123,7 +2243,11 @@ function ScheduledTaskEditorForm({
       );
       return;
     }
-    if (draft.workspaceMode === "existing_worktree" && !draft.existingWorktreePath.trim()) {
+    if (
+      !botHook &&
+      draft.workspaceMode === "existing_worktree" &&
+      !draft.existingWorktreePath.trim()
+    ) {
       reportFailure(
         gt("Checkout path is required"),
         gt("Enter the path of the checkout to run in."),
@@ -2148,14 +2272,28 @@ function ScheduledTaskEditorForm({
             };
     const input: ScheduledTaskUpsertInput = {
       ...(draft.editingId ? { id: draft.editingId as ScheduledTaskId, requireExisting: true } : {}),
-      title: draft.title.trim(),
-      prompt: draft.prompt.trim(),
-      enabled: draft.enabled,
-      schedule,
-      projectId: selectedProjectId as ProjectId,
-      threadId: draft.threadId ? (draft.threadId as ThreadId) : null,
-      ...(offersThreadModes ? { threadMode: draft.threadMode } : {}),
-      workspaceStrategy,
+      title,
+      prompt,
+      enabled: botHook ? botDraft.enabled : draft.enabled,
+      schedule:
+        botHook && schedule.type === "webhook"
+          ? {
+              ...schedule,
+              bot: {
+                id: botDraft.botId,
+                concurrency: botDraft.concurrencyPolicy,
+                useBotModel: !botDraft.modelKey,
+              },
+            }
+          : schedule,
+      projectId: botHook ? BOTVIS_CHAT_PROJECT_ID : (selectedProjectId as ProjectId),
+      threadId: !botHook && draft.threadId ? (draft.threadId as ThreadId) : null,
+      ...(botHook
+        ? { threadMode: "new_thread" as const }
+        : offersThreadModes
+          ? { threadMode: draft.threadMode }
+          : {}),
+      workspaceStrategy: botHook ? { type: "root" } : workspaceStrategy,
       modelSelection,
       // Tasks have no mode picker; a mode above the administrator's ceiling would fail every run.
       runtimeMode:
@@ -2176,8 +2314,195 @@ function ScheduledTaskEditorForm({
       }
       return;
     }
+    if (botHook) onWebhookSaved?.(result.value.task.id);
     onClose();
   };
+
+  const webhookFields =
+    botHook || draft.scheduleMode === "webhook" ? (
+      <div className="space-y-4">
+        <WebhookEndpointField environmentId={environmentId} task={liveTask} />
+        <p className="text-xs text-muted-foreground">
+          {gt(
+            "Each request runs the prompt. Use {bodyPath}, {headerName}, {queryName}, {body} or {request} in the prompt; only what it names reaches the agent.",
+            {
+              bodyPath: "{{body.path}}",
+              headerName: "{{headers.name}}",
+              queryName: "{{query.name}}",
+              body: "{{body}}",
+              request: "{{request}}",
+            },
+          )}
+        </p>
+        <Field
+          label={gt("Skip requests older than")}
+          hint={gt("minutes, optional")}
+          htmlFor="scheduled-task-max-age"
+        >
+          <Input
+            id="scheduled-task-max-age"
+            type="number"
+            nativeInput
+            min={1}
+            max={MAX_WEBHOOK_DELIVERY_AGE_MINUTES}
+            placeholder={gt("Run every request")}
+            value={draft.maxDeliveryAgeMinutes}
+            onChange={(event) =>
+              setDraft((current) => ({
+                ...current,
+                maxDeliveryAgeMinutes: event.target.value,
+              }))
+            }
+          />
+        </Field>
+        <WebhookFiltersField
+          filters={draft.filters}
+          onChange={(filters) => setDraft((current) => ({ ...current, filters }))}
+        />
+        <Field
+          label={gt("Duplicate request key")}
+          hint={gt("template, optional")}
+          htmlFor="scheduled-task-replay-key"
+        >
+          <Input
+            id="scheduled-task-replay-key"
+            placeholder="{{headers.delivery-id}}"
+            value={draft.replayKey}
+            onChange={(event) =>
+              setDraft((current) => ({ ...current, replayKey: event.target.value }))
+            }
+          />
+        </Field>
+        <p className="text-xs text-muted-foreground">
+          <T>Requests with the same key run only once within 7 days.</T>
+        </p>
+        <Field
+          label={gt("Coalesce key")}
+          hint={gt("template, optional")}
+          htmlFor="scheduled-task-coalesce-key"
+        >
+          <Input
+            id="scheduled-task-coalesce-key"
+            placeholder="{{body.id}}"
+            value={draft.coalesceKey}
+            onChange={(event) =>
+              setDraft((current) => ({ ...current, coalesceKey: event.target.value }))
+            }
+          />
+        </Field>
+        <Field
+          label={gt("Coalesce window")}
+          hint={gt("seconds, 10–3600")}
+          htmlFor="scheduled-task-coalesce-window"
+        >
+          <Input
+            id="scheduled-task-coalesce-window"
+            type="number"
+            nativeInput
+            min={10}
+            max={3600}
+            placeholder="120"
+            value={draft.coalesceWindowSeconds}
+            onChange={(event) =>
+              setDraft((current) => ({
+                ...current,
+                coalesceWindowSeconds: event.target.value,
+              }))
+            }
+          />
+        </Field>
+        <p className="text-xs text-muted-foreground">
+          <T>
+            Coalescing runs the latest payload once when the window from the first delivery closes.
+            Empty keys run normally.
+          </T>
+        </p>
+        <div className="flex items-center justify-between gap-4">
+          <div className="min-w-0 space-y-1">
+            <Label htmlFor="scheduled-task-signature">
+              <T>Require signature</T>
+            </Label>
+            <p className="text-sm text-muted-foreground">
+              <T>Reject requests without a valid HMAC-SHA256 signature of the body.</T>
+            </p>
+          </div>
+          <Switch
+            id="scheduled-task-signature"
+            checked={draft.signatureEnabled}
+            onCheckedChange={(signatureEnabled) =>
+              setDraft((current) => ({ ...current, signatureEnabled }))
+            }
+          />
+        </div>
+        {draft.signatureEnabled ? (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label={gt("Header")} htmlFor="scheduled-task-signature-header">
+              <Input
+                id="scheduled-task-signature-header"
+                value={draft.signatureHeader}
+                onChange={(event) =>
+                  setDraft((current) => ({
+                    ...current,
+                    signatureHeader: event.target.value,
+                  }))
+                }
+              />
+            </Field>
+            <Field label={gt("Prefix")} htmlFor="scheduled-task-signature-prefix">
+              <Input
+                id="scheduled-task-signature-prefix"
+                value={draft.signaturePrefix}
+                placeholder={gt("None")}
+                onChange={(event) =>
+                  setDraft((current) => ({
+                    ...current,
+                    signaturePrefix: event.target.value,
+                  }))
+                }
+              />
+            </Field>
+            <Field label={gt("Encoding")} htmlFor="scheduled-task-signature-encoding">
+              <Select
+                value={draft.signatureEncoding}
+                onValueChange={(value) =>
+                  setDraft((current) => ({
+                    ...current,
+                    signatureEncoding: value === "base64" ? "base64" : "hex",
+                  }))
+                }
+              >
+                <SelectTrigger size="sm" id="scheduled-task-signature-encoding">
+                  <SelectValue>{draft.signatureEncoding}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value="hex">hex</SelectItem>
+                  <SelectItem value="base64">base64</SelectItem>
+                </SelectPopup>
+              </Select>
+            </Field>
+            <Field label={gt("Secret")} htmlFor="scheduled-task-signature-secret">
+              <Input
+                id="scheduled-task-signature-secret"
+                type="password"
+                autoComplete="off"
+                value={draft.signatureSecret}
+                placeholder={
+                  liveTask?.schedule.type === "webhook" && liveTask.webhook?.hasSecret
+                    ? gt("Unchanged")
+                    : gt("Shared secret")
+                }
+                onChange={(event) =>
+                  setDraft((current) => ({
+                    ...current,
+                    signatureSecret: event.target.value,
+                  }))
+                }
+              />
+            </Field>
+          </div>
+        ) : null}
+      </div>
+    ) : null;
 
   return (
     <>
@@ -2242,6 +2567,7 @@ function ScheduledTaskEditorForm({
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field label={gt("Bot")} htmlFor="bot-schedule-bot">
                   <Select
+                    disabled={Boolean(savedBotHook)}
                     value={botDraft.botId}
                     onValueChange={(botId) => {
                       if (botId !== null) setBotDraft((current) => ({ ...current, botId }));
@@ -2277,41 +2603,59 @@ function ScheduledTaskEditorForm({
                   </Select>
                 </Field>
 
-                <Field label={gt("Project scope")} htmlFor="bot-schedule-project-scope">
-                  <Select
-                    value={botDraft.projectScopeMode}
-                    onValueChange={(value) => {
-                      if (!value) return;
-                      setBotDraft((current) => ({
-                        ...current,
-                        projectScopeMode: value as BotScheduleProjectScopeMode,
-                      }));
-                    }}
-                  >
-                    <SelectTrigger size="sm" id="bot-schedule-project-scope">
-                      <SelectValue>
-                        {messages(BOT_PROJECT_SCOPE_LABELS[botDraft.projectScopeMode])}
-                      </SelectValue>
-                    </SelectTrigger>
-                    <SelectPopup>
-                      {(
-                        [
-                          "none",
-                          "inherit_bot",
-                          "explicit",
-                          "filter",
-                        ] as ReadonlyArray<BotScheduleProjectScopeMode>
-                      ).map((mode) => (
-                        <SelectItem key={mode} value={mode}>
-                          {messages(BOT_PROJECT_SCOPE_LABELS[mode])}
-                        </SelectItem>
-                      ))}
-                    </SelectPopup>
-                  </Select>
-                </Field>
+                {botHook ? (
+                  <Field label={gt("Permissions")} htmlFor="bot-hook-approval">
+                    <div className="flex items-center gap-2">
+                      <Switch
+                        id="bot-hook-approval"
+                        checked={draft.runtimeMode === "approval-required"}
+                        onCheckedChange={(checked) =>
+                          setDraft((current) => ({
+                            ...current,
+                            runtimeMode: checked ? "approval-required" : "full-access",
+                          }))
+                        }
+                      />
+                      <Label htmlFor="bot-hook-approval">{gt("Approval required")}</Label>
+                    </div>
+                  </Field>
+                ) : (
+                  <Field label={gt("Project scope")} htmlFor="bot-schedule-project-scope">
+                    <Select
+                      value={botDraft.projectScopeMode}
+                      onValueChange={(value) => {
+                        if (!value) return;
+                        setBotDraft((current) => ({
+                          ...current,
+                          projectScopeMode: value as BotScheduleProjectScopeMode,
+                        }));
+                      }}
+                    >
+                      <SelectTrigger size="sm" id="bot-schedule-project-scope">
+                        <SelectValue>
+                          {messages(BOT_PROJECT_SCOPE_LABELS[botDraft.projectScopeMode])}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectPopup>
+                        {(
+                          [
+                            "none",
+                            "inherit_bot",
+                            "explicit",
+                            "filter",
+                          ] as ReadonlyArray<BotScheduleProjectScopeMode>
+                        ).map((mode) => (
+                          <SelectItem key={mode} value={mode}>
+                            {messages(BOT_PROJECT_SCOPE_LABELS[mode])}
+                          </SelectItem>
+                        ))}
+                      </SelectPopup>
+                    </Select>
+                  </Field>
+                )}
               </div>
 
-              {botDraft.projectScopeMode === "explicit" ? (
+              {!botHook && botDraft.projectScopeMode === "explicit" ? (
                 <Field label={gt("Target projects")}>
                   <BotvisProjectPicker
                     projects={botvisProjects}
@@ -2326,7 +2670,7 @@ function ScheduledTaskEditorForm({
                 </Field>
               ) : null}
 
-              {botDraft.projectScopeMode === "filter" ? (
+              {!botHook && botDraft.projectScopeMode === "filter" ? (
                 <Field
                   label={gt("Filter tags")}
                   hint={gt("comma-separated")}
@@ -2347,32 +2691,34 @@ function ScheduledTaskEditorForm({
                 </Field>
               ) : null}
 
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2">
-                  <Label htmlFor="bot-schedule-inherit-memory" className="cursor-pointer">
-                    <T>Inherit Bot memory</T>
-                  </Label>
-                  <Switch
-                    id="bot-schedule-inherit-memory"
-                    checked={botDraft.inheritBotMemory}
-                    onCheckedChange={(inheritBotMemory) =>
-                      setBotDraft((current) => ({ ...current, inheritBotMemory }))
-                    }
-                  />
+              {!botHook && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2">
+                    <Label htmlFor="bot-schedule-inherit-memory" className="cursor-pointer">
+                      <T>Inherit Bot memory</T>
+                    </Label>
+                    <Switch
+                      id="bot-schedule-inherit-memory"
+                      checked={botDraft.inheritBotMemory}
+                      onCheckedChange={(inheritBotMemory) =>
+                        setBotDraft((current) => ({ ...current, inheritBotMemory }))
+                      }
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2">
+                    <Label htmlFor="bot-schedule-inherit-skills" className="cursor-pointer">
+                      <T>Inherit Bot skills</T>
+                    </Label>
+                    <Switch
+                      id="bot-schedule-inherit-skills"
+                      checked={botDraft.inheritBotSkills}
+                      onCheckedChange={(inheritBotSkills) =>
+                        setBotDraft((current) => ({ ...current, inheritBotSkills }))
+                      }
+                    />
+                  </div>
                 </div>
-                <div className="flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2">
-                  <Label htmlFor="bot-schedule-inherit-skills" className="cursor-pointer">
-                    <T>Inherit Bot skills</T>
-                  </Label>
-                  <Switch
-                    id="bot-schedule-inherit-skills"
-                    checked={botDraft.inheritBotSkills}
-                    onCheckedChange={(inheritBotSkills) =>
-                      setBotDraft((current) => ({ ...current, inheritBotSkills }))
-                    }
-                  />
-                </div>
-              </div>
+              )}
 
               <Field label={gt("Prompt")} htmlFor="bot-schedule-prompt">
                 <Textarea
@@ -2428,10 +2774,21 @@ function ScheduledTaskEditorForm({
                   </Label>
                   <ToggleGroup
                     aria-label={gt("Schedule type")}
-                    value={[botDraft.scheduleMode]}
+                    disabled={Boolean(savedBotHook)}
+                    value={[botHook ? "webhook" : botDraft.scheduleMode]}
                     onValueChange={(values) => {
+                      if (values[0] === "webhook" && supportsBotHooks && !isEditing) {
+                        setHookMode(true);
+                        setDraft((current) => ({
+                          ...current,
+                          replayKey: current.replayKey || "{{body.eventId}}",
+                        }));
+                        setBotDraft((current) => ({ ...current, concurrencyPolicy: "queue" }));
+                        return;
+                      }
                       const mode = values[0] as BotScheduleMode | undefined;
                       if (mode === "fixed" || mode === "interval" || mode === "cron") {
+                        setHookMode(false);
                         setBotDraft((current) => {
                           const syncedCron =
                             mode === "cron"
@@ -2451,110 +2808,128 @@ function ScheduledTaskEditorForm({
                     <Toggle value="cron">
                       <T>Cron</T>
                     </Toggle>
+                    {(!isEditing && supportsBotHooks) || savedBotHook ? (
+                      <Toggle value="webhook" disabled={Boolean(webhookDenial) && !botHook}>
+                        <T>On webhook</T>
+                      </Toggle>
+                    ) : null}
                   </ToggleGroup>
                 </div>
 
-                {botDraft.scheduleMode === "fixed" ? (
-                  <div className="flex flex-wrap items-center gap-3">
-                    <div className="flex items-center gap-2">
-                      <Label htmlFor="bot-schedule-time">
-                        <T>Run at</T>
-                      </Label>
+                {botHook ? (
+                  <>
+                    {webhookDenial ? <ManagedNotice>{webhookDenial}</ManagedNotice> : null}
+                    <WebhookPreview prompt={botDraft.promptTemplate} />
+                    {webhookFields}
+                  </>
+                ) : (
+                  <>
+                    {botDraft.scheduleMode === "fixed" ? (
+                      <div className="flex flex-wrap items-center gap-3">
+                        <div className="flex items-center gap-2">
+                          <Label htmlFor="bot-schedule-time">
+                            <T>Run at</T>
+                          </Label>
+                          <Input
+                            type="time"
+                            id="bot-schedule-time"
+                            nativeInput
+                            className="w-32"
+                            value={botDraft.timeOfDay}
+                            onChange={(event) =>
+                              setBotDraft((current) => ({
+                                ...current,
+                                timeOfDay: event.target.value,
+                              }))
+                            }
+                          />
+                          <span className="text-xs text-muted-foreground">
+                            <T context="between the run time and the weekday buttons, as in Run at 9:00 on Mon Wed">
+                              on
+                            </T>
+                          </span>
+                        </div>
+                        <ToggleGroup
+                          multiple
+                          variant="outline"
+                          size="sm"
+                          aria-label={gt("Days to run")}
+                          value={[...botDraft.weekdays].map(String)}
+                          onValueChange={(values) => {
+                            if (values.length === 0) return;
+                            setBotDraft((current) => ({
+                              ...current,
+                              weekdays: new Set(values.map(Number)),
+                            }));
+                          }}
+                        >
+                          {WEEKDAY_ORDER.map((day) => (
+                            <Toggle
+                              key={day}
+                              value={String(day)}
+                              aria-label={weekdayShortLabel(day, locale)}
+                            >
+                              {messages(WEEKDAY_SHORT[day])}
+                            </Toggle>
+                          ))}
+                        </ToggleGroup>
+                      </div>
+                    ) : botDraft.scheduleMode === "interval" ? (
+                      <div className="flex items-center gap-2">
+                        <Label htmlFor="bot-schedule-interval">
+                          <T>Run every</T>
+                        </Label>
+                        <Input
+                          type="number"
+                          id="bot-schedule-interval"
+                          nativeInput
+                          min={1}
+                          max={1440}
+                          className="w-24"
+                          value={botDraft.intervalMinutes}
+                          onChange={(event) =>
+                            setBotDraft((current) => ({
+                              ...current,
+                              intervalMinutes: event.target.value,
+                            }))
+                          }
+                        />
+                        <span className="text-xs text-muted-foreground">
+                          <T>minutes</T>
+                        </span>
+                      </div>
+                    ) : (
+                      <Field
+                        label={gt("Cron expression")}
+                        hint={gt("5-field cron")}
+                        htmlFor="bot-schedule-cron"
+                      >
+                        <Input
+                          id="bot-schedule-cron"
+                          font="mono"
+                          placeholder="0 9 * * 1-5"
+                          value={botDraft.cron}
+                          onChange={(event) =>
+                            setBotDraft((current) => ({ ...current, cron: event.target.value }))
+                          }
+                        />
+                      </Field>
+                    )}
+
+                    <Field label={gt("Timezone")} htmlFor="bot-schedule-timezone">
                       <Input
-                        type="time"
-                        id="bot-schedule-time"
-                        nativeInput
-                        className="w-32"
-                        value={botDraft.timeOfDay}
+                        id="bot-schedule-timezone"
+                        font="mono"
+                        // oxlint-disable-next-line t3code/no-untranslated-copy -- IANA timezone identifier
+                        placeholder="Asia/Shanghai"
+                        value={botDraft.timezone}
                         onChange={(event) =>
-                          setBotDraft((current) => ({ ...current, timeOfDay: event.target.value }))
+                          setBotDraft((current) => ({ ...current, timezone: event.target.value }))
                         }
                       />
-                      <span className="text-xs text-muted-foreground">
-                        <T context="between the run time and the weekday buttons, as in Run at 9:00 on Mon Wed">
-                          on
-                        </T>
-                      </span>
-                    </div>
-                    <ToggleGroup
-                      multiple
-                      variant="outline"
-                      size="sm"
-                      aria-label={gt("Days to run")}
-                      value={[...botDraft.weekdays].map(String)}
-                      onValueChange={(values) => {
-                        if (values.length === 0) return;
-                        setBotDraft((current) => ({
-                          ...current,
-                          weekdays: new Set(values.map(Number)),
-                        }));
-                      }}
-                    >
-                      {WEEKDAY_ORDER.map((day) => (
-                        <Toggle
-                          key={day}
-                          value={String(day)}
-                          aria-label={weekdayShortLabel(day, locale)}
-                        >
-                          {messages(WEEKDAY_SHORT[day])}
-                        </Toggle>
-                      ))}
-                    </ToggleGroup>
-                  </div>
-                ) : botDraft.scheduleMode === "interval" ? (
-                  <div className="flex items-center gap-2">
-                    <Label htmlFor="bot-schedule-interval">
-                      <T>Run every</T>
-                    </Label>
-                    <Input
-                      type="number"
-                      id="bot-schedule-interval"
-                      nativeInput
-                      min={1}
-                      max={1440}
-                      className="w-24"
-                      value={botDraft.intervalMinutes}
-                      onChange={(event) =>
-                        setBotDraft((current) => ({
-                          ...current,
-                          intervalMinutes: event.target.value,
-                        }))
-                      }
-                    />
-                    <span className="text-xs text-muted-foreground">
-                      <T>minutes</T>
-                    </span>
-                  </div>
-                ) : (
-                  <Field
-                    label={gt("Cron expression")}
-                    hint={gt("5-field cron")}
-                    htmlFor="bot-schedule-cron"
-                  >
-                    <Input
-                      id="bot-schedule-cron"
-                      font="mono"
-                      placeholder="0 9 * * 1-5"
-                      value={botDraft.cron}
-                      onChange={(event) =>
-                        setBotDraft((current) => ({ ...current, cron: event.target.value }))
-                      }
-                    />
-                  </Field>
+                    </Field>
+                  </>
                 )}
-
-                <Field label={gt("Timezone")} htmlFor="bot-schedule-timezone">
-                  <Input
-                    id="bot-schedule-timezone"
-                    font="mono"
-                    // oxlint-disable-next-line t3code/no-untranslated-copy -- IANA timezone identifier
-                    placeholder="Asia/Shanghai"
-                    value={botDraft.timezone}
-                    onChange={(event) =>
-                      setBotDraft((current) => ({ ...current, timezone: event.target.value }))
-                    }
-                  />
-                </Field>
               </div>
 
               <div className="grid gap-3 sm:grid-cols-3">
@@ -2587,51 +2962,59 @@ function ScheduledTaskEditorForm({
                   </Select>
                 </Field>
 
-                <Field label={gt("Misfire policy")} htmlFor="bot-schedule-misfire">
-                  <Select
-                    value={botDraft.misfirePolicy}
-                    onValueChange={(value) => {
-                      if (value) {
-                        setBotDraft((current) => ({
-                          ...current,
-                          misfirePolicy: value as BotScheduleMisfirePolicy,
-                        }));
-                      }
-                    }}
-                  >
-                    <SelectTrigger size="sm" id="bot-schedule-misfire">
-                      <SelectValue>
-                        {messages(BOT_MISFIRE_LABELS[botDraft.misfirePolicy])}
-                      </SelectValue>
-                    </SelectTrigger>
-                    <SelectPopup>
-                      {(
-                        ["run_once", "skip", "catch_up"] as ReadonlyArray<BotScheduleMisfirePolicy>
-                      ).map((policy) => (
-                        <SelectItem key={policy} value={policy}>
-                          {messages(BOT_MISFIRE_LABELS[policy])}
-                        </SelectItem>
-                      ))}
-                    </SelectPopup>
-                  </Select>
-                </Field>
+                {!botHook && (
+                  <>
+                    <Field label={gt("Misfire policy")} htmlFor="bot-schedule-misfire">
+                      <Select
+                        value={botDraft.misfirePolicy}
+                        onValueChange={(value) => {
+                          if (value) {
+                            setBotDraft((current) => ({
+                              ...current,
+                              misfirePolicy: value as BotScheduleMisfirePolicy,
+                            }));
+                          }
+                        }}
+                      >
+                        <SelectTrigger size="sm" id="bot-schedule-misfire">
+                          <SelectValue>
+                            {messages(BOT_MISFIRE_LABELS[botDraft.misfirePolicy])}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup>
+                          {(
+                            [
+                              "run_once",
+                              "skip",
+                              "catch_up",
+                            ] as ReadonlyArray<BotScheduleMisfirePolicy>
+                          ).map((policy) => (
+                            <SelectItem key={policy} value={policy}>
+                              {messages(BOT_MISFIRE_LABELS[policy])}
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                    </Field>
 
-                <Field label={gt("Max active")} htmlFor="bot-schedule-max-active">
-                  <Input
-                    id="bot-schedule-max-active"
-                    type="number"
-                    nativeInput
-                    min={1}
-                    max={10}
-                    value={botDraft.maxActiveOccurrences}
-                    onChange={(event) =>
-                      setBotDraft((current) => ({
-                        ...current,
-                        maxActiveOccurrences: event.target.value,
-                      }))
-                    }
-                  />
-                </Field>
+                    <Field label={gt("Max active")} htmlFor="bot-schedule-max-active">
+                      <Input
+                        id="bot-schedule-max-active"
+                        type="number"
+                        nativeInput
+                        min={1}
+                        max={10}
+                        value={botDraft.maxActiveOccurrences}
+                        onChange={(event) =>
+                          setBotDraft((current) => ({
+                            ...current,
+                            maxActiveOccurrences: event.target.value,
+                          }))
+                        }
+                      />
+                    </Field>
+                  </>
+                )}
               </div>
 
               <div className="flex items-center justify-between gap-4">
@@ -2987,188 +3370,7 @@ function ScheduledTaskEditorForm({
                 {draft.scheduleMode === "webhook" &&
                 webhookDenial !== undefined &&
                 draft.enabled ? null : draft.scheduleMode === "webhook" ? (
-                  <div className="space-y-4">
-                    <WebhookEndpointField environmentId={environmentId} task={liveTask} />
-                    <p className="text-xs text-muted-foreground">
-                      {gt(
-                        "Each request runs the prompt. Use {bodyPath}, {headerName}, {queryName}, {body} or {request} in the prompt; only what it names reaches the agent.",
-                        {
-                          bodyPath: "{{body.path}}",
-                          headerName: "{{headers.name}}",
-                          queryName: "{{query.name}}",
-                          body: "{{body}}",
-                          request: "{{request}}",
-                        },
-                      )}
-                    </p>
-                    <Field
-                      label={gt("Skip requests older than")}
-                      hint={gt("minutes, optional")}
-                      htmlFor="scheduled-task-max-age"
-                    >
-                      <Input
-                        id="scheduled-task-max-age"
-                        type="number"
-                        nativeInput
-                        min={1}
-                        max={MAX_WEBHOOK_DELIVERY_AGE_MINUTES}
-                        placeholder={gt("Run every request")}
-                        value={draft.maxDeliveryAgeMinutes}
-                        onChange={(event) =>
-                          setDraft((current) => ({
-                            ...current,
-                            maxDeliveryAgeMinutes: event.target.value,
-                          }))
-                        }
-                      />
-                    </Field>
-                    <WebhookFiltersField
-                      filters={draft.filters}
-                      onChange={(filters) => setDraft((current) => ({ ...current, filters }))}
-                    />
-                    <Field
-                      label={gt("Duplicate request key")}
-                      hint={gt("template, optional")}
-                      htmlFor="scheduled-task-replay-key"
-                    >
-                      <Input
-                        id="scheduled-task-replay-key"
-                        placeholder="{{headers.delivery-id}}"
-                        value={draft.replayKey}
-                        onChange={(event) =>
-                          setDraft((current) => ({ ...current, replayKey: event.target.value }))
-                        }
-                      />
-                    </Field>
-                    <p className="text-xs text-muted-foreground">
-                      <T>Requests with the same key run only once within 7 days.</T>
-                    </p>
-                    <Field
-                      label={gt("Coalesce key")}
-                      hint={gt("template, optional")}
-                      htmlFor="scheduled-task-coalesce-key"
-                    >
-                      <Input
-                        id="scheduled-task-coalesce-key"
-                        placeholder="{{body.id}}"
-                        value={draft.coalesceKey}
-                        onChange={(event) =>
-                          setDraft((current) => ({ ...current, coalesceKey: event.target.value }))
-                        }
-                      />
-                    </Field>
-                    <Field
-                      label={gt("Coalesce window")}
-                      hint={gt("seconds, 10–3600")}
-                      htmlFor="scheduled-task-coalesce-window"
-                    >
-                      <Input
-                        id="scheduled-task-coalesce-window"
-                        type="number"
-                        nativeInput
-                        min={10}
-                        max={3600}
-                        placeholder="120"
-                        value={draft.coalesceWindowSeconds}
-                        onChange={(event) =>
-                          setDraft((current) => ({
-                            ...current,
-                            coalesceWindowSeconds: event.target.value,
-                          }))
-                        }
-                      />
-                    </Field>
-                    <p className="text-xs text-muted-foreground">
-                      <T>
-                        Coalescing runs the latest payload once when the window from the first
-                        delivery closes. Empty keys run normally.
-                      </T>
-                    </p>
-                    <div className="flex items-center justify-between gap-4">
-                      <div className="min-w-0 space-y-1">
-                        <Label htmlFor="scheduled-task-signature">
-                          <T>Require signature</T>
-                        </Label>
-                        <p className="text-sm text-muted-foreground">
-                          <T>Reject requests without a valid HMAC-SHA256 signature of the body.</T>
-                        </p>
-                      </div>
-                      <Switch
-                        id="scheduled-task-signature"
-                        checked={draft.signatureEnabled}
-                        onCheckedChange={(signatureEnabled) =>
-                          setDraft((current) => ({ ...current, signatureEnabled }))
-                        }
-                      />
-                    </div>
-                    {draft.signatureEnabled ? (
-                      <div className="grid gap-3 sm:grid-cols-2">
-                        <Field label={gt("Header")} htmlFor="scheduled-task-signature-header">
-                          <Input
-                            id="scheduled-task-signature-header"
-                            value={draft.signatureHeader}
-                            onChange={(event) =>
-                              setDraft((current) => ({
-                                ...current,
-                                signatureHeader: event.target.value,
-                              }))
-                            }
-                          />
-                        </Field>
-                        <Field label={gt("Prefix")} htmlFor="scheduled-task-signature-prefix">
-                          <Input
-                            id="scheduled-task-signature-prefix"
-                            value={draft.signaturePrefix}
-                            placeholder={gt("None")}
-                            onChange={(event) =>
-                              setDraft((current) => ({
-                                ...current,
-                                signaturePrefix: event.target.value,
-                              }))
-                            }
-                          />
-                        </Field>
-                        <Field label={gt("Encoding")} htmlFor="scheduled-task-signature-encoding">
-                          <Select
-                            value={draft.signatureEncoding}
-                            onValueChange={(value) =>
-                              setDraft((current) => ({
-                                ...current,
-                                signatureEncoding: value === "base64" ? "base64" : "hex",
-                              }))
-                            }
-                          >
-                            <SelectTrigger size="sm" id="scheduled-task-signature-encoding">
-                              <SelectValue>{draft.signatureEncoding}</SelectValue>
-                            </SelectTrigger>
-                            <SelectPopup>
-                              <SelectItem value="hex">hex</SelectItem>
-                              <SelectItem value="base64">base64</SelectItem>
-                            </SelectPopup>
-                          </Select>
-                        </Field>
-                        <Field label={gt("Secret")} htmlFor="scheduled-task-signature-secret">
-                          <Input
-                            id="scheduled-task-signature-secret"
-                            type="password"
-                            autoComplete="off"
-                            value={draft.signatureSecret}
-                            placeholder={
-                              liveTask?.schedule.type === "webhook" && liveTask.webhook?.hasSecret
-                                ? gt("Unchanged")
-                                : gt("Shared secret")
-                            }
-                            onChange={(event) =>
-                              setDraft((current) => ({
-                                ...current,
-                                signatureSecret: event.target.value,
-                              }))
-                            }
-                          />
-                        </Field>
-                      </div>
-                    ) : null}
-                  </div>
+                  webhookFields
                 ) : draft.scheduleMode === "once" ? (
                   <div className="flex items-center gap-2">
                     <Label htmlFor="scheduled-task-run-at">
@@ -3297,7 +3499,15 @@ function ScheduledTaskEditorForm({
           size="sm"
           disabled={
             targetKind === "bot"
-              ? saving || !botDraft.botId
+              ? saving ||
+                !botDraft.botId ||
+                (botHook &&
+                  (!canOperate ||
+                    !connected ||
+                    !supportsBotHooks ||
+                    editingTaskMissing ||
+                    !tasksQuery.data ||
+                    (botDraft.enabled && webhookDenial !== undefined)))
               : !canOperate ||
                 saving ||
                 editingTaskMissing ||
