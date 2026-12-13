@@ -38,6 +38,7 @@ export const BOTVIS_HTTP_ROUTES = {
   taskChildren: `${BOTVIS_HTTP_BASE_PATH}/tasks/:taskId/children`,
   taskRoute: `${BOTVIS_HTTP_BASE_PATH}/tasks/:taskId/route`,
   taskInbox: `${BOTVIS_HTTP_BASE_PATH}/tasks/inbox`,
+  taskProposalResolve: `${BOTVIS_HTTP_BASE_PATH}/tasks/:taskId/proposal/resolve`,
   taskReadReceipts: `${BOTVIS_HTTP_BASE_PATH}/tasks/read-receipts`,
   taskBatch: `${BOTVIS_HTTP_BASE_PATH}/tasks/batch`,
   taskTimeline: `${BOTVIS_HTTP_BASE_PATH}/tasks/:taskId/timeline`,

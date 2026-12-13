@@ -22,6 +22,7 @@ import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { SettingsRow } from "./components/SettingsRow";
+import { useDefaultAgentSummaryValue } from "./SettingsDefaultAgentRouteScreen";
 import { SettingsSection, SettingsSidebarContext } from "./components/SettingsSection";
 import { SettingsScreen } from "./components/SettingsScreen";
 import type { SettingsPageTarget } from "./components/settings-page-targets";
@@ -222,6 +223,7 @@ function SettingsList(props: { readonly connections: readonly SettingsListRow[] 
 function useSettingsIndexSections(): SettingsListSection[] {
   const gt = useGT();
   const { selectedTargets } = useSettingsEnvironmentFilter();
+  const defaultAgentValue = useDefaultAgentSummaryValue();
   const noServerTargets = selectedTargets.length === 0;
   const page = (
     target: SettingsPageTarget,
@@ -229,8 +231,12 @@ function useSettingsIndexSections(): SettingsListSection[] {
     label: string,
     extra?: Pick<SettingsListRow, "disabled" | "value">,
   ): SettingsListRow => ({ id: target, icon, label, target, ...extra });
-  const serverPage = (target: SettingsPageTarget, icon: SettingsListRow["icon"], label: string) =>
-    page(target, icon, label, { disabled: noServerTargets });
+  const serverPage = (
+    target: SettingsPageTarget,
+    icon: SettingsListRow["icon"],
+    label: string,
+    extra?: Pick<SettingsListRow, "value">,
+  ) => page(target, icon, label, { disabled: noServerTargets, ...extra });
   // Mobile-focused settings: keep essential device preferences, host providers, and app info.
   // Redundant tab views (Projects, Scheduled tasks) and desktop-only Git/server controls are hidden.
   return [
@@ -244,7 +250,12 @@ function useSettingsIndexSections(): SettingsListSection[] {
     },
     {
       title: gt("Agents"),
-      rows: [serverPage("SettingsProviderAccounts", "person.crop.circle", gt("Providers"))],
+      rows: [
+        serverPage("SettingsDefaultAgent", "robot", gt("Default agent"), {
+          value: defaultAgentValue,
+        }),
+        serverPage("SettingsProviderAccounts", "person.crop.circle", gt("Providers")),
+      ],
     },
     {
       rows: [page("SettingsAbout", "info.circle", gt("About"))],

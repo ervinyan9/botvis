@@ -1785,6 +1785,7 @@ function ThreadDetailBody(
                         <ComposerUsageLimits
                           report={usageLimitsReport}
                           environmentId={props.environmentId}
+                          selectedInstanceId={props.selectedThread.modelSelection.instanceId}
                           maxHeight={usageLimitsMaxHeight}
                           onClose={dismissUsageLimits}
                         />

@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import type { Schedule, ScheduleOccurrence } from "@botvis/contracts";
+import { minuteTick } from "@t3tools/client-runtime/clock";
 import type { DesktopTrayUnreadItem, EnvironmentId, ThreadId } from "@t3tools/contracts";
 
 import { useClaimedSidebarThreadKeys } from "~/product/sidebarThreadClaims";
 import {
   requestSidebarProjectLocate,
+  setSidebarInboxPendingCount,
   setSidebarViewMode,
   setSidebarViewUnreadCounts,
 } from "~/sidebarViewMode/sidebarViewMode";
@@ -36,12 +38,18 @@ import {
   resolveTrayThreadProjectRef,
 } from "./BotvisTrayUnreadCoordinator.logic.ts";
 import {
+  registerClearTaskRunAlertsHandler,
   setBotvisSchedulesSnapshot,
   useBotvisSchedulesSnapshot,
   useTaskRunReadState,
 } from "./taskRunReadStateStore.ts";
 import { resolveBotTrayIconDataUrl, resolveProjectTrayIconDataUrl } from "./trayUnreadIcons.ts";
+import { useClearTaskRunAlerts } from "./useClearTaskRunAlerts.ts";
 import { useLiveBotRoster } from "./useLiveBotRoster.ts";
+
+function localDayStart(): number {
+  return new Date(`${minuteTick.getSnapshot()}Z`).setHours(0, 0, 0, 0);
+}
 
 function BotvisTrayUnreadCoordinatorActive() {
   const api = useBotvisApi();
@@ -51,7 +59,7 @@ function BotvisTrayUnreadCoordinatorActive() {
   const t = useBotvisText();
   const activeEnvironmentId = useBotvisEnvironmentId();
 
-  const { localBotReadState } = useBotvisStore();
+  const { badges, localBotReadState } = useBotvisStore();
   const { bots, conversations, threads, livePreviewByThreadKey } = useLiveBotRoster();
   const projects = useProjects();
   const claimedThreadKeys = useClaimedSidebarThreadKeys();
@@ -105,33 +113,58 @@ function BotvisTrayUnreadCoordinatorActive() {
     ],
   );
 
-  const taskBadgeCounts = useMemo(() => {
-    const { allRuns } = buildSidebarTasksModel({
-      schedules,
-      occurrences,
+  const today = useSyncExternalStore(minuteTick.subscribe, localDayStart, localDayStart);
+
+  const taskRunsModel = useMemo(
+    () =>
+      buildSidebarTasksModel({
+        schedules,
+        occurrences,
+        bots,
+        conversations,
+        threads,
+        hostTasks: hostTasksQuery.data?.tasks,
+        environmentId: activeEnvironmentId,
+        locale,
+        now: new Date(today),
+      }),
+    [
+      activeEnvironmentId,
       bots,
       conversations,
-      threads,
-      hostTasks: hostTasksQuery.data?.tasks,
-      environmentId: activeEnvironmentId,
+      hostTasksQuery.data?.tasks,
       locale,
-    });
-    return countTaskRunBadgeCounts(allRuns, {
-      localRunReadState,
-      threadLastVisitedAtById,
-    });
-  }, [
-    activeEnvironmentId,
-    bots,
-    conversations,
-    hostTasksQuery.data?.tasks,
-    localRunReadState,
-    locale,
-    occurrences,
-    schedules,
-    threadLastVisitedAtById,
+      occurrences,
+      schedules,
+      threads,
+      today,
+    ],
+  );
+
+  const taskBadgeCounts = useMemo(
+    () =>
+      countTaskRunBadgeCounts(taskRunsModel.allRuns, {
+        localRunReadState,
+        threadLastVisitedAtById,
+      }),
+    [localRunReadState, taskRunsModel.allRuns, threadLastVisitedAtById],
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pushes live decision inbox count to the global titlebar Inbox icon
+  useEffect(() => {
+    setSidebarInboxPendingCount(badges.pendingInboxDecisions);
+  }, [badges.pendingInboxDecisions]);
+
+  const { clearAllAlerts: clearAllTaskAlerts } = useClearTaskRunAlerts({
+    allRuns: taskRunsModel.allRuns,
     threads,
-  ]);
+    hostTasks: hostTasksQuery.data?.tasks,
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- exposes the active task-alert clear handler to command palette actions
+  useEffect(() => {
+    return registerClearTaskRunAlertsHandler(clearAllTaskAlerts);
+  }, [clearAllTaskAlerts]);
 
   const sidebarUnreadCounts = useMemo(
     () =>

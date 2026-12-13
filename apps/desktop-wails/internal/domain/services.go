@@ -1,6 +1,10 @@
 package domain
 
-import "context"
+import (
+	"context"
+	"encoding/json"
+	"strings"
+)
 
 // --- Service Input / Output DTOs ---
 
@@ -326,10 +330,29 @@ type UpdateScheduleInput struct {
 	InheritBotMemory     *bool                `json:"inheritBotMemory,omitempty"`
 	InheritBotSkills     *bool                `json:"inheritBotSkills,omitempty"`
 	ExecutorOverride     *DynamicExecutorSpec `json:"executorOverride,omitempty"`
+	ClearExecutorOverride bool                `json:"-"`
 	ReportConversationID *string              `json:"reportConversationId,omitempty"`
 	ConcurrencyPolicy    *string              `json:"concurrencyPolicy,omitempty"`
 	MisfirePolicy        *string              `json:"misfirePolicy,omitempty"`
 	MaxActiveOccurrences *int                 `json:"maxActiveOccurrences,omitempty"`
+}
+
+func (u *UpdateScheduleInput) UnmarshalJSON(data []byte) error {
+	type Alias UpdateScheduleInput
+	var alias Alias
+	if err := json.Unmarshal(data, &alias); err != nil {
+		return err
+	}
+	*u = UpdateScheduleInput(alias)
+
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err == nil {
+		if field, ok := raw["executorOverride"]; ok && strings.TrimSpace(string(field)) == "null" {
+			u.ClearExecutorOverride = true
+			u.ExecutorOverride = nil
+		}
+	}
+	return nil
 }
 
 type TriggerScheduleInput struct {

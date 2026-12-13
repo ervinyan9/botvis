@@ -22,6 +22,127 @@ import * as DateTime from "effect/DateTime";
 import { isLocalLoopbackHost, isWildcardHost } from "./hostClassification.ts";
 
 const MINUTE = 60_000;
+const CLAUDE_SCOPED_WEEKLY_PREFIX = "seven_day_";
+
+function claudeScopeToken(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, "_");
+}
+
+/** Resolve model aliases (such as `antigravity-default`) to the concrete catalog slug when known. */
+function resolveUsageLimitModelSlug(
+  provider: ServerProvider | undefined,
+  model: string | undefined,
+): string | undefined {
+  if (model === undefined) return undefined;
+  const models = provider?.models;
+  if (!models || models.length === 0) return model;
+  if (models.some((entry) => entry.slug === model)) return model;
+  const aliased = models.find((entry) => entry.aliases?.includes(model));
+  if (aliased) return aliased.slug;
+  if (model === "default" || model === "antigravity-default") {
+    return models.find((entry) => entry.isDefault)?.slug ?? model;
+  }
+  return model;
+}
+
+function antigravityModelFamily(model: string): "gemini" | "claude" | "gpt" | undefined {
+  const match = model.match(/^(gemini|orchestrator|claude|gpt)-/i)?.[1]?.toLowerCase();
+  if (match === "orchestrator") return "gemini";
+  return match as "gemini" | "claude" | "gpt" | undefined;
+}
+
+function antigravityGeminiSubFamily(value: string): string | undefined {
+  return value.match(/(?:^|[-_])(argon|carbon|neon|hydrogen)(?:$|[-_])/i)?.[1]?.toLowerCase();
+}
+
+/**
+ * Whether `window` constrains `model` (or the account as a whole when `model` is omitted).
+ * Shared by exhaustion checks and quota summaries so both views always agree on which pools apply.
+ */
+export function usageWindowAppliesToModel(
+  provider: ServerProvider | undefined,
+  window: ServerProviderUsageWindow,
+  model?: string,
+): boolean {
+  const windows = provider?.usageLimits?.windows ?? [];
+  const resolvedModel = resolveUsageLimitModelSlug(provider, model);
+
+  if (
+    resolvedModel !== undefined &&
+    window.modelIds !== undefined &&
+    !window.modelIds.includes(resolvedModel) &&
+    (model === undefined || !window.modelIds.includes(model))
+  ) {
+    return false;
+  }
+  if (
+    resolvedModel !== undefined &&
+    window.providerIds !== undefined &&
+    !window.providerIds.includes(resolvedModel.split("/")[0] ?? "") &&
+    (model === undefined || !window.providerIds.includes(model.split("/")[0] ?? ""))
+  ) {
+    return false;
+  }
+
+  switch (provider?.driver) {
+    case "codex": {
+      // Seat-based plans spend credits only past their plan windows, so the credit cap blocks only plans without them.
+      const hasPlanWindows = windows.some(
+        (candidate) => candidate.id === "primary" || candidate.id === "secondary",
+      );
+      return window.id !== "individual" || !hasPlanWindows;
+    }
+    case "claudeAgent": {
+      const hasPlanWindows = windows.some(
+        (candidate) => candidate.id === "five_hour" || candidate.id === "seven_day",
+      );
+      if (window.id === "monthly_spend" && hasPlanWindows) {
+        return false;
+      }
+      if (window.id.startsWith(CLAUDE_SCOPED_WEEKLY_PREFIX)) {
+        if (resolvedModel === undefined) return !hasPlanWindows;
+        return claudeScopeToken(resolvedModel).includes(
+          window.id.slice(CLAUDE_SCOPED_WEEKLY_PREFIX.length),
+        );
+      }
+      return true;
+    }
+    case "antigravity": {
+      if (resolvedModel === undefined) return true;
+      const family = antigravityModelFamily(resolvedModel);
+      const pool = window.id.match(/^(gemini|claude|gpt|3p)-/i)?.[1]?.toLowerCase();
+      if (pool === undefined || family === undefined) return true;
+      const familyMatches =
+        pool === family || (pool === "3p" && (family === "claude" || family === "gpt"));
+      if (!familyMatches) return false;
+      if (pool === "gemini") {
+        const windowSub = window.id
+          .match(/^gemini-(argon|carbon|neon|hydrogen)-/i)?.[1]
+          ?.toLowerCase();
+        const modelSub = antigravityGeminiSubFamily(resolvedModel);
+        if (windowSub !== undefined && modelSub !== undefined && windowSub !== modelSub) {
+          return false;
+        }
+      }
+      return true;
+    }
+    case "cursor": {
+      if (resolvedModel === undefined) return true;
+      const hasSplitWindows = windows.some(
+        (candidate) => candidate.id === "autoPercentUsed" || candidate.id === "apiPercentUsed",
+      );
+      if (window.id === "totalPercentUsed" && hasSplitWindows) return false;
+      const isAutoModel = /^(auto|default|grok|composer)/.test(resolvedModel);
+      if (window.id === "autoPercentUsed" && !isAutoModel) return false;
+      return true;
+    }
+    case "opencode":
+      if (resolvedModel === undefined) return true;
+      return !window.id.startsWith("go_") || resolvedModel.startsWith("opencode-go/");
+    default:
+      return true;
+  }
+}
 
 export function exhaustedUsageWindow(
   provider: ServerProvider | undefined,
@@ -29,50 +150,21 @@ export function exhaustedUsageWindow(
   model?: string,
 ) {
   const windows = provider?.usageLimits?.windows ?? [];
+  const resolvedModel = resolveUsageLimitModelSlug(provider, model);
   const exhausted = windows.filter(
     (window) =>
       (window.usedPercent ?? 0) >= 100 &&
-      (model === undefined || window.modelIds === undefined || window.modelIds.includes(model)) &&
-      (model === undefined ||
-        window.providerIds === undefined ||
-        window.providerIds.includes(model.split("/")[0] ?? "")) &&
       (!window.resetsAt ||
         !Number.isFinite(Date.parse(window.resetsAt)) ||
-        Date.parse(window.resetsAt) > now),
+        Date.parse(window.resetsAt) > now) &&
+      usageWindowAppliesToModel(provider, window, resolvedModel),
   );
-  if (model === undefined) return exhausted[0];
-  switch (provider?.driver) {
-    case "cursor": {
-      const api = exhausted.find((window) => window.id === "apiPercentUsed");
-      const auto = exhausted.find((window) => window.id === "autoPercentUsed");
-      return /^(auto|default|grok|composer)/.test(model) ? auto && api : api;
-    }
-    case "antigravity": {
-      const family = model.match(/^(gemini|claude|gpt)-/)?.[1];
-      return exhausted.find((window) => {
-        const pool = window.id.match(/^(gemini|claude|gpt|3p)-/)?.[1];
-        return (
-          pool === undefined ||
-          family === undefined ||
-          pool === family ||
-          (pool === "3p" && (family === "claude" || family === "gpt"))
-        );
-      });
-    }
-    case "codex": {
-      // Seat-based plans spend credits only past their plan windows, so the credit cap blocks only plans without them.
-      const hasPlanWindows = windows.some(
-        (window) => window.id === "primary" || window.id === "secondary",
-      );
-      return exhausted.find((window) => window.id !== "individual" || !hasPlanWindows);
-    }
-    case "opencode":
-      return exhausted.find(
-        (window) => !window.id.startsWith("go_") || model.startsWith("opencode-go/"),
-      );
-    default:
-      return exhausted[0];
+  if (resolvedModel !== undefined && provider?.driver === "cursor") {
+    const api = exhausted.find((window) => window.id === "apiPercentUsed");
+    const auto = exhausted.find((window) => window.id === "autoPercentUsed");
+    return /^(auto|default|grok|composer)/.test(resolvedModel) ? auto && api : api;
   }
+  return exhausted[0];
 }
 
 export function resolveNewThreadModelSelection(input: {

@@ -2,11 +2,14 @@ import {
   BOTVIS_CHAT_PROJECT_ID,
   CommandId,
   MessageId,
+  type ModelSelection,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type ProjectId,
   ScheduledTask,
   ScheduledTaskError,
   ScheduledTaskId,
+  type ServerProvider,
+  type ServerSettings,
   ThreadId,
   ScheduledTaskWebhookDeliveryId,
   type ScheduledTaskDeleteInput,
@@ -54,7 +57,10 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Metrics from "../observability/Metrics.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ServerSettingsService from "../serverSettings.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { OrchestratorDispatchError } from "../orchestration-v2/Orchestrator.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
@@ -265,6 +271,7 @@ interface ScheduledTaskRow {
   readonly thread_mode: string;
   readonly workspace_strategy_json: string;
   readonly model_selection_json: string;
+  readonly follow_system_default?: number | undefined;
   readonly runtime_mode: string;
   readonly interaction_mode: string;
   readonly created_by: string;
@@ -491,6 +498,7 @@ const decodeRow = Effect.fnUntraced(
       threadMode: row.thread_mode,
       workspaceStrategy,
       modelSelection,
+      followSystemDefault: row.follow_system_default === 1,
       runtimeMode: row.runtime_mode,
       interactionMode: row.interaction_mode,
       createdBy: row.created_by,
@@ -583,6 +591,64 @@ function formatRunTime(iso: string | null): string {
     : DateTime.formatLocal(at.value, { dateStyle: "medium", timeStyle: "short" });
 }
 
+function isProviderHealthyForSchedule(provider: ServerProvider): boolean {
+  return (
+    provider.enabled &&
+    provider.status !== "disabled" &&
+    provider.status !== "error" &&
+    provider.installed
+  );
+}
+
+/**
+ * Resolves the model selection to execute for a scheduled task at run time.
+ * When `followSystemDefault` is true, reads the latest project/system default
+ * setting and falls back to a healthy provider if the configured provider is unavailable.
+ */
+function resolveScheduledTaskRuntimeModelSelection(input: {
+  readonly task: Pick<ScheduledTask, "projectId" | "modelSelection" | "followSystemDefault">;
+  readonly settings: ServerSettings | null;
+  readonly providers: ReadonlyArray<ServerProvider>;
+}): ModelSelection {
+  const { task, settings, providers } = input;
+  if (!task.followSystemDefault) {
+    return task.modelSelection;
+  }
+
+  const projectSelection = settings
+    ? resolveProjectSettings(settings, task.projectId).settings.defaultModelSelection
+    : null;
+  const candidate = projectSelection ?? settings?.defaultModelSelection ?? null;
+
+  if (providers.length > 0) {
+    const fallbackHealthy = providers.find(
+      (provider) => isProviderHealthyForSchedule(provider) && provider.models.length > 0,
+    );
+    if (candidate) {
+      const matched = providers.find((provider) => provider.instanceId === candidate.instanceId);
+      if (matched && isProviderHealthyForSchedule(matched)) {
+        return candidate;
+      }
+      if (fallbackHealthy) {
+        return {
+          instanceId: fallbackHealthy.instanceId,
+          model: fallbackHealthy.models[0]!.slug,
+        };
+      }
+      if (matched) {
+        return candidate;
+      }
+    } else if (fallbackHealthy) {
+      return {
+        instanceId: fallbackHealthy.instanceId,
+        model: fallbackHealthy.models[0]!.slug,
+      };
+    }
+  }
+
+  return candidate ?? task.modelSelection;
+}
+
 export const listDueTasks = Effect.fn("ScheduledTaskService.listDueTasks")(function* (
   now: DateTime.DateTime,
 ) {
@@ -633,6 +699,8 @@ export const layer = Layer.effect(
     const secretRequests = yield* SecretRequests.SecretRequests;
     // Absent only where a test builds this service without the server runtime.
     const analytics = yield* Effect.serviceOption(AnalyticsService.AnalyticsService);
+    const serverSettings = yield* Effect.serviceOption(ServerSettingsService.ServerSettingsService);
+    const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
     const recordFired = (input: {
       readonly trigger: "scheduled" | "manual" | "webhook";
       readonly outcome: "started" | "skipped" | "failed";
@@ -704,6 +772,7 @@ export const layer = Layer.effect(
         thread_mode,
         workspace_strategy_json,
         model_selection_json,
+        follow_system_default,
         runtime_mode,
         interaction_mode,
         created_by,
@@ -746,6 +815,7 @@ export const layer = Layer.effect(
         thread_mode,
         workspace_strategy_json,
         model_selection_json,
+        follow_system_default,
         runtime_mode,
         interaction_mode,
         created_by,
@@ -824,6 +894,7 @@ export const layer = Layer.effect(
           thread_mode,
           workspace_strategy_json,
           model_selection_json,
+          follow_system_default,
           runtime_mode,
           interaction_mode,
           created_by,
@@ -849,6 +920,7 @@ export const layer = Layer.effect(
           ${scheduledTaskThreadMode(task)},
           ${JSON.stringify(task.workspaceStrategy)},
           ${JSON.stringify(task.modelSelection)},
+          ${task.followSystemDefault ? 1 : 0},
           ${task.runtimeMode},
           ${task.interactionMode},
           ${task.createdBy},
@@ -881,6 +953,7 @@ export const layer = Layer.effect(
           thread_mode = excluded.thread_mode,
           workspace_strategy_json = excluded.workspace_strategy_json,
           model_selection_json = excluded.model_selection_json,
+          follow_system_default = excluded.follow_system_default,
           runtime_mode = excluded.runtime_mode,
           interaction_mode = excluded.interaction_mode,
           creation_source = excluded.creation_source,
@@ -1266,6 +1339,17 @@ export const layer = Layer.effect(
         const messageId = MessageId.make(`scheduled-task-message:${fireKey}`);
         const prompt = webhook?.prompt ?? active.prompt;
         const threadMode = scheduledTaskThreadMode(active);
+        const runtimeModelSelection = active.followSystemDefault
+          ? resolveScheduledTaskRuntimeModelSelection({
+              task: active,
+              settings: Option.isSome(serverSettings)
+                ? yield* serverSettings.value.getSettings.pipe(Effect.orElseSucceed(() => null))
+                : null,
+              providers: Option.isSome(providerRegistry)
+                ? yield* providerRegistry.value.getProviders.pipe(Effect.orElseSucceed(() => []))
+                : [],
+            })
+          : active.modelSelection;
 
         // A bound thread can move to another project (No project to a project) while
         // this fires. Follow it; one move needs at most two retries. Same ids replay safely.
@@ -1283,6 +1367,7 @@ export const layer = Layer.effect(
               scheduledTaskId: active.id,
               text: prompt,
               attachments: [],
+              ...(active.followSystemDefault ? { modelSelection: runtimeModelSelection } : {}),
               mode: "queue",
               ...(threadMode === "fresh_session" ? { freshContext: true } : {}),
               createdBy: active.createdBy,
@@ -1327,7 +1412,7 @@ export const layer = Layer.effect(
                     commandId,
                     projectId: active.projectId,
                     title: active.title,
-                    modelSelection: active.modelSelection,
+                    modelSelection: runtimeModelSelection,
                     runtimeMode: active.runtimeMode,
                     interactionMode: active.interactionMode,
                     workspaceStrategy: active.workspaceStrategy,
@@ -1871,6 +1956,8 @@ export const layer = Layer.effect(
         threadMode,
         workspaceStrategy,
         modelSelection: input.modelSelection,
+        followSystemDefault:
+          input.followSystemDefault ?? existingTask?.followSystemDefault ?? false,
         runtimeMode: input.runtimeMode,
         interactionMode: input.interactionMode,
         createdBy: existingTask?.createdBy ?? input.createdBy ?? "user",

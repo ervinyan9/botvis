@@ -578,7 +578,9 @@ func (s *Service) UpdateSchedule(ctx context.Context, scheduleID string, input d
 		if input.InheritBotSkills != nil {
 			updated.InheritBotSkills = *input.InheritBotSkills
 		}
-		if input.ExecutorOverride != nil {
+		if input.ClearExecutorOverride {
+			updated.ExecutorOverride = nil
+		} else if input.ExecutorOverride != nil {
 			updated.ExecutorOverride = input.ExecutorOverride
 		}
 		if input.ReportConversationID != nil {

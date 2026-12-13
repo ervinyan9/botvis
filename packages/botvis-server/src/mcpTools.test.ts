@@ -15,7 +15,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { describe, expect } from "vite-plus/test";
-import type { DomainEvent } from "@botvis/contracts";
+import { readInboxProposal, type DomainEvent } from "@botvis/contracts";
 import { ScheduledTaskService } from "../../../apps/server/src/scheduledTasks/ScheduledTaskService.ts";
 import { liveThreadShell } from "../../../apps/server/src/mcp/McpToolAccess.testkit.ts";
 import {
@@ -33,6 +33,7 @@ import {
   dispatchBotvisProjectTask,
   listBotvisQuickCommands,
   proposeBotvisQuickCommands,
+  submitBotvisInboxItem,
   queryBotvisBots,
   queryBotvisProjects,
   queryBotvisSchedules,
@@ -904,6 +905,83 @@ describe("botvis MCP tools & clean prompt builders", () => {
           expect(() =>
             deleteBotvisSchedule(cp, { scheduleId: created.schedule.id }, opsBot.id),
           ).toThrow(/Unknown schedule/i);
+        } finally {
+          unsubscribe();
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.effect(
+    "submits Findings and Proposed Tasks via botvis_submit_inbox_item with dedupeKey anti-spam",
+    () =>
+      Effect.gen(function* () {
+        const { tmpDir, cp, alpha } = setupControlPlaneWithProjects();
+        const events: DomainEvent[] = [];
+        const unsubscribe = cp.subscribe((evt) => events.push(evt));
+        try {
+          const opsBot = cp.store.saveBot({
+            id: "bot-ops-inbox",
+            name: "Ops Chief",
+            role: "worker",
+            enabled: true,
+          });
+
+          const first = yield* submitBotvisInboxItem(cp, {
+            kind: "proposed_task",
+            title: "Sync docs for v2.1 release",
+            summary: "Detected 3 undocumented API changes since v2.0.",
+            evidence: ["packages/contracts/src/http.ts", "CHANGELOG.md"],
+            recommendation: "Open a docs PR targeting main",
+            executionPrompt: "Update docs for v2.1 release endpoints",
+            targetProjectIds: [alpha.name],
+            targetBotId: opsBot.id,
+            priority: "high",
+            sourceLabel: "Release Routine",
+            dedupeKey: "docs-sync-v2.1",
+          });
+          expect(first.ok).toBe(true);
+          expect(first.deduplicated).toBe(false);
+          expect(first.status).toBe("idea");
+
+          const stored = cp.store.inbox.getTask(first.taskId);
+          expect(stored?.needsAction).toBe(true);
+          expect(stored?.primaryProjectId).toBe(alpha.id);
+          expect(stored?.assignedBotId).toBe(opsBot.id);
+          expect(readInboxProposal(stored)).toMatchObject({
+            kind: "proposed_task",
+            dedupeKey: "docs-sync-v2.1",
+            sourceLabel: "Release Routine",
+            resolution: null,
+          });
+
+          // Repeating the same dedupeKey updates in place instead of spamming duplicates
+          const second = yield* submitBotvisInboxItem(cp, {
+            kind: "proposed_task",
+            title: "Sync docs for v2.1 release (4 changes)",
+            summary: "Detected 4 undocumented API changes since v2.0.",
+            targetProjectIds: [alpha.id],
+            targetBotId: opsBot.id,
+            priority: "urgent",
+            dedupeKey: "docs-sync-v2.1",
+          });
+          expect(second.deduplicated).toBe(true);
+          expect(second.taskId).toBe(first.taskId);
+          expect(cp.store.inbox.getTask(first.taskId)?.priority).toBe("urgent");
+          expect(cp.store.inbox.listTasks({ status: "idea" })).toHaveLength(1);
+
+          const finding = yield* submitBotvisInboxItem(cp, {
+            kind: "finding",
+            title: "Demo environment is live for pilot customer",
+            summary: "Engineering enabled demo while sales is waiting on prod credentials.",
+            evidence: ["#sales", "#eng"],
+          });
+          expect(finding.ok).toBe(true);
+          expect(finding.kind).toBe("finding");
+          expect(cp.store.inbox.listTasks({ status: "idea" })).toHaveLength(2);
+          expect(events.filter((e) => e.type === "task.created")).toHaveLength(2);
+          expect(events.some((e) => e.type === "task.updated")).toBe(true);
         } finally {
           unsubscribe();
           cp.close();

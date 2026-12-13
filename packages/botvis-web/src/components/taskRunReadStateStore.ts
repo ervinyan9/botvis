@@ -42,12 +42,17 @@ function readStoredRunReadState(): Readonly<Record<string, TaskRunLocalReadOverr
   }
 }
 
+const MAX_STORED_RUN_READ_ENTRIES = 1000;
+
 function writeStoredRunReadState(state: Readonly<Record<string, TaskRunLocalReadOverride>>): void {
   if (typeof window === "undefined") return;
   try {
-    // Keep storage bounded to the most recent 500 entries.
+    // Keep storage bounded to the most recent entries.
     const entries = Object.entries(state);
-    const trimmed = entries.length > 500 ? Object.fromEntries(entries.slice(-500)) : state;
+    const trimmed =
+      entries.length > MAX_STORED_RUN_READ_ENTRIES
+        ? Object.fromEntries(entries.slice(-MAX_STORED_RUN_READ_ENTRIES))
+        : state;
     window.localStorage.setItem(TASKS_SIDEBAR_READ_STATE_STORAGE_KEY, JSON.stringify(trimmed));
   } catch {
     // Ignore storage write failures.
@@ -78,10 +83,52 @@ export function getTaskRunReadState(): Readonly<Record<string, TaskRunLocalReadO
 }
 
 export function setTaskRunReadOverride(runKey: string, override: TaskRunLocalReadOverride): void {
-  currentReadState = {
-    ...currentReadState,
-    [runKey]: override,
-  };
+  const next: Record<string, TaskRunLocalReadOverride> = { ...currentReadState };
+  delete next[runKey];
+  next[runKey] = override;
+  currentReadState = next;
+  writeStoredRunReadState(currentReadState);
+  emitReadState();
+}
+
+export function setTaskRunReadOverrides(
+  updates: Readonly<Record<string, TaskRunLocalReadOverride>>,
+): void {
+  const entries = Object.entries(updates);
+  if (entries.length === 0) return;
+  const next: Record<string, TaskRunLocalReadOverride> = { ...currentReadState };
+  for (const [runKey] of entries) {
+    delete next[runKey];
+  }
+  for (const [runKey, override] of entries) {
+    next[runKey] = override;
+  }
+  currentReadState = next;
+  writeStoredRunReadState(currentReadState);
+  emitReadState();
+}
+
+export function restoreTaskRunReadOverrides(
+  previous: Readonly<Record<string, TaskRunLocalReadOverride | undefined>>,
+): void {
+  const entries = Object.entries(previous);
+  if (entries.length === 0) return;
+  const next: Record<string, TaskRunLocalReadOverride> = { ...currentReadState };
+  let changed = false;
+  for (const [runKey, override] of entries) {
+    if (override === undefined) {
+      if (runKey in next) {
+        delete next[runKey];
+        changed = true;
+      }
+    } else {
+      delete next[runKey];
+      next[runKey] = override;
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  currentReadState = next;
   writeStoredRunReadState(currentReadState);
   emitReadState();
 }
@@ -95,7 +142,22 @@ export function deleteTaskRunReadOverride(runKey: string): void {
   emitReadState();
 }
 
-function subscribeReadState(listener: () => void): () => void {
+let clearTaskRunAlertsHandler: (() => number) | null = null;
+
+export function registerClearTaskRunAlertsHandler(handler: () => number): () => void {
+  clearTaskRunAlertsHandler = handler;
+  return () => {
+    if (clearTaskRunAlertsHandler === handler) {
+      clearTaskRunAlertsHandler = null;
+    }
+  };
+}
+
+export function invokeClearTaskRunAlerts(): number {
+  return clearTaskRunAlertsHandler ? clearTaskRunAlertsHandler() : 0;
+}
+
+export function subscribeTaskRunReadState(listener: () => void): () => void {
   readStateListeners.add(listener);
   return () => {
     readStateListeners.delete(listener);
@@ -103,7 +165,7 @@ function subscribeReadState(listener: () => void): () => void {
 }
 
 export function useTaskRunReadState(): Readonly<Record<string, TaskRunLocalReadOverride>> {
-  return useSyncExternalStore(subscribeReadState, getTaskRunReadState, () => ({}));
+  return useSyncExternalStore(subscribeTaskRunReadState, getTaskRunReadState, () => ({}));
 }
 
 export function getBotvisSchedulesSnapshot(): BotvisSchedulesSnapshot {

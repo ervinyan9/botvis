@@ -11,7 +11,11 @@ import {
   type ServerSettings,
 } from "@t3tools/contracts";
 
-import { exhaustedUsageWindow, resolveNewThreadModelSelection } from "./usageLimits.ts";
+import {
+  exhaustedUsageWindow,
+  resolveNewThreadModelSelection,
+  usageWindowAppliesToModel,
+} from "./usageLimits.ts";
 
 export interface ProviderAccountQuotaSummary {
   readonly exhausted: boolean;
@@ -51,6 +55,7 @@ export function isAutoSwitchableDriver(driver: ProviderDriverKind): boolean {
 }
 
 function isWindowActiveForModel(
+  provider: ServerProvider | undefined,
   window: ServerProviderUsageWindow,
   now: number,
   model?: string,
@@ -62,12 +67,7 @@ function isWindowActiveForModel(
   ) {
     return false;
   }
-  if (model === undefined) return true;
-  if (window.modelIds !== undefined && !window.modelIds.includes(model)) return false;
-  if (window.providerIds !== undefined && !window.providerIds.includes(model.split("/")[0] ?? "")) {
-    return false;
-  }
-  return true;
+  return usageWindowAppliesToModel(provider, window, model);
 }
 
 const WINDOW_KIND_PRIORITY: Record<ServerProviderUsageWindow["kind"], number> = {
@@ -127,7 +127,7 @@ export function summarizeProviderAccountQuotaWindows(
   if (!limits || limits.unavailable !== undefined || limits.windows.length === 0) return [];
 
   const activeWindows = limits.windows.filter((window) =>
-    isWindowActiveForModel(window, now, model),
+    isWindowActiveForModel(provider, window, now, model),
   );
   if (activeWindows.length === 0) return [];
 
@@ -174,7 +174,7 @@ export function summarizeProviderAccountQuota(
   }
 
   const activeWindows = limits.windows.filter((window) =>
-    isWindowActiveForModel(window, now, model),
+    isWindowActiveForModel(provider, window, now, model),
   );
   if (activeWindows.length === 0) return null;
 
@@ -221,7 +221,9 @@ function candidateRemainingScore(provider: ServerProvider, now: number, model: s
     // Unknown quota (e.g. API key or not yet probed): prefer clearly healthy known accounts, beat near-empty ones.
     return 50;
   }
-  const active = limits.windows.filter((window) => isWindowActiveForModel(window, now, model));
+  const active = limits.windows.filter((window) =>
+    isWindowActiveForModel(provider, window, now, model),
+  );
   if (active.length === 0) return 50;
   const maxUsed = Math.max(
     ...active.map((window) => Math.min(100, Math.max(0, window.usedPercent))),

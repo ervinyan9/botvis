@@ -684,6 +684,10 @@ export function BotvisSchedulesContent({
       next.modelSelection !== undefined
         ? (next.modelSelection ?? fallbackSystemModelSelection ?? task.modelSelection)
         : task.modelSelection;
+    const nextFollowSystemDefault =
+      next.modelSelection !== undefined
+        ? next.modelSelection === null
+        : (task.followSystemDefault ?? false);
     const result = await upsertHostTask({
       environmentId: activeEnvironmentId,
       input: {
@@ -704,6 +708,7 @@ export function BotvisSchedulesContent({
         ...(task.threadMode !== undefined ? { threadMode: task.threadMode } : {}),
         workspaceStrategy: task.workspaceStrategy,
         modelSelection: resolvedModelSelection,
+        followSystemDefault: nextFollowSystemDefault,
         runtimeMode: task.runtimeMode,
         interactionMode: task.interactionMode,
       },
@@ -747,7 +752,12 @@ export function BotvisSchedulesContent({
       if (editingKey === `host:${task.id}`) {
         setHostEditDraft((prev) => ({
           ...next,
-          modelSelection: prev?.modelSelection ?? task.modelSelection ?? null,
+          modelSelection:
+            prev !== null
+              ? prev.modelSelection
+              : task.followSystemDefault
+                ? null
+                : (task.modelSelection ?? null),
         }));
       }
       setNotice(t("AI adjustments saved.", "AI 调整已保存。"));
@@ -1925,7 +1935,11 @@ export function BotvisSchedulesContent({
                         </span>
                       ) : (
                         <ScheduleExecutorBadge
-                          selection={hostModelSelectionToSelection(task.modelSelection)}
+                          selection={
+                            task.followSystemDefault
+                              ? null
+                              : hostModelSelectionToSelection(task.modelSelection)
+                          }
                           entries={executorCtx.entries}
                           systemDefaultSelection={executorCtx.systemDefaultSelection}
                           fallbackEntry={executorCtx.fallbackEntry}
@@ -2283,7 +2297,11 @@ export function BotvisSchedulesContent({
                     </span>
                   ) : (
                     <ScheduleExecutorBadge
-                      selection={hostModelSelectionToSelection(selectedHostTask.modelSelection)}
+                      selection={
+                        selectedHostTask.followSystemDefault
+                          ? null
+                          : hostModelSelectionToSelection(selectedHostTask.modelSelection)
+                      }
                       entries={executorCtx.entries}
                       systemDefaultSelection={executorCtx.systemDefaultSelection}
                       fallbackEntry={executorCtx.fallbackEntry}

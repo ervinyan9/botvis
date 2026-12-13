@@ -2295,6 +2295,7 @@ function ScheduledTaskEditorForm({
           : {}),
       workspaceStrategy: botHook ? { type: "root" } : workspaceStrategy,
       modelSelection,
+      followSystemDefault: !botHook && !draft.modelKey,
       // Tasks have no mode picker; a mode above the administrator's ceiling would fail every run.
       runtimeMode:
         clampManagedRuntimeMode(environment?.serverConfig?.managedPolicy, draft.runtimeMode) ??

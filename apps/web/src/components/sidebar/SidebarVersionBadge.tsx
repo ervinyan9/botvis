@@ -1,4 +1,4 @@
-import { useNavigate } from "@tanstack/react-router";
+import { useLocation, useNavigate } from "@tanstack/react-router";
 import { msg, T, useGT, useMessages } from "gt-react";
 import {
   AlertCircleIcon,
@@ -7,6 +7,7 @@ import {
   CheckIcon,
   CopyIcon,
   DownloadIcon,
+  InboxIcon,
   RefreshCwIcon,
   RotateCwIcon,
   Settings2Icon,
@@ -16,7 +17,9 @@ import { memo, useState } from "react";
 import { APP_BASE_NAME, APP_STAGE_LABEL, APP_VERSION } from "~/branding";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { cn } from "~/lib/utils";
+import { hasBotvisFeature } from "~/product/ProductSlots";
 import { useSidebarUpdates } from "~/sidebarNotifications/useSidebarUpdates";
+import { useSidebarInboxPendingCount } from "~/sidebarViewMode/sidebarViewMode";
 import { formatRelativeTimeLabel } from "~/timestampFormat";
 import { canCheckForUpdate } from "../desktopUpdate.logic";
 import { T3Wordmark } from "../T3Wordmark";
@@ -24,6 +27,7 @@ import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { useSidebar } from "../ui/sidebar";
 import { stackedThreadToast, toastManager } from "../ui/toast";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { ReleaseHistoryDialog } from "./ReleaseHistoryDialog";
 import {
   resolveVersionBadgePresentation,
@@ -69,10 +73,28 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
   const gt = useGT();
   const resolveMessage = useMessages();
   const navigate = useNavigate();
+  const pathname = useLocation({ select: (location) => location.pathname });
   const { isMobile, setOpenMobile } = useSidebar();
   const updates = useSidebarUpdates();
+  const pendingInboxCount = useSidebarInboxPendingCount();
   const [open, setOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const isInboxOpen = pathname === "/inbox";
+
+  const handleToggleInbox = () => {
+    if (isMobile) setOpenMobile(false);
+    if (isInboxOpen) {
+      if (typeof window !== "undefined" && window.history.length > 1) {
+        window.history.back();
+      } else {
+        void navigate({ to: "/$", params: { _splat: "botvis" } });
+      }
+      return;
+    }
+    void navigate({ to: "/$", params: { _splat: "inbox" } });
+  };
+
+  const inboxLabel = pendingInboxCount > 0 ? `${gt("Inbox")} (${pendingInboxCount})` : gt("Inbox");
 
   const bridge = typeof window === "undefined" ? undefined : window.desktopBridge;
   const hasDesktopBridge = Boolean(bridge);
@@ -461,6 +483,46 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
             </div>
           </PopoverPopup>
         </Popover>
+
+        {hasBotvisFeature ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  data-testid="sidebar-inbox-button"
+                  data-active={isInboxOpen ? "true" : undefined}
+                  aria-label={inboxLabel}
+                  aria-pressed={isInboxOpen}
+                  onClick={handleToggleInbox}
+                  className={cn(
+                    "inline-flex h-5 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-full border transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                    pendingInboxCount > 0 ? "px-1.5" : "w-5 px-0",
+                    isInboxOpen
+                      ? onBackdrop
+                        ? "border-white/35 bg-white/20 text-white"
+                        : "border-sidebar-foreground/30 bg-sidebar-foreground/12 text-sidebar-foreground"
+                      : pendingInboxCount > 0
+                        ? onBackdrop
+                          ? "border-warning/40 bg-warning/20 text-white hover:bg-warning/30"
+                          : "border-warning/30 bg-warning-surface text-warning-foreground hover:border-warning/45 hover:bg-warning/15"
+                        : onBackdrop
+                          ? "border-transparent text-white/75 hover:border-white/20 hover:bg-white/10 hover:text-white"
+                          : "border-sidebar-border/70 bg-sidebar-row-hover/45 text-sidebar-muted-foreground hover:border-sidebar-border hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
+                  )}
+                />
+              }
+            >
+              <InboxIcon aria-hidden className="size-3 shrink-0" />
+              {pendingInboxCount > 0 ? (
+                <span className="font-mono text-3xs leading-none font-semibold tabular-nums">
+                  {pendingInboxCount > 99 ? "99+" : pendingInboxCount}
+                </span>
+              ) : null}
+            </TooltipTrigger>
+            <TooltipPopup side="bottom">{inboxLabel}</TooltipPopup>
+          </Tooltip>
+        ) : null}
       </div>
 
       <ReleaseHistoryDialog

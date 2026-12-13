@@ -82,7 +82,7 @@ export function createHostTaskEditDraft(task: HostScheduledTaskLike): HostTaskEd
     title: task.title,
     prompt: task.prompt,
     enabled: task.enabled,
-    modelSelection: task.modelSelection ?? null,
+    modelSelection: task.followSystemDefault ? null : (task.modelSelection ?? null),
   };
 }
 

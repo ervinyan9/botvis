@@ -13,4 +13,7 @@ export {
   BOTVIS_RPC_NAMESPACE,
   INBOX_STATUS_RANK,
   SUPERVISOR_TOOL_NAMES,
+  isInboxDecisionTask,
+  isPendingInboxProposal,
+  readInboxProposal,
 } from "../../botvis-contracts/src/index.ts";

@@ -449,6 +449,7 @@ function buildProjectViewBasePrompt(input: {
     "- `botvis_manage_webhook`: for incoming hooks or external event triggers, use this in the owning Bot chat to list, create, edit, pause, resume, rotate or delete. Use named request fields like {{body.domain}} as data. Return the name and where to copy the URL, never credentials.",
     "- `botvis_list_schedules` / `botvis_create_schedule` / `botvis_update_schedule` / `botvis_delete_schedule`: ALWAYS use these to inspect, create, update, or delete Bot scheduled tasks (NEVER use thread-level `schedule_task` / `list_scheduled_tasks` / `delete_scheduled_task`).",
     "- `botvis_list_quick_commands` / `botvis_propose_quick_commands`: inspect existing Quick Commands or propose new reusable commands.",
+    "- `botvis_submit_inbox_item`: submit a proactive Finding (cross-source insight) or Proposed Task (awaiting one-click Accept) to the Botvis Decision Inbox.",
     "- `botvis_list_ssh_hosts` / `botvis_ssh_exec` / `botvis_ssh_read_file` / `botvis_ssh_write_file`: inspect and operate on saved lightweight (no-install) SSH servers.",
   ].join("\n");
 }

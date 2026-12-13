@@ -22,6 +22,7 @@ import { SUPPORTED_LOCALES } from "../../i18n/locales";
 import { cn } from "../../lib/cn";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { useSettingsEnvironmentFilter } from "../settings/settings-environment-filter";
+import { useDefaultAgentSummaryValue } from "../settings/SettingsDefaultAgentRouteScreen";
 import { useAppUpdateStatus } from "../updates/useAppUpdateStatus";
 import { useBotvisMobileText } from "./i18n";
 import {
@@ -121,6 +122,7 @@ export function QuickSettingsDrawer() {
   const languagePreference = useLanguagePreference();
   const { savedConnectionsById } = useSavedRemoteConnections();
   const { selectedTargets } = useSettingsEnvironmentFilter();
+  const defaultAgentValue = useDefaultAgentSummaryValue();
   const noServerTargets = selectedTargets.length === 0;
   const envCount = Object.keys(savedConnectionsById).length;
 
@@ -169,6 +171,7 @@ export function QuickSettingsDrawer() {
       | "SettingsAppearance"
       | "SettingsFollowUp"
       | "SettingsVoice"
+      | "SettingsDefaultAgent"
       | "SettingsProviderAccounts"
       | "SettingsAbout",
   ) => {
@@ -224,6 +227,14 @@ export function QuickSettingsDrawer() {
   ];
 
   const systemItems: ReadonlyArray<QuickSettingItem> = [
+    {
+      id: "default-agent",
+      icon: "robot",
+      label: t("Default Agent", "默认智能体"),
+      value: defaultAgentValue,
+      disabled: noServerTargets,
+      onPress: () => navigateDirect("SettingsDefaultAgent"),
+    },
     {
       id: "providers",
       icon: "person.crop.circle",

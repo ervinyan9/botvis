@@ -239,6 +239,139 @@ describe("summarizeProviderAccountQuota", () => {
       windowKind: "weekly",
     });
   });
+
+  it("ignores unrelated provider pools and optional overage caps for the selected model", () => {
+    const antigravity = makeProvider({
+      instanceId: "antigravity",
+      driver: ProviderDriverKind.make("antigravity"),
+      models: [
+        {
+          slug: "gemini-4-neon",
+          name: "Gemini 4 Neon",
+          isCustom: false,
+          isDefault: true,
+          aliases: ["antigravity-default"],
+          capabilities: {},
+        },
+      ],
+      usageLimits: {
+        checkedAt: "2026-12-04T11:55:00.000Z",
+        windows: [
+          {
+            id: "gemini-5h",
+            kind: "session",
+            label: "Gemini · 5-hour",
+            usedPercent: 10,
+            windowDurationMins: 300,
+            resetsAt: "2026-12-04T16:00:00.000Z",
+          },
+          {
+            id: "3p-5h",
+            kind: "session",
+            label: "Claude & GPT (shared) · 5-hour",
+            usedPercent: 100,
+            windowDurationMins: 300,
+            resetsAt: "2026-12-04T15:00:00.000Z",
+          },
+        ],
+      },
+    });
+    expect(summarizeProviderAccountQuota(antigravity, NOW, "gemini-4-neon")).toMatchObject({
+      exhausted: false,
+      usedPercent: 10,
+      remainingPercent: 90,
+      windowLabel: "Gemini · 5-hour",
+    });
+    expect(summarizeProviderAccountQuota(antigravity, NOW, "antigravity-default")).toMatchObject({
+      exhausted: false,
+      usedPercent: 10,
+      remainingPercent: 90,
+      windowLabel: "Gemini · 5-hour",
+    });
+    expect(summarizeProviderAccountQuota(antigravity, NOW, "claude-opus-5-5")).toMatchObject({
+      exhausted: true,
+      usedPercent: 100,
+      remainingPercent: 0,
+      windowLabel: "Claude & GPT (shared) · 5-hour",
+    });
+
+    const claude = makeProvider({
+      instanceId: "claude",
+      driver: ProviderDriverKind.make("claudeAgent"),
+      usageLimits: {
+        checkedAt: "2026-12-04T11:55:00.000Z",
+        windows: [
+          {
+            id: "five_hour",
+            kind: "session",
+            label: "Session",
+            usedPercent: 20,
+            windowDurationMins: 300,
+            resetsAt: "2026-12-04T16:00:00.000Z",
+          },
+          {
+            id: "seven_day_sonnet",
+            kind: "weekly",
+            label: "Weekly · Sonnet",
+            usedPercent: 100,
+            windowDurationMins: 10080,
+            resetsAt: "2026-12-10T12:00:00.000Z",
+          },
+          {
+            id: "monthly_spend",
+            kind: "monthly",
+            label: "Monthly spend",
+            usedPercent: 100,
+          },
+        ],
+      },
+    });
+    expect(summarizeProviderAccountQuota(claude, NOW, "claude-opus-4-6")).toMatchObject({
+      exhausted: false,
+      usedPercent: 20,
+      remainingPercent: 80,
+      windowLabel: "Session",
+    });
+    expect(summarizeProviderAccountQuota(claude, NOW)).toMatchObject({
+      exhausted: false,
+      usedPercent: 20,
+      remainingPercent: 80,
+    });
+    expect(summarizeProviderAccountQuota(claude, NOW, "claude-sonnet-4-6")).toMatchObject({
+      exhausted: true,
+      remainingPercent: 0,
+      windowLabel: "Weekly · Sonnet",
+    });
+
+    const codexWithIndividualCap = makeProvider({
+      instanceId: "codex",
+      usageLimits: {
+        checkedAt: "2026-12-04T11:55:00.000Z",
+        windows: [
+          {
+            id: "primary",
+            kind: "session",
+            label: "Session",
+            usedPercent: 15,
+            windowDurationMins: 300,
+            resetsAt: "2026-12-04T16:00:00.000Z",
+          },
+          {
+            id: "individual",
+            kind: "monthly",
+            label: "Monthly credit limit",
+            usedPercent: 100,
+            resetsAt: "2026-12-31T00:00:00.000Z",
+          },
+        ],
+      },
+    });
+    expect(summarizeProviderAccountQuota(codexWithIndividualCap, NOW)).toMatchObject({
+      exhausted: false,
+      usedPercent: 15,
+      remainingPercent: 85,
+    });
+  });
 });
 
 describe("resolveNewThreadModelSelectionWithAutoSwitch", () => {

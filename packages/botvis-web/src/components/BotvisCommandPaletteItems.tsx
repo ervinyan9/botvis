@@ -2,6 +2,7 @@ import type { Conversation, Schedule } from "@botvis/contracts";
 import {
   BrainCircuitIcon,
   CalendarClockIcon,
+  CheckCheckIcon,
   FolderKanbanIcon,
   InboxIcon,
   KeyRoundIcon,
@@ -10,7 +11,11 @@ import {
   ShieldCheckIcon,
 } from "lucide-react";
 
-import { setSidebarViewMode } from "~/sidebarViewMode/sidebarViewMode";
+import {
+  getSidebarViewUnreadCounts,
+  setSidebarViewMode,
+  subscribeSidebarViewUnreadCounts,
+} from "~/sidebarViewMode/sidebarViewMode";
 import type {
   ExperimentalWebCommandPaletteContext,
   ExperimentalWebCommandPaletteItem,
@@ -34,6 +39,7 @@ import {
   resolveMarkReadTimestamp,
   sortBotsByRecentActivity,
 } from "./BotvisSidebarSection.logic.ts";
+import { invokeClearTaskRunAlerts, subscribeTaskRunReadState } from "./taskRunReadStateStore.ts";
 
 const ICON_CLASS = "size-4 shrink-0 text-muted-foreground";
 const DEFAULT_BOT_ID = "bot-default";
@@ -258,6 +264,8 @@ export function buildBotvisCommandPaletteItems(
     });
   }
 
+  const taskUnreadCount = getSidebarViewUnreadCounts().tasks.unread;
+
   items.push(
     {
       id: "botvis:action:new-bot",
@@ -276,8 +284,17 @@ export function buildBotvisCommandPaletteItems(
       id: "botvis:page:inbox",
       groupId: "botvis:features",
       groupLabel: t("Botvis", "Botvis 功能"),
-      title: t("Open Inbox", "打开收件箱"),
-      searchTerms: ["inbox", "tasks", "notifications", "收件箱", "任务"],
+      title: t("Open Inbox", "打开决策收件箱"),
+      searchTerms: [
+        "inbox",
+        "tasks",
+        "notifications",
+        "proposal",
+        "finding",
+        "收件箱",
+        "任务",
+        "提案",
+      ],
       icon: <InboxIcon className={ICON_CLASS} />,
       run: async ({ navigate }) => {
         await navigate({ to: "/$", params: { _splat: "inbox" } });
@@ -307,6 +324,39 @@ export function buildBotvisCommandPaletteItems(
         setSidebarViewMode("tasks");
       },
     },
+    ...(taskUnreadCount > 0
+      ? [
+          {
+            id: "botvis:action:clear-tasks-alerts",
+            groupId: "botvis:features",
+            groupLabel: t("Botvis", "Botvis 功能"),
+            title: t("Clear Tasks View Alerts", "一键清空任务视图提醒"),
+            description: t(
+              taskUnreadCount === 1
+                ? "Mark 1 unread task run as read"
+                : `Mark ${taskUnreadCount} unread task runs as read`,
+              `将 ${taskUnreadCount} 条未读任务执行记录标为已读`,
+            ),
+            searchTerms: [
+              "clear",
+              "alerts",
+              "reminders",
+              "unread",
+              "read",
+              "tasks",
+              "清空提醒",
+              "一键清空",
+              "清除提醒",
+              "标记已读",
+              "任务视图",
+            ],
+            icon: <CheckCheckIcon className={ICON_CLASS} />,
+            run: async () => {
+              invokeClearTaskRunAlerts();
+            },
+          } satisfies ExperimentalWebCommandPaletteItem,
+        ]
+      : []),
     {
       id: "botvis:page:schedules",
       groupId: "botvis:features",
@@ -373,10 +423,14 @@ export function subscribeBotvisCommandPaletteItems(
 ): () => void {
   const baseUrl = resolveBaseUrl(context);
   const unsubscribeStore = subscribeBotvisStore(onChange);
+  const unsubscribeTaskReadState = subscribeTaskRunReadState(onChange);
+  const unsubscribeSidebarUnread = subscribeSidebarViewUnreadCounts(onChange);
   remoteDataListeners.add(onChange);
   refreshRemoteData(baseUrl);
   return () => {
     unsubscribeStore();
+    unsubscribeTaskReadState();
+    unsubscribeSidebarUnread();
     remoteDataListeners.delete(onChange);
   };
 }

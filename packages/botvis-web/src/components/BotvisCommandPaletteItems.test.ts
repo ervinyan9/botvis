@@ -1,8 +1,14 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { Conversation, Schedule } from "@botvis/contracts";
 
+import {
+  resetSidebarViewModeForTest,
+  setSidebarViewUnreadCounts,
+} from "~/sidebarViewMode/sidebarViewMode";
+
 import type { BotRosterItem } from "../api.ts";
 import { buildBotvisCommandPaletteItems } from "./BotvisCommandPaletteItems.tsx";
+import { registerClearTaskRunAlertsHandler } from "./taskRunReadStateStore.ts";
 
 function makeBot(id: string, name: string, overrides: Partial<BotRosterItem> = {}): BotRosterItem {
   return {
@@ -98,5 +104,32 @@ describe("buildBotvisCommandPaletteItems", () => {
     const featureItems = items.filter((item) => item.groupId === "botvis:features");
     expect(featureItems.some((item) => item.id === "botvis:action:new-bot")).toBe(true);
     expect(featureItems.some((item) => item.id === "botvis:page:schedules")).toBe(true);
+    expect(featureItems.some((item) => item.id === "botvis:action:clear-tasks-alerts")).toBe(false);
+  });
+
+  it("shows a clear tasks alerts command when task runs are unread and invokes the handler", async () => {
+    const clearSpy = vi.fn(() => 3);
+    const unregister = registerClearTaskRunAlertsHandler(clearSpy);
+    setSidebarViewUnreadCounts({
+      bots: { pendingApproval: 0, running: 0, unread: 0 },
+      projects: { pendingApproval: 0, running: 0, unread: 0 },
+      tasks: { pendingApproval: 0, running: 0, unread: 3 },
+    });
+    try {
+      const items = buildBotvisCommandPaletteItems(
+        { locale: "zh-CN", environmentHttpBaseUrl: "http://127.0.0.1:3773" },
+        { bots: [], conversations: [], schedules: [] },
+      );
+      const clearItem = items.find((item) => item.id === "botvis:action:clear-tasks-alerts");
+      expect(clearItem?.title).toBe("一键清空任务视图提醒");
+      expect(clearItem?.description).toBe("将 3 条未读任务执行记录标为已读");
+
+      const navigate = vi.fn(async () => {});
+      await clearItem?.run({ navigate });
+      expect(clearSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      unregister();
+      resetSidebarViewModeForTest();
+    }
   });
 });

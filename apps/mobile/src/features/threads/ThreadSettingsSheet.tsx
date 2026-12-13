@@ -67,6 +67,7 @@ import { AppBar } from "../../components/ui/AppBar";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
 import { cn } from "../../lib/cn";
+import { useNowMinuteMs } from "../../lib/clock";
 import { useReduceMotionEnabled } from "../../lib/appState";
 import {
   buildModelOptions,
@@ -526,7 +527,7 @@ function ThreadSettingsSessionProvider(
       setPendingHiddenKeys(new Set(pendingHidden.current));
     });
   };
-  const [now] = useState(() => Date.now());
+  const now = useNowMinuteMs();
   const [showLegacyToggle, setShowLegacyToggle] = useState(false);
   const [selectedAgentKey, setSelectedAgentKey] = useState<string | null>(null);
   const [selectedAccountByAgent, setSelectedAccountByAgent] = useState<ReadonlyMap<string, string>>(

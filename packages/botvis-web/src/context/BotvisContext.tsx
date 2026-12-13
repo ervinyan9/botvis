@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
-import type { Conversation, DomainEvent } from "@botvis/contracts";
+import type { ApprovalRequest, Conversation, DomainEvent, InboxTask } from "@botvis/contracts";
 import type { EnvironmentId } from "@t3tools/contracts";
 
 import { useResolvedActiveHostEnvironmentId } from "~/state/activeHost";
@@ -18,6 +18,7 @@ import {
 } from "../api.ts";
 import type { SessionBackgroundTaskItem } from "../components/sessionBackgroundTasks.logic.ts";
 import { sortBotsByCreatedAt } from "../sorting.ts";
+import { countPendingInboxDecisions } from "../views/botvisInbox.logic.ts";
 
 export type BotvisWorkspaceMode = "bot" | "tasks" | "projects";
 
@@ -149,6 +150,7 @@ export interface BotvisBadgeCounts {
   readonly unreadTasks: number;
   readonly needsActionTasks: number;
   readonly pendingApprovals: number;
+  readonly pendingInboxDecisions: number;
   readonly pendingCandidates: number;
   readonly runningTasks: number;
 }
@@ -161,6 +163,8 @@ interface BotvisUiStoreState {
   readonly bots: ReadonlyArray<BotRosterItem>;
   readonly botsLoaded: boolean;
   readonly conversations: ReadonlyArray<Conversation>;
+  readonly inboxTasks: ReadonlyArray<InboxTask>;
+  readonly pendingApprovalsList: ReadonlyArray<ApprovalRequest>;
   readonly localBotReadState: Readonly<Record<string, BotLocalReadOverride>>;
   readonly selectedBotId: string | null;
   readonly selectedConversationByBot: Readonly<Record<string, string | null>>;
@@ -190,6 +194,8 @@ let storeState: BotvisUiStoreState = {
   bots: [],
   botsLoaded: false,
   conversations: [],
+  inboxTasks: [],
+  pendingApprovalsList: [],
   localBotReadState: {},
   selectedBotId: null,
   selectedConversationByBot: loadSelectedConversationsFromSession(),
@@ -204,6 +210,7 @@ let storeState: BotvisUiStoreState = {
     unreadTasks: 0,
     needsActionTasks: 0,
     pendingApprovals: 0,
+    pendingInboxDecisions: 0,
     pendingCandidates: 0,
     runningTasks: 0,
   },
@@ -364,6 +371,8 @@ export function resetBotvisForEnvironmentSwitch(nextEnvironmentId: EnvironmentId
       bots: [],
       botsLoaded: false,
       conversations: [],
+      inboxTasks: [],
+      pendingApprovalsList: [],
       localBotReadState: {},
       selectedBotId: null,
       draftConversationByBot: {},
@@ -372,6 +381,7 @@ export function resetBotvisForEnvironmentSwitch(nextEnvironmentId: EnvironmentId
         unreadTasks: 0,
         needsActionTasks: 0,
         pendingApprovals: 0,
+        pendingInboxDecisions: 0,
         pendingCandidates: 0,
         runningTasks: 0,
       },
@@ -635,6 +645,28 @@ export function setBotvisWorkspaceMode(workspaceMode: BotvisWorkspaceMode) {
   );
 }
 
+export function syncBotvisInboxSnapshot(input: {
+  readonly inboxTasks?: ReadonlyArray<InboxTask> | undefined;
+  readonly pendingApprovals?: ReadonlyArray<ApprovalRequest> | undefined;
+}) {
+  setStoreState((prev) => {
+    const nextTasks = input.inboxTasks ? [...input.inboxTasks] : prev.inboxTasks;
+    const nextApprovals = input.pendingApprovals
+      ? input.pendingApprovals.filter((item) => item.status === "pending")
+      : prev.pendingApprovalsList;
+    const pendingInboxDecisions = countPendingInboxDecisions(nextTasks, nextApprovals);
+    return {
+      ...prev,
+      inboxTasks: nextTasks,
+      pendingApprovalsList: nextApprovals,
+      badges: {
+        ...prev.badges,
+        pendingInboxDecisions,
+      },
+    };
+  });
+}
+
 export function openBotvisAttentionDrawer() {
   setStoreState((prev) =>
     prev.attentionDrawerOpen ? prev : { ...prev, attentionDrawerOpen: true },
@@ -877,6 +909,14 @@ export function useBotvisLiveSync() {
       if (conversations !== null) {
         syncBotvisConversations(conversations);
       }
+      if (inbox !== null || approvals !== null) {
+        syncBotvisInboxSnapshot({
+          ...(inbox !== null ? { inboxTasks: inbox } : {}),
+          ...(approvals !== null ? { pendingApprovals: approvals } : {}),
+        });
+      }
+      const nextTasksForBadges = inbox ?? getStoreSnapshot().inboxTasks;
+      const nextApprovalsForBadges = approvals ?? getStoreSnapshot().pendingApprovalsList;
       updateBotvisBadges({
         ...(inbox
           ? {
@@ -889,6 +929,10 @@ export function useBotvisLiveSync() {
               pendingApprovals: approvals.filter((item) => item.status === "pending").length,
             }
           : {}),
+        pendingInboxDecisions: countPendingInboxDecisions(
+          nextTasksForBadges,
+          nextApprovalsForBadges,
+        ),
         ...(rootGroups ? { pendingCandidates } : {}),
         ...(hasRunningSource ? { runningTasks: Math.max(inboxRunning, botRunning) } : {}),
       });

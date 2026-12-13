@@ -27,6 +27,7 @@ export interface HostScheduledTaskLike {
   readonly threadId: string | null;
   readonly threadMode?: "new_thread" | "continue" | "fresh_session" | undefined;
   readonly modelSelection?: ModelSelection | null | undefined;
+  readonly followSystemDefault?: boolean | undefined;
   readonly runtimeMode?: string | undefined;
   readonly createdAt: string;
   readonly updatedAt: string;

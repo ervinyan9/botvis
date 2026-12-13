@@ -317,7 +317,7 @@ export function editDraft(task: ScheduledTask): ScheduledTaskDraft {
     projectId: task.projectId,
     threadId: task.threadId,
     modelSelection: task.modelSelection,
-    modelSelectionIsExplicit: true,
+    modelSelectionIsExplicit: !task.followSystemDefault,
     schedule: scheduleDraftForTask(task),
     threadMode: scheduledTaskThreadMode(task),
     workspace: task.workspaceStrategy.type,

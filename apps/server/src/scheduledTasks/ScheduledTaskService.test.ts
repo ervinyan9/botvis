@@ -37,6 +37,8 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ServerSettings from "../serverSettings.ts";
 
 const isScheduledTaskError = Schema.is(ScheduledTaskError);
 
@@ -1264,4 +1266,147 @@ it.effect("a run interrupted right after it reserves the task does not block the
       assert.equal(yield* Ref.get(launches), 1);
     }).pipe(Effect.provide(layer));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "followSystemDefault resolves the latest system default model at run time for fresh and bound threads",
+  () =>
+    Effect.gen(function* () {
+      const codexId = ProviderInstanceId.make("codex");
+      const claudeId = ProviderInstanceId.make("claudeAgent");
+      const launchedSelections: Array<{ readonly instanceId: string; readonly model: string }> = [];
+      const boundSelections: Array<{ readonly instanceId: string; readonly model: string }> = [];
+      const providersRef = yield* Ref.make([
+        {
+          instanceId: codexId,
+          driver: "codex",
+          enabled: true,
+          installed: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          models: [{ slug: "gpt-5.4", name: "GPT-5.4" }],
+        },
+        {
+          instanceId: claudeId,
+          driver: "claudeAgent",
+          enabled: true,
+          installed: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          models: [{ slug: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" }],
+        },
+      ]);
+
+      const settingsLayer = ServerSettings.ServerSettingsService.layerTest({
+        defaultModelSelection: { instanceId: codexId, model: "gpt-5.4" },
+      });
+      const baseDeps = Layer.mergeAll(
+        settingsLayer,
+        ManagedPolicy.layerTest(),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Ref.get(providersRef) as never,
+        }),
+        Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+          launch: (input) => {
+            launchedSelections.push({
+              instanceId: String(input.modelSelection.instanceId),
+              model: input.modelSelection.model,
+            });
+            return Effect.succeed({
+              threadId: ThreadId.make(`thread:run:${launchedSelections.length}`),
+              resumed: false,
+            } as never);
+          },
+        }),
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          sendToThread: (input) => {
+            if (input.modelSelection) {
+              boundSelections.push({
+                instanceId: String(input.modelSelection.instanceId),
+                model: input.modelSelection.model,
+              });
+            }
+            return Effect.succeed({ run: { id: "run:bound", status: "running" } } as never);
+          },
+        }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+          namedProjectsRoot: "/projects",
+          isScratchProject: () => Effect.succeed(false),
+        }),
+        NodeCrypto.layer,
+        Layer.succeed(Scheduler.Scheduler, { register: () => Effect.void }),
+      );
+      const layer = Layer.mergeAll(
+        baseDeps,
+        ScheduledTaskService.layer.pipe(Layer.provide(baseDeps)),
+      );
+
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const settings = yield* ServerSettings.ServerSettingsService;
+
+        // 1. Fresh-thread task with followSystemDefault: true
+        const { task: freshTask } = yield* service.upsert({
+          id: ScheduledTaskId.make("task:follow-default-fresh"),
+          title: "Daily digest",
+          prompt: "Summarize changes",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60_000 },
+          projectId: ProjectId.make("project:test"),
+          threadMode: "new_thread",
+          workspaceStrategy: { type: "root" },
+          modelSelection: { instanceId: codexId, model: "gpt-5.4" },
+          followSystemDefault: true,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+        assert.equal(freshTask.followSystemDefault, true);
+
+        // 2. Bound-thread task with followSystemDefault: true
+        const { task: boundTask } = yield* service.upsert({
+          id: ScheduledTaskId.make("task:follow-default-bound"),
+          title: "Continuous watcher",
+          prompt: "Check alerts",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60_000 },
+          projectId: ProjectId.make("project:test"),
+          threadMode: "continue",
+          workspaceStrategy: { type: "root" },
+          modelSelection: { instanceId: codexId, model: "gpt-5.4" },
+          followSystemDefault: true,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+
+        // First run: uses initial system default (codex / gpt-5.4).
+        yield* service.runNow({ id: freshTask.id });
+        yield* service.runNow({ id: boundTask.id });
+        assert.deepEqual(launchedSelections, [
+          { instanceId: "codex", model: "gpt-5.4" },
+          { instanceId: "codex", model: "gpt-5.4" },
+        ]);
+
+        // Codex becomes unavailable and user switches system default to Claude.
+        yield* Ref.update(providersRef, (list) =>
+          list.map((p) =>
+            p.instanceId === codexId ? { ...p, status: "error", enabled: false } : p,
+          ),
+        );
+        yield* settings.updateSettings({
+          defaultModelSelection: { instanceId: claudeId, model: "claude-sonnet-4-6" },
+        });
+
+        // Second run: both fresh and bound tasks dynamically pick up the new system default.
+        yield* service.runNow({ id: freshTask.id });
+        yield* service.runNow({ id: boundTask.id });
+        assert.deepEqual(launchedSelections[2], {
+          instanceId: "claudeAgent",
+          model: "claude-sonnet-4-6",
+        });
+        assert.deepEqual(boundSelections, [
+          { instanceId: "claudeAgent", model: "claude-sonnet-4-6" },
+        ]);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

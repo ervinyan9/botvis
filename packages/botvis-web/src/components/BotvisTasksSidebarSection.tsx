@@ -15,6 +15,7 @@ import {
   ArrowUpRightIcon,
   BotIcon,
   CalendarClockIcon,
+  CheckCheckIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -99,6 +100,7 @@ import {
   useBotvisSchedulesSnapshot,
   useTaskRunReadState,
 } from "./taskRunReadStateStore.ts";
+import { useClearTaskRunAlerts } from "./useClearTaskRunAlerts.ts";
 import { useLiveBotRoster } from "./useLiveBotRoster.ts";
 
 const INITIAL_CHILD_RUNS_PER_SCHEDULE = 5;
@@ -378,6 +380,8 @@ export function BotvisTasksSidebarSection() {
 
   useBotvisRefreshEffect(loadScheduleData);
 
+  const today = useSyncExternalStore(minuteTick.subscribe, localDayStart, localDayStart);
+
   const { allRuns, scheduleGroups } = useMemo(
     () =>
       buildSidebarTasksModel({
@@ -389,6 +393,7 @@ export function BotvisTasksSidebarSection() {
         hostTasks: hostTasksQuery.data?.tasks,
         environmentId: activeEnvironmentId,
         locale,
+        now: new Date(today),
       }),
     [
       activeEnvironmentId,
@@ -399,6 +404,7 @@ export function BotvisTasksSidebarSection() {
       occurrences,
       schedules,
       threads,
+      today,
     ],
   );
 
@@ -414,8 +420,12 @@ export function BotvisTasksSidebarSection() {
     return initial;
   }, [scheduleGroups]);
 
-  const today = useSyncExternalStore(minuteTick.subscribe, localDayStart, localDayStart);
   const counts = useMemo(() => computeTaskRunCounts(allRuns, new Date(today)), [allRuns, today]);
+  const { clearableUnreadCount, hasUnreadFailedRun, clearAllAlerts } = useClearTaskRunAlerts({
+    allRuns,
+    threads,
+    hostTasks: hostTasksQuery.data?.tasks,
+  });
 
   const filterableBots = useMemo(() => {
     const botIdsWithSchedules = new Set<string>();
@@ -871,6 +881,36 @@ export function BotvisTasksSidebarSection() {
   if (compact) {
     return (
       <SidebarMenu className="items-center gap-1 px-1 py-1.5" data-botvis-tasks-sidebar-compact="">
+        {clearableUnreadCount > 0 ? (
+          <SidebarMenuItem>
+            <SidebarCompactTooltip
+              label={t(
+                clearableUnreadCount === 1
+                  ? "Clear 1 unread alert"
+                  : `Clear ${clearableUnreadCount} unread alerts`,
+                `一键清空 ${clearableUnreadCount} 条未读提醒`,
+              )}
+            >
+              <SidebarMenuButton
+                size="icon"
+                data-testid="tasks-sidebar-compact-clear-alerts"
+                aria-label={t("Clear all alerts", "一键清空提醒")}
+                onClick={() => clearAllAlerts()}
+              >
+                <div className="relative flex size-6 items-center justify-center">
+                  <CheckCheckIcon className="size-4" />
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "absolute -top-0.5 -right-0.5 size-1.5 rounded-full",
+                      hasUnreadFailedRun ? "bg-[#E54826] dark:bg-[#FF5A36]" : "bg-emerald-500",
+                    )}
+                  />
+                </div>
+              </SidebarMenuButton>
+            </SidebarCompactTooltip>
+          </SidebarMenuItem>
+        ) : null}
         {scheduleGroups.slice(0, 12).map((group) => {
           const latestRun = group.runs[0] ?? null;
           const tooltipText = [
@@ -1364,6 +1404,41 @@ export function BotvisTasksSidebarSection() {
             </button>
           ) : null}
         </div>
+
+        {/* One-click clear unread alerts bar */}
+        {clearableUnreadCount > 0 ? (
+          <div
+            data-testid="tasks-sidebar-unread-bar"
+            className="mx-2.5 mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-sidebar-border/80 bg-sidebar-row-hover/45 px-2 py-1"
+          >
+            <span className="flex min-w-0 items-center gap-1.5 text-[11px] text-sidebar-muted-foreground">
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "size-1.5 shrink-0 rounded-full",
+                  hasUnreadFailedRun ? "bg-[#E54826] dark:bg-[#FF5A36]" : "bg-emerald-500",
+                )}
+              />
+              <span className="truncate tabular-nums">
+                {t(
+                  clearableUnreadCount === 1
+                    ? "1 unread alert"
+                    : `${clearableUnreadCount} unread alerts`,
+                  `${clearableUnreadCount} 条未读提醒`,
+                )}
+              </span>
+            </span>
+            <button
+              type="button"
+              data-testid="tasks-sidebar-clear-alerts"
+              onClick={() => clearAllAlerts()}
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-sidebar-foreground transition-colors hover:bg-sidebar-row-hover active:scale-95"
+            >
+              <CheckCheckIcon aria-hidden="true" className="size-3 shrink-0" />
+              <span>{t("Clear alerts", "一键清空提醒")}</span>
+            </button>
+          </div>
+        ) : null}
       </div>
 
       {/* Main scrollable list */}
@@ -1389,7 +1464,10 @@ export function BotvisTasksSidebarSection() {
                 <p>
                   {hasActiveFilters
                     ? t("No matching execution records", "没有符合条件的执行记录")
-                    : t("No scheduled execution records yet", "暂无定时任务执行记录")}
+                    : t(
+                        "No scheduled execution records in the last 7 days",
+                        "最近 7 天暂无定时任务执行记录",
+                      )}
                 </p>
                 {hasActiveFilters ? (
                   <button

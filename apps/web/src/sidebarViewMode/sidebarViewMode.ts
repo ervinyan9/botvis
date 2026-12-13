@@ -44,6 +44,7 @@ export const DEFAULT_SIDEBAR_VIEW_MODE: SidebarViewMode = "bots";
 const listeners = new Set<() => void>();
 const locateListeners = new Set<() => void>();
 const unreadListeners = new Set<() => void>();
+const inboxPendingListeners = new Set<() => void>();
 
 function readStoredMode(): SidebarViewMode {
   if (typeof window === "undefined") return DEFAULT_SIDEBAR_VIEW_MODE;
@@ -60,6 +61,7 @@ let currentMode: SidebarViewMode = readStoredMode();
 let pendingProjectLocate: SidebarProjectLocateRequest | null = null;
 let nextProjectLocateNonce = 0;
 let unreadCounts: SidebarViewUnreadCounts = EMPTY_SIDEBAR_VIEW_UNREAD_COUNTS;
+let inboxPendingCount = 0;
 
 function emit() {
   for (const listener of listeners) {
@@ -75,6 +77,12 @@ function emitLocate() {
 
 function emitUnread() {
   for (const listener of unreadListeners) {
+    listener();
+  }
+}
+
+function emitInboxPending() {
+  for (const listener of inboxPendingListeners) {
     listener();
   }
 }
@@ -105,6 +113,17 @@ export function setSidebarViewUnreadCounts(next: SidebarViewUnreadCounts): void 
   }
   unreadCounts = { bots, projects, tasks };
   emitUnread();
+}
+
+export function getSidebarInboxPendingCount(): number {
+  return inboxPendingCount;
+}
+
+export function setSidebarInboxPendingCount(count: number): void {
+  const normalized = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+  if (inboxPendingCount === normalized) return;
+  inboxPendingCount = normalized;
+  emitInboxPending();
 }
 
 export function getSidebarViewMode(): SidebarViewMode {
@@ -161,6 +180,7 @@ export function resetSidebarViewModeForTest(
   currentMode = mode;
   pendingProjectLocate = null;
   unreadCounts = EMPTY_SIDEBAR_VIEW_UNREAD_COUNTS;
+  inboxPendingCount = 0;
   if (typeof window !== "undefined") {
     try {
       window.localStorage.setItem(SIDEBAR_VIEW_MODE_STORAGE_KEY, mode);
@@ -171,6 +191,7 @@ export function resetSidebarViewModeForTest(
   emit();
   emitLocate();
   emitUnread();
+  emitInboxPending();
 }
 
 function subscribe(listener: () => void): () => void {
@@ -187,10 +208,17 @@ function subscribeLocate(listener: () => void): () => void {
   };
 }
 
-function subscribeUnread(listener: () => void): () => void {
+export function subscribeSidebarViewUnreadCounts(listener: () => void): () => void {
   unreadListeners.add(listener);
   return () => {
     unreadListeners.delete(listener);
+  };
+}
+
+function subscribeInboxPending(listener: () => void): () => void {
+  inboxPendingListeners.add(listener);
+  return () => {
+    inboxPendingListeners.delete(listener);
   };
 }
 
@@ -205,8 +233,12 @@ export function usePendingSidebarProjectLocate(): SidebarProjectLocateRequest | 
 
 export function useSidebarViewUnreadCounts(): SidebarViewUnreadCounts {
   return useSyncExternalStore(
-    subscribeUnread,
+    subscribeSidebarViewUnreadCounts,
     getSidebarViewUnreadCounts,
     () => EMPTY_SIDEBAR_VIEW_UNREAD_COUNTS,
   );
+}
+
+export function useSidebarInboxPendingCount(): number {
+  return useSyncExternalStore(subscribeInboxPending, getSidebarInboxPendingCount, () => 0);
 }

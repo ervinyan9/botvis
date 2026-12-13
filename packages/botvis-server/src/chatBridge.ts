@@ -466,7 +466,10 @@ export function resolveHostModelSelection(
 
   let matched: ServerProvider | undefined;
   if (effectiveInstanceId) {
-    matched = providers.find((p) => String(p.instanceId) === effectiveInstanceId);
+    const candidate = providers.find((p) => String(p.instanceId) === effectiveInstanceId);
+    if (candidate && (hasExplicitRequest || isProviderHealthy(candidate))) {
+      matched = candidate;
+    }
   }
   if (!matched && effectiveProvider) {
     const driver = normalizeProviderId(effectiveProvider);
@@ -474,15 +477,25 @@ export function resolveHostModelSelection(
     // Older Bot profiles stored the instance ID in the provider field.
     matched =
       providers.find((p) => sameDriver(p) && isProviderHealthy(p)) ??
-      providers.find(sameDriver) ??
-      providers.find((p) => String(p.instanceId) === effectiveProvider);
+      (hasExplicitRequest ? providers.find(sameDriver) : undefined) ??
+      providers.find((p) => String(p.instanceId) === effectiveProvider && isProviderHealthy(p)) ??
+      (hasExplicitRequest
+        ? providers.find((p) => String(p.instanceId) === effectiveProvider)
+        : undefined);
   }
 
   const lostTarget = !matched && Boolean(effectiveInstanceId || effectiveProvider);
   if (!matched && systemDefaultSelection?.instanceId) {
-    matched = providers.find((p) => p.instanceId === systemDefaultSelection.instanceId);
+    matched = providers.find(
+      (p) => p.instanceId === systemDefaultSelection.instanceId && isProviderHealthy(p),
+    );
   }
-  matched ??= providers.find(isProviderHealthy) ?? providers[0];
+  matched ??=
+    providers.find(isProviderHealthy) ??
+    (systemDefaultSelection?.instanceId
+      ? providers.find((p) => p.instanceId === systemDefaultSelection.instanceId)
+      : undefined) ??
+    providers[0];
   if (!matched) return null;
 
   const system =

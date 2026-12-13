@@ -1,22 +1,26 @@
 // @effect-diagnostics nodeBuiltinImport:off
-import { botConversationThreadId } from "@botvis/contracts";
 import * as NodeCrypto from "node:crypto";
-import type {
-  BotChoiceSelectionMode,
-  BotProfile,
-  BotProjectActionProposal,
-  BotvisBotRole,
-  Conversation,
-  ProjectInstance,
-  QuickCommandCategory,
-  QuickCommandProposalItem,
-  QuickCommandScope,
-  Schedule,
-  ScheduleConcurrencyPolicy,
-  ScheduleMisfirePolicy,
-  ScheduleProjectScopeMode,
-  Task,
-  ThreadTurnEnrichmentPayload,
+import {
+  botConversationThreadId,
+  readInboxProposal,
+  type BotChoiceSelectionMode,
+  type BotProfile,
+  type BotProjectActionProposal,
+  type BotvisBotRole,
+  type Conversation,
+  type InboxProposalKind,
+  type InboxProposalPayload,
+  type InboxTaskPriority,
+  type ProjectInstance,
+  type QuickCommandCategory,
+  type QuickCommandProposalItem,
+  type QuickCommandScope,
+  type Schedule,
+  type ScheduleConcurrencyPolicy,
+  type ScheduleMisfirePolicy,
+  type ScheduleProjectScopeMode,
+  type Task,
+  type ThreadTurnEnrichmentPayload,
 } from "@botvis/contracts";
 import {
   normalizeWorkspacePath,
@@ -165,6 +169,20 @@ export interface BotvisProposeQuickCommandsArgs {
   readonly reason?: string | undefined;
   readonly botId?: string | undefined;
   readonly items: ReadonlyArray<BotvisProposeQuickCommandsItemInput>;
+}
+
+export interface BotvisSubmitInboxItemArgs {
+  readonly kind?: InboxProposalKind | undefined;
+  readonly title: string;
+  readonly summary: string;
+  readonly evidence?: ReadonlyArray<string> | undefined;
+  readonly recommendation?: string | undefined;
+  readonly executionPrompt?: string | undefined;
+  readonly targetProjectIds?: ReadonlyArray<string> | undefined;
+  readonly targetBotId?: string | undefined;
+  readonly priority?: InboxTaskPriority | undefined;
+  readonly sourceLabel?: string | undefined;
+  readonly dedupeKey?: string | undefined;
 }
 
 export interface BotvisCallerContext {
@@ -1099,6 +1117,179 @@ export const dispatchBotvisBotTask = Effect.fn("BotvisMcpTools.dispatchBotTask")
     threadId: targetThreadId,
     projectIds: targetProjects.map((p) => p.id),
     launched,
+  };
+});
+
+const VALID_INBOX_PRIORITIES = new Set<string>(["low", "normal", "high", "urgent"]);
+
+export const submitBotvisInboxItem = Effect.fn("BotvisMcpTools.submitInboxItem")(function* (
+  cp: BotvisControlPlane,
+  args: BotvisSubmitInboxItemArgs,
+  callerThreadId?: string,
+) {
+  const title = args.title.trim().slice(0, 200);
+  const summary = args.summary.trim();
+  if (!title || !summary) {
+    return yield* Effect.fail(new Error("Both 'title' and 'summary' are required."));
+  }
+
+  const kind: InboxProposalKind = args.kind === "finding" ? "finding" : "proposed_task";
+  const priority: InboxTaskPriority =
+    typeof args.priority === "string" && VALID_INBOX_PRIORITIES.has(args.priority)
+      ? (args.priority as InboxTaskPriority)
+      : "normal";
+
+  const caller = yield* resolveCallerContext(cp, callerThreadId);
+  const activeProjects = cp.store.listProjects().filter((project) => project.status === "active");
+  const rawProjectTokens = [
+    ...new Set((args.targetProjectIds ?? []).map((token) => token.trim()).filter(Boolean)),
+  ];
+  const resolvedProjects: ProjectInstance[] = [];
+  for (const token of rawProjectTokens) {
+    const match = findProjectByToken(token, activeProjects);
+    if (match && !resolvedProjects.some((project) => project.id === match.id)) {
+      resolvedProjects.push(match);
+    }
+  }
+  if (resolvedProjects.length === 0 && caller.projectId) {
+    const callerProject = activeProjects.find((project) => project.id === caller.projectId);
+    if (callerProject) {
+      resolvedProjects.push(callerProject);
+    }
+  }
+
+  const allBots = cp.store.listBots();
+  const explicitBot = args.targetBotId?.trim()
+    ? findBotByToken(args.targetBotId.trim(), allBots)
+    : null;
+  const callerBot = caller.botId ? (allBots.find((bot) => bot.id === caller.botId) ?? null) : null;
+  const resolvedBot =
+    (explicitBot && explicitBot.enabled ? explicitBot : null) ??
+    (callerBot && callerBot.enabled ? callerBot : null);
+
+  const parentTask = caller.parentTaskId ? cp.store.inbox.getTask(caller.parentTaskId) : null;
+  const schedule = parentTask?.scheduleId
+    ? cp.store.schedules.getSchedule(parentTask.scheduleId)
+    : null;
+
+  const evidence = (args.evidence ?? [])
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .slice(0, 12);
+  const recommendation = args.recommendation?.trim() || null;
+  const executionPrompt = args.executionPrompt?.trim() || null;
+  const dedupeKey = args.dedupeKey?.trim() || null;
+  const sourceLabel =
+    args.sourceLabel?.trim() ||
+    schedule?.name ||
+    resolvedBot?.name ||
+    resolvedProjects[0]?.name ||
+    null;
+
+  const proposalPayload: InboxProposalPayload = {
+    kind,
+    ...(evidence.length > 0 ? { evidence } : {}),
+    recommendation,
+    ...(resolvedProjects.length > 0
+      ? { targetProjectIds: resolvedProjects.map((project) => project.id) }
+      : {}),
+    targetBotId: resolvedBot?.id ?? null,
+    executionPrompt,
+    sourceLabel,
+    dedupeKey,
+    resolution: null,
+    resolvedAt: null,
+    resolvedNote: null,
+    dispatchedTaskId: null,
+    dispatchedConversationId: null,
+    dispatchedThreadId: null,
+  };
+
+  if (dedupeKey) {
+    const existing = cp.store.inbox
+      .listTasks({ status: "idea", needsAction: true, limit: 500 })
+      .find((candidate) => {
+        const existingProposal = readInboxProposal(candidate);
+        return existingProposal?.dedupeKey === dedupeKey && existingProposal.resolution === null;
+      });
+    if (existing) {
+      const nowIso = new Date().toISOString();
+      const updated: Task = {
+        ...existing,
+        title,
+        description: summary,
+        priority,
+        primaryProjectId: resolvedProjects[0]?.id ?? existing.primaryProjectId,
+        assignedBotId: resolvedBot?.id ?? existing.assignedBotId ?? null,
+        needsAction: true,
+        metadata: {
+          ...existing.metadata,
+          inboxProposal: proposalPayload,
+        },
+        updatedAt: nowIso,
+      };
+      cp.store.inbox.upsertTaskRow(updated);
+      resolvedProjects.forEach((project, index) => {
+        cp.store.inbox.upsertTaskProjectLinkRow({
+          taskId: updated.id,
+          projectId: project.id,
+          relation: index === 0 ? "primary" : "child",
+          displayOrder: index,
+        });
+      });
+      cp.publishDomainEvent("task", updated.id, "task.updated", { task: updated });
+      return {
+        ok: true as const,
+        deduplicated: true as const,
+        taskId: updated.id,
+        kind,
+        status: updated.status,
+      };
+    }
+  }
+
+  const created = cp.store.inbox.createTask({
+    title,
+    description: summary,
+    scope:
+      resolvedProjects.length > 1
+        ? "portfolio"
+        : resolvedProjects.length === 1
+          ? "project"
+          : resolvedBot
+            ? "bot"
+            : "global",
+    primaryProjectId: resolvedProjects[0]?.id ?? null,
+    parentTaskId: caller.parentTaskId,
+    sourceConversationId: caller.conversationId,
+    scheduleId: parentTask?.scheduleId ?? null,
+    occurrenceId: parentTask?.occurrenceId ?? null,
+    assignedBotId: resolvedBot?.id ?? null,
+    source: parentTask?.scheduleId ? "schedule" : "chat",
+    status: "idea",
+    needsAction: true,
+    priority,
+    metadata: {
+      inboxProposal: proposalPayload,
+      ...(caller.threadId ? { sourceThreadId: caller.threadId } : {}),
+    },
+  });
+  resolvedProjects.slice(1).forEach((project, index) => {
+    cp.store.inbox.upsertTaskProjectLinkRow({
+      taskId: created.id,
+      projectId: project.id,
+      relation: "child",
+      displayOrder: index + 1,
+    });
+  });
+  cp.publishDomainEvent("task", created.id, "task.created", { task: created });
+
+  return {
+    ok: true as const,
+    deduplicated: false as const,
+    taskId: created.id,
+    kind,
+    status: created.status,
   };
 });
 
@@ -2606,6 +2797,77 @@ const BotvisListQuickCommandsTool = Tool.dynamic("botvis_list_quick_commands", {
   .addDependency(McpInvocationContext)
   .addDependency(BotvisControlPlaneService);
 
+const SUBMIT_INBOX_ITEM_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["title", "summary"],
+  properties: {
+    kind: {
+      type: "string",
+      enum: ["proposed_task", "finding"],
+      description:
+        "'proposed_task' for an actionable task awaiting one-click Accept; 'finding' for a cross-source insight worth bringing to the user's attention.",
+    },
+    title: {
+      type: "string",
+      description: "Concise, scannable headline for the Decision Inbox card.",
+    },
+    summary: {
+      type: "string",
+      description: "Clear summary of what was discovered and why it matters.",
+    },
+    evidence: {
+      type: "array",
+      items: { type: "string" },
+      description:
+        "Optional supporting evidence items (file paths, issue/PR refs, logs, cross-project clues).",
+    },
+    recommendation: {
+      type: "string",
+      description: "Optional recommended decision or next step for the user.",
+    },
+    executionPrompt: {
+      type: "string",
+      description:
+        "Self-contained execution prompt to run if the user accepts this proposal or turns the finding into a task.",
+    },
+    targetProjectIds: {
+      type: "array",
+      items: { type: "string" },
+      description: "Optional registered project IDs or names to target when accepted.",
+    },
+    targetBotId: {
+      type: "string",
+      description: "Optional enabled Bot ID or name to handle this task when accepted.",
+    },
+    priority: {
+      type: "string",
+      enum: ["urgent", "high", "normal", "low"],
+      description: "Urgency level (defaults to 'normal').",
+    },
+    sourceLabel: {
+      type: "string",
+      description: "Optional short label of where this came from (e.g. routine name or source).",
+    },
+    dedupeKey: {
+      type: "string",
+      description:
+        "Optional stable key so repeated scheduled checks update an existing pending Inbox item instead of creating duplicates.",
+    },
+  },
+} satisfies JsonSchema.JsonSchema;
+
+const BotvisSubmitInboxItemTool = Tool.dynamic("botvis_submit_inbox_item", {
+  description:
+    "Submit a proactive Finding (insight worth knowing) or Proposed Task (actionable work awaiting one-click Accept) into the Botvis Decision Inbox. Use this during scheduled routines, background checks, or cross-project discovery when something needs human judgment instead of silently mutating or burying it in chat logs.",
+  parameters: SUBMIT_INBOX_ITEM_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
 const BotvisProposeQuickCommandsTool = Tool.dynamic("botvis_propose_quick_commands", {
   description:
     "Propose one or more reusable Quick Commands (dev, test, build, lint, deploy, ops) for the user to review, optionally edit, and confirm into the Quick Commands panel.",
@@ -2827,6 +3089,7 @@ export const BotvisMcpToolkit = Toolkit.make(
   BotvisDispatchBotTaskTool,
   BotvisListQuickCommandsTool,
   BotvisProposeQuickCommandsTool,
+  BotvisSubmitInboxItemTool,
   BotvisManageWebhookTool,
   BotvisListSchedulesTool,
   BotvisCreateScheduleTool,
@@ -2845,6 +3108,53 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
     const hooks = yield* Effect.serviceOption(ScheduledTaskService);
     const threads = yield* Effect.serviceOption(ThreadManagementService);
     return {
+      botvis_submit_inbox_item: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const invocation = yield* McpInvocationContext;
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const args: BotvisSubmitInboxItemArgs = {
+            kind: raw.kind === "finding" ? "finding" : "proposed_task",
+            title: typeof raw.title === "string" ? raw.title : "",
+            summary: typeof raw.summary === "string" ? raw.summary : "",
+            evidence: Array.isArray(raw.evidence)
+              ? raw.evidence.filter((item): item is string => typeof item === "string")
+              : undefined,
+            recommendation: typeof raw.recommendation === "string" ? raw.recommendation : undefined,
+            executionPrompt:
+              typeof raw.executionPrompt === "string" ? raw.executionPrompt : undefined,
+            targetProjectIds: Array.isArray(raw.targetProjectIds)
+              ? raw.targetProjectIds.filter((item): item is string => typeof item === "string")
+              : undefined,
+            targetBotId: typeof raw.targetBotId === "string" ? raw.targetBotId : undefined,
+            priority:
+              typeof raw.priority === "string" ? (raw.priority as InboxTaskPriority) : undefined,
+            sourceLabel: typeof raw.sourceLabel === "string" ? raw.sourceLabel : undefined,
+            dedupeKey: typeof raw.dedupeKey === "string" ? raw.dedupeKey : undefined,
+          };
+          return yield* submitBotvisInboxItem(cp, args, invocation.thread?.threadId).pipe(
+            Effect.match({
+              onSuccess: (result) =>
+                new McpSchema.CallToolResult({
+                  isError: false,
+                  content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+                }),
+              onFailure: (err) =>
+                new McpSchema.CallToolResult({
+                  isError: true,
+                  content: [
+                    {
+                      type: "text",
+                      text: err instanceof Error ? err.message : String(err),
+                    },
+                  ],
+                }),
+            }),
+          );
+        }),
+      ),
       botvis_manage_webhook: McpToolAccess.writes((raw: unknown) =>
         Effect.gen(function* () {
           const { thread } = yield* McpInvocationContext;

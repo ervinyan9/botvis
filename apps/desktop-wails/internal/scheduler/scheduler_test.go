@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -805,5 +806,59 @@ func TestSchedulerSkipBackgroundTickDefersWhenUpstreamOwnsSchedules(t *testing.T
 	}
 	if len(occs) != 1 {
 		t.Fatalf("expected 1 occurrence after skipBackgroundTick=false, got %d", len(occs))
+	}
+}
+
+func TestUpdateScheduleClearExecutorOverride(t *testing.T) {
+	ctx := context.Background()
+	st := openSchedulerTestStore(t)
+	defer st.Close()
+
+	inboxSvc := inbox.NewService(st)
+	svc := NewService(st, inboxSvc)
+
+	sched, err := svc.CreateSchedule(ctx, domain.CreateScheduleInput{
+		Name:           "Model switch check",
+		PromptTemplate: "Check health",
+		Cron:           "0 9 * * *",
+		Timezone:       "UTC",
+		BotID:          "bot-default",
+		ExecutorOverride: &domain.DynamicExecutorSpec{
+			InstanceID: "codex",
+			Provider:   "codex",
+			Model:      "gpt-5.4",
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateSchedule: %v", err)
+	}
+	if sched.ExecutorOverride == nil || sched.ExecutorOverride.Model != "gpt-5.4" {
+		t.Fatalf("expected initial executorOverride, got %+v", sched.ExecutorOverride)
+	}
+
+	// Omitting executorOverride preserves existing override.
+	var renamePatch domain.UpdateScheduleInput
+	if err := json.Unmarshal([]byte(`{"name":"Renamed check"}`), &renamePatch); err != nil {
+		t.Fatalf("unmarshal rename patch: %v", err)
+	}
+	renamed, err := svc.UpdateSchedule(ctx, sched.ID, renamePatch)
+	if err != nil {
+		t.Fatalf("UpdateSchedule rename: %v", err)
+	}
+	if renamed.ExecutorOverride == nil || renamed.ExecutorOverride.Model != "gpt-5.4" {
+		t.Fatalf("expected executorOverride preserved when omitted, got %+v", renamed.ExecutorOverride)
+	}
+
+	// Explicit null clears executorOverride back to follow system default.
+	var clearPatch domain.UpdateScheduleInput
+	if err := json.Unmarshal([]byte(`{"executorOverride":null}`), &clearPatch); err != nil {
+		t.Fatalf("unmarshal clear patch: %v", err)
+	}
+	cleared, err := svc.UpdateSchedule(ctx, sched.ID, clearPatch)
+	if err != nil {
+		t.Fatalf("UpdateSchedule clear: %v", err)
+	}
+	if cleared.ExecutorOverride != nil {
+		t.Fatalf("expected executorOverride to be cleared to nil, got %+v", cleared.ExecutorOverride)
 	}
 }

@@ -27,7 +27,7 @@ import type {
 } from "./types.ts";
 
 export const TASK_TRANSITIONS: Record<TaskStatus, TaskStatus[]> = {
-  idea: ["queued", "cancelled"],
+  idea: ["queued", "done", "cancelled"],
   queued: ["in_progress", "cancelled"],
   in_progress: ["needs_user", "approval", "to_verify", "failed", "blocked", "cancelled"],
   needs_user: ["queued", "cancelled"],
@@ -35,8 +35,8 @@ export const TASK_TRANSITIONS: Record<TaskStatus, TaskStatus[]> = {
   blocked: ["queued", "cancelled"],
   failed: ["queued", "cancelled"],
   to_verify: ["done", "queued", "failed", "cancelled"],
-  done: ["queued"],
-  cancelled: ["queued"],
+  done: ["queued", "idea"],
+  cancelled: ["queued", "idea"],
 };
 
 export const COMMAND_TO_STATUS: Record<TaskTransitionCommand, TaskStatus> = {

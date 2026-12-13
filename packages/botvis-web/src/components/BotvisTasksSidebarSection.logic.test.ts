@@ -3,9 +3,12 @@ import type { Conversation, Schedule, ScheduleOccurrence } from "@botvis/contrac
 
 import type { BotRosterItem } from "../api.ts";
 import {
+  buildMarkTaskRunsReadBatch,
   buildScheduleChildConversationId,
   buildSidebarTasksModel,
   buildTaskRunContextMenuItems,
+  buildUndoClearTaskRunsBatch,
+  collectClearableUnreadTaskRuns,
   computeTaskRunCounts,
   countTaskRunBadgeCounts,
   countUnreadTaskRuns,
@@ -14,9 +17,14 @@ import {
   filterTaskRuns,
   formatRunDuration,
   getTaskRunActivityAt,
+  getTaskRunRetentionCutoffMs,
   groupTaskRunsByDate,
   isTaskRunUnread,
+  isTaskRunWithinRetentionWindow,
   resolveTaskRunRowStyle,
+  TASKS_SIDEBAR_RETENTION_DAYS,
+  type SidebarTaskRunItem,
+  type TaskRunLocalReadOverride,
 } from "./BotvisTasksSidebarSection.logic.ts";
 
 function makeBot(id: string, name: string): BotRosterItem {
@@ -247,6 +255,7 @@ describe("BotvisTasksSidebarSection.logic", () => {
       bots,
       conversations: [],
       threads: [],
+      now: new Date("2026-12-11T03:00:00.000Z"),
     });
 
     expect(
@@ -475,5 +484,357 @@ describe("BotvisTasksSidebarSection.logic", () => {
     expect(readItems.map((i) => i.id)).toContain("mark-unread");
     expect(readItems.find((i) => i.id === "delete-record")?.destructive).toBe(true);
     expect(readItems.find((i) => i.id === "delete-record")?.disabled).toBe(false);
+  });
+
+  it("collects clearable unread task runs, builds deduplicated clear batches, and supports undo", () => {
+    const baseRun: SidebarTaskRunItem = {
+      key: "occ:base",
+      source: "botvis",
+      occurrenceId: "occ-base",
+      scheduleId: "sched-1",
+      scheduleName: "Daily Check",
+      scheduleCron: "0 9 * * *",
+      botId: "bot-1",
+      botName: "Ops",
+      botAvatar: null,
+      status: "completed",
+      needsApproval: false,
+      needsInput: false,
+      scheduledAt: "2026-12-11T08:00:00.000Z",
+      startedAt: "2026-12-11T08:00:01.000Z",
+      completedAt: "2026-12-11T08:01:00.000Z",
+      error: null,
+      summary: null,
+      rootTaskId: null,
+      conversationId: null,
+      threadId: null,
+      threadLastVisitedAt: null,
+      environmentId: "env-1",
+      hasSession: false,
+    };
+
+    const runs: SidebarTaskRunItem[] = [
+      {
+        ...baseRun,
+        key: "occ:approval",
+        occurrenceId: "occ-approval",
+        status: "running",
+        needsApproval: true,
+      },
+      {
+        ...baseRun,
+        key: "occ:input",
+        occurrenceId: "occ-input",
+        status: "completed",
+        needsInput: true,
+      },
+      {
+        ...baseRun,
+        key: "occ:running",
+        occurrenceId: "occ-running",
+        status: "running",
+      },
+      {
+        ...baseRun,
+        key: "occ:failed",
+        occurrenceId: "occ-failed",
+        status: "failed",
+        rootTaskId: "task-shared",
+        threadId: "thread-shared",
+        completedAt: "2026-12-11T08:02:00.000Z",
+      },
+      {
+        ...baseRun,
+        key: "occ:completed-shared",
+        occurrenceId: "occ-completed-shared",
+        status: "completed",
+        rootTaskId: "task-shared",
+        threadId: "thread-shared",
+        completedAt: "2026-12-11T08:05:00.000Z",
+      },
+      {
+        ...baseRun,
+        key: "occ:no-thread",
+        occurrenceId: "occ-no-thread",
+        status: "completed",
+        rootTaskId: "task-2",
+        threadId: null,
+        completedAt: "2026-12-11T08:03:00.000Z",
+      },
+      {
+        ...baseRun,
+        key: "occ:already-read",
+        occurrenceId: "occ-already-read",
+        status: "completed",
+        completedAt: "2026-12-11T08:01:00.000Z",
+      },
+    ];
+
+    const initialReadState: Record<string, TaskRunLocalReadOverride> = {
+      "occ:already-read": { mode: "read", readAt: "2026-12-11T08:02:00.000Z" },
+    };
+
+    const clearable = collectClearableUnreadTaskRuns(runs, {
+      localRunReadState: initialReadState,
+      threadLastVisitedAtById: {},
+    });
+    expect(clearable.map((r) => r.key)).toEqual([
+      "occ:failed",
+      "occ:completed-shared",
+      "occ:no-thread",
+    ]);
+
+    const clearNowMs = Date.parse("2026-12-11T08:04:00.000Z");
+    const batch = buildMarkTaskRunsReadBatch(clearable, clearNowMs);
+
+    // Keeps max(nowMs, activityMs) per run and deduplicates threadVisits/rootTaskIds/alerts
+    expect(batch.readOverrides["occ:failed"]).toEqual({
+      mode: "read",
+      readAt: "2026-12-11T08:04:00.000Z",
+    });
+    expect(batch.readOverrides["occ:completed-shared"]).toEqual({
+      mode: "read",
+      readAt: "2026-12-11T08:05:00.000Z",
+    });
+    expect(batch.threadVisits).toEqual([
+      {
+        environmentId: "env-1",
+        threadId: "thread-shared",
+        visitedAt: "2026-12-11T08:05:00.000Z",
+      },
+    ]);
+    expect(batch.rootTaskIds).toEqual(["task-shared", "task-2"]);
+    expect(batch.botvisScheduleAlertKeys).toEqual(["botvis:sched-1:occ-failed"]);
+
+    const clearedReadState: Record<string, TaskRunLocalReadOverride> = {
+      ...initialReadState,
+      ...batch.readOverrides,
+    };
+    const clearedThreadVisits: Record<string, string> = {
+      "env-1:thread-shared": "2026-12-11T08:05:00.000Z",
+    };
+
+    // Unread drops to 0 while pendingApproval and running stay intact
+    expect(
+      countTaskRunBadgeCounts(runs, {
+        localRunReadState: clearedReadState,
+        threadLastVisitedAtById: clearedThreadVisits,
+      }),
+    ).toEqual({
+      pendingApproval: 2,
+      running: 1,
+      unread: 0,
+    });
+
+    // Undo restores all cleared runs to unread even though threadLastVisitedAtById was updated
+    const previousOverrides: Record<string, TaskRunLocalReadOverride | undefined> = {};
+    for (const run of clearable) {
+      previousOverrides[run.key] = initialReadState[run.key];
+    }
+    const undoBatch = buildUndoClearTaskRunsBatch(
+      clearable,
+      previousOverrides,
+      Date.parse("2026-12-11T08:04:30.000Z"),
+    );
+
+    const restoredReadState: Record<string, TaskRunLocalReadOverride> = { ...clearedReadState };
+    for (const [key, value] of Object.entries(undoBatch.restoredOverrides)) {
+      if (value === undefined) delete restoredReadState[key];
+      else restoredReadState[key] = value;
+    }
+
+    expect(
+      countTaskRunBadgeCounts(runs, {
+        localRunReadState: restoredReadState,
+        threadLastVisitedAtById: clearedThreadVisits,
+      }),
+    ).toEqual({
+      pendingApproval: 2,
+      running: 1,
+      unread: 3,
+    });
+    expect(undoBatch.threadUnreads).toEqual([
+      {
+        environmentId: "env-1",
+        threadId: "thread-shared",
+        activityAt: "2026-12-11T08:05:00.000Z",
+      },
+    ]);
+  });
+
+  it("retains only the last 7 days of settled task records while keeping active runs and schedule groups", () => {
+    const now = new Date(2026, 11, 13, 15, 0, 0); // 2026-12-13 15:00 local
+    const cutoffMs = getTaskRunRetentionCutoffMs(now, TASKS_SIDEBAR_RETENTION_DAYS);
+    const dayStart = (dayOffset: number, hours = 10) =>
+      new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate() + dayOffset,
+        hours,
+        0,
+        0,
+      ).toISOString();
+
+    expect(cutoffMs).toBe(new Date(2026, 11, 7, 0, 0, 0).getTime());
+
+    const bots = [makeBot("bot-1", "Ops Bot")];
+    const schedules = [
+      makeSchedule({ id: "sched-recent", name: "Recent Schedule", botId: "bot-1" }),
+      makeSchedule({ id: "sched-old-only", name: "Old Only Schedule", botId: "bot-1" }),
+    ];
+    const occurrences = [
+      makeOccurrence({
+        id: "occ-today",
+        scheduleId: "sched-recent",
+        botId: "bot-1",
+        rootTaskId: "t-today",
+        status: "completed",
+        scheduledAt: dayStart(0),
+        startedAt: dayStart(0),
+        completedAt: dayStart(0),
+      }),
+      makeOccurrence({
+        id: "occ-6-days-ago",
+        scheduleId: "sched-recent",
+        botId: "bot-1",
+        rootTaskId: "t-6d",
+        status: "completed",
+        scheduledAt: new Date(cutoffMs).toISOString(),
+        startedAt: new Date(cutoffMs).toISOString(),
+        completedAt: new Date(cutoffMs).toISOString(),
+      }),
+      makeOccurrence({
+        id: "occ-expired-7-days-ago",
+        scheduleId: "sched-old-only",
+        botId: "bot-1",
+        rootTaskId: "t-7d",
+        status: "failed",
+        scheduledAt: new Date(cutoffMs - 1000).toISOString(),
+        startedAt: new Date(cutoffMs - 1000).toISOString(),
+        completedAt: new Date(cutoffMs - 1000).toISOString(),
+      }),
+      makeOccurrence({
+        id: "occ-old-still-running",
+        scheduleId: "sched-old-only",
+        botId: "bot-1",
+        rootTaskId: "t-old-running",
+        status: "running",
+        scheduledAt: dayStart(-10),
+        startedAt: dayStart(-10),
+        completedAt: null,
+      }),
+      makeOccurrence({
+        id: "occ-straddling-cutoff",
+        scheduleId: "sched-recent",
+        botId: "bot-1",
+        rootTaskId: "t-straddle",
+        status: "completed",
+        scheduledAt: new Date(cutoffMs - 5 * 60_000).toISOString(),
+        startedAt: new Date(cutoffMs - 5 * 60_000).toISOString(),
+        completedAt: new Date(cutoffMs + 60_000).toISOString(),
+      }),
+    ];
+
+    const { allRuns, scheduleGroups } = buildSidebarTasksModel({
+      schedules,
+      occurrences,
+      bots,
+      conversations: [],
+      threads: [
+        {
+          id: "host-thread-old",
+          environmentId: "env-1",
+          scheduledTaskId: "host-sched-1",
+          createdAt: dayStart(-9),
+          latestRun: { status: "completed", completedAt: dayStart(-9) },
+        },
+        {
+          id: "host-thread-recent",
+          environmentId: "env-1",
+          scheduledTaskId: "host-sched-1",
+          createdAt: dayStart(-2),
+          latestRun: { status: "completed", completedAt: dayStart(-2) },
+        },
+      ],
+      hostTasks: [
+        {
+          id: "host-sched-1",
+          title: "Host Recent",
+          prompt: "Check recent status",
+          enabled: true,
+          schedule: { type: "fixed_time", timeOfDay: "09:00" },
+          projectId: "proj-1",
+          threadId: "host-thread-recent",
+          createdAt: dayStart(-10),
+          updatedAt: dayStart(-2),
+          nextRunAt: null,
+          lastRunAt: dayStart(-2),
+          lastRunStatus: "succeeded",
+          lastRunError: null,
+          runCount: 2,
+        },
+        {
+          id: "host-sched-old-fallback",
+          title: "Host Old Fallback",
+          prompt: "Check old fallback",
+          enabled: true,
+          schedule: { type: "fixed_time", timeOfDay: "09:00" },
+          projectId: "proj-1",
+          threadId: null,
+          createdAt: dayStart(-15),
+          updatedAt: dayStart(-12),
+          nextRunAt: null,
+          lastRunAt: dayStart(-12),
+          lastRunStatus: "failed",
+          lastRunError: "Old error",
+          runCount: 1,
+        },
+      ],
+      environmentId: "env-1",
+      now,
+    });
+
+    expect(allRuns.map((r) => r.key)).toEqual([
+      "occ:occ-today",
+      "host-thread:host-thread-recent",
+      "occ:occ-6-days-ago",
+      "occ:occ-straddling-cutoff",
+      "occ:occ-old-still-running",
+    ]);
+
+    // Schedule groups remain listed even when their settled runs expired beyond 7 days
+    const oldFallbackGroup = scheduleGroups.find((g) => g.scheduleId === "host-sched-old-fallback");
+    expect(oldFallbackGroup).toBeDefined();
+    expect(oldFallbackGroup?.runs).toEqual([]);
+
+    const oldOnlyGroup = scheduleGroups.find((g) => g.scheduleId === "sched-old-only");
+    expect(oldOnlyGroup?.runs.map((r) => r.key)).toEqual(["occ:occ-old-still-running"]);
+
+    expect(
+      isTaskRunWithinRetentionWindow(
+        {
+          status: "completed",
+          needsApproval: false,
+          needsInput: false,
+          scheduledAt: new Date(cutoffMs - 1).toISOString(),
+          startedAt: null,
+          completedAt: null,
+        },
+        now,
+      ),
+    ).toBe(false);
+    expect(
+      isTaskRunWithinRetentionWindow(
+        {
+          status: "completed",
+          needsApproval: true,
+          needsInput: false,
+          scheduledAt: dayStart(-30),
+          startedAt: null,
+          completedAt: dayStart(-30),
+        },
+        now,
+      ),
+    ).toBe(true);
   });
 });

@@ -507,6 +507,133 @@ export interface InboxTask extends Task {
   pendingApprovalCount: number;
 }
 
+export type InboxProposalKind = "finding" | "proposed_task";
+
+export type InboxProposalResolution = "accepted" | "acknowledged" | "dismissed";
+
+export type InboxProposalDecision = "accept" | "acknowledge" | "dismiss" | "reopen";
+
+export interface InboxProposalPayload {
+  readonly kind: InboxProposalKind;
+  readonly evidence?: ReadonlyArray<string> | undefined;
+  readonly recommendation?: string | null | undefined;
+  readonly targetProjectIds?: ReadonlyArray<string> | undefined;
+  readonly targetBotId?: string | null | undefined;
+  readonly executionPrompt?: string | null | undefined;
+  readonly sourceLabel?: string | null | undefined;
+  readonly dedupeKey?: string | null | undefined;
+  readonly resolution?: InboxProposalResolution | null | undefined;
+  readonly resolvedAt?: string | null | undefined;
+  readonly resolvedNote?: string | null | undefined;
+  readonly dispatchedTaskId?: string | null | undefined;
+  readonly dispatchedConversationId?: string | null | undefined;
+  readonly dispatchedThreadId?: string | null | undefined;
+}
+
+export interface ResolveInboxProposalInput {
+  readonly decision: InboxProposalDecision;
+  readonly note?: string | undefined;
+  readonly projectId?: string | null | undefined;
+  readonly botId?: string | null | undefined;
+}
+
+export interface ResolveInboxProposalResponse {
+  readonly task: InboxTask;
+  readonly decision: InboxProposalDecision;
+  readonly dispatchedTaskId?: string | null | undefined;
+  readonly dispatchedConversationId?: string | null | undefined;
+  readonly dispatchedThreadId?: string | null | undefined;
+}
+
+export function readInboxProposal(
+  task: Pick<Task, "metadata"> | null | undefined,
+): InboxProposalPayload | null {
+  const raw = task?.metadata?.inboxProposal;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const record = raw as Record<string, unknown>;
+  const kind: InboxProposalKind = record.kind === "finding" ? "finding" : "proposed_task";
+  const evidence = Array.isArray(record.evidence)
+    ? record.evidence.filter(
+        (item): item is string => typeof item === "string" && item.trim().length > 0,
+      )
+    : undefined;
+  const targetProjectIds = Array.isArray(record.targetProjectIds)
+    ? record.targetProjectIds.filter(
+        (item): item is string => typeof item === "string" && item.trim().length > 0,
+      )
+    : undefined;
+  const resolution: InboxProposalResolution | null =
+    record.resolution === "accepted" ||
+    record.resolution === "acknowledged" ||
+    record.resolution === "dismissed"
+      ? record.resolution
+      : null;
+  return {
+    kind,
+    ...(evidence && evidence.length > 0 ? { evidence } : {}),
+    recommendation:
+      typeof record.recommendation === "string" && record.recommendation.trim()
+        ? record.recommendation.trim()
+        : null,
+    ...(targetProjectIds && targetProjectIds.length > 0 ? { targetProjectIds } : {}),
+    targetBotId:
+      typeof record.targetBotId === "string" && record.targetBotId.trim()
+        ? record.targetBotId.trim()
+        : null,
+    executionPrompt:
+      typeof record.executionPrompt === "string" && record.executionPrompt.trim()
+        ? record.executionPrompt.trim()
+        : null,
+    sourceLabel:
+      typeof record.sourceLabel === "string" && record.sourceLabel.trim()
+        ? record.sourceLabel.trim()
+        : null,
+    dedupeKey:
+      typeof record.dedupeKey === "string" && record.dedupeKey.trim()
+        ? record.dedupeKey.trim()
+        : null,
+    resolution,
+    resolvedAt: typeof record.resolvedAt === "string" ? record.resolvedAt : null,
+    resolvedNote:
+      typeof record.resolvedNote === "string" && record.resolvedNote.trim()
+        ? record.resolvedNote.trim()
+        : null,
+    dispatchedTaskId:
+      typeof record.dispatchedTaskId === "string" && record.dispatchedTaskId.trim()
+        ? record.dispatchedTaskId.trim()
+        : null,
+    dispatchedConversationId:
+      typeof record.dispatchedConversationId === "string" && record.dispatchedConversationId.trim()
+        ? record.dispatchedConversationId.trim()
+        : null,
+    dispatchedThreadId:
+      typeof record.dispatchedThreadId === "string" && record.dispatchedThreadId.trim()
+        ? record.dispatchedThreadId.trim()
+        : null,
+  };
+}
+
+export function isPendingInboxProposal(
+  task: Pick<Task, "status" | "needsAction" | "metadata" | "archivedAt"> | null | undefined,
+): boolean {
+  if (!task || task.archivedAt) return false;
+  if (task.status !== "idea" || !task.needsAction) return false;
+  const proposal = readInboxProposal(task);
+  return proposal !== null && proposal.resolution === null;
+}
+
+export function isInboxDecisionTask(
+  task: Pick<Task, "status" | "needsAction" | "metadata" | "archivedAt"> | null | undefined,
+): boolean {
+  if (!task || task.archivedAt) return false;
+  if (isPendingInboxProposal(task)) return true;
+  if (task.status === "needs_user" || task.status === "approval") return true;
+  if ((task.status === "blocked" || task.status === "failed") && task.needsAction) return true;
+  return false;
+}
+
 export type TaskProjectRelation = "primary" | "child" | "observed" | "reviewed";
 
 export interface TaskProjectLink {

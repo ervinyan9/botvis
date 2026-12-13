@@ -1,6 +1,7 @@
 import {
   BOTVIS_EXTENSION_OWNER_ID,
   BOTVIS_HTTP_ROUTES,
+  readInboxProposal,
   type BatchTaskAction,
   type BotMemoryPolicy,
   type BotProfile,
@@ -9,6 +10,8 @@ import {
   type BotSidebarLayout,
   type ConversationScope,
   type DynamicExecutorSpec,
+  type InboxProposalDecision,
+  type InboxProposalPayload,
   type InboxTaskPriority,
   type MemoryProposal,
   type PermissionMode,
@@ -1031,6 +1034,217 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       });
       return { body: res, status: 200, resourceType: "task", resourceId: taskId };
     });
+  }),
+
+  defineHttpRouteContribution({
+    id: "tasks.proposal.resolve",
+    ownerId: BOTVIS_EXTENSION_OWNER_ID,
+    version: 1,
+    method: "POST",
+    path: BOTVIS_HTTP_ROUTES.taskProposalResolve,
+    handler: Effect.gen(function* () {
+      const cp = yield* BotvisControlPlaneService;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const params = yield* HttpRouter.params;
+      const requestId = getHeader(request, "x-request-id");
+      const rawBody = yield* request.text.pipe(Effect.orElseSucceed(() => ""));
+
+      const outcome = yield* Effect.gen(function* () {
+        const taskId = requireParam(params, "taskId");
+        const body = parseJsonString<{
+          decision?: string;
+          note?: string;
+          projectId?: string | null;
+          botId?: string | null;
+        }>(rawBody);
+        const decision = body.decision as InboxProposalDecision | undefined;
+        if (
+          decision !== "accept" &&
+          decision !== "acknowledge" &&
+          decision !== "dismiss" &&
+          decision !== "reopen"
+        ) {
+          return yield* Effect.fail(
+            new ValidationError(
+              `Invalid proposal decision "${String(body.decision)}". Expected accept, acknowledge, dismiss, or reopen.`,
+            ),
+          );
+        }
+
+        const existing = cp.store.inbox.getTask(taskId);
+        if (!existing) {
+          return yield* Effect.fail(new NotFoundError(`Task ${taskId} not found`));
+        }
+        const existingProposal: InboxProposalPayload = readInboxProposal(existing) ?? {
+          kind: "proposed_task",
+          resolution: null,
+        };
+        const note = typeof body.note === "string" && body.note.trim() ? body.note.trim() : null;
+        const nowIso = new Date().toISOString();
+
+        if (decision === "reopen") {
+          const updatedProposal: InboxProposalPayload = {
+            ...existingProposal,
+            resolution: null,
+            resolvedAt: null,
+            resolvedNote: null,
+          };
+          const updatedMeta = { ...existing.metadata, inboxProposal: updatedProposal };
+          const reopened = cp.store.inbox.updateTaskStatus(taskId, "idea", {
+            needsAction: true,
+            reason: note ?? "Reopened inbox proposal",
+          });
+          cp.store.inbox.upsertTaskRow({ ...reopened, metadata: updatedMeta });
+          const detail = cp.getTaskDetail(taskId).task;
+          cp.publishDomainEvent("task", taskId, "task.updated", { task: detail });
+          return jsonResponse({ task: detail, decision });
+        }
+
+        if (decision === "acknowledge" || decision === "dismiss") {
+          const nextStatus: TaskStatus = decision === "acknowledge" ? "done" : "cancelled";
+          const nextResolution = decision === "acknowledge" ? "acknowledged" : "dismissed";
+          const updatedProposal: InboxProposalPayload = {
+            ...existingProposal,
+            resolution: nextResolution,
+            resolvedAt: nowIso,
+            resolvedNote: note,
+          };
+          const updatedMeta = { ...existing.metadata, inboxProposal: updatedProposal };
+          const transitioned = cp.store.inbox.updateTaskStatus(taskId, nextStatus, {
+            needsAction: false,
+            reason: note ?? `Proposal ${nextResolution}`,
+          });
+          cp.store.inbox.upsertTaskRow({ ...transitioned, metadata: updatedMeta });
+          cp.store.inbox.markRead([taskId]);
+          const detail = cp.getTaskDetail(taskId).task;
+          cp.publishDomainEvent("task", taskId, "task.updated", { task: detail });
+          return jsonResponse({ task: detail, decision });
+        }
+
+        // decision === "accept"
+        if (existingProposal.resolution === "accepted" && existingProposal.dispatchedTaskId) {
+          const detail = cp.getTaskDetail(taskId).task;
+          return jsonResponse({
+            task: detail,
+            decision,
+            dispatchedTaskId: existingProposal.dispatchedTaskId,
+            dispatchedConversationId: existingProposal.dispatchedConversationId ?? null,
+            dispatchedThreadId: existingProposal.dispatchedThreadId ?? null,
+          });
+        }
+
+        const basePrompt =
+          existingProposal.executionPrompt ||
+          [
+            existing.title,
+            existing.description,
+            existingProposal.recommendation
+              ? `Recommendation: ${existingProposal.recommendation}`
+              : "",
+          ]
+            .filter(Boolean)
+            .join("\n\n");
+        const finalPrompt = note ? `${basePrompt}\n\nUser direction:\n${note}` : basePrompt;
+
+        const activeProjects = cp.store
+          .listProjects()
+          .filter((project) => project.status === "active");
+        const activeProjectIds = new Set(activeProjects.map((project) => project.id));
+        const rawProjectIds =
+          typeof body.projectId === "string" && body.projectId.trim()
+            ? [body.projectId.trim()]
+            : existingProposal.targetProjectIds && existingProposal.targetProjectIds.length > 0
+              ? [...existingProposal.targetProjectIds]
+              : existing.primaryProjectId
+                ? [existing.primaryProjectId]
+                : [];
+        const targetProjectIds = rawProjectIds.filter((projectId) =>
+          activeProjectIds.has(projectId),
+        );
+
+        const enabledBots = cp.store.listBots().filter((bot) => bot.enabled);
+        const requestedBotId =
+          (typeof body.botId === "string" && body.botId.trim() ? body.botId.trim() : null) ??
+          existingProposal.targetBotId ??
+          existing.assignedBotId ??
+          null;
+        const resolvedBot =
+          (requestedBotId ? enabledBots.find((bot) => bot.id === requestedBotId) : null) ??
+          enabledBots.find((bot) => bot.id === "bot-default") ??
+          enabledBots[0] ??
+          null;
+
+        let dispatchedTaskId: string | null = null;
+        let dispatchedConversationId: string | null = null;
+        let dispatchedThreadId: string | null = null;
+
+        if (targetProjectIds.length > 0) {
+          const dispatched = yield* dispatchBotvisProjectTask(cp, {
+            title: existing.title,
+            prompt: finalPrompt,
+            projectIds: targetProjectIds,
+            requireConfirmation: false,
+            ...(resolvedBot ? { botId: resolvedBot.id } : {}),
+          }).pipe(Effect.orElseSucceed(() => null));
+          if (dispatched && "taskId" in dispatched && dispatched.taskId) {
+            dispatchedTaskId = dispatched.taskId;
+            const spawned = cp.store.inbox.getTask(dispatched.taskId);
+            dispatchedConversationId = spawned?.sourceConversationId ?? null;
+            dispatchedThreadId =
+              typeof spawned?.metadata?.threadId === "string" ? spawned.metadata.threadId : null;
+          }
+        } else if (resolvedBot) {
+          const dispatched = yield* dispatchBotvisBotTask(cp, {
+            botId: resolvedBot.id,
+            title: existing.title,
+            prompt: finalPrompt,
+          }).pipe(Effect.orElseSucceed(() => null));
+          if (dispatched?.ok) {
+            dispatchedTaskId = dispatched.taskId;
+            dispatchedConversationId = dispatched.conversationId;
+            dispatchedThreadId = dispatched.threadId;
+          }
+        }
+
+        const updatedProposal: InboxProposalPayload = {
+          ...existingProposal,
+          resolution: "accepted",
+          resolvedAt: nowIso,
+          resolvedNote: note,
+          ...(targetProjectIds.length > 0 ? { targetProjectIds } : {}),
+          ...(resolvedBot ? { targetBotId: resolvedBot.id } : {}),
+          dispatchedTaskId,
+          dispatchedConversationId,
+          dispatchedThreadId,
+        };
+        const updatedMeta = { ...existing.metadata, inboxProposal: updatedProposal };
+        const nextStatus: TaskStatus = dispatchedTaskId ? "done" : "queued";
+        const transitioned = cp.store.inbox.updateTaskStatus(taskId, nextStatus, {
+          needsAction: false,
+          reason: note ?? "Accepted inbox proposal",
+        });
+        cp.store.inbox.upsertTaskRow({ ...transitioned, metadata: updatedMeta });
+        cp.store.inbox.markRead([taskId]);
+        const detail = cp.getTaskDetail(taskId).task;
+        cp.publishDomainEvent("task", taskId, "task.updated", { task: detail });
+        return jsonResponse({
+          task: detail,
+          decision,
+          dispatchedTaskId,
+          dispatchedConversationId,
+          dispatchedThreadId,
+        });
+      }).pipe(
+        Effect.catch((err) => {
+          const mapped = mapErrorToHttp(err);
+          return Effect.succeed(
+            jsonResponse({ error: mapped.error, code: mapped.code }, mapped.status),
+          );
+        }),
+      );
+
+      return requestId ? HttpServerResponse.setHeader(outcome, "x-request-id", requestId) : outcome;
+    }) as unknown as HttpRouteContribution["handler"],
   }),
 
   defineBotvisRoute(

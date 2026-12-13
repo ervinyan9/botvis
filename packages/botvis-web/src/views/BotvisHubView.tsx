@@ -645,7 +645,7 @@ function BotvisHubViewContent() {
 
   const shellTitle =
     workspaceMode === "tasks"
-      ? t("All Tasks", "全部任务")
+      ? t("Decision Inbox", "决策收件箱")
       : workspaceMode === "projects"
         ? t("All Projects", "全部项目")
         : (activeBot?.name ?? t("Botvis", "Botvis"));
@@ -955,7 +955,7 @@ function BotvisHubViewContent() {
             }`}
           >
             <ListTodoIcon className="size-3.5" />
-            <span>{gt("All Tasks")}</span>
+            <span>{t("Inbox", "收件箱")}</span>
           </button>
           <button
             type="button"

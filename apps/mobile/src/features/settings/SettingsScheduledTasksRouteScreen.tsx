@@ -881,6 +881,7 @@ function TaskForm({
       prompt: draft.prompt.trim(),
       projectId: draft.projectId,
       modelSelection: withImplicitFastModeSelection(draft.modelSelection, config?.providers ?? []),
+      followSystemDefault: !draft.modelSelectionIsExplicit,
       schedule,
       enabled: draft.enabled,
       threadId: draft.threadId,

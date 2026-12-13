@@ -34,6 +34,8 @@ import type {
   HandoffRecord,
   InboxTask,
   InboxTaskPriority,
+  ResolveInboxProposalInput,
+  ResolveInboxProposalResponse,
   MemoryEntityLink,
   MemoryEntityLinkRole,
   MemoryHistoryOptimizationStatus,
@@ -2004,6 +2006,28 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         },
         ...(idempotencyKey ? { idempotencyKey } : {}),
       });
+    },
+
+    async resolveInboxProposal(
+      taskId: string,
+      input: ResolveInboxProposalInput,
+    ): Promise<ResolveInboxProposalResponse> {
+      const raw = await request<Record<string, unknown>>(
+        fillRoute(BOTVIS_HTTP_ROUTES.taskProposalResolve, { taskId }),
+        {
+          method: "POST",
+          body: input,
+        },
+      );
+      return {
+        task: normalizeInboxTask((raw.task as Record<string, unknown>) ?? { id: taskId }),
+        decision: (raw.decision as ResolveInboxProposalResponse["decision"]) ?? input.decision,
+        dispatchedTaskId: typeof raw.dispatchedTaskId === "string" ? raw.dispatchedTaskId : null,
+        dispatchedConversationId:
+          typeof raw.dispatchedConversationId === "string" ? raw.dispatchedConversationId : null,
+        dispatchedThreadId:
+          typeof raw.dispatchedThreadId === "string" ? raw.dispatchedThreadId : null,
+      };
     },
 
     async getTaskDetail(taskId: string): Promise<TaskDetailResponse> {

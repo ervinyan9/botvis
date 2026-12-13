@@ -1302,4 +1302,78 @@ describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
     });
     expect(missingRes.status).toBe(404);
   });
+
+  it("resolves inbox proposals via accept, acknowledge, dismiss, and reopen", async () => {
+    const createRes = await api(BOTVIS_HTTP_ROUTES.tasks, {
+      method: "POST",
+      body: {
+        title: "Add opt-in Slack thread follow-up",
+        description: "3 users reported having to @mention on every reply.",
+        status: "idea",
+        priority: "high",
+      },
+    });
+    expect(createRes.status).toBe(201);
+    const taskId = (createRes.json.task as { id: string }).id;
+    const resolvePath = BOTVIS_HTTP_ROUTES.taskProposalResolve.replace(":taskId", taskId);
+
+    // Dismiss -> transitions to cancelled, needsAction=false
+    const dismissRes = await api(resolvePath, {
+      method: "POST",
+      body: { decision: "dismiss", note: "Not now" },
+    });
+    expect(dismissRes.status).toBe(200);
+    expect(dismissRes.json.task as { status: string; needsAction: boolean }).toMatchObject({
+      status: "cancelled",
+      needsAction: false,
+    });
+
+    // Reopen (reverse state) -> back to idea, needsAction=true
+    const reopenRes = await api(resolvePath, {
+      method: "POST",
+      body: { decision: "reopen" },
+    });
+    expect(reopenRes.status).toBe(200);
+    expect(reopenRes.json.task as { status: string; needsAction: boolean }).toMatchObject({
+      status: "idea",
+      needsAction: true,
+    });
+
+    // Accept -> dispatches execution and marks proposal resolved
+    const acceptRes = await api(resolvePath, {
+      method: "POST",
+      body: { decision: "accept", note: "Make it opt-in by default" },
+    });
+    expect(acceptRes.status).toBe(200);
+    expect(acceptRes.json.decision).toBe("accept");
+    const acceptedTask = acceptRes.json.task as {
+      status: string;
+      needsAction: boolean;
+      metadata?: { inboxProposal?: { resolution?: string; resolvedNote?: string } };
+    };
+    expect(acceptedTask.needsAction).toBe(false);
+    expect(acceptedTask.metadata?.inboxProposal?.resolution).toBe("accepted");
+    expect(acceptedTask.metadata?.inboxProposal?.resolvedNote).toBe("Make it opt-in by default");
+
+    // Acknowledge a second finding task -> done, needsAction=false
+    const findingRes = await api(BOTVIS_HTTP_ROUTES.tasks, {
+      method: "POST",
+      body: {
+        title: "Demo environment ready for pilot",
+        description: "Sales can onboard pilot customer this week.",
+        status: "idea",
+      },
+    });
+    expect(findingRes.status).toBe(201);
+    const findingId = (findingRes.json.task as { id: string }).id;
+    const ackRes = await api(BOTVIS_HTTP_ROUTES.taskProposalResolve.replace(":taskId", findingId), {
+      method: "POST",
+      body: { decision: "acknowledge" },
+    });
+    expect(ackRes.status).toBe(200);
+    expect(ackRes.json.task as { status: string; needsAction: boolean }).toMatchObject({
+      status: "done",
+      needsAction: false,
+    });
+  });
 });

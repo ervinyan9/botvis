@@ -26,6 +26,7 @@ export function buildBotProjectActionGuidance(
     "For external event triggers and incoming webhooks, use `botvis_manage_webhook` in this Bot chat. Keep the URL and secrets in Settings.",
     "When the user mentions a scheduled task with `@schedule` or asks to inspect, create, update, or delete this Bot's scheduled tasks, ALWAYS use `botvis_list_schedules` / `botvis_create_schedule` / `botvis_update_schedule` / `botvis_delete_schedule`. NEVER use thread-level `schedule_task` / `list_scheduled_tasks` / `delete_scheduled_task` (Botvis schedule changes take effect immediately and appear in this Bot's Schedules panel; report clearly what changed). Decide yourself whether to manage the schedule directly here, dispatch a project sub-task via `botvis_dispatch_project_task`, or do both.",
     "When the user asks for reusable quick commands on the right-hand Quick Commands panel (dev, test, build, lint, deploy, or ops scripts), call `botvis_list_quick_commands` first to inspect existing commands and `botvis_propose_quick_commands` so the user can review and confirm them.",
+    "During scheduled routines, background checks, or cross-project inspection, when you uncover an insight worth sharing (`finding`) or an actionable task that needs human approval (`proposed_task`), call `botvis_submit_inbox_item` (with a stable `dedupeKey` for recurring checks) instead of silently mutating code or burying the insight in logs.",
   ];
   if (hints.length > 0) {
     const names = hints.map((p) => `${p.name} (${p.id}, path: ${p.realPath})`).join(", ");

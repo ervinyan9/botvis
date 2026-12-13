@@ -2,8 +2,9 @@ import type { EnvironmentId, UsageLimitsReport } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { limitsNotice } from "@t3tools/shared/usageLimitsCopy";
 import { msg, T, useGT, useMessages } from "gt-react";
-import { GaugeIcon } from "lucide-react";
+import { GaugeIcon, RefreshCwIcon } from "lucide-react";
 
+import { useNowMinute } from "../../hooks/useNowMinute";
 import { m, type MessageResolver } from "../../i18n/messages";
 import { ensureLocalApi } from "../../localApi";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
@@ -53,6 +54,10 @@ export function usageLimitsBannerItem(
   environmentId: EnvironmentId,
   onDismiss: () => void,
   resolve: MessageResolver = m,
+  refresh?: {
+    readonly onRefresh: () => void;
+    readonly isRefreshing: boolean;
+  },
 ): ComposerBannerStackItem {
   const [first] = report.accounts;
   const single = report.accounts.length === 1 && first ? first : null;
@@ -71,6 +76,22 @@ export function usageLimitsBannerItem(
     icon: <GaugeIcon />,
     title: resolve(msg("Usage limits")),
     description: summary,
+    ...(refresh
+      ? {
+          actions: (
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={refresh.isRefreshing}
+              onClick={refresh.onRefresh}
+              aria-label={resolve(msg("Refresh quota"))}
+            >
+              <RefreshCwIcon className={refresh.isRefreshing ? "size-3 animate-spin" : "size-3"} />
+              <span>{resolve(msg("Refresh"))}</span>
+            </Button>
+          ),
+        }
+      : {}),
     dismissLabel: resolve(msg("Dismiss usage limits")),
     onDismiss,
     children: <UsageLimitsBannerBody report={report} environmentId={environmentId} />,
@@ -134,7 +155,15 @@ function UsageLimitsBannerBody({
   readonly environmentId: EnvironmentId;
 }) {
   const messages = useMessages();
-  const now = Date.parse(report.createdAt);
+  const nowMinute = useNowMinute();
+  const nowMinuteMs = Date.parse(`${nowMinute}:00Z`);
+  const createdAtMs = Date.parse(report.createdAt);
+  const now =
+    Number.isFinite(createdAtMs) && Number.isFinite(nowMinuteMs)
+      ? Math.max(createdAtMs, nowMinuteMs)
+      : Number.isFinite(nowMinuteMs)
+        ? nowMinuteMs
+        : createdAtMs;
   return (
     <ComposerBanner.Scroll>
       <ComposerBanner.Body className="flex flex-col gap-2 pt-1 pb-1.5 pe-2">

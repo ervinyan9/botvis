@@ -119,6 +119,18 @@ const SETTINGS_SEARCH_TERMS = {
     msg("restore", { $context: "settings search keyword" }),
     msg("unarchive", { $context: "settings search keyword" }),
   ],
+  SettingsDefaultAgent: [
+    msg("default agent", { $context: "settings search keyword" }),
+    msg("default model", { $context: "settings search keyword" }),
+    msg("agent", { $context: "settings search keyword" }),
+    msg("model", { $context: "settings search keyword" }),
+    msg("reasoning", { $context: "settings search keyword" }),
+    msg("effort", { $context: "settings search keyword" }),
+    "codex",
+    "claude",
+    "cursor",
+    "opencode",
+  ],
   SettingsProviderAccounts: [
     msg("provider accounts", { $context: "settings search keyword" }),
     "codex",

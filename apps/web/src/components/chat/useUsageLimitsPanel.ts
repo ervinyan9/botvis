@@ -1,5 +1,6 @@
 import { msg, useMessages } from "gt-react";
 import { m } from "~/i18n/messages";
+import { refreshProviderUsageLimits } from "@t3tools/client-runtime/state/usage";
 import type {
   EnvironmentId,
   ProviderInstanceId,
@@ -7,8 +8,10 @@ import type {
   UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
 import { collectProviderUsageLimits, hasProviderUsageLimits } from "@t3tools/shared/usageLimits";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useStableCallback } from "../../hooks/useStableCallback";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { toastManager } from "../ui/toast";
 import { usageLimitsBannerItem } from "./ComposerUsageLimits";
 
@@ -32,6 +35,11 @@ export function useUsageLimitsPanel(input: {
     sources,
   } = input;
   const messages = useMessages();
+  const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
+    reportFailure: false,
+  });
+  const [refreshing, setRefreshing] = useState(false);
+  const refreshingRef = useRef(false);
   const [panel, setPanel] = useState<{
     readonly key: string;
     readonly threadKey: string;
@@ -44,6 +52,36 @@ export function useUsageLimitsPanel(input: {
     panel !== null && panelKey !== null && panel.key === panelKey && providerInstanceId !== null
       ? collectProviderUsageLimits(providerInstanceId, providers, sources, panel.now)
       : null;
+
+  const refreshManually = useStableCallback(() => {
+    if (refreshingRef.current || !report) return;
+    const instanceIds = [
+      ...new Set([
+        ...(providerInstanceId ? [providerInstanceId] : []),
+        ...report.accounts.flatMap((account) => (account.instanceId ? [account.instanceId] : [])),
+      ]),
+    ];
+    refreshingRef.current = true;
+    setRefreshing(true);
+    const work =
+      instanceIds.length > 0
+        ? Promise.allSettled(
+            instanceIds.map((instanceId) =>
+              refreshProviderUsageLimits(
+                environmentId,
+                instanceId,
+                () => refreshProviders({ environmentId, input: { instanceId } }),
+                false,
+              ),
+            ),
+          )
+        : refreshProviders({ environmentId, input: {} });
+    void work.finally(() => {
+      refreshingRef.current = false;
+      setRefreshing(false);
+    });
+  });
+
   const banner =
     report !== null && panel !== null
       ? // A fresh id per opening: the stack keeps the last dismissed id as "exiting".
@@ -53,6 +91,7 @@ export function useUsageLimitsPanel(input: {
           environmentId,
           () => setPanel(null),
           messages,
+          { onRefresh: refreshManually, isRefreshing: refreshing },
         )
       : null;
   // Intercept /usage-limits only when Limits has selected-provider data.
@@ -67,6 +106,14 @@ export function useUsageLimitsPanel(input: {
         : null;
     if (nextReport && panelKey !== null) {
       setPanel({ key: panelKey, threadKey, now });
+      if (providerInstanceId !== null) {
+        void refreshProviderUsageLimits(
+          environmentId,
+          providerInstanceId,
+          () => refreshProviders({ environmentId, input: { instanceId: providerInstanceId } }),
+          true,
+        );
+      }
       return true;
     }
     setPanel(null);

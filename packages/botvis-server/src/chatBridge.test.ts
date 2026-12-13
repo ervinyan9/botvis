@@ -202,6 +202,45 @@ describe("Botvis chatBridge", () => {
     ).toEqual({ instanceId: codex.instanceId, model: "gpt-5.4" });
   });
 
+  it("falls back to the latest healthy systemDefaultSelection when a previous provider becomes unavailable", () => {
+    const deadProvider = {
+      ...makeFakeProvider("antigravity-old", "antigravity", [
+        { slug: "gemini-old", name: "Gemini Old" },
+      ]),
+      enabled: false,
+      status: "error",
+    } as unknown as ServerProvider;
+    const claude = makeFakeProvider("claudeAgent", "claudeAgent", [
+      { slug: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" },
+    ]);
+    const botWithDeadDefault = {
+      id: "bot-1",
+      name: "Bot 1",
+      enabled: true,
+      defaultInstanceId: "antigravity-old",
+      defaultProvider: "antigravity",
+      defaultModel: "gemini-old",
+    };
+    const newSystemDefault = {
+      instanceId: claude.instanceId,
+      model: "claude-sonnet-4-6",
+    };
+
+    // Unhealthy bot default falls back to the new healthy system default.
+    expect(
+      resolveHostModelSelection([deadProvider, claude], {}, botWithDeadDefault, newSystemDefault)
+        ?.modelSelection,
+    ).toEqual(newSystemDefault);
+
+    // Unhealthy system default falls back to a healthy provider.
+    expect(
+      resolveHostModelSelection([deadProvider, claude], {}, null, {
+        instanceId: deadProvider.instanceId,
+        model: "gemini-old",
+      })?.modelSelection,
+    ).toEqual({ instanceId: claude.instanceId, model: "claude-sonnet-4-6" });
+  });
+
   it.effect(
     "dispatches a real provider turn and writes the assistant reply back to the message",
     () =>

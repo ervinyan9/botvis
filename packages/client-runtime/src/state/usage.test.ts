@@ -1,5 +1,6 @@
 import {
   EnvironmentId,
+  ProviderInstanceId,
   UsageDay,
   USAGE_CONTRACT_VERSION,
   type UsageModelFilter,
@@ -11,7 +12,7 @@ import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { EnvironmentPresentation } from "../connection/presentation.ts";
-import { refreshUsage, refreshUsageLimits } from "./usage.ts";
+import { refreshProviderUsageLimits, refreshUsage, refreshUsageLimits } from "./usage.ts";
 
 const input = {
   sinceDay: UsageDay.make("2026-09-05"),
@@ -210,5 +211,19 @@ describe("limits refresh cooldown", () => {
     expect(await first).toBe("old limits");
     expect(await manual).toBe("old limits");
     expect(newCheck).not.toHaveBeenCalled();
+  });
+
+  it("throttles automatic per-instance quota refreshes while letting manual refreshes through", async () => {
+    const envId = EnvironmentId.make("provider-limits-env");
+    const instanceId = ProviderInstanceId.make("antigravity");
+    const first = vi.fn(async () => "first");
+    const skipped = vi.fn(async () => "skipped");
+    const manual = vi.fn(async () => "manual");
+
+    expect(await refreshProviderUsageLimits(envId, instanceId, first, true)).toBe("first");
+    expect(await refreshProviderUsageLimits(envId, instanceId, skipped, true)).toBeUndefined();
+    expect(skipped).not.toHaveBeenCalled();
+    expect(await refreshProviderUsageLimits(envId, instanceId, manual, false)).toBe("manual");
+    expect(manual).toHaveBeenCalledOnce();
   });
 });

@@ -3,17 +3,31 @@ import { useNavigate } from "@tanstack/react-router";
 import {
   ArchiveIcon,
   ArrowLeftIcon,
+  ArrowUpRightIcon,
+  BotIcon,
   CheckCheckIcon,
+  CheckCircle2Icon,
+  CheckIcon,
   ExternalLinkIcon,
+  FolderGit2Icon,
+  InboxIcon,
+  LightbulbIcon,
+  ListTodoIcon,
+  MessageSquarePlusIcon,
   PlusIcon,
   RefreshCwIcon,
   RotateCcwIcon,
+  ShieldAlertIcon,
+  SparklesIcon,
   Trash2Icon,
   XCircleIcon,
+  XIcon,
 } from "lucide-react";
 import type {
+  ApprovalRequest,
   BatchTaskAction,
   BatchTaskResult,
+  InboxProposalDecision,
   InboxTask,
   InboxTaskPriority,
   ProjectInstance,
@@ -24,6 +38,7 @@ import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { Checkbox } from "~/components/ui/checkbox";
 import { Input } from "~/components/ui/input";
+import { SlidingTabIndicator } from "~/components/ui/motion";
 import {
   Select,
   SelectItem,
@@ -32,6 +47,7 @@ import {
   SelectValue,
 } from "~/components/ui/select";
 
+import { readInboxProposal } from "../contracts.ts";
 import { BotvisProjectPicker } from "../components/BotvisProjectPicker.tsx";
 import { BotvisShell } from "../components/BotvisShell.tsx";
 import { TaskStatusBadge } from "../components/StatusBadges.tsx";
@@ -39,7 +55,11 @@ import {
   bumpBotvisEventVersion,
   consumeBotvisChatReturnTarget,
   openBotvisTaskDrawer,
+  selectBotvisBot,
+  selectBotvisConversation,
+  setBotvisDraftConversation,
   setBotvisWorkspaceMode,
+  syncBotvisInboxSnapshot,
   useBotvisApi,
   useBotvisRefreshEffect,
   useBotvisStore,
@@ -47,8 +67,12 @@ import {
 import { useBotvisText } from "../i18n.ts";
 import { formatRelativeTime, INBOX_STATUS_ORDER, sortInboxTasks } from "../sorting.ts";
 import { canRetryTask, retryTask } from "../taskActions.ts";
+import { getInboxTaskSummary, partitionDecisionInbox } from "./botvisInbox.logic.ts";
 
 const ALL_SENTINEL = "__all__";
+const MAX_DEFAULT_UPDATES = 25;
+
+type InboxViewTab = "decision" | "all";
 
 const STATUS_LABELS: Readonly<Record<TaskStatus, readonly [string, string]>> = {
   needs_user: ["Needs User", "待处理"],
@@ -58,7 +82,7 @@ const STATUS_LABELS: Readonly<Record<TaskStatus, readonly [string, string]>> = {
   in_progress: ["In Progress", "进行中"],
   to_verify: ["To Verify", "待验证"],
   queued: ["Queued", "排队中"],
-  idea: ["Idea", "想法"],
+  idea: ["Idea", "提案"],
   done: ["Done", "已完成"],
   cancelled: ["Cancelled", "已取消"],
 };
@@ -70,22 +94,36 @@ const PRIORITY_LABELS: Readonly<Record<InboxTaskPriority, readonly [string, stri
   low: ["Low", "低"],
 };
 
+interface DispatchedBanner {
+  readonly title: string;
+  readonly botId: string | null;
+  readonly conversationId: string | null;
+  readonly taskId: string | null;
+}
+
 export function BotvisInboxContent({ embedded = true }: { readonly embedded?: boolean }) {
   const api = useBotvisApi();
   const navigate = useNavigate();
-  const { chatReturnTarget } = useBotvisStore();
+  const { bots, chatReturnTarget, conversations } = useBotvisStore();
   const t = useBotvisText();
 
+  const [viewTab, setViewTab] = useState<InboxViewTab>("decision");
   const [tasks, setTasks] = useState<InboxTask[]>([]);
+  const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [projects, setProjects] = useState<ProjectInstance[]>([]);
   const [readFilter, setReadFilter] = useState<"all" | "unread" | "needs_action">("all");
   const [statusFilter, setStatusFilter] = useState<TaskStatus | "">("");
-  const [projectFilterIds, setProjectFilterIds] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [batchResult, setBatchResult] = useState<BatchTaskResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyBatch, setBusyBatch] = useState<BatchTaskAction | null>(null);
+  const [busyProposalId, setBusyProposalId] = useState<string | null>(null);
+  const [busyApprovalId, setBusyApprovalId] = useState<string | null>(null);
+  const [noteOpenTaskId, setNoteOpenTaskId] = useState<string | null>(null);
+  const [noteByTaskId, setNoteByTaskId] = useState<Record<string, string>>({});
+  const [dispatchedBanner, setDispatchedBanner] = useState<DispatchedBanner | null>(null);
+  const [showAllUpdates, setShowAllUpdates] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [showCreate, setShowCreate] = useState(false);
@@ -99,25 +137,30 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
     setLoading(true);
     setError(null);
     try {
-      const [inboxList, projectList] = await Promise.all([
+      const [inboxList, approvalList, projectList] = await Promise.all([
         api.listInboxTasks({
           filter: "all",
-          status: statusFilter,
-          projectId: projectFilterIds.length === 1 ? projectFilterIds[0] : undefined,
-          q: searchQuery.trim() || undefined,
+          status: viewTab === "all" ? statusFilter : undefined,
+          q: viewTab === "all" ? searchQuery.trim() || undefined : undefined,
         }),
+        api.listApprovals("pending").catch(() => [] as ApprovalRequest[]),
         api.searchProjects().catch(() => [] as ProjectInstance[]),
       ]);
-      setTasks(sortInboxTasks(inboxList));
+      const sorted = sortInboxTasks(inboxList);
+      setTasks(sorted);
+      setApprovals(approvalList);
       setProjects(projectList);
+      if (viewTab === "decision") {
+        syncBotvisInboxSnapshot({ inboxTasks: sorted, pendingApprovals: approvalList });
+      }
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : t("Failed to load Task Center", "加载任务中心失败"),
+        err instanceof Error ? err.message : t("Failed to load Inbox", "加载决策收件箱失败"),
       );
     } finally {
       setLoading(false);
     }
-  }, [api, projectFilterIds, searchQuery, statusFilter, t]);
+  }, [api, searchQuery, statusFilter, t, viewTab]);
 
   useBotvisRefreshEffect(loadInbox);
 
@@ -125,22 +168,21 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
     () => new Map(projects.map((project) => [project.id, project])),
     [projects],
   );
+  const botMap = useMemo(() => new Map(bots.map((bot) => [bot.id, bot])), [bots]);
+  const conversationMap = useMemo(
+    () => new Map(conversations.map((conv) => [conv.id, conv])),
+    [conversations],
+  );
+
+  const decision = useMemo(() => partitionDecisionInbox(tasks, approvals), [approvals, tasks]);
 
   const visibleTasks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const projectFilterSet = new Set(projectFilterIds);
     return sortInboxTasks(
       tasks.filter((task) => {
         if (readFilter === "unread" && task.isRead) return false;
         if (readFilter === "needs_action" && !task.needsAction) return false;
         if (statusFilter && task.status !== statusFilter) return false;
-        if (
-          projectFilterSet.size > 0 &&
-          (!task.primaryProjectId || !projectFilterSet.has(task.primaryProjectId)) &&
-          !task.linkedProjectIds.some((id) => projectFilterSet.has(id))
-        ) {
-          return false;
-        }
         if (
           q &&
           !task.title.toLowerCase().includes(q) &&
@@ -152,7 +194,7 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
         return true;
       }),
     );
-  }, [projectFilterIds, readFilter, searchQuery, statusFilter, tasks]);
+  }, [readFilter, searchQuery, statusFilter, tasks]);
 
   const statusSelectItems = useMemo(
     () => [
@@ -173,6 +215,102 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
       })),
     [t],
   );
+
+  const openConversationOrTask = useCallback(
+    (input: {
+      readonly conversationId?: string | null | undefined;
+      readonly botId?: string | null | undefined;
+      readonly taskId?: string | null | undefined;
+    }) => {
+      if (input.conversationId) {
+        const conv = conversationMap.get(input.conversationId);
+        const resolvedBotId = input.botId ?? conv?.botId ?? null;
+        if (resolvedBotId) {
+          selectBotvisBot(resolvedBotId);
+          setBotvisDraftConversation(resolvedBotId, false);
+          selectBotvisConversation(resolvedBotId, input.conversationId);
+          setBotvisWorkspaceMode("bot");
+          void navigate({ to: "/$", params: { _splat: "botvis" } });
+          return;
+        }
+      }
+      if (input.taskId) {
+        openBotvisTaskDrawer(input.taskId);
+      }
+    },
+    [conversationMap, navigate],
+  );
+
+  const handleResolveProposal = async (task: InboxTask, decisionChoice: InboxProposalDecision) => {
+    setBusyProposalId(task.id);
+    setError(null);
+    try {
+      const note = noteByTaskId[task.id]?.trim() || undefined;
+      const result = await api.resolveInboxProposal(task.id, {
+        decision: decisionChoice,
+        ...(note ? { note } : {}),
+      });
+      if (decisionChoice === "accept") {
+        const proposal = readInboxProposal(result.task);
+        setDispatchedBanner({
+          title: task.title,
+          botId: proposal?.targetBotId ?? task.assignedBotId ?? null,
+          conversationId: result.dispatchedConversationId ?? null,
+          taskId: result.dispatchedTaskId ?? result.task.id,
+        });
+      }
+      setNoteOpenTaskId((current) => (current === task.id ? null : current));
+      setNoteByTaskId((prev) => {
+        if (!(task.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[task.id];
+        return next;
+      });
+      bumpBotvisEventVersion();
+      await loadInbox();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Failed to resolve proposal", "处理提案失败"),
+      );
+    } finally {
+      setBusyProposalId((current) => (current === task.id ? null : current));
+    }
+  };
+
+  const handleDecideApproval = async (
+    approval: ApprovalRequest,
+    decisionChoice: "approved" | "rejected",
+  ) => {
+    setBusyApprovalId(approval.id);
+    setError(null);
+    try {
+      await api.decideApproval(approval.id, { decision: decisionChoice });
+      bumpBotvisEventVersion();
+      await loadInbox();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Failed to process approval", "处理审批失败"),
+      );
+    } finally {
+      setBusyApprovalId((current) => (current === approval.id ? null : current));
+    }
+  };
+
+  const handleDismissAttention = async (taskId: string) => {
+    setBusyProposalId(taskId);
+    setError(null);
+    try {
+      await api.batchTaskAction("dismiss_attention", [taskId]);
+      bumpBotvisEventVersion();
+      await loadInbox();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Failed to dismiss attention", "忽略提醒失败"),
+      );
+    } finally {
+      setBusyProposalId((current) => (current === taskId ? null : current));
+    }
+  };
 
   const toggleSelect = (taskId: string) => {
     setSelectedIds((prev) => {
@@ -272,9 +410,54 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
 
   const unreadCount = tasks.filter((task) => !task.isRead).length;
   const needsActionCount = tasks.filter((task) => task.needsAction).length;
+  const displayedUpdates = showAllUpdates
+    ? decision.updates
+    : decision.updates.slice(0, MAX_DEFAULT_UPDATES);
 
   const headerActions = (
     <div className="flex items-center gap-1.5">
+      <div
+        role="tablist"
+        aria-label={t("Inbox view mode", "切换收件箱视图")}
+        className="relative isolate inline-flex h-7 items-center gap-0.5 rounded-md border border-border bg-card p-0.5 text-xs"
+      >
+        <SlidingTabIndicator variant="compact" />
+        <button
+          type="button"
+          role="tab"
+          aria-selected={viewTab === "decision"}
+          data-testid="botvis-inbox-tab-decision"
+          onClick={() => setViewTab("decision")}
+          className={`relative z-1 inline-flex h-full cursor-pointer items-center gap-1 rounded-sm px-2 text-xs transition-colors ${
+            viewTab === "decision"
+              ? "bg-background font-medium text-foreground shadow-2xs in-[[data-sliding-indicator-ready]]:bg-transparent in-[[data-sliding-indicator-ready]]:shadow-none"
+              : "text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          <InboxIcon className="size-3.5" />
+          <span>{t("Inbox", "决策收件箱")}</span>
+          {decision.totalPendingDecisions > 0 ? (
+            <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500/18 px-1 font-mono text-[10px] font-semibold tabular-nums text-amber-700 dark:text-amber-300">
+              {decision.totalPendingDecisions}
+            </span>
+          ) : null}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={viewTab === "all"}
+          data-testid="botvis-inbox-tab-all"
+          onClick={() => setViewTab("all")}
+          className={`relative z-1 inline-flex h-full cursor-pointer items-center gap-1 rounded-sm px-2 text-xs transition-colors ${
+            viewTab === "all"
+              ? "bg-background font-medium text-foreground shadow-2xs in-[[data-sliding-indicator-ready]]:bg-transparent in-[[data-sliding-indicator-ready]]:shadow-none"
+              : "text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          <ListTodoIcon className="size-3.5" />
+          <span>{t("All Tasks", "全部任务")}</span>
+        </button>
+      </div>
       <Button size="xs" variant="outline" onClick={() => setShowCreate((prev) => !prev)}>
         <PlusIcon className="size-3.5" />
         {t("New Task", "新建任务")}
@@ -286,30 +469,76 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
         disabled={loading}
         onClick={() => void loadInbox()}
       >
-        <RefreshCwIcon className="size-3.5" />
+        <RefreshCwIcon className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
       </Button>
     </div>
   );
 
   const body = (
-    <div className="mx-auto flex w-full max-w-[1360px] flex-col gap-3.5">
+    <div className="mx-auto flex w-full max-w-[1080px] flex-col gap-4">
       {embedded ? (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-sm font-semibold text-foreground">{t("All Tasks", "全部任务")}</h2>
+            <h2 className="text-sm font-semibold text-foreground">
+              {viewTab === "decision"
+                ? t("Decision Inbox", "决策收件箱")
+                : t("All Tasks", "全部任务")}
+            </h2>
             <p className="text-xs text-muted-foreground">
-              {t(
-                "View, filter, and manage tasks across all Bots and projects.",
-                "统一查看、筛选与管理所有 Bot 及项目下的任务。",
-              )}
+              {viewTab === "decision"
+                ? t(
+                    "Review Bot proposals, cross-project findings, and approvals. Quiet when nothing needs you.",
+                    "集中拍板 Bot 提案、跨项目洞察与待审批事项；无大事时保持静默。",
+                  )
+                : t(
+                    "View, filter, and batch-manage tasks across all Bots and projects.",
+                    "统一查看、筛选与批量管理所有 Bot 及项目下的任务。",
+                  )}
             </p>
           </div>
           {headerActions}
         </div>
       ) : null}
+
       {error ? (
         <div className="rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs text-destructive-foreground">
           {error}
+        </div>
+      ) : null}
+
+      {dispatchedBanner ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/8 px-3 py-2 text-xs">
+          <div className="flex min-w-0 items-center gap-2 text-emerald-700 dark:text-emerald-300">
+            <CheckCircle2Icon className="size-3.5 shrink-0" />
+            <span className="truncate font-medium">
+              {t(
+                `Accepted and dispatched: ${dispatchedBanner.title}`,
+                `已接受并派发执行：${dispatchedBanner.title}`,
+              )}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {dispatchedBanner.conversationId || dispatchedBanner.taskId ? (
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={() => openConversationOrTask(dispatchedBanner)}
+              >
+                <ArrowUpRightIcon className="size-3" />
+                {dispatchedBanner.conversationId
+                  ? t("Open Session", "打开执行会话")
+                  : t("Inspect Task", "查看任务")}
+              </Button>
+            ) : null}
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label={t("Close notice", "关闭提示")}
+              onClick={() => setDispatchedBanner(null)}
+            >
+              <XIcon className="size-3" />
+            </Button>
+          </div>
         </div>
       ) : null}
 
@@ -359,30 +588,29 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
             <BotvisProjectPicker
               projects={projects}
               mode="single"
-              suggestionsPlacement="inline"
               selectedIds={newProjectId ? [newProjectId] : []}
               onChange={(ids) => setNewProjectId(ids[0] ?? "")}
-              ariaLabel={t("Primary Project", "主项目")}
               placeholder={t(
-                "Global / Portfolio (type to search project...)",
-                "全局 / 项目组合（输入关键词搜索项目...）",
+                "Global (unassigned) or search project...",
+                "全局（未指定）或搜索项目...",
               )}
+              compact
             />
           </div>
 
-          <div className="space-y-1 text-xs">
-            <span className="block font-medium text-foreground">{t("Priority", "优先级")}</span>
+          <label className="space-y-1 text-xs">
+            <span className="font-medium text-foreground">{t("Priority", "优先级")}</span>
             <Select
+              items={prioritySelectItems}
               value={newPriority}
               onValueChange={(value) => {
                 if (value) setNewPriority(value as InboxTaskPriority);
               }}
-              items={prioritySelectItems}
             >
-              <SelectTrigger size="sm" aria-label={t("Priority", "优先级")}>
+              <SelectTrigger size="sm">
                 <SelectValue />
               </SelectTrigger>
-              <SelectPopup align="start" alignItemWithTrigger={false}>
+              <SelectPopup>
                 {prioritySelectItems.map((item) => (
                   <SelectItem key={item.value} value={item.value}>
                     {item.label}
@@ -390,9 +618,9 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
                 ))}
               </SelectPopup>
             </Select>
-          </div>
+          </label>
 
-          <div className="flex items-center justify-end gap-2 border-t border-border pt-3 sm:col-span-2">
+          <div className="flex items-center justify-end gap-1.5 border-t border-border pt-2.5 sm:col-span-2">
             <Button type="button" size="xs" variant="ghost" onClick={() => setShowCreate(false)}>
               {t("Cancel", "取消")}
             </Button>
@@ -403,364 +631,775 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
         </form>
       ) : null}
 
-      {/* Single-Row High-Density Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div
-          role="tablist"
-          aria-label={t("Task view filter", "任务视图筛选")}
-          className="inline-flex items-center rounded-lg border border-border bg-card p-0.5 text-xs"
-        >
-          {(
-            [
-              { id: "all", label: t("All", "全部"), count: tasks.length },
-              { id: "unread", label: t("Unread", "未读"), count: unreadCount },
-              { id: "needs_action", label: t("Needs Action", "待处理"), count: needsActionCount },
-            ] as const
-          ).map((item) => {
-            const active = readFilter === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setReadFilter(item.id)}
-                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 transition-colors ${
-                  active
-                    ? "bg-background font-medium text-foreground shadow-xs"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                <span>{item.label}</span>
-                <span
-                  className={`font-mono text-[11px] tabular-nums ${
-                    item.id === "needs_action" && item.count > 0
-                      ? "text-primary"
-                      : "text-muted-foreground"
-                  }`}
-                >
-                  {item.count}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="w-52">
-            <Input
-              size="compact"
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={t("Search ID, title, or detail...", "搜索 ID、标题或描述...")}
-            />
-          </div>
-
-          <Select
-            value={statusFilter || ALL_SENTINEL}
-            onValueChange={(value) =>
-              setStatusFilter(!value || value === ALL_SENTINEL ? "" : (value as TaskStatus))
-            }
-            items={statusSelectItems}
-          >
-            <SelectTrigger
-              size="compact"
-              className="w-36"
-              aria-label={t("Filter by status", "按状态筛选")}
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectPopup align="end" alignItemWithTrigger={false}>
-              {statusSelectItems.map((item) => (
-                <SelectItem key={item.value} value={item.value}>
-                  {item.label}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-
-          <BotvisProjectPicker
-            projects={projects}
-            mode="multiple"
-            compact
-            suggestionsPlacement="popover"
-            selectedIds={projectFilterIds}
-            onChange={setProjectFilterIds}
-            ariaLabel={t("Filter by project", "按项目筛选")}
-            placeholder={t("Filter by project...", "输入关键词筛选项目...")}
-            className="min-w-48 max-w-80"
-          />
-        </div>
-      </div>
-
-      {/* Elevated Multi-Select Batch Action Bar */}
-      {selectedIds.size > 0 ? (
-        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-border bg-popover px-3.5 py-2 text-xs shadow-xs">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
-              <span className="inline-block size-1.5 rounded-full bg-primary" />
-              <span className="font-mono tabular-nums">
-                {t(`${selectedIds.size} selected`, `已选 ${selectedIds.size} 项`)}
-              </span>
-            </span>
-            <span className="text-muted-foreground">
-              {t(
-                "Mark Read updates read receipts only without changing status.",
-                "标记已读仅更新阅读回执，不改变任务状态。",
-              )}
-            </span>
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={busyBatch !== null}
-              onClick={() => void runBatchAction("mark_read")}
-            >
-              <CheckCheckIcon className="size-3.5" />
-              {t("Mark Read", "标记已读")}
-            </Button>
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={busyBatch !== null}
-              onClick={() => void runBatchAction("retry")}
-            >
-              <RotateCcwIcon className="size-3.5" />
-              {t("Retry", "重试")}
-            </Button>
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={busyBatch !== null}
-              onClick={() => void runBatchAction("archive")}
-            >
-              <ArchiveIcon className="size-3.5" />
-              {t("Archive", "归档")}
-            </Button>
-            <Button
-              size="xs"
-              variant="destructive-outline"
-              disabled={busyBatch !== null}
-              onClick={() => void runBatchAction("cancel")}
-            >
-              <XCircleIcon className="size-3.5" />
-              {t("Cancel", "取消任务")}
-            </Button>
-            <Button
-              size="xs"
-              variant="destructive-outline"
-              disabled={busyBatch !== null}
-              onClick={() => void runBatchAction("delete")}
-            >
-              <Trash2Icon className="size-3.5" />
-              {t("Delete", "删除任务")}
-            </Button>
-          </div>
-        </div>
-      ) : null}
-
-      {/* Per-item Batch Result Summary */}
-      {batchResult ? (
-        <div className="space-y-2.5 rounded-xl border border-border bg-card p-3.5 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <span className="font-semibold text-foreground">
-                {t(`Batch ${batchResult.action} Result`, `批量 ${batchResult.action} 结果`)}
-              </span>
-              <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                {t(
-                  `${batchResult.succeeded} succeeded · ${batchResult.skipped} skipped · ${batchResult.failed} failed`,
-                  `成功 ${batchResult.succeeded} · 跳过 ${batchResult.skipped} · 失败 ${batchResult.failed}`,
-                )}
-              </span>
-            </div>
-            <Button size="xs" variant="ghost" onClick={() => setBatchResult(null)}>
-              {t("Dismiss", "关闭")}
-            </Button>
-          </div>
-          <div className="divide-y divide-border rounded-lg border border-border bg-background">
-            {batchResult.items.map((item) => (
-              <div
-                key={item.taskId}
-                className="flex items-center justify-between gap-2 px-3 py-1.5"
-              >
-                <span className="truncate font-mono text-[11px] text-foreground">
-                  {item.taskId}
-                </span>
-                <div className="flex items-center gap-2">
-                  {item.reason ? (
-                    <span className="text-[11px] text-muted-foreground">{item.reason}</span>
-                  ) : null}
-                  <Badge
-                    size="sm"
-                    variant={
-                      item.status === "succeeded"
-                        ? "success"
-                        : item.status === "skipped"
-                          ? "secondary"
-                          : "error"
-                    }
-                  >
-                    {item.status}
-                  </Badge>
-                </div>
+      {viewTab === "decision" ? (
+        <div className="flex flex-col gap-6" data-testid="botvis-decision-inbox">
+          {/* Section 1: To do's (Pending Decisions) */}
+          <section className="flex flex-col gap-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <h3 className="text-xs font-semibold tracking-wide text-foreground">
+                  {t("To do's", "待你拍板")}
+                </h3>
+                {decision.totalPendingDecisions > 0 ? (
+                  <span className="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-amber-500/15 px-1.5 font-mono text-[10px] font-semibold tabular-nums text-amber-700 dark:text-amber-300">
+                    {decision.totalPendingDecisions}
+                  </span>
+                ) : null}
               </div>
-            ))}
-          </div>
-        </div>
-      ) : null}
+              {decision.totalPendingDecisions > 0 ? (
+                <span className="text-[11px] text-muted-foreground">
+                  {t("Decide once, Bots handle the rest", "拍板即可，执行交给 Bot")}
+                </span>
+              ) : null}
+            </div>
 
-      {/* Hairline-Separated Task List */}
-      <div className="overflow-hidden rounded-xl border border-border bg-background">
-        <div className="flex items-center justify-between border-b border-border bg-card/60 px-3.5 py-2 text-[11px] text-muted-foreground">
-          <div className="flex items-center gap-2.5">
-            <Checkbox
-              aria-label={t("Select all visible tasks", "全选当前任务")}
-              checked={allVisibleSelected}
-              indeterminate={someVisibleSelected}
-              onCheckedChange={toggleSelectAll}
-            />
-            <span>
-              {t(
-                "Priority order: Needs User -> Approval -> Blocked -> Failed -> In Progress -> Verify -> Queued",
-                "优先级排序：待处理 -> 待审批 -> 已阻塞 -> 失败 -> 进行中 -> 待验证 -> 排队中",
-              )}
-            </span>
-          </div>
-          <span className="shrink-0 font-mono tabular-nums">
-            {t(`${visibleTasks.length} tasks`, `${visibleTasks.length} 项任务`)}
-          </span>
-        </div>
-
-        {visibleTasks.length === 0 ? (
-          <div className="py-12 text-center text-xs text-muted-foreground">
-            {loading
-              ? t("Loading inbox tasks...", "正在加载任务...")
-              : t("No tasks match the current filter.", "当前筛选条件下没有任务。")}
-          </div>
-        ) : (
-          <div className="divide-y divide-border">
-            {visibleTasks.map((task) => {
-              const project = task.primaryProjectId
-                ? projectMap.get(task.primaryProjectId)
-                : undefined;
-              const secondaryMeta: string[] = [];
-              if (project) secondaryMeta.push(`@${project.name}`);
-              else secondaryMeta.push(task.scope);
-              if (task.childCount > 0) {
-                secondaryMeta.push(
-                  t(`${task.childCount} sub-task(s)`, `${task.childCount} 个子任务`),
-                );
-              }
-              if (task.activeRunCount > 0) {
-                secondaryMeta.push(
-                  t(`${task.activeRunCount} running`, `${task.activeRunCount} 个运行中`),
-                );
-              }
-              if (task.pendingApprovalCount > 0) {
-                secondaryMeta.push(
-                  t(
-                    `${task.pendingApprovalCount} approval(s)`,
-                    `${task.pendingApprovalCount} 项待审批`,
-                  ),
-                );
-              }
-
-              return (
-                <div
-                  key={task.id}
-                  className="group flex items-center gap-3 px-3.5 py-2.5 text-xs transition-colors hover:bg-accent/40"
-                >
-                  <Checkbox
-                    aria-label={t(`Select task ${task.title}`, `选择任务 ${task.title}`)}
-                    checked={selectedIds.has(task.id)}
-                    onCheckedChange={() => toggleSelect(task.id)}
-                  />
-
-                  <span
-                    aria-label={task.isRead ? undefined : t("Unread", "未读")}
-                    className={`inline-block size-1.5 shrink-0 rounded-full ${
-                      task.isRead ? "bg-transparent" : "bg-primary"
-                    }`}
-                  />
-
-                  <button
-                    type="button"
-                    onClick={() => openBotvisTaskDrawer(task.id)}
-                    className="flex min-w-0 flex-1 items-center gap-3 text-left"
-                  >
-                    <span className="hidden w-24 shrink-0 truncate font-mono text-[11px] text-muted-foreground sm:inline">
-                      {task.id}
-                    </span>
-
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={`truncate text-[13px] ${
-                            task.isRead
-                              ? "font-normal text-foreground"
-                              : "font-medium text-foreground"
-                          }`}
-                        >
-                          {task.title}
-                        </span>
-                        {task.priority === "urgent" || task.priority === "high" ? (
-                          <span className="shrink-0 font-mono text-[10px] font-medium uppercase text-primary">
-                            {t(
-                              PRIORITY_LABELS[task.priority][0],
-                              PRIORITY_LABELS[task.priority][1],
-                            )}
-                          </span>
-                        ) : null}
-                      </div>
-                      <div className="truncate font-mono text-[11px] text-muted-foreground">
-                        <span className="sm:hidden">{task.id} · </span>
-                        {secondaryMeta.join(" · ")}
-                      </div>
-                    </div>
-                  </button>
-
-                  <div className="flex shrink-0 items-center gap-2.5">
-                    <TaskStatusBadge status={task.status} />
-
-                    <span className="hidden w-16 text-right font-mono text-[11px] tabular-nums text-muted-foreground md:inline">
-                      {formatRelativeTime(task.updatedAt)}
-                    </span>
-
-                    <div className="flex items-center gap-1">
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        onClick={() => openBotvisTaskDrawer(task.id)}
-                      >
-                        <ExternalLinkIcon className="size-3" />
-                        <span className="hidden sm:inline">{t("Open", "打开")}</span>
-                      </Button>
-                      {canRetryTask(task) ? (
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          disabled={retryingTaskId === task.id}
-                          onClick={() => void handleRetryTask(task.id)}
-                        >
-                          <RotateCcwIcon className="size-3" />
-                          <span className="hidden sm:inline">
-                            {retryingTaskId === task.id
-                              ? t("Retrying...", "重试中...")
-                              : t("Retry", "重试")}
-                          </span>
-                        </Button>
-                      ) : null}
-                    </div>
+            {loading && tasks.length === 0 && approvals.length === 0 ? (
+              <div className="rounded-xl border border-border bg-card px-4 py-8 text-center text-xs text-muted-foreground">
+                {t("Loading inbox...", "正在加载收件箱...")}
+              </div>
+            ) : decision.totalPendingDecisions === 0 ? (
+              <div
+                data-testid="botvis-inbox-quiet-empty"
+                className="flex items-center justify-between gap-3 rounded-xl border border-dashed border-border bg-card/50 px-4 py-4"
+              >
+                <div className="flex items-center gap-3">
+                  <div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+                    <CheckCircle2Icon className="size-4" />
+                  </div>
+                  <div className="space-y-0.5">
+                    <p className="text-xs font-medium text-foreground">
+                      {t(
+                        "All clear. Nothing needs your decision right now.",
+                        "一切安好，暂无需要你拍板的事项。",
+                      )}
+                    </p>
+                    <p className="text-[11px] text-muted-foreground">
+                      {t(
+                        "When Bots or scheduled routines submit findings, proposals, or approvals, they will surface here.",
+                        "当 Bot 或定时巡检提交洞察（Finding）、任务提案或待审批操作时，会集中出现在这里。",
+                      )}
+                    </p>
                   </div>
                 </div>
-              );
-            })}
+              </div>
+            ) : (
+              <div className="grid gap-2.5">
+                {/* Pending Approvals */}
+                {decision.todoApprovals.map((approval) => {
+                  const busy = busyApprovalId === approval.id;
+                  const project = approval.projectId ? projectMap.get(approval.projectId) : null;
+                  const bot = approval.botId ? botMap.get(approval.botId) : null;
+                  return (
+                    <div
+                      key={approval.id}
+                      data-testid={`inbox-approval-card-${approval.id}`}
+                      className="rounded-xl border border-amber-500/35 bg-card p-3.5 transition-colors hover:border-amber-500/55"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                              <ShieldAlertIcon className="size-3" />
+                              {t("Approval", "待审批")}
+                            </span>
+                            <span className="font-mono text-[11px] text-muted-foreground">
+                              {approval.action}
+                            </span>
+                            {bot ? (
+                              <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+                                <BotIcon className="size-3" />
+                                {bot.name}
+                              </span>
+                            ) : null}
+                            {project ? (
+                              <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+                                <FolderGit2Icon className="size-3" />
+                                {project.name}
+                              </span>
+                            ) : null}
+                          </div>
+                          <p className="text-[13px] font-medium text-foreground">
+                            {approval.summary}
+                          </p>
+                          <p className="font-mono text-[11px] text-muted-foreground">
+                            {t("Waiting", "等待")} {formatRelativeTime(approval.createdAt)} ·{" "}
+                            {approval.riskLevel}
+                          </p>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <Button
+                            size="xs"
+                            disabled={busy}
+                            onClick={() => void handleDecideApproval(approval, "approved")}
+                          >
+                            <CheckIcon className="size-3.5" />
+                            {t("Approve", "批准")}
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={busy}
+                            onClick={() => void handleDecideApproval(approval, "rejected")}
+                          >
+                            <XIcon className="size-3.5" />
+                            {t("Reject", "拒绝")}
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {/* Pending Bot Proposals & Findings */}
+                {decision.todoProposals.map(({ task, proposal }) => {
+                  const isFinding = proposal.kind === "finding";
+                  const busy = busyProposalId === task.id;
+                  const noteOpen = noteOpenTaskId === task.id;
+                  const noteValue = noteByTaskId[task.id] ?? "";
+                  const targetProjectIds =
+                    proposal.targetProjectIds && proposal.targetProjectIds.length > 0
+                      ? proposal.targetProjectIds
+                      : task.primaryProjectId
+                        ? [task.primaryProjectId]
+                        : [];
+                  const targetBot =
+                    (proposal.targetBotId ? botMap.get(proposal.targetBotId) : null) ??
+                    (task.assignedBotId ? botMap.get(task.assignedBotId) : null);
+
+                  return (
+                    <div
+                      key={task.id}
+                      data-testid={`inbox-proposal-card-${task.id}`}
+                      className="rounded-xl border border-border bg-card p-3.5 transition-colors hover:border-foreground/20"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1 space-y-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                isFinding
+                                  ? "bg-sky-500/14 text-sky-700 dark:text-sky-300"
+                                  : "bg-amber-500/14 text-amber-700 dark:text-amber-300"
+                              }`}
+                            >
+                              {isFinding ? (
+                                <LightbulbIcon className="size-3" />
+                              ) : (
+                                <SparklesIcon className="size-3" />
+                              )}
+                              {isFinding ? t("Finding", "洞察") : t("Proposed Task", "任务提案")}
+                            </span>
+                            {task.priority === "urgent" || task.priority === "high" ? (
+                              <Badge
+                                variant={task.priority === "urgent" ? "error" : "warning"}
+                                size="sm"
+                              >
+                                {t(
+                                  PRIORITY_LABELS[task.priority][0],
+                                  PRIORITY_LABELS[task.priority][1],
+                                )}
+                              </Badge>
+                            ) : null}
+                            {proposal.sourceLabel ? (
+                              <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                                {proposal.sourceLabel}
+                              </span>
+                            ) : null}
+                            {targetBot ? (
+                              <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+                                <BotIcon className="size-3" />
+                                {targetBot.name}
+                              </span>
+                            ) : null}
+                            {targetProjectIds.map((pid) => {
+                              const project = projectMap.get(pid);
+                              return (
+                                <span
+                                  key={pid}
+                                  className="inline-flex items-center gap-1 text-[11px] text-muted-foreground"
+                                >
+                                  <FolderGit2Icon className="size-3" />
+                                  {project?.name ?? pid}
+                                </span>
+                              );
+                            })}
+                          </div>
+
+                          <div className="space-y-1">
+                            <button
+                              type="button"
+                              onClick={() => openBotvisTaskDrawer(task.id)}
+                              className="cursor-pointer text-left text-[13px] font-semibold text-foreground hover:underline"
+                            >
+                              {task.title}
+                            </button>
+                            {task.description ? (
+                              <p className="text-xs leading-relaxed text-muted-foreground">
+                                {task.description}
+                              </p>
+                            ) : null}
+                          </div>
+
+                          {proposal.evidence && proposal.evidence.length > 0 ? (
+                            <ul className="space-y-0.5 border-l-2 border-border pl-2.5 text-[11px] text-muted-foreground">
+                              {proposal.evidence.slice(0, 4).map((line) => (
+                                <li key={`${task.id}-ev-${line}`} className="leading-snug">
+                                  {line}
+                                </li>
+                              ))}
+                            </ul>
+                          ) : null}
+
+                          {proposal.recommendation ? (
+                            <div className="rounded-lg bg-muted/55 px-2.5 py-1.5 text-[11px] text-foreground/90">
+                              <span className="font-medium text-foreground">
+                                {t("Recommendation: ", "建议：")}
+                              </span>
+                              {proposal.recommendation}
+                            </div>
+                          ) : null}
+
+                          {noteOpen ? (
+                            <div className="flex items-center gap-1.5 pt-1">
+                              <Input
+                                size="sm"
+                                value={noteValue}
+                                onChange={(e) =>
+                                  setNoteByTaskId((prev) => ({
+                                    ...prev,
+                                    [task.id]: e.target.value,
+                                  }))
+                                }
+                                placeholder={t(
+                                  "Add direction or constraint before running (e.g. make it opt-in)...",
+                                  "补充决策或约束条件再执行（例如：默认做成 opt-in）...",
+                                )}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" && !e.shiftKey) {
+                                    e.preventDefault();
+                                    void handleResolveProposal(task, "accept");
+                                  }
+                                }}
+                              />
+                              <Button
+                                size="xs"
+                                disabled={busy}
+                                onClick={() => void handleResolveProposal(task, "accept")}
+                              >
+                                {t("Run", "执行")}
+                              </Button>
+                            </div>
+                          ) : null}
+
+                          <div className="flex items-center gap-2 font-mono text-[10px] text-muted-foreground">
+                            <span>
+                              {t("Waiting", "等待")} {formatRelativeTime(task.createdAt)}
+                            </span>
+                            {task.sourceConversationId ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openConversationOrTask({
+                                    conversationId: task.sourceConversationId,
+                                    botId: task.assignedBotId,
+                                    taskId: task.id,
+                                  })
+                                }
+                                className="cursor-pointer underline-offset-2 hover:text-foreground hover:underline"
+                              >
+                                {t("Source chat", "来源对话")}
+                              </button>
+                            ) : null}
+                          </div>
+                        </div>
+
+                        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                          {isFinding ? (
+                            <>
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                disabled={busy}
+                                data-testid={`inbox-finding-ack-${task.id}`}
+                                onClick={() => void handleResolveProposal(task, "acknowledge")}
+                              >
+                                <CheckIcon className="size-3.5" />
+                                {t("Got it", "知道了")}
+                              </Button>
+                              <Button
+                                size="xs"
+                                disabled={busy}
+                                data-testid={`inbox-proposal-accept-${task.id}`}
+                                onClick={() => void handleResolveProposal(task, "accept")}
+                              >
+                                <ArrowUpRightIcon className="size-3.5" />
+                                {t("Run as Task", "转为任务")}
+                              </Button>
+                            </>
+                          ) : (
+                            <Button
+                              size="xs"
+                              disabled={busy}
+                              data-testid={`inbox-proposal-accept-${task.id}`}
+                              onClick={() => void handleResolveProposal(task, "accept")}
+                            >
+                              <CheckIcon className="size-3.5" />
+                              {busy ? t("Accepting...", "派发中...") : t("Accept", "接受并执行")}
+                            </Button>
+                          )}
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            disabled={busy}
+                            title={t("Accept with direction note", "附带指令接受")}
+                            aria-label={t("Accept with direction note", "附带指令接受")}
+                            onClick={() =>
+                              setNoteOpenTaskId((current) => (current === task.id ? null : task.id))
+                            }
+                          >
+                            <MessageSquarePlusIcon className="size-3.5" />
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            disabled={busy}
+                            data-testid={`inbox-proposal-dismiss-${task.id}`}
+                            onClick={() => void handleResolveProposal(task, "dismiss")}
+                          >
+                            {t("Dismiss", "忽略")}
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {/* Needs-user / Blocked / Failed Attention Tasks */}
+                {decision.todoAttention.map((task) => {
+                  const busy = busyProposalId === task.id;
+                  const project = task.primaryProjectId
+                    ? projectMap.get(task.primaryProjectId)
+                    : null;
+                  const bot = task.assignedBotId ? botMap.get(task.assignedBotId) : null;
+                  const summary = getInboxTaskSummary(task);
+                  return (
+                    <div
+                      key={task.id}
+                      data-testid={`inbox-attention-card-${task.id}`}
+                      className="rounded-xl border border-border bg-card p-3.5 transition-colors hover:border-foreground/20"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <TaskStatusBadge status={task.status} />
+                            {bot ? (
+                              <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+                                <BotIcon className="size-3" />
+                                {bot.name}
+                              </span>
+                            ) : null}
+                            {project ? (
+                              <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+                                <FolderGit2Icon className="size-3" />
+                                {project.name}
+                              </span>
+                            ) : null}
+                            <span className="font-mono text-[10px] text-muted-foreground">
+                              {formatRelativeTime(task.updatedAt)}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openConversationOrTask({
+                                conversationId: task.sourceConversationId,
+                                botId: task.assignedBotId,
+                                taskId: task.id,
+                              })
+                            }
+                            className="cursor-pointer text-left text-[13px] font-medium text-foreground hover:underline"
+                          >
+                            {task.title}
+                          </button>
+                          {summary ? (
+                            <p className="line-clamp-2 text-xs text-muted-foreground">{summary}</p>
+                          ) : null}
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            onClick={() =>
+                              openConversationOrTask({
+                                conversationId: task.sourceConversationId,
+                                botId: task.assignedBotId,
+                                taskId: task.id,
+                              })
+                            }
+                          >
+                            <ExternalLinkIcon className="size-3" />
+                            {task.sourceConversationId
+                              ? t("Open Chat", "去处理")
+                              : t("Inspect", "详情")}
+                          </Button>
+                          {canRetryTask(task) ? (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              disabled={retryingTaskId === task.id}
+                              onClick={() => void handleRetryTask(task.id)}
+                            >
+                              <RotateCcwIcon className="size-3" />
+                              {t("Retry", "重试")}
+                            </Button>
+                          ) : null}
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            disabled={busy}
+                            onClick={() => void handleDismissAttention(task.id)}
+                          >
+                            {t("Dismiss", "忽略")}
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* Section 2: Updates (Background progress & recent outcomes) */}
+          <section className="flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <h3 className="text-xs font-semibold tracking-wide text-foreground">
+                  {t("Updates", "后台进展")}
+                </h3>
+                <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                  {decision.updates.length}
+                </span>
+              </div>
+              {decision.updates.length > MAX_DEFAULT_UPDATES ? (
+                <button
+                  type="button"
+                  onClick={() => setShowAllUpdates((prev) => !prev)}
+                  className="cursor-pointer text-[11px] text-muted-foreground hover:text-foreground"
+                >
+                  {showAllUpdates
+                    ? t("Show recent", "仅看最近")
+                    : t(
+                        `Show all (${decision.updates.length})`,
+                        `展开全部 (${decision.updates.length})`,
+                      )}
+                </button>
+              ) : null}
+            </div>
+
+            {displayedUpdates.length === 0 ? (
+              <div className="rounded-xl border border-border bg-card/40 px-4 py-6 text-center text-xs text-muted-foreground">
+                {t("No background updates yet.", "暂无后台执行进展。")}
+              </div>
+            ) : (
+              <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+                {displayedUpdates.map((task) => {
+                  const project = task.primaryProjectId
+                    ? projectMap.get(task.primaryProjectId)
+                    : null;
+                  const bot = task.assignedBotId ? botMap.get(task.assignedBotId) : null;
+                  const proposal = readInboxProposal(task);
+                  const summary = getInboxTaskSummary(task);
+                  const isActive =
+                    task.status === "in_progress" ||
+                    task.status === "queued" ||
+                    task.activeRunCount > 0;
+                  const targetConversationId =
+                    proposal?.dispatchedConversationId ?? task.sourceConversationId;
+
+                  return (
+                    <div
+                      key={task.id}
+                      className="flex items-start justify-between gap-3 px-3.5 py-2.5 transition-colors hover:bg-muted/35"
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openConversationOrTask({
+                            conversationId: targetConversationId,
+                            botId: proposal?.targetBotId ?? task.assignedBotId,
+                            taskId: proposal?.dispatchedTaskId ?? task.id,
+                          })
+                        }
+                        className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 text-left"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={`mt-1.5 size-2 shrink-0 rounded-full ${
+                            isActive
+                              ? "bg-sky-500 motion-safe:animate-pulse"
+                              : task.status === "done"
+                                ? "bg-emerald-500/80"
+                                : task.status === "failed"
+                                  ? "bg-destructive"
+                                  : "bg-muted-foreground/45"
+                          }`}
+                        />
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="truncate text-xs font-medium text-foreground">
+                              {task.title}
+                            </span>
+                            {proposal?.resolution ? (
+                              <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                                {proposal.resolution === "accepted"
+                                  ? t("Accepted", "已接受")
+                                  : proposal.resolution === "acknowledged"
+                                    ? t("Acknowledged", "已知悉")
+                                    : t("Dismissed", "已忽略")}
+                              </span>
+                            ) : null}
+                            {project ? (
+                              <span className="text-[11px] text-muted-foreground">
+                                {project.name}
+                              </span>
+                            ) : bot ? (
+                              <span className="text-[11px] text-muted-foreground">{bot.name}</span>
+                            ) : null}
+                          </div>
+                          {summary ? (
+                            <p className="line-clamp-1 text-[11px] text-muted-foreground">
+                              {summary}
+                            </p>
+                          ) : null}
+                        </div>
+                      </button>
+
+                      <div className="flex shrink-0 items-center gap-2 pt-0.5">
+                        {proposal?.resolution === "dismissed" ||
+                        proposal?.resolution === "acknowledged" ? (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            disabled={busyProposalId === task.id}
+                            onClick={() => void handleResolveProposal(task, "reopen")}
+                          >
+                            <RotateCcwIcon className="size-3" />
+                            {t("Reopen", "重开")}
+                          </Button>
+                        ) : null}
+                        <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
+                          {formatRelativeTime(task.updatedAt)}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      ) : (
+        /* Full Filter & Batch Management View */
+        <div className="flex flex-col gap-3.5" data-testid="botvis-all-tasks-view">
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card p-2.5">
+            <div className="inline-flex items-center rounded-md border border-border bg-background p-0.5 text-xs">
+              {(
+                [
+                  ["all", t("All", "全部"), tasks.length],
+                  ["unread", t("Unread", "未读"), unreadCount],
+                  ["needs_action", t("Needs Action", "待处理"), needsActionCount],
+                ] as const
+              ).map(([value, label, count]) => (
+                <button
+                  key={value}
+                  type="button"
+                  onClick={() => setReadFilter(value)}
+                  className={`inline-flex cursor-pointer items-center gap-1 rounded px-2 py-1 text-xs transition-colors ${
+                    readFilter === value
+                      ? "bg-muted font-medium text-foreground"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <span>{label}</span>
+                  <span className="font-mono text-[10px] tabular-nums opacity-75">{count}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="w-36">
+              <Select
+                items={statusSelectItems}
+                value={statusFilter || ALL_SENTINEL}
+                onValueChange={(value) =>
+                  setStatusFilter(!value || value === ALL_SENTINEL ? "" : (value as TaskStatus))
+                }
+              >
+                <SelectTrigger size="sm">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectPopup>
+                  {statusSelectItems.map((item) => (
+                    <SelectItem key={item.value} value={item.value}>
+                      {item.label}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            </div>
+
+            <div className="min-w-44 flex-1 sm:max-w-64">
+              <Input
+                size="sm"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={t("Search tasks...", "搜索任务...")}
+              />
+            </div>
+
+            {selectedIds.size > 0 ? (
+              <div className="ml-auto flex flex-wrap items-center gap-1">
+                <span className="px-1 font-mono text-[11px] tabular-nums text-muted-foreground">
+                  {selectedIds.size} {t("selected", "已选")}
+                </span>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={busyBatch !== null}
+                  onClick={() => void runBatchAction("mark_read")}
+                >
+                  <CheckCheckIcon className="size-3" />
+                  {t("Mark Read", "标为已读")}
+                </Button>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={busyBatch !== null}
+                  onClick={() => void runBatchAction("archive")}
+                >
+                  <ArchiveIcon className="size-3" />
+                  {t("Archive", "归档")}
+                </Button>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={busyBatch !== null}
+                  onClick={() => void runBatchAction("cancel")}
+                >
+                  <XCircleIcon className="size-3" />
+                  {t("Cancel", "取消")}
+                </Button>
+                <Button
+                  size="xs"
+                  variant="destructive-outline"
+                  disabled={busyBatch !== null}
+                  onClick={() => void runBatchAction("delete")}
+                >
+                  <Trash2Icon className="size-3" />
+                  {t("Delete", "删除")}
+                </Button>
+              </div>
+            ) : null}
           </div>
-        )}
-      </div>
+
+          {batchResult ? (
+            <div className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+              {t(
+                `Batch ${batchResult.action}: ${batchResult.succeeded} succeeded, ${batchResult.skipped} skipped, ${batchResult.failed} failed.`,
+                `批量 ${batchResult.action}：成功 ${batchResult.succeeded}，跳过 ${batchResult.skipped}，失败 ${batchResult.failed}。`,
+              )}
+            </div>
+          ) : null}
+
+          <div className="overflow-hidden rounded-xl border border-border bg-card">
+            <div className="flex items-center justify-between border-b border-border px-3.5 py-2 text-xs text-muted-foreground">
+              <label className="inline-flex cursor-pointer items-center gap-2">
+                <Checkbox
+                  checked={allVisibleSelected}
+                  indeterminate={someVisibleSelected}
+                  onCheckedChange={toggleSelectAll}
+                />
+                <span>
+                  {visibleTasks.length} {t("task(s)", "条任务")}
+                </span>
+              </label>
+            </div>
+
+            {visibleTasks.length === 0 ? (
+              <div className="px-4 py-10 text-center text-xs text-muted-foreground">
+                {t("No matching tasks.", "没有匹配的任务。")}
+              </div>
+            ) : (
+              <div className="divide-y divide-border">
+                {visibleTasks.map((task) => {
+                  const project = task.primaryProjectId
+                    ? projectMap.get(task.primaryProjectId)
+                    : null;
+                  return (
+                    <div
+                      key={task.id}
+                      className="flex items-center gap-3 px-3.5 py-2.5 transition-colors hover:bg-muted/35"
+                    >
+                      <Checkbox
+                        checked={selectedIds.has(task.id)}
+                        onCheckedChange={() => toggleSelect(task.id)}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <TaskStatusBadge status={task.status} />
+                          <button
+                            type="button"
+                            onClick={() => openBotvisTaskDrawer(task.id)}
+                            className={`cursor-pointer truncate text-left text-xs hover:underline ${
+                              task.isRead
+                                ? "font-medium text-foreground"
+                                : "font-semibold text-foreground"
+                            }`}
+                          >
+                            {task.title}
+                          </button>
+                          {project ? (
+                            <span className="font-mono text-[10px] text-muted-foreground">
+                              {project.name}
+                            </span>
+                          ) : null}
+                        </div>
+                        {task.description ? (
+                          <p className="mt-0.5 line-clamp-1 text-[11px] text-muted-foreground">
+                            {task.description}
+                          </p>
+                        ) : null}
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
+                          {formatRelativeTime(task.updatedAt)}
+                        </span>
+                        {canRetryTask(task) ? (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={retryingTaskId === task.id}
+                            onClick={() => void handleRetryTask(task.id)}
+                          >
+                            <RotateCcwIcon className="size-3" />
+                            <span className="hidden sm:inline">
+                              {retryingTaskId === task.id
+                                ? t("Retrying...", "重试中...")
+                                : t("Retry", "重试")}
+                            </span>
+                          </Button>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 
@@ -769,7 +1408,7 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
   return (
     <BotvisShell
       section="inbox"
-      title={t("All Tasks", "全部任务")}
+      title={t("Decision Inbox", "决策收件箱")}
       leading={
         <div className="flex items-center gap-2">
           <Button
@@ -786,7 +1425,11 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
                 : t("Back to Chat", "返回对话")
             }
             onClick={() => {
-              consumeBotvisChatReturnTarget();
+              const target = consumeBotvisChatReturnTarget();
+              if (!target && typeof window !== "undefined" && window.history.length > 1) {
+                window.history.back();
+                return;
+              }
               setBotvisWorkspaceMode("bot");
               void navigate({ to: "/$", params: { _splat: "botvis" } });
             }}

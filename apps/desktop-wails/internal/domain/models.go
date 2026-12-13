@@ -156,13 +156,22 @@ func DefaultBotMemoryPolicy() BotMemoryPolicy {
 }
 
 // DynamicExecutorSpec defines per-task/run dynamic executor overrides without static worker bots.
+type DynamicExecutorModelOption struct {
+	ID    string `json:"id"`
+	Value any    `json:"value"`
+}
+
 type DynamicExecutorSpec struct {
-	RoleHint             string   `json:"roleHint,omitempty"`
-	InstructionsOverride string   `json:"instructionsOverride,omitempty"`
-	Provider             string   `json:"provider,omitempty"`
-	Model                string   `json:"model,omitempty"`
-	PermissionMode       string   `json:"permissionMode,omitempty"`
-	SkillIDs             []string `json:"skillIds,omitempty"`
+	RoleHint             string                       `json:"roleHint,omitempty"`
+	InstructionsOverride string                       `json:"instructionsOverride,omitempty"`
+	Provider             string                       `json:"provider,omitempty"`
+	InstanceID           string                       `json:"instanceId,omitempty"`
+	Model                string                       `json:"model,omitempty"`
+	ModelOptions         []DynamicExecutorModelOption `json:"modelOptions,omitempty"`
+	RuntimeMode          string                       `json:"runtimeMode,omitempty"`
+	PermissionMode       string                       `json:"permissionMode,omitempty"`
+	InheritBotPermission *bool                        `json:"inheritBotPermission,omitempty"`
+	SkillIDs             []string                     `json:"skillIds,omitempty"`
 }
 
 // BotStarterPrompt defines a clickable starter prompt displayed in an empty Bot conversation.

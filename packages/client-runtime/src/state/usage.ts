@@ -1,4 +1,9 @@
-import type { EnvironmentId, UsageModelFilter, UsageSummaryInput } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  ProviderInstanceId,
+  UsageModelFilter,
+  UsageSummaryInput,
+} from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import type { AtomRegistry } from "effect/reactivity";
 
@@ -19,6 +24,10 @@ export function usageSummaryInput(
 
 const limitsRefreshAfter = new Map<EnvironmentId, number>();
 const limitsRefreshes = new Map<EnvironmentId, Promise<unknown>>();
+const providerLimitsRefreshAfter = new Map<string, number>();
+const providerLimitsRefreshes = new Map<string, Promise<unknown>>();
+
+const PROVIDER_LIMITS_AUTO_REFRESH_COOLDOWN_MS = 30_000;
 
 export async function refreshUsageLimits<A>(
   environmentId: EnvironmentId,
@@ -40,6 +49,36 @@ export async function refreshUsageLimits<A>(
       limitsRefreshAfter.set(environmentId, Date.now() + 5 * 60_000);
     });
   limitsRefreshes.set(environmentId, current);
+  return await current;
+}
+
+/**
+ * Per-instance quota refresh with in-flight deduplication and a short automatic cooldown
+ * so composer footer/popover sync stays responsive without repeatedly probing the same provider.
+ */
+export async function refreshProviderUsageLimits<A>(
+  environmentId: EnvironmentId,
+  instanceId: ProviderInstanceId,
+  refresh: () => Promise<A>,
+  automatic = false,
+  cooldownMs = PROVIDER_LIMITS_AUTO_REFRESH_COOLDOWN_MS,
+): Promise<A | undefined> {
+  const key = `${environmentId}:${instanceId}`;
+  const pending = providerLimitsRefreshes.get(key);
+  if (pending !== undefined) {
+    return automatic ? undefined : ((await pending) as A);
+  }
+  const refreshAfter = providerLimitsRefreshAfter.get(key) ?? 0;
+  // @effect-diagnostics-next-line globalDate:off
+  if (automatic && Date.now() < refreshAfter) return;
+  const current = Promise.resolve()
+    .then(refresh)
+    .finally(() => {
+      providerLimitsRefreshes.delete(key);
+      // @effect-diagnostics-next-line globalDate:off
+      providerLimitsRefreshAfter.set(key, Date.now() + cooldownMs);
+    });
+  providerLimitsRefreshes.set(key, current);
   return await current;
 }
 

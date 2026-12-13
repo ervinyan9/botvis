@@ -1,4 +1,5 @@
 import {
+  getTaskRunActivityAt,
   isTaskRunUnread,
   type TaskRunLocalReadOverride,
 } from "@t3tools/client-runtime/state/task-run-badges";
@@ -18,6 +19,7 @@ import {
   type HostScheduledTaskLike,
 } from "../scheduledTasksAdapter.ts";
 import { isThreadStatusRunning } from "./botLiveStatus.logic.ts";
+import { getBotvisScheduleAlertKey } from "./BotTaskStatusBar.logic.ts";
 
 export {
   countTaskRunBadgeCounts,
@@ -37,6 +39,7 @@ export type TasksSidebarStatusFilter =
 export const TASKS_SIDEBAR_LIST_MODE_STORAGE_KEY = "botvis:tasks-sidebar-list-mode";
 export const TASKS_SIDEBAR_READ_STATE_STORAGE_KEY = "botvis:tasks-sidebar-read-state";
 export const DEFAULT_TASKS_SIDEBAR_LIST_MODE: TasksSidebarListMode = "runs";
+export const TASKS_SIDEBAR_RETENTION_DAYS = 7;
 
 export type TaskRunIndicatorKind =
   | "approval"
@@ -188,6 +191,34 @@ function parseIsoMs(iso: string | null | undefined): number {
   return Number.isNaN(parsed) ? 0 : parsed;
 }
 
+export function getTaskRunRetentionCutoffMs(
+  now: Date = new Date(),
+  retentionDays: number = TASKS_SIDEBAR_RETENTION_DAYS,
+): number {
+  const safeDays = Math.max(1, Math.floor(retentionDays));
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate() - (safeDays - 1)).getTime();
+}
+
+export function isTaskRunWithinRetentionWindow(
+  run: Pick<
+    SidebarTaskRunItem,
+    "status" | "needsApproval" | "needsInput" | "scheduledAt" | "startedAt" | "completedAt"
+  >,
+  now: Date = new Date(),
+  retentionDays: number = TASKS_SIDEBAR_RETENTION_DAYS,
+): boolean {
+  if (run.needsApproval || run.needsInput || run.status === "running" || run.status === "pending") {
+    return true;
+  }
+  const runTimeMs = Math.max(
+    parseIsoMs(run.completedAt),
+    parseIsoMs(run.startedAt),
+    parseIsoMs(run.scheduledAt),
+  );
+  if (runTimeMs <= 0) return false;
+  return runTimeMs >= getTaskRunRetentionCutoffMs(now, retentionDays);
+}
+
 function resolveHostThreadOccurrenceStatus(
   thread: SidebarHostThreadLike,
 ): ScheduleOccurrenceStatus {
@@ -228,6 +259,7 @@ export function buildSidebarTasksModel(input: {
   readonly environmentId?: string | null | undefined;
   readonly locale?: "zh" | "en" | undefined;
   readonly now?: Date | undefined;
+  readonly retentionDays?: number | null | undefined;
 }): {
   readonly allRuns: ReadonlyArray<SidebarTaskRunItem>;
   readonly scheduleGroups: ReadonlyArray<SidebarScheduleGroup>;
@@ -236,6 +268,14 @@ export function buildSidebarTasksModel(input: {
   const todayKey = toLocalDayKey(now);
   const locale = input.locale ?? "zh";
   const envId = input.environmentId ?? null;
+  const retentionDays =
+    input.retentionDays === undefined ? TASKS_SIDEBAR_RETENTION_DAYS : input.retentionDays;
+  const keepRun = (
+    run: Pick<
+      SidebarTaskRunItem,
+      "status" | "needsApproval" | "needsInput" | "scheduledAt" | "startedAt" | "completedAt"
+    >,
+  ): boolean => retentionDays === null || isTaskRunWithinRetentionWindow(run, now, retentionDays);
 
   const botById = new Map<string, BotRosterItem>();
   for (const bot of input.bots) {
@@ -331,6 +371,8 @@ export function buildSidebarTasksModel(input: {
       hasSession,
     };
 
+    if (!keepRun(runItem)) continue;
+
     allRuns.push(runItem);
     const groupKey = `botvis:${occ.scheduleId}`;
     const bucket = runsByScheduleKey.get(groupKey) ?? [];
@@ -383,60 +425,62 @@ export function buildSidebarTasksModel(input: {
       }
     }
 
-    const hostRuns: SidebarTaskRunItem[] = linkedThreads.map((thread) => {
-      const status = resolveHostThreadOccurrenceStatus(thread);
-      const needsApproval = Boolean(
-        thread.hasPendingApprovals || thread.pendingSubagentRequest === "approval",
-      );
-      const needsInput =
-        !needsApproval &&
-        Boolean(thread.hasPendingUserInput || thread.pendingSubagentRequest === "user_input");
-      const scheduledAt = thread.createdAt ?? hostTask.lastRunAt ?? hostTask.updatedAt;
-      return {
-        key: `host-thread:${thread.id}`,
-        source: "host",
-        occurrenceId: null,
-        scheduleId: hostTask.id,
-        scheduleName: hostTask.title,
-        scheduleCron: cronLabel,
-        botId: bot?.id ?? null,
-        botName: bot?.name ?? null,
-        botAvatar: bot?.avatar ?? null,
-        status,
-        needsApproval,
-        needsInput,
-        scheduledAt,
-        startedAt: thread.createdAt ?? null,
-        completedAt: thread.latestRun?.completedAt ?? null,
-        error:
-          thread.latestRun?.error?.trim() ||
-          (thread.id === hostTask.threadId ? hostTask.lastRunError?.trim() || null : null),
-        summary:
-          thread.title?.trim() && thread.title.trim() !== hostTask.title
-            ? thread.title.trim()
-            : null,
-        rootTaskId: null,
-        conversationId:
-          hostTask.schedule.type === "webhook" && hostTask.schedule.bot
-            ? extractConversationIdFromHostThreadId(thread.id)
-            : null,
-        threadId: thread.id,
-        threadLastVisitedAt: thread.lastVisitedAt ?? null,
-        environmentId: thread.environmentId,
-        hasSession: true,
-      };
-    });
+    const hostRuns: SidebarTaskRunItem[] = linkedThreads
+      .map((thread): SidebarTaskRunItem => {
+        const status = resolveHostThreadOccurrenceStatus(thread);
+        const needsApproval = Boolean(
+          thread.hasPendingApprovals || thread.pendingSubagentRequest === "approval",
+        );
+        const needsInput =
+          !needsApproval &&
+          Boolean(thread.hasPendingUserInput || thread.pendingSubagentRequest === "user_input");
+        const scheduledAt = thread.createdAt ?? hostTask.lastRunAt ?? hostTask.updatedAt;
+        return {
+          key: `host-thread:${thread.id}`,
+          source: "host",
+          occurrenceId: null,
+          scheduleId: hostTask.id,
+          scheduleName: hostTask.title,
+          scheduleCron: cronLabel,
+          botId: bot?.id ?? null,
+          botName: bot?.name ?? null,
+          botAvatar: bot?.avatar ?? null,
+          status,
+          needsApproval,
+          needsInput,
+          scheduledAt,
+          startedAt: thread.createdAt ?? null,
+          completedAt: thread.latestRun?.completedAt ?? null,
+          error:
+            thread.latestRun?.error?.trim() ||
+            (thread.id === hostTask.threadId ? hostTask.lastRunError?.trim() || null : null),
+          summary:
+            thread.title?.trim() && thread.title.trim() !== hostTask.title
+              ? thread.title.trim()
+              : null,
+          rootTaskId: null,
+          conversationId:
+            hostTask.schedule.type === "webhook" && hostTask.schedule.bot
+              ? extractConversationIdFromHostThreadId(thread.id)
+              : null,
+          threadId: thread.id,
+          threadLastVisitedAt: thread.lastVisitedAt ?? null,
+          environmentId: thread.environmentId,
+          hasSession: true,
+        };
+      })
+      .filter(keepRun);
 
     // If a host task has run at least once (e.g. failed before creating a thread) and has no thread record yet,
     // surface its last run so failures are never invisible.
-    if (hostRuns.length === 0 && hostTask.lastRunAt && hostTask.lastRunStatus !== "never") {
+    if (linkedThreads.length === 0 && hostTask.lastRunAt && hostTask.lastRunStatus !== "never") {
       const fallbackStatus: ScheduleOccurrenceStatus =
         hostTask.lastRunStatus === "running"
           ? "running"
           : hostTask.lastRunStatus === "failed"
             ? "failed"
             : "completed";
-      hostRuns.push({
+      const fallbackRun: SidebarTaskRunItem = {
         key: `host-last:${hostTask.id}:${hostTask.lastRunAt}`,
         source: "host",
         occurrenceId: null,
@@ -460,7 +504,10 @@ export function buildSidebarTasksModel(input: {
         threadLastVisitedAt: null,
         environmentId: envId,
         hasSession: Boolean(hostTask.threadId),
-      });
+      };
+      if (keepRun(fallbackRun)) {
+        hostRuns.push(fallbackRun);
+      }
     }
 
     hostRuns.sort((a, b) => parseIsoMs(b.scheduledAt) - parseIsoMs(a.scheduledAt));
@@ -942,6 +989,192 @@ export function countUnreadTaskRuns(
     }
   }
   return count;
+}
+
+export function collectClearableUnreadTaskRuns<
+  T extends Pick<
+    SidebarTaskRunItem,
+    | "key"
+    | "status"
+    | "needsApproval"
+    | "needsInput"
+    | "completedAt"
+    | "startedAt"
+    | "scheduledAt"
+    | "threadId"
+    | "environmentId"
+    | "threadLastVisitedAt"
+  >,
+>(
+  runs: ReadonlyArray<T>,
+  options: {
+    readonly localRunReadState: Readonly<Record<string, TaskRunLocalReadOverride>>;
+    readonly threadLastVisitedAtById: Readonly<Record<string, string>>;
+  },
+): T[] {
+  const clearable: T[] = [];
+  for (const run of runs) {
+    if (run.needsApproval || run.needsInput) continue;
+    const localThreadLastVisitedAt =
+      run.threadId && run.environmentId
+        ? options.threadLastVisitedAtById[`${run.environmentId}:${run.threadId}`]
+        : undefined;
+    if (
+      isTaskRunUnread(run, {
+        localOverride: options.localRunReadState[run.key],
+        localThreadLastVisitedAt,
+      })
+    ) {
+      clearable.push(run);
+    }
+  }
+  return clearable;
+}
+
+export interface TaskRunThreadVisit {
+  readonly environmentId: string;
+  readonly threadId: string;
+  readonly visitedAt: string;
+}
+
+export interface MarkTaskRunsReadBatch {
+  readonly readOverrides: Readonly<Record<string, TaskRunLocalReadOverride>>;
+  readonly threadVisits: ReadonlyArray<TaskRunThreadVisit>;
+  readonly rootTaskIds: ReadonlyArray<string>;
+  readonly botvisScheduleAlertKeys: ReadonlyArray<string>;
+}
+
+export function buildMarkTaskRunsReadBatch(
+  runs: ReadonlyArray<
+    Pick<
+      SidebarTaskRunItem,
+      | "key"
+      | "source"
+      | "status"
+      | "occurrenceId"
+      | "scheduleId"
+      | "rootTaskId"
+      | "completedAt"
+      | "startedAt"
+      | "scheduledAt"
+      | "threadId"
+      | "environmentId"
+    >
+  >,
+  nowMs: number = Date.now(),
+): MarkTaskRunsReadBatch {
+  const readOverrides: Record<string, TaskRunLocalReadOverride> = {};
+  const threadVisitsByKey = new Map<string, TaskRunThreadVisit>();
+  const rootTaskIdSet = new Set<string>();
+  const botvisAlertKeySet = new Set<string>();
+
+  for (const run of runs) {
+    const activityAt = getTaskRunActivityAt(run);
+    const activityMs = Date.parse(activityAt);
+    const readAtIso = new Date(
+      !Number.isNaN(activityMs) ? Math.max(nowMs, activityMs) : nowMs,
+    ).toISOString();
+    readOverrides[run.key] = { mode: "read", readAt: readAtIso };
+
+    if (run.threadId && run.environmentId) {
+      const scopedKey = `${run.environmentId}:${run.threadId}`;
+      const existing = threadVisitsByKey.get(scopedKey);
+      if (!existing || Date.parse(readAtIso) > Date.parse(existing.visitedAt)) {
+        threadVisitsByKey.set(scopedKey, {
+          environmentId: run.environmentId,
+          threadId: run.threadId,
+          visitedAt: readAtIso,
+        });
+      }
+    }
+
+    if (run.rootTaskId) {
+      rootTaskIdSet.add(run.rootTaskId);
+    }
+
+    if (run.source === "botvis" && run.status === "failed" && run.occurrenceId) {
+      botvisAlertKeySet.add(getBotvisScheduleAlertKey(run.scheduleId, run.occurrenceId));
+    }
+  }
+
+  return {
+    readOverrides,
+    threadVisits: [...threadVisitsByKey.values()],
+    rootTaskIds: [...rootTaskIdSet],
+    botvisScheduleAlertKeys: [...botvisAlertKeySet],
+  };
+}
+
+export interface TaskRunThreadUnreadRevert {
+  readonly environmentId: string;
+  readonly threadId: string;
+  readonly activityAt: string;
+}
+
+export interface UndoClearTaskRunsBatch {
+  readonly restoredOverrides: Readonly<Record<string, TaskRunLocalReadOverride | undefined>>;
+  readonly threadUnreads: ReadonlyArray<TaskRunThreadUnreadRevert>;
+}
+
+export function buildUndoClearTaskRunsBatch(
+  clearedRuns: ReadonlyArray<
+    Pick<
+      SidebarTaskRunItem,
+      "key" | "completedAt" | "startedAt" | "scheduledAt" | "threadId" | "environmentId"
+    >
+  >,
+  previousOverrides: Readonly<Record<string, TaskRunLocalReadOverride | undefined>>,
+  undoAtMs: number = Date.now(),
+): UndoClearTaskRunsBatch {
+  const restoredOverrides: Record<string, TaskRunLocalReadOverride | undefined> = {};
+  const threadUnreadsByKey = new Map<string, TaskRunThreadUnreadRevert>();
+  const maxThreadActivityMs = new Map<string, number>();
+
+  for (const run of clearedRuns) {
+    if (!run.threadId || !run.environmentId) continue;
+    const scopedKey = `${run.environmentId}:${run.threadId}`;
+    const activityMs = Date.parse(getTaskRunActivityAt(run));
+    if (!Number.isNaN(activityMs)) {
+      const prev = maxThreadActivityMs.get(scopedKey) ?? -Infinity;
+      if (activityMs > prev) {
+        maxThreadActivityMs.set(scopedKey, activityMs);
+      }
+    }
+  }
+
+  for (const run of clearedRuns) {
+    const activityAt = getTaskRunActivityAt(run);
+    if (run.threadId && run.environmentId) {
+      const scopedKey = `${run.environmentId}:${run.threadId}`;
+      const activityMs = Date.parse(activityAt);
+      const threadMaxMs = maxThreadActivityMs.get(scopedKey) ?? -Infinity;
+      const markedMs = Math.max(
+        undoAtMs,
+        Number.isNaN(activityMs) ? -Infinity : activityMs,
+        threadMaxMs,
+      );
+      restoredOverrides[run.key] = {
+        mode: "unread",
+        targetActivityAt: activityAt,
+        markedAt: new Date(markedMs).toISOString(),
+      };
+      const existing = threadUnreadsByKey.get(scopedKey);
+      if (!existing || Date.parse(activityAt) > Date.parse(existing.activityAt)) {
+        threadUnreadsByKey.set(scopedKey, {
+          environmentId: run.environmentId,
+          threadId: run.threadId,
+          activityAt,
+        });
+      }
+    } else {
+      restoredOverrides[run.key] = previousOverrides[run.key];
+    }
+  }
+
+  return {
+    restoredOverrides,
+    threadUnreads: [...threadUnreadsByKey.values()],
+  };
 }
 
 export type TaskRunContextMenuActionId =

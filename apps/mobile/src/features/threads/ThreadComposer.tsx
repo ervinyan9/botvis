@@ -4,6 +4,7 @@ import type { ComposerTextPaste } from "../../native/T3ComposerEditor.types";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { refreshProviderUsageLimits } from "@t3tools/client-runtime/state/usage";
 import { AsyncResult } from "effect/reactivity";
 import { useAtomValue } from "@effect/atom-react";
 import { clampFileAttachmentUploadBytes } from "@t3tools/client-runtime/state/attachments";
@@ -56,6 +57,9 @@ import { useProject, useVisibleThreadShells } from "../../state/entities";
 import { useMentionableEnvironments } from "../../state/environments";
 import { useLinkedEnvironments } from "../../state/peerLinks";
 import { useEnvironmentScopeDenied } from "../../state/session";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { useNowMinuteMs } from "../../lib/clock";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -366,6 +370,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     });
   };
   const { onSendMessage, onChangeDraftMessage, onShowUsageLimits } = props;
+  const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
+    reportFailure: false,
+  });
   const usageLimitsOffered =
     selectedProviderStatus !== null &&
     hasProviderUsageLimits(
@@ -409,8 +416,18 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         gt("Usage limits unavailable"),
         gt("This provider does not currently report limits."),
       );
+      return false;
     }
-    return report !== null;
+    if (props.connectionState === "connected") {
+      const instanceId = currentModelSelection.instanceId;
+      void refreshProviderUsageLimits(
+        props.environmentId,
+        instanceId,
+        () => refreshProviders({ environmentId: props.environmentId, input: { instanceId } }),
+        true,
+      );
+    }
+    return true;
   };
 
   const tBotvis = useBotvisMobileText();
@@ -494,11 +511,47 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     }
     return null;
   })();
-  const [footerNow] = useState(() => Date.now());
+  const footerNow = useNowMinuteMs();
   const footerQuotaNow = (() => {
     const checkedAtMs = Date.parse(selectedProviderStatus?.usageLimits?.checkedAt ?? "");
     return Number.isFinite(checkedAtMs) ? Math.max(checkedAtMs, footerNow) : footerNow;
   })();
+  const selectedUsageLimits = selectedProviderStatus?.usageLimits;
+  const hasExpiredQuotaWindow =
+    selectedUsageLimits !== undefined &&
+    selectedUsageLimits.unavailable === undefined &&
+    selectedUsageLimits.windows.some((window) => {
+      if (!window.resetsAt) return false;
+      const resetsAtMs = Date.parse(window.resetsAt);
+      return Number.isFinite(resetsAtMs) && resetsAtMs <= footerNow;
+    });
+  const expiredQuotaSyncKey =
+    props.connectionState === "connected" && hasExpiredQuotaWindow && selectedProviderStatus
+      ? `${props.environmentId}:${selectedProviderStatus.instanceId}:${selectedUsageLimits.checkedAt}`
+      : null;
+  const lastExpiredQuotaSyncKeyRef = useRef<string | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- asks the server to re-probe provider usage limits once after a displayed window passes its reset time
+  useEffect(() => {
+    if (
+      expiredQuotaSyncKey === null ||
+      lastExpiredQuotaSyncKeyRef.current === expiredQuotaSyncKey
+    ) {
+      return;
+    }
+    lastExpiredQuotaSyncKeyRef.current = expiredQuotaSyncKey;
+    const instanceId = currentModelSelection.instanceId;
+    void refreshProviderUsageLimits(
+      props.environmentId,
+      instanceId,
+      () => refreshProviders({ environmentId: props.environmentId, input: { instanceId } }),
+      true,
+    );
+  }, [
+    expiredQuotaSyncKey,
+    props.environmentId,
+    currentModelSelection.instanceId,
+    refreshProviders,
+  ]);
   const footerQuota = selectedProviderStatus
     ? summarizeProviderAccountQuota(
         selectedProviderStatus,
