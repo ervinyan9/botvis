@@ -4,6 +4,12 @@ import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
+import { countProjectBadges } from "@t3tools/client-runtime/state/workspace-badges";
+import {
+  countTaskRunBadgeCounts,
+  getTaskRunActivityAt,
+  type TaskRunLocalReadOverride,
+} from "@t3tools/client-runtime/state/task-run-badges";
 import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { msg } from "gt-react-native";
@@ -12,15 +18,13 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { m } from "../../i18n/messages";
 import { isAppActive, subscribeAppActive } from "../../lib/appState";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
-import {
-  useEnvironmentServerConfig,
-  useProjects,
-  useServerConfigs,
-  useThreadShells,
-} from "../../state/entities";
+import { useEnvironmentServerConfig, useProjects, useThreadShells } from "../../state/entities";
+import { useEnvironmentQuery } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
 import { startOpeningEnvironmentThread } from "../../state/threads";
 import { setComposerDraftText } from "../../state/use-composer-drafts";
 import { useWorkspaceConnectionState, useWorkspaceEnvironments } from "../../state/workspace";
+import { useThreadListNow } from "../threads/use-thread-list-now";
 import { botvisMobileApi } from "./api";
 import {
   DEMO_BOTVIS_ENVIRONMENT_ID,
@@ -43,11 +47,14 @@ import {
   isInternalBotvisChatProject,
   normalizeProjectRootPath,
 } from "./projectIdentity";
+import {
+  collectMobileScheduleRuns,
+  toUnifiedProjectScheduleItem,
+  type MobileScheduleRunItem,
+} from "./schedules.logic";
 import { resolveThreadBotBadge, type ThreadBotBadgeInfo } from "./projectSessions.logic";
 import {
   computeBotsTabStatusCounts,
-  computeProjectsTabStatusCounts,
-  computeSessionsTabStatusCounts,
   resolveWorkspaceTabStatusBadge,
   type WorkspaceTabStatusBadge,
 } from "./tabStatus.logic";
@@ -178,6 +185,8 @@ const localReadStateByEnv = new Map<
   EnvironmentId,
   Readonly<Record<string, BotLocalReadOverride>>
 >();
+const runReadsByEnv = new Map<EnvironmentId, Readonly<Record<string, TaskRunLocalReadOverride>>>();
+const emptyRunReads: Readonly<Record<string, TaskRunLocalReadOverride>> = {};
 const localReadListeners = new Set<() => void>();
 
 function notifyLocalReadListeners(): void {
@@ -191,6 +200,21 @@ function subscribeLocalReadState(listener: () => void): () => void {
   return () => {
     localReadListeners.delete(listener);
   };
+}
+
+export function markMobileScheduleRunRead(run: MobileScheduleRunItem): void {
+  const reads = runReadsByEnv.get(run.environmentId) ?? emptyRunReads;
+  const next = {
+    ...reads,
+    [run.key]: {
+      mode: "read" as const,
+      readAt: resolveMarkReadTimestamp(getTaskRunActivityAt(run)),
+    },
+  };
+  const keys = Object.keys(next);
+  if (keys.length > 500) delete next[keys[0]!];
+  runReadsByEnv.set(run.environmentId, next);
+  notifyLocalReadListeners();
 }
 
 export function markBotvisMobileBotReadOptimistic(
@@ -561,6 +585,7 @@ export interface BotvisWorkspaceSnapshot {
   readonly conversations: Conversation[];
   readonly projects: ProjectInstance[];
   readonly schedules: Schedule[];
+  readonly occurrences: readonly ScheduleOccurrence[];
   readonly isLoading: boolean;
   readonly isRefreshing: boolean;
   readonly error: string | null;
@@ -579,6 +604,7 @@ interface WorkspaceSnapshotData {
   readonly conversations: Conversation[];
   readonly projects: ProjectInstance[];
   readonly schedules: Schedule[];
+  readonly occurrences: readonly ScheduleOccurrence[];
 }
 
 const EMPTY_SNAPSHOT_DATA: WorkspaceSnapshotData = {
@@ -587,6 +613,7 @@ const EMPTY_SNAPSHOT_DATA: WorkspaceSnapshotData = {
   conversations: [],
   projects: [],
   schedules: [],
+  occurrences: [],
 };
 
 const snapshotCacheByEnv = new Map<EnvironmentId, WorkspaceSnapshotData>();
@@ -734,6 +761,7 @@ interface SharedEnvSnapshotEntry {
   unsubscribeAppActive: (() => void) | null;
   shellSyncTimer: ReturnType<typeof setTimeout> | null;
   lastShellSignature: string | null;
+  lastOccurrencesFetchAt: number;
   snapshotObj: {
     readonly data: WorkspaceSnapshotData;
     readonly settledVersion: number;
@@ -785,6 +813,7 @@ function getOrCreateSharedEnvSnapshotEntry(environmentId: EnvironmentId): Shared
       unsubscribeAppActive: null,
       shellSyncTimer: null,
       lastShellSignature: null,
+      lastOccurrencesFetchAt: 0,
       snapshotObj: {
         data: cached,
         settledVersion: cached.environmentId === environmentId ? refreshVersion : -1,
@@ -840,18 +869,46 @@ function runSharedEnvSnapshotFetch(
         if (seq === entry.requestSeq) {
           if (result.ok) {
             applyServerSidebarPreferences(environmentId, result.sidebarPreferences, prefRev);
+            const refreshOccurrences =
+              manual ||
+              entry.settledVersion !== targetVersion ||
+              Date.now() - entry.lastOccurrencesFetchAt >= BOTVIS_SILENT_POLL_INTERVAL_MS ||
+              (Date.now() - entry.lastOccurrencesFetchAt >= BOTVIS_RUNNING_POLL_INTERVAL_MS &&
+                entry.data.occurrences.some(
+                  (run) => run.status === "running" || run.status === "pending",
+                )) ||
+              result.schedules.length !== entry.data.schedules.length ||
+              result.schedules.some((schedule, index) => {
+                const previous = entry.data.schedules[index];
+                return schedule.id !== previous?.id || schedule.lastRunAt !== previous.lastRunAt;
+              });
             const nextSnapshot: WorkspaceSnapshotData = {
               environmentId,
               bots: result.bots,
               conversations: result.conversations,
               projects: result.projects,
               schedules: result.schedules,
+              occurrences: entry.data.occurrences,
             };
             entry.data = nextSnapshot;
             entry.settledVersion = targetVersion;
             entry.error = null;
             publishWorkspaceSnapshotCache(nextSnapshot);
             commitSharedEnvSnapshotEntry(entry);
+            if (refreshOccurrences) {
+              entry.lastOccurrencesFetchAt = Date.now();
+              const occurrences = await botvisMobileApi
+                .listAllScheduleOccurrences(environmentId, {
+                  limit: 400,
+                  fallbackSchedules: result.schedules,
+                })
+                .catch(() => null);
+              if (occurrences && seq === entry.requestSeq) {
+                entry.data = { ...entry.data, occurrences };
+                publishWorkspaceSnapshotCache(entry.data);
+                commitSharedEnvSnapshotEntry(entry);
+              }
+            }
           } else if (manual || entry.settledVersion < 0) {
             entry.settledVersion = targetVersion;
             entry.error = result.error;
@@ -1133,6 +1190,7 @@ export function useBotvisWorkspaceSnapshot(
     conversations: activeData.conversations,
     projects: activeData.projects,
     schedules: activeData.schedules,
+    occurrences: activeData.occurrences,
     isLoading,
     isRefreshing,
     error,
@@ -1143,56 +1201,72 @@ export function useBotvisWorkspaceSnapshot(
 
 export interface WorkspaceTabStatusBadges {
   readonly bots: WorkspaceTabStatusBadge;
-  readonly projects: WorkspaceTabStatusBadge;
   readonly threads: WorkspaceTabStatusBadge;
+  readonly schedules: WorkspaceTabStatusBadge;
 }
 
 export function useWorkspaceTabStatusBadges(): WorkspaceTabStatusBadges {
-  const primaryEnv = usePrimaryBotvisEnvironment();
-  const cachedSnapshot = useCachedBotvisWorkspaceSnapshot(primaryEnv.environmentId);
-  const localReadState = useBotvisMobileLocalReadState(primaryEnv.environmentId);
-  const workspaceProjects = useProjects();
-  const serverConfigs = useServerConfigs();
+  const { environmentId } = usePrimaryBotvisEnvironment();
+  const { bots, conversations, occurrences } = useCachedBotvisWorkspaceSnapshot(environmentId);
+  const localReadState = useBotvisMobileLocalReadState(environmentId);
+  const projects = useProjects();
   const threadShells = useThreadShells();
+  const threads = useMemo(
+    () => threadShells.filter((thread) => thread.environmentId === environmentId),
+    [threadShells, environmentId],
+  );
+  const now = useThreadListNow(threads);
+  const getRunReads = () =>
+    environmentId ? (runReadsByEnv.get(environmentId) ?? emptyRunReads) : emptyRunReads;
+  const localRunReadState = useSyncExternalStore(subscribeLocalReadState, getRunReads, getRunReads);
+  const hostTasks = useEnvironmentQuery(
+    environmentId ? serverEnvironment.scheduledTasksLive({ environmentId, input: {} }) : null,
+  ).data?.tasks;
 
-  return useMemo(() => {
-    const scratchRootsByEnv = new Map<string, string | undefined>();
-    for (const [envId, config] of serverConfigs.entries()) {
-      scratchRootsByEnv.set(String(envId), config.scratchWorkspaceRoot);
-    }
-
-    const botsCounts = computeBotsTabStatusCounts({
-      environmentId: primaryEnv.environmentId,
-      bots: cachedSnapshot.bots,
-      conversations: cachedSnapshot.conversations,
-      threads: threadShells,
-      localReadState,
-    });
-    const projectsCounts = computeProjectsTabStatusCounts({
-      environmentId: primaryEnv.environmentId,
-      workspaceProjects,
-      threads: threadShells,
-      scratchRootsByEnv,
-    });
-    const sessionsCounts = computeSessionsTabStatusCounts({
-      environmentId: primaryEnv.environmentId,
-      threads: threadShells,
-    });
-
-    return {
-      bots: resolveWorkspaceTabStatusBadge(botsCounts),
-      projects: resolveWorkspaceTabStatusBadge(projectsCounts),
-      threads: resolveWorkspaceTabStatusBadge(sessionsCounts),
-    };
-  }, [
-    cachedSnapshot.bots,
-    cachedSnapshot.conversations,
-    localReadState,
-    primaryEnv.environmentId,
-    serverConfigs,
-    threadShells,
-    workspaceProjects,
-  ]);
+  const botCounts = useMemo(
+    () =>
+      computeBotsTabStatusCounts({
+        bots,
+        conversations,
+        threads,
+        localReadState,
+      }),
+    [bots, conversations, threads, localReadState],
+  );
+  const projectCounts = useMemo(
+    () => countProjectBadges({ projects, threads, nowMs: Date.parse(now) }),
+    [projects, threads, now],
+  );
+  const runs = useMemo(
+    () =>
+      environmentId
+        ? collectMobileScheduleRuns({
+            environmentId,
+            schedules: (hostTasks ?? []).map((task) =>
+              toUnifiedProjectScheduleItem({
+                environmentId,
+                task,
+                projectName: task.projectId,
+                timezone: null,
+              }),
+            ),
+            occurrences,
+            conversationIds: new Set(conversations.map((conv) => conv.id)),
+            threads,
+          })
+        : [],
+    [environmentId, hostTasks, occurrences, conversations, threads],
+  );
+  return useMemo(
+    () => ({
+      bots: resolveWorkspaceTabStatusBadge(botCounts),
+      threads: resolveWorkspaceTabStatusBadge(projectCounts),
+      schedules: resolveWorkspaceTabStatusBadge(
+        countTaskRunBadgeCounts(runs, { localRunReadState }),
+      ),
+    }),
+    [botCounts, projectCounts, runs, localRunReadState],
+  );
 }
 
 const managedProjectsCache = new Map<

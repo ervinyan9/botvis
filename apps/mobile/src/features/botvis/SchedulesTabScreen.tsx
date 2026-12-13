@@ -8,7 +8,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { AuthOrchestrationOperateScope, ThreadId, type EnvironmentId } from "@t3tools/contracts";
 import * as Haptics from "expo-haptics";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -80,10 +80,32 @@ import {
 } from "./schedules.logic";
 import {
   bumpBotvisMobileRefresh,
+  markMobileScheduleRunRead,
   useBotvisWorkspaceSnapshot,
   usePrimaryBotvisEnvironment,
 } from "./state";
 import type { ScheduleOccurrence, ScheduleOccurrenceStatus } from "./types";
+
+async function ensureRunThread(run: MobileScheduleRunItem) {
+  try {
+    let conversationId = run.conversationId;
+    if (!conversationId && run.occurrenceId) {
+      const session = await botvisMobileApi.ensureScheduleOccurrenceSession(
+        run.environmentId,
+        run.occurrenceId,
+      );
+      conversationId = session.conversation.id;
+    }
+    if (!conversationId) throw new Error("Missing conversation ID");
+    const { threadId } = await botvisMobileApi.ensureConversationThread(
+      run.environmentId,
+      conversationId,
+    );
+    return { ok: true, threadId } as const;
+  } catch (error) {
+    return { ok: false, error } as const;
+  }
+}
 
 export type ScheduleDetailRouteParams = {
   readonly environmentId: string;
@@ -293,12 +315,6 @@ export function SchedulesTabScreen(
   const [expandedScheduleKeys, setExpandedScheduleKeys] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  const [occurrencesState, setOccurrencesState] = useState<{
-    readonly envId: EnvironmentId | null;
-    readonly rows: ReadonlyArray<ScheduleOccurrence>;
-  }>({ envId: null, rows: [] });
-  const [loadingOccurrences, setLoadingOccurrences] = useState(false);
-
   const searchQuery =
     Platform.OS === "android"
       ? localSearchQuery
@@ -311,50 +327,7 @@ export function SchedulesTabScreen(
     }
   };
 
-  const fetchAllOccurrences = async (
-    envId: EnvironmentId,
-    fallbackSchedules: ReadonlyArray<Pick<{ readonly id: string }, "id">>,
-  ) => {
-    setLoadingOccurrences(true);
-    try {
-      const rows = await botvisMobileApi.listAllScheduleOccurrences(envId, {
-        limit: 300,
-        fallbackSchedules,
-      });
-      setOccurrencesState({ envId, rows });
-    } catch {
-      // Keep last known occurrences on transient errors.
-    } finally {
-      setLoadingOccurrences(false);
-    }
-  };
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads all schedule execution records from server API for the unified runs view
-  useEffect(() => {
-    const envId = primaryEnv.environmentId;
-    if (!envId) return;
-    let cancelled = false;
-    void botvisMobileApi
-      .listAllScheduleOccurrences(envId, {
-        limit: 300,
-        fallbackSchedules: snapshot.schedules,
-      })
-      .then((rows) => {
-        if (!cancelled) {
-          setOccurrencesState({ envId, rows });
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [primaryEnv.environmentId, snapshot.schedules]);
-
-  const allOccurrences =
-    primaryEnv.environmentId !== null && occurrencesState.envId === primaryEnv.environmentId
-      ? occurrencesState.rows
-      : [];
-
+  const allOccurrences = snapshot.occurrences;
   const latestOccurrencesById = new Map<string, ScheduleOccurrence>();
   for (const occ of allOccurrences) {
     const existing = latestOccurrencesById.get(occ.scheduleId);
@@ -442,12 +415,7 @@ export function SchedulesTabScreen(
   const handleRefresh = async () => {
     setManualRefreshing(true);
     hostTasksQuery.refresh();
-    await Promise.all([
-      snapshot.refresh().catch(() => undefined),
-      primaryEnv.environmentId
-        ? fetchAllOccurrences(primaryEnv.environmentId, snapshot.schedules)
-        : Promise.resolve(),
-    ]);
+    await snapshot.refresh().catch(() => undefined);
     setManualRefreshing(false);
   };
 
@@ -488,6 +456,7 @@ export function SchedulesTabScreen(
     void Haptics.selectionAsync().catch(() => {});
 
     if (run.kind === "project") {
+      markMobileScheduleRunRead(run);
       if (run.threadId) {
         openThreadById(run.environmentId, run.threadId);
       } else {
@@ -502,32 +471,10 @@ export function SchedulesTabScreen(
 
     if (run.conversationId || run.occurrenceId) {
       setOpeningRunKey(run.key);
-      let outcome:
-        | { readonly ok: true; readonly threadId: string }
-        | { readonly ok: false; readonly error: unknown };
-      try {
-        let targetConvId = run.conversationId;
-        if (!targetConvId && run.occurrenceId) {
-          const ensuredSession = await botvisMobileApi.ensureScheduleOccurrenceSession(
-            run.environmentId,
-            run.occurrenceId,
-          );
-          targetConvId = ensuredSession.conversation.id;
-        }
-        if (targetConvId) {
-          const ensured = await botvisMobileApi.ensureConversationThread(
-            run.environmentId,
-            targetConvId,
-          );
-          outcome = { ok: true, threadId: ensured.threadId };
-        } else {
-          outcome = { ok: false, error: new Error("Missing conversation ID") };
-        }
-      } catch (error) {
-        outcome = { ok: false, error };
-      }
+      const outcome = await ensureRunThread(run);
       setOpeningRunKey(null);
       if (outcome.ok) {
+        markMobileScheduleRunRead(run);
         openThreadById(run.environmentId, ThreadId.make(outcome.threadId));
         return;
       }
@@ -601,10 +548,7 @@ export function SchedulesTabScreen(
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       }
       bumpBotvisMobileRefresh();
-      await Promise.all([
-        snapshot.refresh(),
-        fetchAllOccurrences(item.environmentId, snapshot.schedules),
-      ]);
+      await snapshot.refresh();
       setTriggeringKey(null);
       return;
     }
@@ -676,7 +620,7 @@ export function SchedulesTabScreen(
   };
 
   const isInitialLoading =
-    (snapshot.isLoading || hostTasksQuery.isPending || loadingOccurrences) &&
+    (snapshot.isLoading || hostTasksQuery.isPending) &&
     sortedItems.length === 0 &&
     allRuns.length === 0;
   const combinedError = snapshot.error ?? hostTasksQuery.error;

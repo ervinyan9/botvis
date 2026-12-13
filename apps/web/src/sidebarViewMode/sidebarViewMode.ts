@@ -1,4 +1,16 @@
+import {
+  normalizeCategoryCounts,
+  type SidebarViewCategoryBadgeCounts,
+} from "@t3tools/client-runtime/state/workspace-badges";
 import { useSyncExternalStore } from "react";
+
+export {
+  formatSidebarUnreadCount,
+  getSidebarCategoryBadgeTotal,
+  resolveSidebarCategoryBadgeTone,
+  type SidebarViewBadgeTone,
+  type SidebarViewCategoryBadgeCounts,
+} from "@t3tools/client-runtime/state/workspace-badges";
 
 export type SidebarViewMode = "bots" | "tasks" | "projects";
 
@@ -6,14 +18,6 @@ export interface SidebarProjectLocateRequest {
   readonly environmentId: string;
   readonly projectId: string;
   readonly nonce: number;
-}
-
-export type SidebarViewBadgeTone = "pending_approval" | "running" | "unread";
-
-export interface SidebarViewCategoryBadgeCounts {
-  readonly pendingApproval: number;
-  readonly running: number;
-  readonly unread: number;
 }
 
 export interface SidebarViewUnreadCounts {
@@ -75,21 +79,6 @@ function emitUnread() {
   }
 }
 
-function normalizeUnreadCount(value: number): number {
-  if (!Number.isFinite(value) || value <= 0) return 0;
-  return Math.floor(value);
-}
-
-function normalizeCategoryCounts(
-  input: SidebarViewCategoryBadgeCounts,
-): SidebarViewCategoryBadgeCounts {
-  return {
-    pendingApproval: normalizeUnreadCount(input.pendingApproval),
-    running: normalizeUnreadCount(input.running),
-    unread: normalizeUnreadCount(input.unread),
-  };
-}
-
 function categoryCountsEqual(
   a: SidebarViewCategoryBadgeCounts,
   b: SidebarViewCategoryBadgeCounts,
@@ -97,25 +86,6 @@ function categoryCountsEqual(
   return (
     a.pendingApproval === b.pendingApproval && a.running === b.running && a.unread === b.unread
   );
-}
-
-export function getSidebarCategoryBadgeTotal(counts: SidebarViewCategoryBadgeCounts): number {
-  return counts.pendingApproval + counts.running + counts.unread;
-}
-
-export function resolveSidebarCategoryBadgeTone(
-  counts: SidebarViewCategoryBadgeCounts,
-): SidebarViewBadgeTone | null {
-  if (counts.pendingApproval > 0) return "pending_approval";
-  if (counts.running > 0) return "running";
-  if (counts.unread > 0) return "unread";
-  return null;
-}
-
-export function formatSidebarUnreadCount(count: number): string | null {
-  const normalized = normalizeUnreadCount(count);
-  if (normalized <= 0) return null;
-  return normalized > 99 ? "99+" : String(normalized);
 }
 
 export function getSidebarViewUnreadCounts(): SidebarViewUnreadCounts {

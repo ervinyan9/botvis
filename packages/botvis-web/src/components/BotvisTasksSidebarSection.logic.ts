@@ -1,3 +1,7 @@
+import {
+  isTaskRunUnread,
+  type TaskRunLocalReadOverride,
+} from "@t3tools/client-runtime/state/task-run-badges";
 import type {
   Conversation,
   Schedule,
@@ -14,6 +18,13 @@ import {
 } from "../scheduledTasksAdapter.ts";
 import { isThreadStatusRunning } from "./botLiveStatus.logic.ts";
 
+export {
+  countTaskRunBadgeCounts,
+  getTaskRunActivityAt,
+  isTaskRunUnread,
+  type TaskRunLocalReadOverride,
+} from "@t3tools/client-runtime/state/task-run-badges";
+
 export type TasksSidebarListMode = "runs" | "schedules";
 export type TasksSidebarStatusFilter =
   | "all"
@@ -25,14 +36,6 @@ export type TasksSidebarStatusFilter =
 export const TASKS_SIDEBAR_LIST_MODE_STORAGE_KEY = "botvis:tasks-sidebar-list-mode";
 export const TASKS_SIDEBAR_READ_STATE_STORAGE_KEY = "botvis:tasks-sidebar-read-state";
 export const DEFAULT_TASKS_SIDEBAR_LIST_MODE: TasksSidebarListMode = "runs";
-
-export type TaskRunLocalReadOverride =
-  | { readonly mode: "read"; readonly readAt: string }
-  | {
-      readonly mode: "unread";
-      readonly targetActivityAt: string;
-      readonly markedAt?: string | undefined;
-    };
 
 export type TaskRunIndicatorKind =
   | "approval"
@@ -786,64 +789,6 @@ export function formatDateGroupLabel(
   return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" }).format(date);
 }
 
-export function getTaskRunActivityAt(
-  run: Pick<SidebarTaskRunItem, "completedAt" | "startedAt" | "scheduledAt">,
-): string {
-  return run.completedAt ?? run.startedAt ?? run.scheduledAt;
-}
-
-export function isTaskRunUnread(
-  run: Pick<
-    SidebarTaskRunItem,
-    "status" | "completedAt" | "startedAt" | "scheduledAt" | "threadLastVisitedAt"
-  >,
-  options?: {
-    readonly localOverride?: TaskRunLocalReadOverride | null | undefined;
-    readonly localThreadLastVisitedAt?: string | null | undefined;
-  },
-): boolean {
-  if (run.status === "running" || run.status === "pending") {
-    return false;
-  }
-  const activityAt = getTaskRunActivityAt(run);
-  const activityMs = Date.parse(activityAt);
-  if (Number.isNaN(activityMs)) {
-    return false;
-  }
-  const candidates = [run.threadLastVisitedAt, options?.localThreadLastVisitedAt];
-  let latestVisitedMs = -Infinity;
-  for (const candidate of candidates) {
-    if (!candidate) continue;
-    const ms = Date.parse(candidate);
-    if (!Number.isNaN(ms) && ms > latestVisitedMs) {
-      latestVisitedMs = ms;
-    }
-  }
-  const localOverride = options?.localOverride ?? null;
-  if (localOverride) {
-    if (localOverride.mode === "unread") {
-      if (localOverride.targetActivityAt === activityAt) {
-        if (localOverride.markedAt) {
-          const markedMs = Date.parse(localOverride.markedAt);
-          if (!Number.isNaN(markedMs) && latestVisitedMs > markedMs) {
-            return false;
-          }
-        }
-        return true;
-      }
-    } else {
-      const overrideMs = Date.parse(localOverride.readAt);
-      if (!Number.isNaN(overrideMs) && overrideMs >= activityMs) {
-        return false;
-      }
-    }
-  }
-  if (latestVisitedMs !== -Infinity) {
-    return activityMs > latestVisitedMs;
-  }
-  return true;
-}
-
 /**
  * Resolves the indicator and text styling for a task execution record row so
  * unread/read visual states match the session list (`resolveSidebarThreadTitleStyle`
@@ -952,61 +897,6 @@ export function resolveTaskRunRowStyle(input: {
     errorColorClassName: "text-sidebar-muted-foreground/75",
     summaryColorClassName: "text-sidebar-muted-foreground/65",
   };
-}
-
-export interface TaskRunBadgeCounts {
-  readonly pendingApproval: number;
-  readonly running: number;
-  readonly unread: number;
-}
-
-export function countTaskRunBadgeCounts(
-  runs: ReadonlyArray<
-    Pick<
-      SidebarTaskRunItem,
-      | "key"
-      | "status"
-      | "needsApproval"
-      | "needsInput"
-      | "completedAt"
-      | "startedAt"
-      | "scheduledAt"
-      | "threadId"
-      | "environmentId"
-      | "threadLastVisitedAt"
-    >
-  >,
-  options: {
-    readonly localRunReadState: Readonly<Record<string, TaskRunLocalReadOverride>>;
-    readonly threadLastVisitedAtById: Readonly<Record<string, string>>;
-  },
-): TaskRunBadgeCounts {
-  let pendingApproval = 0;
-  let running = 0;
-  let unread = 0;
-  for (const run of runs) {
-    if (run.needsApproval || run.needsInput) {
-      pendingApproval += 1;
-      continue;
-    }
-    if (run.status === "running" || run.status === "pending") {
-      running += 1;
-      continue;
-    }
-    const localThreadLastVisitedAt =
-      run.threadId && run.environmentId
-        ? options.threadLastVisitedAtById[`${run.environmentId}:${run.threadId}`]
-        : undefined;
-    if (
-      isTaskRunUnread(run, {
-        localOverride: options.localRunReadState[run.key],
-        localThreadLastVisitedAt,
-      })
-    ) {
-      unread += 1;
-    }
-  }
-  return { pendingApproval, running, unread };
 }
 
 export function countUnreadTaskRuns(

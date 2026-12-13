@@ -52,26 +52,29 @@ export function WorkspaceSidebarTabs(props: {
     bots: formatTabBadgeAccessibilityLabel(m(WORKSPACE_TAB_LABELS.bots), tabBadges.bots, t),
     projects: formatTabBadgeAccessibilityLabel(
       m(WORKSPACE_TAB_LABELS.projects),
-      tabBadges.projects,
+      tabBadges.threads,
       t,
     ),
     threads: formatTabBadgeAccessibilityLabel(
       m(WORKSPACE_TAB_LABELS.threads),
-      tabBadges.projects,
+      tabBadges.threads,
       t,
     ),
-    schedules: m(WORKSPACE_TAB_LABELS.schedules),
+    schedules: formatTabBadgeAccessibilityLabel(
+      m(WORKSPACE_TAB_LABELS.schedules),
+      tabBadges.schedules,
+      t,
+    ),
     settings: gt("Settings"),
   } as const;
   const tabBadgeTexts: Record<string, string> = {};
   const tabBadgeColors: Record<string, string> = {};
-  if (tabBadges.bots.badgeText && tabBadges.bots.badgeColor) {
-    tabBadgeTexts.bots = tabBadges.bots.badgeText;
-    tabBadgeColors.bots = tabBadges.bots.badgeColor;
-  }
-  if (tabBadges.projects.badgeText && tabBadges.projects.badgeColor) {
-    tabBadgeTexts.threads = tabBadges.projects.badgeText;
-    tabBadgeColors.threads = tabBadges.projects.badgeColor;
+  for (const tab of tabs) {
+    const badge = tabBadges[tab];
+    if (badge.badgeText && badge.badgeColor) {
+      tabBadgeTexts[tab] = badge.badgeText;
+      tabBadgeColors[tab] = badge.badgeColor;
+    }
   }
   const selectTab = useSelectWorkspaceTab();
   const { colors, colorScheme } = useControlTheme();

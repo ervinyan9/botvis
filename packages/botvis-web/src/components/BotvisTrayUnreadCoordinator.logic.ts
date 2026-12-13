@@ -1,7 +1,18 @@
 import type { Conversation } from "@botvis/contracts";
-import type {
-  EnvironmentProject,
-  EnvironmentThreadShell,
+import {
+  buildProjectLookup,
+  countBotBadges,
+  countProjectBadges,
+  isBotvisInternalThread,
+  isListedThread,
+  isThreadClaimed,
+  resolveProjectThreadBadge,
+  type SidebarViewCategoryBadgeCounts,
+} from "@t3tools/client-runtime/state/workspace-badges";
+import {
+  threadRuntimeIsActive,
+  type EnvironmentProject,
+  type EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/models";
 import type {
   DesktopTrayStatus,
@@ -41,31 +52,11 @@ interface SortableTrayEntry {
 
 const MAX_VISIBLE_TRAY_ITEMS = 5;
 const MAX_RECENT_TRAY_ITEMS = 8;
-const BOTVIS_CHAT_PROJECT_ID = "botvis-chat-project";
 
 function parseSortTimeMs(iso: string | null | undefined): number {
   if (!iso) return 0;
   const parsed = Date.parse(iso);
   return Number.isFinite(parsed) ? parsed : 0;
-}
-
-function isBotvisInternalThread(thread: Pick<EnvironmentThreadShell, "id" | "projectId">): boolean {
-  if (thread.id.startsWith("botvis:task:")) {
-    return thread.projectId === BOTVIS_CHAT_PROJECT_ID;
-  }
-  return thread.id.startsWith("botvis:") || thread.projectId === BOTVIS_CHAT_PROJECT_ID;
-}
-
-function isListedThread(thread: EnvironmentThreadShell): boolean {
-  return thread.lineage.relationshipToParent !== "subagent" && thread.lineage.sideChat !== true;
-}
-
-function isThreadClaimed(
-  claimed: ReadonlySet<string>,
-  environmentId: string,
-  threadKey: string,
-): boolean {
-  return claimed.has(threadKey) || claimed.has(`${environmentId}\u0000*`);
 }
 
 function isFailedRunStatus(status: string | null | undefined): boolean {
@@ -75,106 +66,6 @@ function isFailedRunStatus(status: string | null | undefined): boolean {
 function formatTrayCountBadge(count: number): string {
   if (count <= 0) return "";
   return count > 99 ? " 99+" : ` ${count}`;
-}
-
-function isThreadActiveRuntime(thread: EnvironmentThreadShell): boolean {
-  const status = thread.runtime?.status;
-  return (
-    status === "preparing" ||
-    status === "queued" ||
-    status === "starting" ||
-    status === "running" ||
-    status === "waiting"
-  );
-}
-
-function isThreadSnoozed(thread: EnvironmentThreadShell, nowMs: number): boolean {
-  if (!thread.snoozedUntil) return false;
-  const untilMs = Date.parse(thread.snoozedUntil);
-  return Number.isFinite(untilMs) && untilMs > nowMs;
-}
-
-function resolveLastVisitedAt(
-  serverLastVisitedAt: string | null | undefined,
-  localLastVisitedAt: string | undefined,
-): string | undefined {
-  if (serverLastVisitedAt === undefined) return localLastVisitedAt;
-  return serverLastVisitedAt ?? undefined;
-}
-
-function threadNeedsUserAttention(
-  thread: EnvironmentThreadShell,
-  lastVisitedAt: string | undefined,
-): boolean {
-  if (thread.hasPendingApprovals || thread.pendingSubagentRequest === "approval") {
-    return true;
-  }
-  if (thread.hasPendingUserInput || thread.pendingSubagentRequest === "user_input") {
-    return true;
-  }
-  if ((thread.pendingGuestMessageCount ?? 0) > 0) {
-    return true;
-  }
-  if (thread.runtime?.status === "failed") {
-    if (thread.runtime.lastErrorClass === "usage_limit") {
-      return true;
-    }
-    if (thread.latestRun?.status !== "failed") {
-      return true;
-    }
-    if (!lastVisitedAt) return true;
-    const failedAtMs = Date.parse(
-      thread.latestRun.completedAt ??
-        thread.latestRun.startedAt ??
-        thread.latestRun.requestedAt ??
-        "",
-    );
-    const visitedAtMs = Date.parse(lastVisitedAt);
-    if (Number.isNaN(failedAtMs) || Number.isNaN(visitedAtMs)) return true;
-    return failedAtMs > visitedAtMs;
-  }
-  return false;
-}
-
-function threadHasUnreadCompletion(
-  thread: EnvironmentThreadShell,
-  lastVisitedAt: string | undefined,
-): boolean {
-  if (!thread.latestRun?.completedAt) return false;
-  if (thread.latestRun.status === "interrupted" || thread.latestRun.status === "cancelled") {
-    return false;
-  }
-  const completedAt = Date.parse(thread.latestRun.completedAt);
-  if (Number.isNaN(completedAt)) return false;
-  if (!lastVisitedAt) return false;
-
-  const visitedAt = Date.parse(lastVisitedAt);
-  if (Number.isNaN(visitedAt)) return true;
-  return completedAt > visitedAt;
-}
-
-function threadHasUnreadWake(
-  thread: EnvironmentThreadShell,
-  options: { readonly nowMs: number; readonly lastVisitedAt: string | undefined },
-): boolean {
-  if (thread.lastVisitedAt === undefined || thread.settledOverride === "settled") return false;
-  if (!thread.snoozedUntil) return false;
-  const wokeAtMs = Date.parse(thread.snoozedUntil);
-  if (!Number.isFinite(wokeAtMs) || wokeAtMs > options.nowMs) return false;
-  const seenAt = [options.lastVisitedAt, thread.latestRun?.completedAt]
-    .map((value) => (value ? Date.parse(value) : NaN))
-    .filter((ms) => !Number.isNaN(ms));
-  return seenAt.every((ms) => ms < wokeAtMs);
-}
-
-function buildProjectLookup(
-  projects: ReadonlyArray<EnvironmentProject>,
-): ReadonlyMap<string, EnvironmentProject> {
-  const map = new Map<string, EnvironmentProject>();
-  for (const project of projects) {
-    map.set(`${project.environmentId}:${project.id}`, project);
-  }
-  return map;
 }
 
 function sortTrayEntries(entries: SortableTrayEntry[]): DesktopTrayUnreadItem[] {
@@ -274,7 +165,7 @@ export function buildTrayUnreadState(input: TrayUnreadBuildInput): DesktopTrayUn
       const liveStep = formatSidebarPreviewText(livePreviewByThreadKey?.[key]);
       const startingLabel = formatSidebarPreviewText(thread.latestRun?.providerStartingLabel);
 
-      if (isThreadActiveRuntime(thread)) {
+      if (threadRuntimeIsActive(thread.runtime)) {
         runningBotIdsCoveredByThread.add(bot.id);
         runningEntries.push({
           sortTimeMs: parseSortTimeMs(thread.updatedAt ?? thread.runtime?.activityStartedAt),
@@ -321,10 +212,8 @@ export function buildTrayUnreadState(input: TrayUnreadBuildInput): DesktopTrayUn
 
     const title = formatThreadTitle(thread, project, untitledThread);
     const latestText = formatSidebarPreviewText(thread.source.latestVisibleMessage?.text);
-    const lastVisitedAt = resolveLastVisitedAt(thread.lastVisitedAt, threadLastVisitedAtById[key]);
-    const needsAttention = threadNeedsUserAttention(thread, lastVisitedAt);
-
-    if (!needsAttention && isThreadActiveRuntime(thread)) {
+    const badge = resolveProjectThreadBadge(thread, nowMs, threadLastVisitedAtById[key]);
+    if (badge === "running") {
       const liveStep = formatSidebarPreviewText(livePreviewByThreadKey?.[key]);
       const startingLabel = formatSidebarPreviewText(thread.latestRun?.providerStartingLabel);
       runningEntries.push({
@@ -371,17 +260,7 @@ export function buildTrayUnreadState(input: TrayUnreadBuildInput): DesktopTrayUn
       });
     }
 
-    if (
-      !needsAttention &&
-      (thread.settledOverride === "settled" || isThreadSnoozed(thread, nowMs))
-    ) {
-      continue;
-    }
-
-    const isUnread =
-      threadHasUnreadCompletion(thread, lastVisitedAt) ||
-      threadHasUnreadWake(thread, { nowMs, lastVisitedAt });
-    if (!needsAttention && !isUnread) continue;
+    if (badge === null) continue;
 
     const sortTimeMs = parseSortTimeMs(thread.latestRun?.completedAt ?? thread.updatedAt);
     if (isFailedRunStatus(thread.latestRun?.status) || isFailedRunStatus(thread.runtime?.status)) {
@@ -536,25 +415,12 @@ export function resolveTrayThreadProjectRef(
   };
 }
 
-export interface SidebarCategoryBadgeCounts {
-  readonly pendingApproval: number;
-  readonly running: number;
-  readonly unread: number;
-}
+export type SidebarCategoryBadgeCounts = SidebarViewCategoryBadgeCounts;
 
 export interface SidebarUnreadCategoryCounts {
   readonly bots: SidebarCategoryBadgeCounts;
   readonly projects: SidebarCategoryBadgeCounts;
   readonly tasks: SidebarCategoryBadgeCounts;
-}
-
-function isThreadPendingApprovalOrInput(thread: EnvironmentThreadShell): boolean {
-  return Boolean(
-    thread.hasPendingApprovals ||
-    thread.pendingSubagentRequest === "approval" ||
-    thread.hasPendingUserInput ||
-    thread.pendingSubagentRequest === "user_input",
-  );
 }
 
 export function buildSidebarCategoryBadgeCounts(
@@ -585,84 +451,15 @@ export function buildSidebarCategoryBadgeCounts(
         })
       : rawBots;
 
-  const projectsByKey = buildProjectLookup(projects);
-
-  let botsPendingApproval = 0;
-  let botsRunning = 0;
-  let botsUnread = 0;
-
-  for (const bot of bots) {
-    if (bot.enabled === false) continue;
-    const attention = (bot.approvals ?? 0) + (bot.needsAction ?? 0);
-    if (attention > 0) {
-      botsPendingApproval += 1;
-    } else if (bot.running > 0 || (bot.waiting ?? 0) > 0) {
-      botsRunning += 1;
-    } else if (isBotCompletionUnread(bot, localBotReadState[bot.id])) {
-      botsUnread += 1;
-    }
-  }
-
-  let projectsPendingApproval = 0;
-  let projectsRunning = 0;
-  let projectsUnread = 0;
-
-  for (const thread of threads) {
-    if (
-      thread.archivedAt !== null ||
-      thread.deletedAt !== null ||
-      thread.sidebarHidden === true ||
-      !isListedThread(thread)
-    ) {
-      continue;
-    }
-
-    const key = `${thread.environmentId}:${thread.id}`;
-    if (extractConversationIdFromHostThreadId(thread.id)) continue;
-    if (isBotvisInternalThread(thread)) continue;
-    if (isThreadClaimed(claimedThreadKeys, thread.environmentId, key)) continue;
-
-    const project = projectsByKey.get(`${thread.environmentId}:${thread.projectId}`);
-    if (project?.archivedAt != null) continue;
-
-    if (isThreadPendingApprovalOrInput(thread)) {
-      projectsPendingApproval += 1;
-      continue;
-    }
-
-    const lastVisitedAt = resolveLastVisitedAt(thread.lastVisitedAt, threadLastVisitedAtById[key]);
-    const needsAttention = threadNeedsUserAttention(thread, lastVisitedAt);
-    if (!needsAttention && isThreadActiveRuntime(thread)) {
-      projectsRunning += 1;
-      continue;
-    }
-
-    if (
-      !needsAttention &&
-      (thread.settledOverride === "settled" || isThreadSnoozed(thread, nowMs))
-    ) {
-      continue;
-    }
-
-    const isUnread =
-      threadHasUnreadCompletion(thread, lastVisitedAt) ||
-      threadHasUnreadWake(thread, { nowMs, lastVisitedAt });
-    if (needsAttention || isUnread) {
-      projectsUnread += 1;
-    }
-  }
-
   return {
-    bots: {
-      pendingApproval: botsPendingApproval,
-      running: botsRunning,
-      unread: botsUnread,
-    },
-    projects: {
-      pendingApproval: projectsPendingApproval,
-      running: projectsRunning,
-      unread: projectsUnread,
-    },
+    bots: countBotBadges(bots, (bot) => isBotCompletionUnread(bot, localBotReadState[bot.id])),
+    projects: countProjectBadges({
+      projects,
+      threads,
+      claimedThreadKeys,
+      threadLastVisitedAtById,
+      nowMs,
+    }),
     tasks: {
       pendingApproval: Math.max(0, Math.floor(taskCounts?.pendingApproval ?? 0)),
       running: Math.max(0, Math.floor(taskCounts?.running ?? 0)),

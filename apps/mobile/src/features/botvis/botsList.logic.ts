@@ -1,3 +1,4 @@
+import { isThreadPendingApprovalOrInput } from "@t3tools/client-runtime/state/workspace-badges";
 import type {
   EnvironmentThreadShell,
   ThreadStructureTurnItem,
@@ -380,9 +381,9 @@ export function mergeBotsWithLiveThreads(
 
     const agg = getOrCreate(botId);
     const runtimeStatus = thread.runtime?.status ?? null;
-    const running = isThreadStatusRunning(runtimeStatus);
-    const waiting = !running && isThreadStatusWaiting(runtimeStatus);
-    const attention = thread.hasPendingApprovals || thread.hasPendingUserInput;
+    const attention = isThreadPendingApprovalOrInput(thread);
+    const running = !attention && isThreadStatusRunning(runtimeStatus);
+    const waiting = !attention && !running && isThreadStatusWaiting(runtimeStatus);
 
     if (running) {
       agg.runningCount += 1;

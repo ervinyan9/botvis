@@ -403,6 +403,14 @@
       "types": "./src/state/threadAttentionBadge.ts",
       "default": "./src/state/threadAttentionBadge.ts"
     },
+    "./state/workspace-badges": {
+      "types": "./src/state/workspaceBadges.ts",
+      "default": "./src/state/workspaceBadges.ts"
+    },
+    "./state/task-run-badges": {
+      "types": "./src/state/taskRunBadges.ts",
+      "default": "./src/state/taskRunBadges.ts"
+    },
     "./state/thread-inbox": {
       "types": "./src/state/threadInbox.ts",
       "default": "./src/state/threadInbox.ts"

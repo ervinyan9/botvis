@@ -8,6 +8,7 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 
+import { isThreadStatusRunning } from "./botsList.logic";
 import { formatShortTime, type BotvisMobileLocale } from "./i18n";
 import type {
   Schedule,
@@ -424,6 +425,9 @@ export function buildScheduleChildConversationId(rootTaskId: string): string {
 }
 
 export interface MobileScheduleRunItem {
+  readonly needsApproval: boolean;
+  readonly needsInput: boolean;
+  readonly threadLastVisitedAt: string | null;
   readonly key: string;
   readonly kind: "bot" | "project";
   readonly occurrenceId: string | null;
@@ -461,6 +465,10 @@ export type MobileRunListRow =
     };
 
 export interface MobileScheduleRunThreadLike extends ExecutionThreadMatchCandidate {
+  readonly hasPendingApprovals?: boolean | undefined;
+  readonly hasPendingUserInput?: boolean | undefined;
+  readonly pendingSubagentRequest?: "approval" | "user_input" | null | undefined;
+  readonly lastVisitedAt?: string | null | undefined;
   readonly runtime?:
     | {
         readonly status?: string | null | undefined;
@@ -510,9 +518,22 @@ export function formatMobileRunDuration(
   return remMin > 0 ? `${hours}h ${remMin}m` : `${hours}h`;
 }
 
+function scheduleRunAttention(thread?: MobileScheduleRunThreadLike) {
+  const needsApproval = Boolean(
+    thread?.hasPendingApprovals || thread?.pendingSubagentRequest === "approval",
+  );
+  return {
+    needsApproval,
+    needsInput:
+      !needsApproval &&
+      Boolean(thread?.hasPendingUserInput || thread?.pendingSubagentRequest === "user_input"),
+    threadLastVisitedAt: thread?.lastVisitedAt ?? null,
+  };
+}
+
 function resolveThreadStatus(thread: MobileScheduleRunThreadLike): ScheduleOccurrenceStatus {
   const runtimeStatus = thread.runtime?.status ?? null;
-  if (runtimeStatus === "running" || runtimeStatus === "starting") return "running";
+  if (isThreadStatusRunning(runtimeStatus)) return "running";
   if (runtimeStatus === "error" || thread.latestRun?.status === "error") return "failed";
   if (thread.latestRun?.status === "interrupted" || thread.latestRun?.status === "cancelled") {
     return "skipped";
@@ -520,17 +541,16 @@ function resolveThreadStatus(thread: MobileScheduleRunThreadLike): ScheduleOccur
   return "completed";
 }
 
-export function buildMobileScheduleRuns(input: {
+interface MobileScheduleRunsInput {
   readonly environmentId: EnvironmentId;
   readonly schedules: ReadonlyArray<UnifiedMobileScheduleItem>;
   readonly occurrences: ReadonlyArray<ScheduleOccurrence>;
   readonly botAvatarById?: ReadonlyMap<string, string | null> | undefined;
   readonly conversationIds?: ReadonlySet<string> | undefined;
   readonly threads?: ReadonlyArray<MobileScheduleRunThreadLike> | undefined;
-}): {
-  readonly allRuns: ReadonlyArray<MobileScheduleRunItem>;
-  readonly runsByScheduleKey: ReadonlyMap<string, ReadonlyArray<MobileScheduleRunItem>>;
-} {
+}
+
+export function collectMobileScheduleRuns(input: MobileScheduleRunsInput): MobileScheduleRunItem[] {
   const {
     environmentId,
     schedules,
@@ -552,20 +572,18 @@ export function buildMobileScheduleRuns(input: {
   }
 
   const allRuns: MobileScheduleRunItem[] = [];
-  const runsByScheduleKey = new Map<string, MobileScheduleRunItem[]>();
-
-  const pushRun = (run: MobileScheduleRunItem) => {
-    allRuns.push(run);
-    const list = runsByScheduleKey.get(run.scheduleKey) ?? [];
-    list.push(run);
-    runsByScheduleKey.set(run.scheduleKey, list);
-  };
-
   for (const occ of occurrences) {
     const schedule = botScheduleById.get(occ.scheduleId);
     const botId = schedule?.botId ?? occ.botId ?? null;
     const rootTaskId = occ.rootTaskId?.trim() || null;
-    const expectedConvId = rootTaskId ? buildScheduleChildConversationId(rootTaskId) : null;
+    const rootConvId = rootTaskId ? buildScheduleChildConversationId(rootTaskId) : null;
+    const fallbackId = buildScheduleChildConversationId(`occ_${occ.id}`);
+    const expectedConvId =
+      rootConvId && conversationIds?.has(rootConvId)
+        ? rootConvId
+        : conversationIds?.has(fallbackId)
+          ? fallbackId
+          : rootConvId;
     const hasConversation = Boolean(expectedConvId && conversationIds?.has(expectedConvId));
     const expectedThreadId = expectedConvId ? (`botvis:conv:${expectedConvId}` as ThreadId) : null;
     const hostThread = expectedThreadId ? threadById.get(String(expectedThreadId)) : undefined;
@@ -573,14 +591,15 @@ export function buildMobileScheduleRuns(input: {
     let status: ScheduleOccurrenceStatus = occ.status;
     if (
       hostThread &&
-      (hostThread.runtime?.status === "running" || hostThread.runtime?.status === "starting") &&
+      isThreadStatusRunning(hostThread.runtime?.status) &&
       occ.status !== "completed" &&
       occ.status !== "failed"
     ) {
       status = "running";
     }
 
-    pushRun({
+    allRuns.push({
+      ...scheduleRunAttention(hostThread),
       key: `occ:${occ.id}`,
       kind: "bot",
       occurrenceId: occ.id,
@@ -608,7 +627,8 @@ export function buildMobileScheduleRuns(input: {
     const matched = findMatchingExecutionThreads(item, threads);
     if (matched.length > 0) {
       for (const thread of matched) {
-        pushRun({
+        allRuns.push({
+          ...scheduleRunAttention(thread),
           key: `host-thread:${thread.id}`,
           kind: "project",
           occurrenceId: null,
@@ -640,7 +660,8 @@ export function buildMobileScheduleRuns(input: {
           : item.lastRunStatus === "failed"
             ? "failed"
             : "completed";
-      pushRun({
+      allRuns.push({
+        ...scheduleRunAttention(),
         key: `host-last:${item.id}:${item.lastRunAt}`,
         kind: "project",
         occurrenceId: null,
@@ -664,14 +685,25 @@ export function buildMobileScheduleRuns(input: {
     }
   }
 
+  return allRuns;
+}
+
+export function buildMobileScheduleRuns(input: MobileScheduleRunsInput): {
+  readonly allRuns: ReadonlyArray<MobileScheduleRunItem>;
+  readonly runsByScheduleKey: ReadonlyMap<string, ReadonlyArray<MobileScheduleRunItem>>;
+} {
+  const allRuns = collectMobileScheduleRuns(input);
+  const runsByScheduleKey = new Map<string, MobileScheduleRunItem[]>();
   const sortDesc = (left: MobileScheduleRunItem, right: MobileScheduleRunItem) => {
     const diff =
       (parseSortableMs(right.scheduledAt) ?? 0) - (parseSortableMs(left.scheduledAt) ?? 0);
     return diff !== 0 ? diff : left.key.localeCompare(right.key);
   };
   allRuns.sort(sortDesc);
-  for (const list of runsByScheduleKey.values()) {
-    list.sort(sortDesc);
+  for (const run of allRuns) {
+    const list = runsByScheduleKey.get(run.scheduleKey) ?? [];
+    list.push(run);
+    runsByScheduleKey.set(run.scheduleKey, list);
   }
 
   return { allRuns, runsByScheduleKey };

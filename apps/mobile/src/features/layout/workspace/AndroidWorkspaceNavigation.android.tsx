@@ -114,20 +114,19 @@ export function AndroidWorkspaceNavigation(props: {
   } as const;
   const tabAccessibilityLabels = {
     bots: formatTabBadgeAccessibilityLabel(tabLabels.bots, tabBadges.bots, t),
-    projects: formatTabBadgeAccessibilityLabel(tabLabels.projects, tabBadges.projects, t),
-    threads: formatTabBadgeAccessibilityLabel(tabLabels.threads, tabBadges.projects, t),
-    schedules: tabLabels.schedules,
+    projects: formatTabBadgeAccessibilityLabel(tabLabels.projects, tabBadges.threads, t),
+    threads: formatTabBadgeAccessibilityLabel(tabLabels.threads, tabBadges.threads, t),
+    schedules: formatTabBadgeAccessibilityLabel(tabLabels.schedules, tabBadges.schedules, t),
     settings: tabLabels.settings,
   } as const;
   const tabBadgeTexts: Record<string, string> = {};
   const tabBadgeColors: Record<string, number> = {};
-  if (tabBadges.bots.badgeText && tabBadges.bots.badgeColor) {
-    tabBadgeTexts.bots = tabBadges.bots.badgeText;
-    tabBadgeColors.bots = nativeColor(tabBadges.bots.badgeColor);
-  }
-  if (tabBadges.projects.badgeText && tabBadges.projects.badgeColor) {
-    tabBadgeTexts.threads = tabBadges.projects.badgeText;
-    tabBadgeColors.threads = nativeColor(tabBadges.projects.badgeColor);
+  for (const tab of tabs) {
+    const badge = tabBadges[tab];
+    if (badge.badgeText && badge.badgeColor) {
+      tabBadgeTexts[tab] = badge.badgeText;
+      tabBadgeColors[tab] = nativeColor(badge.badgeColor);
+    }
   }
   const newThreadLabel = gt("New session", { $context: "button to start a new session" });
   const { containerColor, indicatorColor, selectedColor, unselectedColor } =

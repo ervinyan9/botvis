@@ -1,3 +1,4 @@
+import { countTaskRunBadgeCounts } from "@t3tools/client-runtime/state/task-run-badges";
 import { EnvironmentId, ProjectId, ScheduledTaskId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -338,6 +339,45 @@ describe("findMatchingExecutionThreads", () => {
 });
 
 describe("mobile schedule runs helpers", () => {
+  it("counts project runs once and clears a read result until the next completion", () => {
+    const { allRuns } = buildMobileScheduleRuns({
+      environmentId: ENV_1,
+      schedules: [
+        makeProjectItem({ threadId: ThreadId.make("run-1") }),
+        makeProjectItem({ id: "pending", lastRunStatus: "running" }),
+        makeProjectItem({ id: "finished" }),
+      ],
+      threads: [
+        {
+          id: "run-1",
+          environmentId: ENV_1,
+          title: "Run",
+          scheduledTaskId: "task-1",
+          updatedAt: "2026-12-08T02:00:00Z",
+          runtime: { status: "running" },
+          hasPendingUserInput: true,
+        },
+      ],
+      occurrences: [],
+    });
+    expect(countTaskRunBadgeCounts(allRuns)).toEqual({ pendingApproval: 1, running: 1, unread: 1 });
+    const read = {
+      localRunReadState: {
+        "host-last:finished:2026-12-08T02:00:00Z": {
+          mode: "read" as const,
+          readAt: "2026-12-08T02:01:00Z",
+        },
+      },
+    };
+    expect(countTaskRunBadgeCounts(allRuns, read).unread).toBe(0);
+    expect(
+      countTaskRunBadgeCounts(
+        allRuns.map((run) => ({ ...run, completedAt: "2026-12-08T03:00:00Z" })),
+        read,
+      ).unread,
+    ).toBe(1);
+  });
+
   it("builds grouped daily run rows, counts failures, and links child conversations", () => {
     const botSchedule = makeBotItem({
       id: "sched-xhs",
@@ -375,12 +415,32 @@ describe("mobile schedule runs helpers", () => {
           error: null,
         },
       ],
-      conversationIds: new Set([buildScheduleChildConversationId("task-1")]),
+      conversationIds: new Set([
+        buildScheduleChildConversationId("task-1"),
+        "conv_sched_occ_occ-yesterday",
+      ]),
+      threads: [
+        {
+          id: "botvis:conv:conv_sched_task-1",
+          title: "",
+          updatedAt: "2026-12-11T01:31:15Z",
+          pendingSubagentRequest: "approval",
+        },
+        {
+          id: "botvis:conv:conv_sched_occ_occ-yesterday",
+          title: "",
+          updatedAt: "2026-12-10T01:31:15Z",
+          lastVisitedAt: "2026-12-10T01:31:15Z",
+        },
+      ],
     });
 
     expect(allRuns.map((r) => r.key)).toEqual(["occ:occ-today", "occ:occ-yesterday"]);
     expect(allRuns[0]?.conversationId).toBe("conv_sched_task-1");
-    expect(allRuns[1]?.conversationId).toBeNull();
+    expect(allRuns[1]?.conversationId).toBe("conv_sched_occ_occ-yesterday");
+    expect(countTaskRunBadgeCounts(allRuns)).toEqual({ pendingApproval: 1, running: 0, unread: 0 });
+    expect(allRuns[0]?.needsApproval).toBe(true);
+    expect(allRuns[1]?.threadLastVisitedAt).toBe("2026-12-10T01:31:15Z");
     expect(runsByScheduleKey.get(botSchedule.key)?.length).toBe(2);
 
     const summary = summarizeMobileScheduleRuns(allRuns, now);

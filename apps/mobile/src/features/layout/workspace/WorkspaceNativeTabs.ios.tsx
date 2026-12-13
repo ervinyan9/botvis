@@ -250,13 +250,10 @@ export function WorkspaceNativeTabs(props: {
             if (slot === "settings") return null;
             const tab = primaryTabs[index];
             if (!tab) return null;
-            const badge =
-              tab === "bots" ? tabBadges.bots : tab === "threads" ? tabBadges.projects : null;
+            const badge = tab === "projects" ? tabBadges.threads : tabBadges[tab];
             const baseLabel = m(WORKSPACE_TAB_LABELS[tab]);
-            const accessibilityLabel = badge
-              ? formatTabBadgeAccessibilityLabel(baseLabel, badge, t)
-              : baseLabel;
-            const badgeAppearance = badge?.badgeColor
+            const accessibilityLabel = formatTabBadgeAccessibilityLabel(baseLabel, badge, t);
+            const badgeAppearance = badge.badgeColor
               ? {
                   stacked: {
                     normal: { tabBarItemBadgeBackgroundColor: badge.badgeColor },
@@ -278,7 +275,7 @@ export function WorkspaceNativeTabs(props: {
                 key={slot}
                 screenKey={slot}
                 title=""
-                badgeValue={badge?.badgeText ?? undefined}
+                badgeValue={badge.badgeText ?? undefined}
                 tabBarItemAccessibilityLabel={accessibilityLabel}
                 specialEffects={{
                   repeatedTabSelection: {
