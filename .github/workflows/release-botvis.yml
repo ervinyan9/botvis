@@ -293,6 +293,7 @@ jobs:
 
       - name: Package macOS DMG, notarize, staple, and archive ZIP
         if: matrix.platform == 'mac'
+        timeout-minutes: 25
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -318,11 +319,11 @@ jobs:
           HDIUTIL_OK=0
           for attempt in 1 2 3 4 5; do
             rm -f "$DMG_PATH"
-            if hdiutil create -volname "Botvis" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH"; then
+            if perl -e 'alarm 300; exec @ARGV' -- hdiutil create -volname "Botvis" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH"; then
               HDIUTIL_OK=1
               break
             fi
-            echo "hdiutil create failed (attempt $attempt/5), retrying in 5s..."
+            echo "hdiutil create failed or timed out (attempt $attempt/5), retrying in 5s..."
             sleep 5
           done
           if [ "$HDIUTIL_OK" -ne 1 ]; then
@@ -349,7 +350,22 @@ jobs:
             if [ "${#NOTARY_ARGS[@]}" -gt 0 ]; then
               echo "Submitting $DMG_PATH to Apple Notary Service..."
               NOTARY_JSON="$RUNNER_TEMP/notary-result.json"
-              xcrun notarytool submit "$DMG_PATH" "${NOTARY_ARGS[@]}" --wait --output-format json | tee "$NOTARY_JSON"
+              NOTARY_OK=0
+              for attempt in 1 2; do
+                rm -f "$NOTARY_JSON"
+                if perl -e 'alarm 600; exec @ARGV' -- xcrun notarytool submit "$DMG_PATH" "${NOTARY_ARGS[@]}" --wait --timeout 10m --output-format json | tee "$NOTARY_JSON"; then
+                  NOTARY_OK=1
+                  break
+                fi
+                if [ "$attempt" -lt 2 ]; then
+                  echo "::warning::notarytool submit failed or timed out (attempt ${attempt}/2), retrying in 10s..."
+                  sleep 10
+                fi
+              done
+              if [ "$NOTARY_OK" -ne 1 ]; then
+                echo "::error::Apple notarization submit failed after 2 attempts"
+                exit 1
+              fi
 
               SUB_ID="$(node -e 'const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); console.log(d.id || "");' "$NOTARY_JSON")"
               STATUS="$(node -e 'const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); console.log(d.status || "");' "$NOTARY_JSON")"
