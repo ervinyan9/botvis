@@ -7,14 +7,12 @@ import * as NodeURL from "node:url";
 
 const DESKTOP_SHELL_PATTERNS = [
   /^apps\/desktop-wails\//,
+  // Desktop OTA ships only apps/web/dist. The Node runtime is bundled with the installer.
+  /^(?:apps\/server|packages\/botvis-server)\/src\/(?!.*\.test\.)/,
   /^scripts\/build-wails-desktop\.mjs$/,
 ];
 
-const DESKTOP_OTA_PATTERNS = [
-  /^apps\/web\//,
-  /^apps\/server\//,
-  /^packages\//,
-];
+const DESKTOP_OTA_PATTERNS = [/^apps\/web\//, /^apps\/server\//, /^packages\//];
 
 const MOBILE_SHELL_PATTERNS = [
   /^apps\/mobile\/modules\//,
@@ -102,10 +100,14 @@ function parseArgs(argv) {
 
 function resolvePreviousReleaseTag(headRef) {
   try {
-    const tags = NodeChildProcess.execFileSync("git", ["tag", "--sort=-creatordate", "--merged", headRef], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    })
+    const tags = NodeChildProcess.execFileSync(
+      "git",
+      ["tag", "--sort=-creatordate", "--merged", headRef],
+      {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      },
+    )
       .split(/\r?\n/)
       .map((t) => t.trim())
       .filter((t) => /^v\d+\.\d+\.\d+/.test(t));
@@ -127,10 +129,14 @@ function resolvePreviousReleaseTag(headRef) {
 }
 
 function listChangedFiles(baseRef, headRef) {
-  const output = NodeChildProcess.execFileSync("git", ["diff", "--name-only", `${baseRef}..${headRef}`], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "inherit"],
-  });
+  const output = NodeChildProcess.execFileSync(
+    "git",
+    ["diff", "--name-only", `${baseRef}..${headRef}`],
+    {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "inherit"],
+    },
+  );
   return output
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -214,14 +220,22 @@ function main() {
     console.log(`Desktop mode: ${result.desktopMode}`);
     console.log(`Mobile mode:  ${result.mobileMode}`);
     if (result.reasons.desktopShellFiles.length > 0) {
-      console.log(`  Desktop shell triggers (${result.reasons.desktopShellFiles.length}): ${result.reasons.desktopShellFiles.slice(0, 5).join(", ")}`);
+      console.log(
+        `  Desktop shell triggers (${result.reasons.desktopShellFiles.length}): ${result.reasons.desktopShellFiles.slice(0, 5).join(", ")}`,
+      );
     } else if (result.reasons.desktopOtaFiles.length > 0) {
-      console.log(`  Desktop OTA files (${result.reasons.desktopOtaFiles.length}): ${result.reasons.desktopOtaFiles.slice(0, 5).join(", ")}`);
+      console.log(
+        `  Desktop OTA files (${result.reasons.desktopOtaFiles.length}): ${result.reasons.desktopOtaFiles.slice(0, 5).join(", ")}`,
+      );
     }
     if (result.reasons.mobileShellFiles.length > 0) {
-      console.log(`  Mobile shell triggers (${result.reasons.mobileShellFiles.length}): ${result.reasons.mobileShellFiles.slice(0, 5).join(", ")}`);
+      console.log(
+        `  Mobile shell triggers (${result.reasons.mobileShellFiles.length}): ${result.reasons.mobileShellFiles.slice(0, 5).join(", ")}`,
+      );
     } else if (result.reasons.mobileOtaFiles.length > 0) {
-      console.log(`  Mobile OTA files (${result.reasons.mobileOtaFiles.length}): ${result.reasons.mobileOtaFiles.slice(0, 5).join(", ")}`);
+      console.log(
+        `  Mobile OTA files (${result.reasons.mobileOtaFiles.length}): ${result.reasons.mobileOtaFiles.slice(0, 5).join(", ")}`,
+      );
     }
   }
 }

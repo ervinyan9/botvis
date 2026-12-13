@@ -21,6 +21,19 @@ describe("classifyChangedFiles", () => {
     expect(result.mobileMode).toBe("shell");
   });
 
+  it.each([
+    "apps/server/src/scheduledTasks/ScheduledTaskService.ts",
+    "packages/botvis-server/src/botWebhooks.ts",
+  ])("repackages the embedded server for %s without rebuilding native mobile", (file) => {
+    const result = classifyChangedFiles([
+      file,
+      "apps/mobile/src/features/botvis/QuickSettingsDrawer.tsx",
+    ]);
+    expect(result.desktopMode).toBe("shell");
+    expect(result.reasons.desktopShellFiles).toEqual([file]);
+    expect(result.mobileMode).toBe("ota");
+  });
+
   it("keeps desktop as ota when only mobile native code changed", () => {
     const result = classifyChangedFiles([
       "apps/web/src/App.tsx",
