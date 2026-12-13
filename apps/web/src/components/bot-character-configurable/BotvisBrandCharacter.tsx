@@ -79,6 +79,17 @@ export function BotvisBrandCharacter({
     >
       {!decorative && <BotvisBrandCharacterTitle id={`${id}-title`} label={label} state={state} />}
       <defs>
+        <linearGradient
+          id={`${id}-badge`}
+          x1="92"
+          y1="88"
+          x2="114"
+          y2="114"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop offset="0%" stopColor="#FFB830" />
+          <stop offset="100%" stopColor="#F5820D" />
+        </linearGradient>
         <clipPath id={`${id}-lid`}>
           <rect className="cbc-lid" x="28" y="51" width="72" height="80" />
         </clipPath>
@@ -150,6 +161,20 @@ export function BotvisBrandCharacter({
                 </g>
               </g>
             </g>
+          </g>
+          <g className="cbc-brand-badge">
+            <circle
+              cx="102"
+              cy="101"
+              r="14.5"
+              fill={`url(#${id}-badge)`}
+              stroke="#1A1B20"
+              strokeWidth="2.6"
+            />
+            <path
+              d="M102 93.4L104.2 98.1L109.4 98.7L105.5 102.2L106.6 107.3L102 104.7L97.4 107.3L98.5 102.2L94.6 98.7L99.8 98.1Z"
+              fill="#FFFFFF"
+            />
           </g>
         </g>
         <BotStatusProps hand={BRAND_HAND} />
