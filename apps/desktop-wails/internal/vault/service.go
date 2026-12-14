@@ -103,6 +103,7 @@ type vaultFile struct {
 	Format    string                    `json:"format"`
 	UpdatedAt string                    `json:"updatedAt"`
 	Entries   map[string]encryptedEntry `json:"entries"`
+	Records   map[string]encryptedEntry `json:"records,omitempty"`
 }
 
 type exportEntryPayload struct {
@@ -126,16 +127,16 @@ type exportPayload struct {
 // Service implements domain.VaultService using an independent AES-256-GCM encrypted vault file
 // and SQLite metadata/access audit tables.
 type Service struct {
-	st        *store.Store
-	vaultPath string
-	masterKey []byte
-	keychain  *execution.KeychainStore
-	useKC     bool
-	passphrase string
+	st          *store.Store
+	vaultPath   string
+	masterKey   []byte
+	keychain    *execution.KeychainStore
+	useKC       bool
+	passphrase  string
 	explicitKey string
-	redactor  *execution.SecretRedactor
-	now       func() time.Time
-	mu        sync.Mutex
+	redactor    *execution.SecretRedactor
+	now         func() time.Time
+	mu          sync.Mutex
 }
 
 // NewService constructs a Secret Vault service.
@@ -286,7 +287,7 @@ func (s *Service) CreateSecret(ctx context.Context, input domain.CreateSecretInp
 		LastUsedAt:      nil,
 	}
 
-	if err := s.putEncryptedEntryLocked(ctx, key, input.Value, nowISO); err != nil {
+	if err := s.putEncryptedEntryLocked(ctx, key, meta.ID, input.Value, nowISO); err != nil {
 		return domain.SecretMetadata{}, err
 	}
 
@@ -306,7 +307,7 @@ func (s *Service) CreateSecret(ctx context.Context, input domain.CreateSecretInp
 			CreatedAt: nowISO,
 		})
 	}); err != nil {
-		_ = s.deleteEncryptedEntryLocked(ctx, key)
+		_ = s.deleteEncryptedEntryLocked(ctx, meta.ID, key)
 		return domain.SecretMetadata{}, err
 	}
 
@@ -366,7 +367,7 @@ func (s *Service) UpdateSecret(ctx context.Context, secretID string, input domai
 	updated.UpdatedAt = nowISO
 
 	if input.Value != nil && *input.Value != "" {
-		if err := s.putEncryptedEntryLocked(ctx, updated.Key, *input.Value, nowISO); err != nil {
+		if err := s.putEncryptedEntryLocked(ctx, updated.Key, updated.ID, *input.Value, nowISO); err != nil {
 			return domain.SecretMetadata{}, err
 		}
 	}
@@ -407,7 +408,7 @@ func (s *Service) DeleteSecret(ctx context.Context, secretID string) error {
 	}
 
 	nowISO := s.now().UTC().Format(time.RFC3339Nano)
-	if err := s.deleteEncryptedEntryLocked(ctx, cur.Key); err != nil {
+	if err := s.deleteEncryptedEntryLocked(ctx, cur.ID, cur.Key); err != nil {
 		return err
 	}
 
@@ -503,7 +504,7 @@ func (s *Service) ResolveSecret(ctx context.Context, input domain.ResolveSecretI
 		return deny(fmt.Sprintf("secret %q requires explicit approval before runtime resolution", meta.Key))
 	}
 
-	val, found, err := s.getEncryptedEntryLocked(ctx, meta.Key)
+	val, found, err := s.getEncryptedEntryLocked(ctx, meta.ID, meta.Key)
 	if err != nil {
 		return ResolvedSecret{}, err
 	}
@@ -608,7 +609,7 @@ func (s *Service) ExportVault(ctx context.Context, passphrase string) (domain.Ex
 
 	items := make([]exportEntryPayload, 0, len(metas))
 	for _, m := range metas {
-		val, ok, err := s.getEncryptedEntryLocked(ctx, m.Key)
+		val, ok, err := s.getEncryptedEntryLocked(ctx, m.ID, m.Key)
 		if err != nil {
 			return domain.ExportVaultResult{}, err
 		}
@@ -763,7 +764,7 @@ func (s *Service) importEntries(
 			cur.Kind = nonEmpty(src.Kind, cur.Kind)
 			cur.Scope = nonEmpty(src.Scope, cur.Scope)
 			cur.UpdatedAt = nowISO
-			if err := s.putEncryptedEntryLocked(ctx, cur.Key, src.Value, nowISO); err != nil {
+			if err := s.putEncryptedEntryLocked(ctx, cur.Key, cur.ID, src.Value, nowISO); err != nil {
 				return domain.VaultImportResult{}, err
 			}
 			if err := s.st.InTx(ctx, func(tx *sql.Tx) error {
@@ -801,7 +802,7 @@ func (s *Service) importEntries(
 				CreatedAt:       nowISO,
 				UpdatedAt:       nowISO,
 			}
-			if err := s.putEncryptedEntryLocked(ctx, targetKey, src.Value, nowISO); err != nil {
+			if err := s.putEncryptedEntryLocked(ctx, targetKey, meta.ID, src.Value, nowISO); err != nil {
 				return domain.VaultImportResult{}, err
 			}
 			if err := s.st.InTx(ctx, func(tx *sql.Tx) error {
@@ -979,7 +980,7 @@ func (s *Service) writeVaultFileLocked(vf vaultFile) error {
 	return os.Chmod(s.vaultPath, 0o600)
 }
 
-func (s *Service) putEncryptedEntryLocked(ctx context.Context, key, plaintext, nowISO string) error {
+func (s *Service) putEncryptedEntryLocked(ctx context.Context, key, secretID, plaintext, nowISO string) error {
 	mk, err := s.ensureMasterKeyLocked(ctx)
 	if err != nil {
 		return err
@@ -998,10 +999,43 @@ func (s *Service) putEncryptedEntryLocked(ctx context.Context, key, plaintext, n
 		CiphertextBase64: base64.StdEncoding.EncodeToString(ct),
 		UpdatedAt:        nowISO,
 	}
+	if vf.Records != nil {
+		if secretID != "" {
+			delete(vf.Records, secretID)
+		}
+		delete(vf.Records, key)
+		if len(vf.Records) == 0 {
+			vf.Records = nil
+		}
+	}
 	return s.writeVaultFileLocked(vf)
 }
 
-func (s *Service) getEncryptedEntryLocked(ctx context.Context, key string) (string, bool, error) {
+func decryptVaultEntryWithAADs(mk []byte, ent encryptedEntry, aads [][]byte) (string, error) {
+	iv, err := base64.StdEncoding.DecodeString(ent.IVBase64)
+	if err != nil {
+		return "", fmt.Errorf("decode vault iv: %w", err)
+	}
+	tag, err := base64.StdEncoding.DecodeString(ent.AuthTagBase64)
+	if err != nil {
+		return "", fmt.Errorf("decode vault tag: %w", err)
+	}
+	ct, err := base64.StdEncoding.DecodeString(ent.CiphertextBase64)
+	if err != nil {
+		return "", fmt.Errorf("decode vault ciphertext: %w", err)
+	}
+	var lastErr error
+	for _, aad := range aads {
+		plain, decErr := decryptAESGCM(mk, iv, tag, ct, aad)
+		if decErr == nil {
+			return string(plain), nil
+		}
+		lastErr = decErr
+	}
+	return "", lastErr
+}
+
+func (s *Service) getEncryptedEntryLocked(ctx context.Context, secretID, key string) (string, bool, error) {
 	mk, err := s.ensureMasterKeyLocked(ctx)
 	if err != nil {
 		return "", false, err
@@ -1010,35 +1044,61 @@ func (s *Service) getEncryptedEntryLocked(ctx context.Context, key string) (stri
 	if err != nil {
 		return "", false, err
 	}
-	ent, ok := vf.Entries[key]
-	if !ok {
-		return "", false, nil
+
+	type candidate struct {
+		ent  encryptedEntry
+		ok   bool
+		aads [][]byte
 	}
-	iv, err := base64.StdEncoding.DecodeString(ent.IVBase64)
-	if err != nil {
-		return "", false, fmt.Errorf("decode vault iv: %w", err)
+	entByKey, okByKey := vf.Entries[key]
+	recByID, okRecByID := vf.Records[secretID]
+	entByID, okEntByID := vf.Entries[secretID]
+	recByKey, okRecByKey := vf.Records[key]
+
+	candidates := []candidate{
+		{ent: entByKey, ok: okByKey, aads: [][]byte{[]byte(key), nil}},
+		{ent: recByID, ok: okRecByID && secretID != "", aads: [][]byte{nil, []byte(key), []byte(secretID)}},
+		{ent: entByID, ok: okEntByID && secretID != "", aads: [][]byte{[]byte(key), []byte(secretID), nil}},
+		{ent: recByKey, ok: okRecByKey, aads: [][]byte{[]byte(key), nil}},
 	}
-	tag, err := base64.StdEncoding.DecodeString(ent.AuthTagBase64)
-	if err != nil {
-		return "", false, fmt.Errorf("decode vault tag: %w", err)
+
+	var lastErr error
+	sawEntry := false
+	for _, c := range candidates {
+		if !c.ok {
+			continue
+		}
+		sawEntry = true
+		plain, decErr := decryptVaultEntryWithAADs(mk, c.ent, c.aads)
+		if decErr == nil {
+			return plain, true, nil
+		}
+		lastErr = decErr
 	}
-	ct, err := base64.StdEncoding.DecodeString(ent.CiphertextBase64)
-	if err != nil {
-		return "", false, fmt.Errorf("decode vault ciphertext: %w", err)
+	if sawEntry {
+		return "", false, fmt.Errorf("decrypt secret %q: %w", key, lastErr)
 	}
-	plain, err := decryptAESGCM(mk, iv, tag, ct, []byte(key))
-	if err != nil {
-		return "", false, fmt.Errorf("decrypt secret %q: %w", key, err)
-	}
-	return string(plain), true, nil
+	return "", false, nil
 }
 
-func (s *Service) deleteEncryptedEntryLocked(ctx context.Context, key string) error {
+func (s *Service) deleteEncryptedEntryLocked(ctx context.Context, secretID, key string) error {
 	vf, err := s.readVaultFileLocked()
 	if err != nil {
 		return err
 	}
 	delete(vf.Entries, key)
+	if secretID != "" {
+		delete(vf.Entries, secretID)
+	}
+	if vf.Records != nil {
+		if secretID != "" {
+			delete(vf.Records, secretID)
+		}
+		delete(vf.Records, key)
+		if len(vf.Records) == 0 {
+			vf.Records = nil
+		}
+	}
 	return s.writeVaultFileLocked(vf)
 }
 
@@ -1401,7 +1461,7 @@ func normalizeSecretKey(raw string) string {
 	s := strings.TrimSpace(raw)
 	s = strings.TrimPrefix(s, "secret://")
 	s = strings.TrimPrefix(s, "vault://")
-	return strings.TrimSpace(s)
+	return strings.Trim(strings.TrimSpace(s), "/")
 }
 
 func inferSecretKind(key string) string {

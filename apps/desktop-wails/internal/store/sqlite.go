@@ -658,7 +658,7 @@ CREATE TABLE IF NOT EXISTS relay_profiles (
 CREATE TABLE IF NOT EXISTS secret_metadata (
   id TEXT PRIMARY KEY,
   key TEXT NOT NULL UNIQUE,
-  secret_ref TEXT NOT NULL,
+  secret_ref TEXT NOT NULL DEFAULT '',
   label TEXT NOT NULL DEFAULT '',
   kind TEXT NOT NULL DEFAULT 'other',
   scope TEXT NOT NULL DEFAULT 'global',
@@ -915,6 +915,16 @@ func migrate(ctx context.Context, db *sql.DB, dbPath, assetsDir, backupsDir stri
 	} else if !hasMode {
 		if _, err := db.ExecContext(ctx, "ALTER TABLE bot_memories ADD COLUMN "+memoryRecallColumn); err != nil {
 			return fmt.Errorf("add memory recall mode: %w", err)
+		}
+	}
+	if hasSecretRef, err := tableHasColumn(ctx, db, "secret_metadata", "secret_ref"); err != nil {
+		return err
+	} else if !hasSecretRef {
+		if _, err := db.ExecContext(ctx, "ALTER TABLE secret_metadata ADD COLUMN secret_ref TEXT NOT NULL DEFAULT ''"); err != nil {
+			return fmt.Errorf("add secret_metadata.secret_ref: %w", err)
+		}
+		if _, err := db.ExecContext(ctx, "UPDATE secret_metadata SET secret_ref = 'secret://' || key WHERE secret_ref = ''"); err != nil {
+			return fmt.Errorf("backfill secret_metadata.secret_ref: %w", err)
 		}
 	}
 

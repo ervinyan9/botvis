@@ -429,6 +429,7 @@ CREATE INDEX IF NOT EXISTS idx_bot_memory_proposals_bot ON bot_memory_proposals(
 CREATE TABLE IF NOT EXISTS secret_metadata (
   id TEXT PRIMARY KEY,
   key TEXT NOT NULL UNIQUE,
+  secret_ref TEXT NOT NULL DEFAULT '',
   label TEXT NOT NULL,
   kind TEXT NOT NULL DEFAULT 'other',
   scope TEXT NOT NULL DEFAULT 'global',
@@ -715,6 +716,12 @@ export class BotvisDatabase {
     this.ensureColumn("schedule_occurrences", "context_summary", "TEXT");
 
     this.ensureColumn("runs", "executor_spec_json", "TEXT");
+
+    // Shared with Go desktop store (apps/desktop-wails/internal/store/sqlite.go), which requires secret_ref NOT NULL.
+    this.ensureColumn("secret_metadata", "secret_ref", "TEXT NOT NULL DEFAULT ''");
+    this.handle.exec(
+      "UPDATE secret_metadata SET secret_ref = 'secret://' || key WHERE secret_ref IS NULL OR secret_ref = ''",
+    );
 
     // Upgrade v1/v2 bot_memories table so bot_id is nullable, owner_id & source_bot_id exist,
     // and legacy bot-owned scope='global' rows migrate to scope='bot'

@@ -2,6 +2,9 @@ package vault
 
 import (
 	"context"
+	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -283,5 +286,111 @@ func TestVaultEncryptedExportImportAndDotEnvStrategies(t *testing.T) {
 	}
 	if !isSystemKeychainItem(parsedKC[0].Service) || isSystemKeychainItem(parsedKC[1].Service) {
 		t.Fatalf("unexpected system classification: %+v", parsedKC)
+	}
+}
+
+func TestVaultMigratesLegacyNodeSchemaAndReadsLegacyRecords(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	dbPath := filepath.Join(dataDir, "state", "botvis.db")
+	vaultDir := filepath.Join(dataDir, "vault")
+	vaultPath := filepath.Join(vaultDir, "secrets.vault.enc")
+
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(vaultDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate an older Node-created secret_metadata table (no secret_ref column).
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawDB.ExecContext(ctx, `
+		CREATE TABLE secret_metadata (
+			id TEXT PRIMARY KEY,
+			key TEXT NOT NULL UNIQUE,
+			label TEXT NOT NULL,
+			kind TEXT NOT NULL DEFAULT 'other',
+			scope TEXT NOT NULL DEFAULT 'global',
+			bot_id TEXT,
+			project_id TEXT,
+			allowed_bot_ids TEXT NOT NULL DEFAULT '[]',
+			allowed_skill_ids TEXT NOT NULL DEFAULT '[]',
+			require_approval INTEGER NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL,
+			last_used_at TEXT
+		);
+		INSERT INTO secret_metadata (id, key, label, kind, scope, created_at, updated_at)
+		VALUES ('sec_legacy_node', 'legacy/api-key', 'Legacy API Key', 'api_key', 'global', '2026-12-04T09:00:00Z', '2026-12-04T09:00:00Z');
+	`); err != nil {
+		_ = rawDB.Close()
+		t.Fatal(err)
+	}
+	_ = rawDB.Close()
+
+	// Write a legacy Node secrets.vault.enc (records[id], AES-GCM with empty AAD).
+	masterKeyHex := "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+	masterKey, err := hex.DecodeString(masterKeyHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vaultDir, ".master.key"), []byte(masterKeyHex+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	iv, tag, ct, err := encryptAESGCM(masterKey, []byte("legacy_node_plaintext"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyPayload, err := json.Marshal(map[string]any{
+		"format": "botvis-local-vault-v1",
+		"records": map[string]any{
+			"sec_legacy_node": map[string]any{
+				"ivBase64":         base64.StdEncoding.EncodeToString(iv),
+				"authTagBase64":    base64.StdEncoding.EncodeToString(tag),
+				"ciphertextBase64": base64.StdEncoding.EncodeToString(ct),
+				"updatedAt":        "2026-12-04T09:00:00Z",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(vaultPath, legacyPayload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Opening the Go store must add and backfill secret_metadata.secret_ref.
+	st, err := store.Open(ctx, store.Options{DataDir: dataDir, DBPath: dbPath})
+	if err != nil {
+		t.Fatalf("store.Open failed on legacy Node DB: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	svc := NewService(st, Options{VaultPath: vaultPath})
+	metas, err := svc.ListSecrets(ctx, domain.SecretFilter{})
+	if err != nil || len(metas) != 1 || metas[0].SecretRef != "secret://legacy/api-key" {
+		t.Fatalf("expected backfilled secret_ref, got metas=%+v err=%v", metas, err)
+	}
+
+	// Go must resolve the legacy Node record, and creating a new secret must not wipe it.
+	if _, err := svc.CreateSecret(ctx, domain.CreateSecretInput{
+		Key:   "go/new-secret",
+		Value: "go_secret_value",
+		Scope: "global",
+	}); err != nil {
+		t.Fatalf("CreateSecret failed: %v", err)
+	}
+
+	legacyResolved, err := svc.ResolveSecret(ctx, domain.ResolveSecretInput{SecretRef: "secret://legacy/api-key"})
+	if err != nil || legacyResolved.Value != "legacy_node_plaintext" {
+		t.Fatalf("expected legacy Node record to remain resolvable, got val=%q err=%v", legacyResolved.Value, err)
+	}
+	goResolved, err := svc.ResolveSecret(ctx, domain.ResolveSecretInput{SecretRef: "secret://go/new-secret"})
+	if err != nil || goResolved.Value != "go_secret_value" {
+		t.Fatalf("expected new Go secret to resolve, got val=%q err=%v", goResolved.Value, err)
 	}
 }

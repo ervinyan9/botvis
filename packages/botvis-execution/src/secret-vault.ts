@@ -27,8 +27,10 @@ interface EncryptedVaultRecord {
 }
 
 interface EncryptedVaultFile {
-  readonly format: "botvis-local-vault-v1";
-  readonly records: Record<string, EncryptedVaultRecord>;
+  readonly format: "botvis-vault-file-v1" | "botvis-local-vault-v1";
+  readonly updatedAt?: string | undefined;
+  readonly entries: Record<string, EncryptedVaultRecord>;
+  readonly records?: Record<string, EncryptedVaultRecord> | undefined;
 }
 
 interface ExportedSecretEntry {
@@ -170,7 +172,7 @@ const DEFAULT_EPHEMERAL_TTL_MS = 15 * 60 * 1000;
 export function normalizeSecretKey(raw: string): string {
   return raw
     .trim()
-    .replace(/^secret:\/\//i, "")
+    .replace(/^(?:secret|vault):\/\//i, "")
     .replace(/^\/+|\/+$/g, "");
 }
 
@@ -212,10 +214,11 @@ function escapeRegExp(value: string): string {
 
 function rowToSecretMetadata(row: Record<string, unknown>): SecretMetadata {
   const key = String(row.key);
+  const rawSecretRef = typeof row.secret_ref === "string" ? row.secret_ref.trim() : "";
   return {
     id: String(row.id),
     key,
-    secretRef: toSecretRef(key),
+    secretRef: rawSecretRef || toSecretRef(key),
     label: String(row.label),
     kind: String(row.kind) as SecretKind,
     scope: String(row.scope) as SecretScope,
@@ -248,24 +251,35 @@ function rowToAccessLog(row: Record<string, unknown>): SecretAccessLog {
   };
 }
 
-function encryptAesGcm(key: Buffer, plaintext: string): EncryptedVaultRecord {
+function encryptAesGcm(
+  key: Buffer,
+  plaintext: string,
+  aad?: string,
+  updatedAt = new Date().toISOString(),
+): EncryptedVaultRecord {
   const iv = NodeCrypto.randomBytes(12);
   const cipher = NodeCrypto.createCipheriv("aes-256-gcm", key, iv);
+  if (aad) {
+    cipher.setAAD(Buffer.from(aad, "utf8"));
+  }
   const encrypted = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
   const authTag = cipher.getAuthTag();
   return {
     ivBase64: iv.toString("base64"),
     authTagBase64: authTag.toString("base64"),
     ciphertextBase64: encrypted.toString("base64"),
-    updatedAt: new Date().toISOString(),
+    updatedAt,
   };
 }
 
-function decryptAesGcm(key: Buffer, record: EncryptedVaultRecord): string {
+function decryptAesGcm(key: Buffer, record: EncryptedVaultRecord, aad?: string): string {
   const iv = Buffer.from(record.ivBase64, "base64");
   const authTag = Buffer.from(record.authTagBase64, "base64");
   const ciphertext = Buffer.from(record.ciphertextBase64, "base64");
   const decipher = NodeCrypto.createDecipheriv("aes-256-gcm", key, iv);
+  if (aad) {
+    decipher.setAAD(Buffer.from(aad, "utf8"));
+  }
   decipher.setAuthTag(authTag);
   const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
   return decrypted.toString("utf8");
@@ -527,21 +541,42 @@ export class SecretVaultService {
 
   private readVaultFile(): EncryptedVaultFile {
     if (!NodeFS.existsSync(this.vaultFilePath)) {
-      return { format: "botvis-local-vault-v1", records: {} };
+      return { format: "botvis-vault-file-v1", entries: {} };
     }
     const raw = NodeFS.readFileSync(this.vaultFilePath, "utf8");
-    const parsed = JSON.parse(raw) as EncryptedVaultFile;
+    if (!raw.trim()) {
+      return { format: "botvis-vault-file-v1", entries: {} };
+    }
+    const parsed = JSON.parse(raw) as Partial<EncryptedVaultFile> | null;
+    const entries =
+      parsed?.entries && typeof parsed.entries === "object" ? { ...parsed.entries } : {};
+    const records =
+      parsed?.records &&
+      typeof parsed.records === "object" &&
+      Object.keys(parsed.records).length > 0
+        ? { ...parsed.records }
+        : undefined;
     return {
-      format: "botvis-local-vault-v1",
-      records: parsed?.records ?? {},
+      format: "botvis-vault-file-v1",
+      updatedAt: typeof parsed?.updatedAt === "string" ? parsed.updatedAt : undefined,
+      entries,
+      ...(records ? { records } : {}),
     };
   }
 
   private writeVaultFile(vault: EncryptedVaultFile): void {
     const dir = NodePath.dirname(this.vaultFilePath);
     NodeFS.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const records =
+      vault.records && Object.keys(vault.records).length > 0 ? vault.records : undefined;
+    const payload: EncryptedVaultFile = {
+      format: "botvis-vault-file-v1",
+      updatedAt: this.now().toISOString(),
+      entries: vault.entries,
+      ...(records ? { records } : {}),
+    };
     const tmpPath = `${this.vaultFilePath}.tmp-${process.pid}-${Date.now()}`;
-    NodeFS.writeFileSync(tmpPath, JSON.stringify(vault, null, 2) + "\n", {
+    NodeFS.writeFileSync(tmpPath, JSON.stringify(payload, null, 2) + "\n", {
       encoding: "utf8",
       mode: 0o600,
     });
@@ -551,6 +586,40 @@ export class SecretVaultService {
     } catch {
       // Ignore on non-POSIX FS.
     }
+  }
+
+  private decryptSecretRecord(
+    vault: EncryptedVaultFile,
+    meta: { readonly id: string; readonly key: string },
+  ): string | null {
+    const candidates: Array<{
+      readonly record: EncryptedVaultRecord | undefined;
+      readonly aads: ReadonlyArray<string | undefined>;
+    }> = [
+      { record: vault.entries[meta.key], aads: [meta.key, undefined] },
+      { record: vault.records?.[meta.id], aads: [undefined, meta.key, meta.id] },
+      { record: vault.entries[meta.id], aads: [meta.key, meta.id, undefined] },
+      { record: vault.records?.[meta.key], aads: [meta.key, undefined] },
+    ];
+    let lastError: unknown = null;
+    let sawRecord = false;
+    for (const candidate of candidates) {
+      if (!candidate.record) continue;
+      sawRecord = true;
+      for (const aad of candidate.aads) {
+        try {
+          return decryptAesGcm(this.masterKey, candidate.record, aad);
+        } catch (error) {
+          lastError = error;
+        }
+      }
+    }
+    if (sawRecord) {
+      throw lastError instanceof Error
+        ? lastError
+        : new Error(`Failed to decrypt secret "${meta.key}"`);
+    }
+    return null;
   }
 
   private recordAccessLog(input: {
@@ -742,30 +811,56 @@ export class SecretVaultService {
     };
 
     const vault = this.readVaultFile();
-    vault.records[meta.id] = encryptAesGcm(this.masterKey, input.value);
+    const prevEntry = vault.entries[meta.key];
+    const prevRecord = vault.records?.[meta.id];
+    vault.entries[meta.key] = encryptAesGcm(this.masterKey, input.value, meta.key, nowIso);
+    if (vault.records) {
+      delete vault.records[meta.id];
+    }
     this.writeVaultFile(vault);
 
-    this.db
-      .prepare(
-        `INSERT INTO secret_metadata
-          (id, key, label, kind, scope, bot_id, project_id, allowed_bot_ids, allowed_skill_ids, require_approval, created_at, updated_at, last_used_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        meta.id,
-        meta.key,
-        meta.label,
-        meta.kind,
-        meta.scope,
-        meta.botId,
-        meta.projectId,
-        JSON.stringify(meta.allowedBotIds),
-        JSON.stringify(meta.allowedSkillIds),
-        meta.requireApproval ? 1 : 0,
-        meta.createdAt,
-        meta.updatedAt,
-        meta.lastUsedAt,
-      );
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO secret_metadata
+            (id, key, secret_ref, label, kind, scope, bot_id, project_id, allowed_bot_ids, allowed_skill_ids, require_approval, created_at, updated_at, last_used_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          meta.id,
+          meta.key,
+          meta.secretRef,
+          meta.label,
+          meta.kind,
+          meta.scope,
+          meta.botId,
+          meta.projectId,
+          JSON.stringify(meta.allowedBotIds),
+          JSON.stringify(meta.allowedSkillIds),
+          meta.requireApproval ? 1 : 0,
+          meta.createdAt,
+          meta.updatedAt,
+          meta.lastUsedAt,
+        );
+    } catch (error) {
+      try {
+        const rollbackVault = this.readVaultFile();
+        if (prevEntry) {
+          rollbackVault.entries[meta.key] = prevEntry;
+        } else {
+          delete rollbackVault.entries[meta.key];
+        }
+        if (prevRecord) {
+          const nextRecords = { ...rollbackVault.records, [meta.id]: prevRecord };
+          this.writeVaultFile({ ...rollbackVault, records: nextRecords });
+        } else {
+          this.writeVaultFile(rollbackVault);
+        }
+      } catch {
+        // Best-effort rollback of vault file if DB insert failed.
+      }
+      throw error;
+    }
 
     this.recordAccessLog({
       secretId: meta.id,
@@ -797,31 +892,62 @@ export class SecretVaultService {
       updatedAt: nowIso,
     };
 
-    if (typeof patch.value === "string" && patch.value.length > 0) {
+    let prevEntry: EncryptedVaultRecord | undefined;
+    let prevRecord: EncryptedVaultRecord | undefined;
+    const wroteVaultValue = typeof patch.value === "string" && patch.value.length > 0;
+    if (wroteVaultValue) {
       const vault = this.readVaultFile();
-      vault.records[current.id] = encryptAesGcm(this.masterKey, patch.value);
+      prevEntry = vault.entries[current.key];
+      prevRecord = vault.records?.[current.id];
+      vault.entries[current.key] = encryptAesGcm(this.masterKey, patch.value!, current.key, nowIso);
+      if (vault.records) {
+        delete vault.records[current.id];
+      }
       this.writeVaultFile(vault);
     }
 
-    this.db
-      .prepare(
-        `UPDATE secret_metadata
-         SET label = ?, kind = ?, scope = ?, bot_id = ?, project_id = ?,
-             allowed_bot_ids = ?, allowed_skill_ids = ?, require_approval = ?, updated_at = ?
-         WHERE id = ?`,
-      )
-      .run(
-        updated.label,
-        updated.kind,
-        updated.scope,
-        updated.botId,
-        updated.projectId,
-        JSON.stringify(updated.allowedBotIds),
-        JSON.stringify(updated.allowedSkillIds),
-        updated.requireApproval ? 1 : 0,
-        updated.updatedAt,
-        updated.id,
-      );
+    try {
+      this.db
+        .prepare(
+          `UPDATE secret_metadata
+           SET secret_ref = ?, label = ?, kind = ?, scope = ?, bot_id = ?, project_id = ?,
+               allowed_bot_ids = ?, allowed_skill_ids = ?, require_approval = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          updated.secretRef,
+          updated.label,
+          updated.kind,
+          updated.scope,
+          updated.botId,
+          updated.projectId,
+          JSON.stringify(updated.allowedBotIds),
+          JSON.stringify(updated.allowedSkillIds),
+          updated.requireApproval ? 1 : 0,
+          updated.updatedAt,
+          updated.id,
+        );
+    } catch (error) {
+      if (wroteVaultValue) {
+        try {
+          const rollbackVault = this.readVaultFile();
+          if (prevEntry) {
+            rollbackVault.entries[current.key] = prevEntry;
+          } else {
+            delete rollbackVault.entries[current.key];
+          }
+          if (prevRecord) {
+            const nextRecords = { ...rollbackVault.records, [current.id]: prevRecord };
+            this.writeVaultFile({ ...rollbackVault, records: nextRecords });
+          } else {
+            this.writeVaultFile(rollbackVault);
+          }
+        } catch {
+          // Best-effort rollback of vault file if DB update failed.
+        }
+      }
+      throw error;
+    }
 
     this.recordAccessLog({
       secretId: updated.id,
@@ -840,7 +966,12 @@ export class SecretVaultService {
     if (!current) return false;
 
     const vault = this.readVaultFile();
-    delete vault.records[current.id];
+    delete vault.entries[current.key];
+    delete vault.entries[current.id];
+    if (vault.records) {
+      delete vault.records[current.id];
+      delete vault.records[current.key];
+    }
     this.writeVaultFile(vault);
 
     this.db.prepare("DELETE FROM secret_metadata WHERE id = ?").run(current.id);
@@ -913,11 +1044,10 @@ export class SecretVaultService {
     }
 
     const vault = this.readVaultFile();
-    const record = vault.records[meta.id];
-    if (!record) {
-      deny(`Encrypted payload for secret "${meta.key}" is missing from vault file`);
+    const value = this.decryptSecretRecord(vault, meta);
+    if (value === null) {
+      return deny(`Encrypted payload for secret "${meta.key}" is missing from vault file`);
     }
-    const value = decryptAesGcm(this.masterKey, record!);
     const nowIso = this.now().toISOString();
     this.db
       .prepare("UPDATE secret_metadata SET last_used_at = ? WHERE id = ?")
@@ -1099,12 +1229,12 @@ export class SecretVaultService {
     const vault = this.readVaultFile();
     const exported: ExportedSecretEntry[] = [];
     for (const meta of allMeta) {
-      const rec = vault.records[meta.id];
-      if (!rec) continue;
+      const value = this.decryptSecretRecord(vault, meta);
+      if (value === null) continue;
       exported.push({
         key: meta.key,
         label: meta.label,
-        value: decryptAesGcm(this.masterKey, rec),
+        value,
         kind: meta.kind,
         scope: meta.scope,
         botId: meta.botId,

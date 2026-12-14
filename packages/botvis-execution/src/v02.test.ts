@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -1127,5 +1128,141 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
 
     store.close();
     store2.close();
+  });
+
+  it("interoperates with Go desktop secret_metadata.secret_ref NOT NULL schema and shared vault file format", () => {
+    const dir = makeTempDir("botvis-vault-go-interop-");
+    const layout = ensureExternalDataDirLayout(resolveExternalDataDir({ cliDataDir: dir }));
+    const masterKeyHex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const masterKey = Buffer.from(masterKeyHex, "hex");
+    NodeFS.writeFileSync(NodePath.join(layout.vaultDir, ".master.key"), `${masterKeyHex}\n`, {
+      mode: 0o600,
+    });
+
+    // Simulate a database initialized by Go desktop (secret_ref TEXT NOT NULL with no DEFAULT)
+    // containing a Go-created secret (entries[key], AES-GCM with AAD=key) AND a legacy Node
+    // record (records[id], AES-GCM without AAD).
+    const preDb = new NodeSqlite.DatabaseSync(layout.stateDbPath);
+    preDb.exec(`
+      CREATE TABLE secret_metadata (
+        id TEXT PRIMARY KEY,
+        key TEXT NOT NULL UNIQUE,
+        secret_ref TEXT NOT NULL,
+        label TEXT NOT NULL DEFAULT '',
+        kind TEXT NOT NULL DEFAULT 'other',
+        scope TEXT NOT NULL DEFAULT 'global',
+        bot_id TEXT,
+        project_id TEXT,
+        allowed_bot_ids TEXT NOT NULL DEFAULT '[]',
+        allowed_skill_ids TEXT NOT NULL DEFAULT '[]',
+        require_approval INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        last_used_at TEXT
+      );
+      INSERT INTO secret_metadata
+        (id, key, secret_ref, label, kind, scope, created_at, updated_at)
+      VALUES
+        ('sec_go_1', 'acoustid/client-key', 'secret://acoustid/client-key', 'AcoustID', 'api_key', 'global', '2026-12-04T09:00:00.000Z', '2026-12-04T09:00:00.000Z'),
+        ('sec_legacy_1', 'legacy/node-token', 'secret://legacy/node-token', 'Legacy Token', 'token', 'global', '2026-12-04T09:00:00.000Z', '2026-12-04T09:00:00.000Z');
+    `);
+    preDb.close();
+
+    const encryptWithOptAad = (plaintext: string, aad?: string) => {
+      const iv = NodeCrypto.randomBytes(12);
+      const cipher = NodeCrypto.createCipheriv("aes-256-gcm", masterKey, iv);
+      if (aad) cipher.setAAD(Buffer.from(aad, "utf8"));
+      const ct = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
+      return {
+        ivBase64: iv.toString("base64"),
+        authTagBase64: cipher.getAuthTag().toString("base64"),
+        ciphertextBase64: ct.toString("base64"),
+        updatedAt: FIXED_NOW.toISOString(),
+      };
+    };
+
+    NodeFS.writeFileSync(
+      layout.vaultFilePath,
+      JSON.stringify(
+        {
+          format: "botvis-vault-file-v1",
+          updatedAt: FIXED_NOW.toISOString(),
+          entries: {
+            "acoustid/client-key": encryptWithOptAad("go_acoustid_secret", "acoustid/client-key"),
+          },
+          records: {
+            sec_legacy_1: encryptWithOptAad("legacy_node_secret"),
+          },
+        },
+        null,
+        2,
+      ),
+      { mode: 0o600 },
+    );
+
+    const store = new BotvisProjectionsStore({ dbPath: layout.stateDbPath, now: () => FIXED_NOW });
+    const vault = new SecretVaultService({
+      database: store.database,
+      vaultFilePath: layout.vaultFilePath,
+      now: () => FIXED_NOW,
+    });
+
+    // Creating a new secret from Node must populate secret_ref NOT NULL and preserve existing entries/records.
+    const saved = vault.upsertSecret({
+      key: "fvr/song-library-local-secret",
+      label: "FVR Song Library Secret",
+      value: "fvr_secret_value_2026",
+      kind: "api_key",
+      scope: "global",
+    });
+    expect(saved.created).toBe(true);
+    expect(saved.secret.secretRef).toBe("secret://fvr/song-library-local-secret");
+
+    const persistedRow = store.database.handle
+      .prepare("SELECT secret_ref FROM secret_metadata WHERE key = ?")
+      .get("fvr/song-library-local-secret") as { secret_ref?: string } | undefined;
+    expect(persistedRow?.secret_ref).toBe("secret://fvr/song-library-local-secret");
+
+    // Node must be able to resolve Go-encrypted entry, legacy Node record, and newly saved entry.
+    expect(vault.resolveSecretForRuntime({ secretRef: "secret://acoustid/client-key" }).value).toBe(
+      "go_acoustid_secret",
+    );
+    expect(vault.resolveSecretForRuntime({ secretRef: "secret://legacy/node-token" }).value).toBe(
+      "legacy_node_secret",
+    );
+    expect(
+      vault.resolveSecretForRuntime({ secretRef: "secret://fvr/song-library-local-secret" }).value,
+    ).toBe("fvr_secret_value_2026");
+
+    // Verify canonical Go-compatible vault file structure (entries[key] + AAD=key).
+    const parsedFile = JSON.parse(NodeFS.readFileSync(layout.vaultFilePath, "utf8")) as {
+      format: string;
+      entries: Record<
+        string,
+        { ivBase64: string; authTagBase64: string; ciphertextBase64: string }
+      >;
+      records?: Record<string, unknown>;
+    };
+    expect(parsedFile.format).toBe("botvis-vault-file-v1");
+    expect(parsedFile.entries["acoustid/client-key"]).toBeDefined();
+    expect(parsedFile.entries["fvr/song-library-local-secret"]).toBeDefined();
+    expect(parsedFile.records?.sec_legacy_1).toBeDefined();
+
+    // Decrypt newly created Node entry using Go's exact AAD=key algorithm.
+    const fvrEntry = parsedFile.entries["fvr/song-library-local-secret"]!;
+    const decipher = NodeCrypto.createDecipheriv(
+      "aes-256-gcm",
+      masterKey,
+      Buffer.from(fvrEntry.ivBase64, "base64"),
+    );
+    decipher.setAAD(Buffer.from("fvr/song-library-local-secret", "utf8"));
+    decipher.setAuthTag(Buffer.from(fvrEntry.authTagBase64, "base64"));
+    const decryptedAsGo = Buffer.concat([
+      decipher.update(Buffer.from(fvrEntry.ciphertextBase64, "base64")),
+      decipher.final(),
+    ]).toString("utf8");
+    expect(decryptedAsGo).toBe("fvr_secret_value_2026");
+
+    store.close();
   });
 });
