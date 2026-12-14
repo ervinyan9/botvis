@@ -8,6 +8,7 @@ import {
   groupModelPickerInstances,
   resolveAutoSwitchAccountInstance,
   resolveGroupSelectedInstance,
+  resolveModelPickerAccountDisplay,
 } from "./modelPickerGroups";
 
 const NOW = Date.parse("2026-12-04T12:00:00.000Z");
@@ -212,5 +213,72 @@ describe("groupModelPickerInstances", () => {
         now: NOW,
       }),
     ).toBe(ProviderInstanceId.make("codex_backup"));
+  });
+
+  it("distinguishes auto-switch vs pinned account labels only for multi-account providers", () => {
+    const entries = deriveProviderInstanceEntries([
+      makeSnapshot({
+        instanceId: "codex",
+        displayName: "Codex - alpha@example.com",
+        auth: { status: "authenticated", email: "alpha@example.com" },
+      }),
+      makeSnapshot({
+        instanceId: "codex_backup",
+        displayName: "Codex - beta@example.com",
+        auth: { status: "authenticated", email: "beta@example.com" },
+      }),
+      makeSnapshot({
+        instanceId: "claudeAgent",
+        driver: ProviderDriverKind.make("claudeAgent"),
+        displayName: "Claude",
+      }),
+    ]);
+
+    // Single-account provider needs no account badge.
+    expect(
+      resolveModelPickerAccountDisplay({
+        activeEntry: entries[2]!,
+        entries,
+        environmentAutoSwitch: true,
+      }),
+    ).toBeNull();
+
+    // Multi-account provider follows global auto-switch when uncontrolled.
+    expect(
+      resolveModelPickerAccountDisplay({
+        activeEntry: entries[0]!,
+        entries,
+        environmentAutoSwitch: true,
+        hasEnvironment: true,
+      }),
+    ).toEqual({ mode: "auto", accountLabel: "alpha@example.com" });
+
+    expect(
+      resolveModelPickerAccountDisplay({
+        activeEntry: entries[0]!,
+        entries,
+        environmentAutoSwitch: false,
+        hasEnvironment: true,
+      }),
+    ).toEqual({ mode: "manual", accountLabel: "alpha@example.com" });
+
+    // Controlled per-selection mode overrides global setting in both directions.
+    expect(
+      resolveModelPickerAccountDisplay({
+        activeEntry: entries[1]!,
+        entries,
+        accountSelectionMode: "manual",
+        environmentAutoSwitch: true,
+      }),
+    ).toEqual({ mode: "manual", accountLabel: "beta@example.com" });
+
+    expect(
+      resolveModelPickerAccountDisplay({
+        activeEntry: entries[1]!,
+        entries,
+        accountSelectionMode: "auto",
+        environmentAutoSwitch: false,
+      }),
+    ).toEqual({ mode: "auto", accountLabel: "beta@example.com" });
   });
 });

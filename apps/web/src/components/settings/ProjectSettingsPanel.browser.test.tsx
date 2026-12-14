@@ -140,6 +140,7 @@ import { buildSidebarProjectSnapshots } from "../../sidebarProjectGrouping";
 import { ProjectSettingsPanel } from "./ProjectSettingsPanel";
 import { ProjectsSettings } from "./ProjectsSettings";
 import { SettingsScopeProvider } from "./SettingsScopeContext";
+import { SettingsTargetMachineSwitcher } from "./SettingsTargetMachineSwitcher";
 import { SettingsScopeNotice } from "./SettingsScopeNotice";
 import { validateSettingsScopeSearch, type SettingsScopeSearch } from "./settingsScope";
 import { retainSettingsScope, validateSettingsRouteSearch } from "./settingsScopeNavigation";
@@ -150,8 +151,10 @@ const instanceId = ProviderInstanceId.make("codex");
 const environments = [primaryId, remoteId].map((environmentId) => ({
   environmentId,
   label: environmentId,
+  entry: { enabled: true },
   connection: { phase: "connected" },
   serverConfig: {
+    availableEditors: [],
     keybindings: DEFAULT_RESOLVED_KEYBINDINGS,
     settings: DEFAULT_SERVER_SETTINGS,
     environment: { platform: { machine: "server" }, capabilities: { projectOrganization: true } },
@@ -282,6 +285,7 @@ async function mountSettings(search: SettingsScopeSearch) {
         search={route.useSearch()}
         onChange={(next) => void router.navigate({ to: "/settings/projects", search: () => next })}
       >
+        <SettingsTargetMachineSwitcher compactSearchOpen={false} />
         <ProjectsSettings />
       </SettingsScopeProvider>
     ),
@@ -654,6 +658,16 @@ describe("project settings scope", () => {
   const environmentMenu = () => page.getByRole("button", { name: /^Environment scope:/ });
   const primaryOption = () => page.getByRole("menuitemradio", { name: /^primary/ });
   const remoteOption = () => page.getByRole("menuitemradio", { name: /^remote/ });
+
+  it("switches a remote settings scope back to the local machine", async () => {
+    setup();
+    await using _screen = await mountSettings({ machine: remoteId });
+    const trigger = page.getByTestId("settings-target-machine-trigger");
+    await expect.element(environmentMenu()).toHaveAccessibleName(/remote/);
+    await userEvent.click(trigger);
+    await userEvent.click(page.getByRole("button", { name: /^primary\s*Local/ }));
+    await expect.element(environmentMenu()).toHaveAccessibleName(/primary/);
+  });
 
   it("offers every environment while no project is selected", async () => {
     setup();

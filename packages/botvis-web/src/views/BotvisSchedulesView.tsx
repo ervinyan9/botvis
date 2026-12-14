@@ -314,7 +314,7 @@ export function BotvisSchedulesContent({
     }
   }, [api]);
 
-  useBotvisRefreshEffect(loadSchedules);
+  useBotvisRefreshEffect(loadSchedules, activeEnvironmentId);
 
   const hostTasks = useMemo(
     () => sortHostScheduledTasks(hostTasksQuery.data?.tasks ?? []),
@@ -368,7 +368,7 @@ export function BotvisSchedulesContent({
     }
   }, [api, selectedBotvisScheduleId]);
 
-  useBotvisRefreshEffect(loadOccurrences);
+  useBotvisRefreshEffect(loadOccurrences, activeEnvironmentId);
 
   const botNameById = useMemo(() => {
     const map = new Map<string, string>();

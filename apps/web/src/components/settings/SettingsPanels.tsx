@@ -85,8 +85,15 @@ import {
   useEnvironmentProviders,
   useEnvironments,
   usePrimaryEnvironmentId,
+  type EnvironmentPresentation,
 } from "../../state/environments";
-import { EMPTY_SERVER_PROVIDERS } from "../../state/server";
+import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
+import {
+  resolveServerConfigVersionMismatch,
+  resolveServerSelfUpdateCapability,
+  supportsDesktopAppUpdate,
+} from "../../versionSkew";
+import { OutdatedServerUpdateAction, ServerUpdateAction } from "../ServerUpdateAction";
 import { Button } from "../ui/button";
 import { DraftInput } from "../ui/draft-input";
 import { Input } from "../ui/input";
@@ -497,9 +504,7 @@ function AboutVersionSection() {
               updateState?.installPendingIdle ? (
                 <span className="inline-flex flex-wrap items-center gap-2">
                   <span>
-                    {gt(
-                      "An update is queued to install automatically once running tasks finish.",
-                    )}
+                    {gt("An update is queued to install automatically once running tasks finish.")}
                   </span>
                   <Button
                     size="xs"
@@ -2690,17 +2695,89 @@ export function MaintenanceSettingsPanel() {
   );
 }
 
+function RemoteServerAboutSection({
+  environment,
+}: {
+  readonly environment: EnvironmentPresentation;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const updateState = useAtomValue(serverEnvironment.updateStateAtom(environment.environmentId));
+  const versionMismatch = resolveServerConfigVersionMismatch(environment.serverConfig, m);
+  const serverVersion = environment.serverConfig?.environment.serverVersion ?? null;
+  const updating = updateState.status === "running";
+  const updateLabel = updateState.status === "failed" ? gt("Retry update") : gt("Update");
+  const isUnsupported = environment.connection.phase === "unsupported";
+  const isConnected = environment.connection.phase === "connected";
+
+  return (
+    <SettingsSection
+      id="remote-server-about"
+      title={gt("Remote server · {label}", { label: environment.label })}
+    >
+      <SettingsRow
+        title={
+          serverVersion
+            ? gt("Server version {version}", { version: serverVersion })
+            : gt("Remote server")
+        }
+        description={
+          !isConnected && !isUnsupported
+            ? gt("Currently offline. Reconnect this remote machine to check or update its server.")
+            : versionMismatch
+              ? gt("Runs an older version than this app ({appVersion}).", {
+                  appVersion: APP_VERSION,
+                })
+              : gt("Connected remote host targeted by your Settings.")
+        }
+        control={
+          isUnsupported && environment.entry.serverUpdateRequired === true && !updating ? (
+            <OutdatedServerUpdateAction
+              environmentId={environment.environmentId}
+              serverLabel={environment.label}
+              fromVersion={undefined}
+              targetVersion={APP_VERSION}
+              label={updateLabel}
+            />
+          ) : !isUnsupported && isConnected && versionMismatch && !updating ? (
+            <ServerUpdateAction
+              environmentId={environment.environmentId}
+              serverLabel={environment.label}
+              selfUpdate={resolveServerSelfUpdateCapability(environment.serverConfig)}
+              installation={environment.serverConfig?.environment.capabilities.serverInstallation}
+              desktopAppUpdate={supportsDesktopAppUpdate(environment.serverConfig)}
+              targetVersion={versionMismatch.clientVersion}
+              label={updateLabel}
+            />
+          ) : null
+        }
+      />
+    </SettingsSection>
+  );
+}
+
 export function AboutSettingsPanel() {
   const setting = useSearchableSetting();
   const gt = useGT();
+  const settingsScope = useOptionalSettingsScope();
   const primaryPolicy = usePrimaryManagedPolicy();
   // The Welcome page sets up this computer, so it needs one.
   const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const remoteTargetEnvironment = settingsScope?.isRemoteTarget
+    ? settingsScope.targetEnvironment
+    : null;
+  const usageDataEnvironmentId = remoteTargetEnvironment?.environmentId ?? primaryEnvironmentId;
   const currentHref = useLocation({ select: (location) => location.href });
   const welcomeSearch = currentHref.startsWith("/settings") ? { returnTo: currentHref } : {};
   return (
     <SettingsPageContainer>
-      <SettingsSection id="about" title={gt("App")}>
+      {remoteTargetEnvironment ? (
+        <RemoteServerAboutSection environment={remoteTargetEnvironment} />
+      ) : null}
+      <SettingsSection
+        id="about"
+        title={remoteTargetEnvironment ? gt("This app (local)") : gt("App")}
+      >
         {primaryPolicy ? (
           <SettingsRow
             title={gt("Organization")}
@@ -2757,8 +2834,8 @@ export function AboutSettingsPanel() {
       </SettingsSection>
 
       <SettingsSection id="legal" title={gt("Legal")}>
-        {isProductFeatureShown("usageDataNotice") && primaryEnvironmentId !== null ? (
-          <UsageDataSettingRow environmentId={primaryEnvironmentId} />
+        {isProductFeatureShown("usageDataNotice") && usageDataEnvironmentId !== null ? (
+          <UsageDataSettingRow environmentId={usageDataEnvironmentId} />
         ) : null}
         {isProductFeatureShown("usageDataNotice") ? (
           <SettingsRow

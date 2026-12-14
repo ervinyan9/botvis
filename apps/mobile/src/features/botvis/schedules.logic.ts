@@ -1,3 +1,7 @@
+import {
+  isTaskRunWithinRetentionWindow,
+  TASK_RUN_RETENTION_DAYS,
+} from "@t3tools/client-runtime/state/task-run-badges";
 import type {
   EnvironmentId,
   ProjectId,
@@ -548,6 +552,8 @@ interface MobileScheduleRunsInput {
   readonly botAvatarById?: ReadonlyMap<string, string | null> | undefined;
   readonly conversationIds?: ReadonlySet<string> | undefined;
   readonly threads?: ReadonlyArray<MobileScheduleRunThreadLike> | undefined;
+  readonly now?: Date | undefined;
+  readonly retentionDays?: number | null | undefined;
 }
 
 export function collectMobileScheduleRuns(input: MobileScheduleRunsInput): MobileScheduleRunItem[] {
@@ -558,7 +564,12 @@ export function collectMobileScheduleRuns(input: MobileScheduleRunsInput): Mobil
     botAvatarById,
     conversationIds,
     threads = [],
+    now = new Date(),
   } = input;
+  const retentionDays =
+    input.retentionDays === undefined ? TASK_RUN_RETENTION_DAYS : input.retentionDays;
+  const keepRun = (run: MobileScheduleRunItem): boolean =>
+    retentionDays === null || isTaskRunWithinRetentionWindow(run, now, retentionDays);
   const botScheduleById = new Map<string, UnifiedBotScheduleItem>();
   for (const item of schedules) {
     if (item.kind === "bot") {
@@ -598,7 +609,7 @@ export function collectMobileScheduleRuns(input: MobileScheduleRunsInput): Mobil
       status = "running";
     }
 
-    allRuns.push({
+    const runItem: MobileScheduleRunItem = {
       ...scheduleRunAttention(hostThread),
       key: `occ:${occ.id}`,
       kind: "bot",
@@ -619,7 +630,10 @@ export function collectMobileScheduleRuns(input: MobileScheduleRunsInput): Mobil
       rootTaskId,
       conversationId: hasConversation ? expectedConvId : null,
       threadId: hostThread ? (hostThread.id as ThreadId) : expectedThreadId,
-    });
+    };
+    if (keepRun(runItem)) {
+      allRuns.push(runItem);
+    }
   }
 
   for (const item of schedules) {
@@ -627,7 +641,7 @@ export function collectMobileScheduleRuns(input: MobileScheduleRunsInput): Mobil
     const matched = findMatchingExecutionThreads(item, threads);
     if (matched.length > 0) {
       for (const thread of matched) {
-        allRuns.push({
+        const runItem: MobileScheduleRunItem = {
           ...scheduleRunAttention(thread),
           key: `host-thread:${thread.id}`,
           kind: "project",
@@ -651,7 +665,10 @@ export function collectMobileScheduleRuns(input: MobileScheduleRunsInput): Mobil
           rootTaskId: null,
           conversationId: null,
           threadId: thread.id as ThreadId,
-        });
+        };
+        if (keepRun(runItem)) {
+          allRuns.push(runItem);
+        }
       }
     } else if (item.lastRunAt && item.lastRunStatus !== "never") {
       const status: ScheduleOccurrenceStatus =
@@ -660,7 +677,7 @@ export function collectMobileScheduleRuns(input: MobileScheduleRunsInput): Mobil
           : item.lastRunStatus === "failed"
             ? "failed"
             : "completed";
-      allRuns.push({
+      const fallbackRun: MobileScheduleRunItem = {
         ...scheduleRunAttention(),
         key: `host-last:${item.id}:${item.lastRunAt}`,
         kind: "project",
@@ -681,7 +698,10 @@ export function collectMobileScheduleRuns(input: MobileScheduleRunsInput): Mobil
         rootTaskId: null,
         conversationId: null,
         threadId: item.threadId,
-      });
+      };
+      if (keepRun(fallbackRun)) {
+        allRuns.push(fallbackRun);
+      }
     }
   }
 

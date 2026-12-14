@@ -25,6 +25,7 @@ import { AccountHealthBadge } from "../components/StatusBadges.tsx";
 import {
   bumpBotvisEventVersion,
   useBotvisApi,
+  useBotvisEnvironmentId,
   useBotvisRefreshEffect,
 } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
@@ -57,7 +58,8 @@ function resolveQuotaPct(remaining: number | null): number | null {
 }
 
 export function BotvisAccountsContent() {
-  const api = useBotvisApi();
+  const activeEnvironmentId = useBotvisEnvironmentId();
+  const api = useBotvisApi(activeEnvironmentId);
   const t = useBotvisText();
   const providersByEnv = useEnvironmentProviders();
 
@@ -77,7 +79,12 @@ export function BotvisAccountsContent() {
   const upstreamProviders = useMemo<BotvisProviderInfo[]>(() => {
     const merged: BotvisProviderInfo[] = [];
     const seen = new Set<string>();
-    for (const providers of providersByEnv.values()) {
+    const providerLists = activeEnvironmentId
+      ? [providersByEnv.get(activeEnvironmentId)].filter(
+          (list): list is NonNullable<typeof list> => list !== undefined,
+        )
+      : [...providersByEnv.values()];
+    for (const providers of providerLists) {
       for (const entry of deriveProviderInstanceEntries(providers)) {
         const key = `${entry.driverKind}:${entry.instanceId}`;
         if (seen.has(key)) continue;
@@ -96,7 +103,7 @@ export function BotvisAccountsContent() {
       }
     }
     return merged;
-  }, [providersByEnv]);
+  }, [activeEnvironmentId, providersByEnv]);
 
   const combinedProviders = useMemo<BotvisProviderInfo[]>(() => {
     const taggedBotvis = botvisProviders.map((provider) => ({
@@ -129,7 +136,7 @@ export function BotvisAccountsContent() {
     }
   }, [api]);
 
-  useBotvisRefreshEffect(loadData);
+  useBotvisRefreshEffect(loadData, activeEnvironmentId);
 
   const credentialValidation = useMemo(
     () => (credentialRef.trim() ? validateCredentialRef(credentialRef) : null),

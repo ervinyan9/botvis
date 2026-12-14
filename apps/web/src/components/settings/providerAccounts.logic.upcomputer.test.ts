@@ -3,7 +3,6 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   groupProviderAccountEntries,
-  isProviderInstanceDeletable,
   normalizeProviderSubscriptionExpiresAt,
   orderProviderUsageWindows,
   parseProviderSettingsViewSearch,
@@ -12,14 +11,12 @@ import {
   resolveProviderPlanBadge,
   resolveProviderSettingsView,
   resolveProviderSubscriptionExpiry,
-  splitProviderCategoryRows,
   summarizeProviderAccounts,
 } from "./providerAccounts.logic";
 
 const codex = ProviderDriverKind.make("codex");
 const claude = ProviderDriverKind.make("claudeAgent");
 const antigravity = ProviderDriverKind.make("antigravity");
-const opencode = ProviderDriverKind.make("opencode");
 const grok = ProviderDriverKind.make("grok");
 
 function makeProvider(overrides: Partial<ServerProvider> = {}): ServerProvider {
@@ -38,70 +35,6 @@ function makeProvider(overrides: Partial<ServerProvider> = {}): ServerProvider {
     ...overrides,
   };
 }
-
-describe("isProviderInstanceDeletable", () => {
-  it("allows deleting custom instances and explicitly added default-off providers, but keeps core defaults", () => {
-    expect(
-      isProviderInstanceDeletable({
-        instanceId: ProviderInstanceId.make("codex_work"),
-        driver: codex,
-        isDefault: false,
-        isDirty: true,
-        binaryPath: "",
-      }),
-    ).toBe(true);
-
-    expect(
-      isProviderInstanceDeletable({
-        instanceId: ProviderInstanceId.make("codex"),
-        driver: codex,
-        isDefault: true,
-        isDirty: true,
-        binaryPath: "",
-      }),
-    ).toBe(false);
-
-    expect(
-      isProviderInstanceDeletable({
-        instanceId: ProviderInstanceId.make("claudeAgent"),
-        driver: claude,
-        isDefault: true,
-        isDirty: true,
-        binaryPath: "",
-      }),
-    ).toBe(false);
-
-    expect(
-      isProviderInstanceDeletable({
-        instanceId: ProviderInstanceId.make("antigravity"),
-        driver: antigravity,
-        isDefault: true,
-        isDirty: true,
-        binaryPath: "",
-      }),
-    ).toBe(true);
-
-    expect(
-      isProviderInstanceDeletable({
-        instanceId: ProviderInstanceId.make("antigravity"),
-        driver: antigravity,
-        isDefault: true,
-        isDirty: false,
-        binaryPath: "",
-      }),
-    ).toBe(false);
-
-    expect(
-      isProviderInstanceDeletable({
-        instanceId: ProviderInstanceId.make("opencode"),
-        driver: opencode,
-        isDefault: true,
-        isDirty: true,
-        binaryPath: "/Users/me/.upcomputer/tools/opencode/1.2.3/opencode",
-      }),
-    ).toBe(false);
-  });
-});
 
 describe("resolveProviderAccountDescriptor", () => {
   it("prefers authenticated email, then custom endpoint, then configured home path", () => {
@@ -334,22 +267,6 @@ describe("provider settings drill-down view helpers", () => {
       driver: antigravity,
       instanceId,
       section: "account",
-    });
-  });
-
-  it("splits default and additional rows within a provider category", () => {
-    expect(
-      splitProviderCategoryRows([
-        { id: "default", isDefault: true },
-        { id: "work", isDefault: false },
-        { id: "personal", isDefault: false },
-      ]),
-    ).toEqual({
-      defaultRows: [{ id: "default", isDefault: true }],
-      additionalRows: [
-        { id: "work", isDefault: false },
-        { id: "personal", isDefault: false },
-      ],
     });
   });
 });

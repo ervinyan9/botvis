@@ -13,7 +13,9 @@ import {
   Loader2Icon,
   PanelRightCloseIcon,
   PanelRightOpenIcon,
+  PauseIcon,
   PencilIcon,
+  PlayIcon,
   PlusIcon,
   ShieldAlertIcon,
   TerminalIcon,
@@ -160,6 +162,7 @@ export {
 const EMPTY_SCHEDULES: ReadonlyArray<Schedule> = [];
 const EMPTY_OCCURRENCES_MAP: ReadonlyMap<string, ReadonlyArray<ScheduleOccurrence>> = new Map();
 const EMPTY_DISMISSED_ALERT_KEYS: ReadonlySet<string> = new Set();
+const EMPTY_TOGGLING_SCHEDULE_KEYS: ReadonlySet<string> = new Set();
 
 function useDismissedScheduleAlertKeys(): ReadonlySet<string> {
   return useSyncExternalStore(
@@ -569,6 +572,27 @@ export function BotTasksPanelContent({
   );
 }
 
+function ScheduleEnabledStatusBadge({ enabled }: { readonly enabled: boolean }) {
+  const t = useBotvisText();
+  return (
+    <span
+      data-botvis-schedule-status={enabled ? "enabled" : "paused"}
+      className={
+        enabled
+          ? "inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 text-[10.5px] font-medium leading-4 text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-500/15 dark:text-emerald-300"
+          : "inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/12 px-2 py-0.5 text-[10.5px] font-medium leading-4 text-amber-700 dark:border-amber-400/30 dark:bg-amber-500/15 dark:text-amber-300"
+      }
+    >
+      {enabled ? (
+        <span className="size-1.5 shrink-0 rounded-full bg-emerald-500" aria-hidden="true" />
+      ) : (
+        <PauseIcon className="size-2.5 shrink-0" aria-hidden="true" />
+      )}
+      <span>{enabled ? t("Enabled", "已启用") : t("Paused", "已暂停")}</span>
+    </span>
+  );
+}
+
 export interface BotSchedulesPanelContentProps {
   readonly botSchedules?: ReadonlyArray<Schedule> | undefined;
   readonly hostScheduledTasks?: ReadonlyArray<HostScheduledTaskLike> | undefined;
@@ -577,8 +601,14 @@ export interface BotSchedulesPanelContentProps {
     | undefined;
   readonly onOpenScheduleDetail?: ((scheduleId: string) => void) | undefined;
   readonly onEditSchedule?: ((scheduleId: string) => void) | undefined;
+  readonly onToggleSchedule?: ((schedule: Schedule) => void | Promise<void>) | undefined;
   readonly onOpenHostScheduleDetail?: ((taskId: string) => void) | undefined;
   readonly onEditHostSchedule?: ((taskId: string) => void) | undefined;
+  readonly onToggleHostSchedule?:
+    | ((task: HostScheduledTaskLike) => void | Promise<void>)
+    | undefined;
+  readonly togglingScheduleKeys?: ReadonlySet<string> | undefined;
+  readonly canToggleHostSchedule?: boolean | undefined;
   readonly onOpenAllSchedules?: (() => void) | undefined;
   readonly onOpenBotSchedules?: (() => void) | undefined;
   readonly showHeader?: boolean | undefined;
@@ -590,8 +620,12 @@ export function BotSchedulesPanelContent({
   scheduleOccurrencesById = EMPTY_OCCURRENCES_MAP,
   onOpenScheduleDetail,
   onEditSchedule,
+  onToggleSchedule,
   onOpenHostScheduleDetail,
   onEditHostSchedule,
+  onToggleHostSchedule,
+  togglingScheduleKeys = EMPTY_TOGGLING_SCHEDULE_KEYS,
+  canToggleHostSchedule = true,
   onOpenAllSchedules,
   onOpenBotSchedules,
   showHeader = false,
@@ -720,225 +754,297 @@ export function BotSchedulesPanelContent({
           </div>
         ) : (
           <div className="space-y-2">
-            {scheduleItems.map(({ schedule, recentOccurrences, totalOccurrenceCount }) => (
-              <div
-                key={`botvis:${schedule.id}`}
-                className="space-y-2 rounded-lg border border-border/70 bg-background/80 p-2.5 text-xs"
-              >
-                <div className="flex items-start justify-between gap-1.5">
-                  <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                    <span
-                      className={`size-1.5 shrink-0 rounded-full ${
-                        schedule.enabled
-                          ? "bg-emerald-600 dark:bg-emerald-500"
-                          : "bg-muted-foreground/45"
-                      }`}
-                      aria-hidden="true"
-                    />
-                    <span className="truncate font-medium text-foreground">{schedule.name}</span>
+            {scheduleItems.map(({ schedule, recentOccurrences, totalOccurrenceCount }) => {
+              const cardKey = `botvis:${schedule.id}`;
+              const isToggling = togglingScheduleKeys.has(cardKey);
+              return (
+                <div
+                  key={cardKey}
+                  data-botvis-schedule-card={cardKey}
+                  data-botvis-schedule-enabled={schedule.enabled ? "true" : "false"}
+                  className={`space-y-2 rounded-lg border p-2.5 text-xs transition-colors ${
+                    schedule.enabled
+                      ? "border-border/75 bg-background/90"
+                      : "border-dashed border-amber-500/35 bg-muted/35 dark:border-amber-400/25"
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <span
+                        className={`block truncate font-medium ${
+                          schedule.enabled ? "text-foreground" : "text-muted-foreground"
+                        }`}
+                      >
+                        {schedule.name}
+                      </span>
+                    </div>
+                    <ScheduleEnabledStatusBadge enabled={schedule.enabled} />
                   </div>
-                  <span className="shrink-0 text-[10.5px] text-muted-foreground">
-                    {schedule.enabled ? t("On", "已启用") : t("Paused", "已暂停")}
-                  </span>
-                </div>
 
-                <div className="flex items-center justify-between gap-2 font-mono text-[10.5px] text-muted-foreground">
-                  <span className="truncate">{schedule.cron}</span>
-                  {schedule.enabled && schedule.nextRunAt ? (
-                    <span className="shrink-0 tabular-nums">
-                      {t("Next", "下次")} {formatRelativeTime(schedule.nextRunAt)}
-                    </span>
-                  ) : null}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1">
-                  <ScheduleExecutorBadge
-                    selection={executorSpecToSelection(schedule.executorOverride)}
-                    entries={executorCtx.entries}
-                    systemDefaultSelection={executorCtx.systemDefaultSelection}
-                    fallbackEntry={executorCtx.fallbackEntry}
-                    fallbackModel={executorCtx.fallbackModel}
-                    compact
-                  />
-                </div>
-
-                <div className="space-y-1 border-t border-border/60 pt-1.5">
-                  <div className="flex items-center justify-between text-[10.5px] text-muted-foreground">
-                    <span>{t("Recent runs", "最近执行")}</span>
-                    {totalOccurrenceCount > 0 ? (
-                      <span className="font-mono tabular-nums">{totalOccurrenceCount}</span>
+                  <div className="flex items-center justify-between gap-2 font-mono text-[10.5px] text-muted-foreground">
+                    <span className="truncate">{schedule.cron}</span>
+                    {schedule.enabled && schedule.nextRunAt ? (
+                      <span className="shrink-0 tabular-nums">
+                        {t("Next", "下次")} {formatRelativeTime(schedule.nextRunAt)}
+                      </span>
                     ) : null}
                   </div>
-                  {recentOccurrences.length === 0 ? (
-                    <div className="text-[10.5px] text-muted-foreground/80">
-                      {t("No runs yet", "暂无执行记录")}
-                    </div>
-                  ) : (
-                    <div className="space-y-1">
-                      {recentOccurrences.map((occ) => (
-                        <button
-                          key={occ.id}
-                          type="button"
-                          onClick={() => void handleOpenOccurrence(schedule, occ)}
-                          className="w-full cursor-pointer space-y-0.5 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-muted/60"
-                        >
-                          <div className="flex items-center justify-between gap-1.5">
-                            <OccurrenceStatusBadge status={occ.status} />
-                            <span className="shrink-0 font-mono text-[10px] tabular-nums text-muted-foreground">
-                              {formatShortTimestamp(occ.scheduledAt)}
-                            </span>
-                          </div>
-                          {occ.error ? (
-                            <div className="truncate text-[10.5px] text-destructive-foreground">
-                              {occ.error}
-                            </div>
-                          ) : null}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
 
-                <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2">
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    onClick={() => {
-                      const latest = recentOccurrences[0];
-                      if (latest?.status === "failed") {
-                        dismissScheduleAlertKeys([
-                          getBotvisScheduleAlertKey(schedule.id, latest.id),
-                        ]);
-                      }
-                      onOpenScheduleDetail?.(schedule.id);
-                    }}
-                  >
-                    {t("View", "查看")}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    onClick={() =>
-                      onEditSchedule
-                        ? onEditSchedule(schedule.id)
-                        : onOpenScheduleDetail?.(schedule.id)
-                    }
-                  >
-                    <PencilIcon className="size-3" />
-                    {t("Edit", "编辑")}
-                  </Button>
-                </div>
-              </div>
-            ))}
-
-            {sortedHostTasks.map((task) => (
-              <div
-                key={`host:${task.id}`}
-                className="space-y-2 rounded-lg border border-border/70 bg-background/80 p-2.5 text-xs"
-              >
-                <div className="flex items-start justify-between gap-1.5">
-                  <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                    <span
-                      className={`size-1.5 shrink-0 rounded-full ${
-                        task.enabled
-                          ? "bg-emerald-600 dark:bg-emerald-500"
-                          : "bg-muted-foreground/45"
-                      }`}
-                      aria-hidden="true"
+                  <div className="flex flex-wrap items-center gap-1">
+                    <ScheduleExecutorBadge
+                      selection={executorSpecToSelection(schedule.executorOverride)}
+                      entries={executorCtx.entries}
+                      systemDefaultSelection={executorCtx.systemDefaultSelection}
+                      fallbackEntry={executorCtx.fallbackEntry}
+                      fallbackModel={executorCtx.fallbackModel}
+                      compact
                     />
-                    <span className="truncate font-medium text-foreground">{task.title}</span>
                   </div>
-                  <span className="shrink-0 text-[10.5px] text-muted-foreground">
-                    {task.enabled ? t("On", "已启用") : t("Paused", "已暂停")}
-                  </span>
-                </div>
 
-                <div className="flex items-center justify-between gap-2 font-mono text-[10.5px] text-muted-foreground">
-                  <span className="truncate">
-                    {formatHostScheduleSummary(task.schedule, locale)}
-                  </span>
-                  {task.enabled && task.nextRunAt ? (
-                    <span className="shrink-0 tabular-nums">
-                      {t("Next", "下次")} {formatRelativeTime(task.nextRunAt)}
-                    </span>
-                  ) : null}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1">
-                  <ScheduleExecutorBadge
-                    selection={hostModelSelectionToSelection(task.modelSelection)}
-                    entries={executorCtx.entries}
-                    systemDefaultSelection={executorCtx.systemDefaultSelection}
-                    fallbackEntry={executorCtx.fallbackEntry}
-                    fallbackModel={executorCtx.fallbackModel}
-                    compact
-                  />
-                </div>
-
-                <div className="space-y-1 border-t border-border/60 pt-1.5">
-                  <div className="flex items-center justify-between text-[10.5px] text-muted-foreground">
-                    <span>{t("Recent runs", "最近执行")}</span>
-                    {task.runCount > 0 ? (
-                      <span className="font-mono tabular-nums">{task.runCount}</span>
-                    ) : null}
-                  </div>
-                  {task.lastRunStatus === "never" && !task.lastRunAt ? (
-                    <div className="text-[10.5px] text-muted-foreground/80">
-                      {t("No runs yet", "暂无执行记录")}
-                    </div>
-                  ) : (
-                    <div className="space-y-0.5">
-                      <div className="flex items-center justify-between gap-1.5">
-                        <OccurrenceStatusBadge
-                          status={mapHostRunStatusToBadge(task.lastRunStatus)}
-                        />
-                        {task.lastRunAt ? (
-                          <span className="shrink-0 font-mono text-[10px] tabular-nums text-muted-foreground">
-                            {formatShortTimestamp(task.lastRunAt)}
-                          </span>
-                        ) : null}
-                      </div>
-                      {task.lastRunError ? (
-                        <div className="truncate text-[10.5px] text-destructive-foreground">
-                          {task.lastRunError}
-                        </div>
+                  <div className="space-y-1 border-t border-border/60 pt-1.5">
+                    <div className="flex items-center justify-between text-[10.5px] text-muted-foreground">
+                      <span>{t("Recent runs", "最近执行")}</span>
+                      {totalOccurrenceCount > 0 ? (
+                        <span className="font-mono tabular-nums">{totalOccurrenceCount}</span>
                       ) : null}
                     </div>
-                  )}
-                </div>
+                    {recentOccurrences.length === 0 ? (
+                      <div className="text-[10.5px] text-muted-foreground/80">
+                        {t("No runs yet", "暂无执行记录")}
+                      </div>
+                    ) : (
+                      <div className="space-y-1">
+                        {recentOccurrences.map((occ) => (
+                          <button
+                            key={occ.id}
+                            type="button"
+                            onClick={() => void handleOpenOccurrence(schedule, occ)}
+                            className="w-full cursor-pointer space-y-0.5 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-muted/60"
+                          >
+                            <div className="flex items-center justify-between gap-1.5">
+                              <OccurrenceStatusBadge status={occ.status} />
+                              <span className="shrink-0 font-mono text-[10px] tabular-nums text-muted-foreground">
+                                {formatShortTimestamp(occ.scheduledAt)}
+                              </span>
+                            </div>
+                            {occ.error ? (
+                              <div className="truncate text-[10.5px] text-destructive-foreground">
+                                {occ.error}
+                              </div>
+                            ) : null}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
 
-                <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2">
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    onClick={() => {
-                      if (task.lastRunStatus === "failed") {
-                        dismissScheduleAlertKeys([getHostScheduleAlertKey(task)]);
+                  <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      onClick={() => {
+                        const latest = recentOccurrences[0];
+                        if (latest?.status === "failed") {
+                          dismissScheduleAlertKeys([
+                            getBotvisScheduleAlertKey(schedule.id, latest.id),
+                          ]);
+                        }
+                        onOpenScheduleDetail?.(schedule.id);
+                      }}
+                    >
+                      {t("View", "查看")}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      onClick={() =>
+                        onEditSchedule
+                          ? onEditSchedule(schedule.id)
+                          : onOpenScheduleDetail?.(schedule.id)
                       }
-                      onOpenHostScheduleDetail?.(task.id);
-                    }}
-                  >
-                    {t("View", "查看")}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    onClick={() =>
-                      onEditHostSchedule
-                        ? onEditHostSchedule(task.id)
-                        : onOpenHostScheduleDetail?.(task.id)
-                    }
-                  >
-                    <PencilIcon className="size-3" />
-                    {t("Edit", "编辑")}
-                  </Button>
+                    >
+                      <PencilIcon className="size-3" />
+                      {t("Edit", "编辑")}
+                    </Button>
+                    {onToggleSchedule ? (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        disabled={isToggling}
+                        aria-busy={isToggling}
+                        aria-label={
+                          schedule.enabled
+                            ? t(`Pause ${schedule.name}`, `暂停 ${schedule.name}`)
+                            : t(`Enable ${schedule.name}`, `启用 ${schedule.name}`)
+                        }
+                        data-botvis-schedule-toggle={cardKey}
+                        className={
+                          schedule.enabled
+                            ? "ml-auto hover:border-amber-500/40 hover:bg-amber-500/10 hover:text-amber-700 dark:hover:text-amber-300"
+                            : "ml-auto border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/18 dark:border-emerald-400/35 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:bg-emerald-500/22"
+                        }
+                        onClick={() => void onToggleSchedule(schedule)}
+                      >
+                        {isToggling ? (
+                          <Loader2Icon className="size-3 animate-spin" />
+                        ) : schedule.enabled ? (
+                          <PauseIcon className="size-3" />
+                        ) : (
+                          <PlayIcon className="size-3" />
+                        )}
+                        {schedule.enabled ? t("Pause", "暂停") : t("Enable", "启用")}
+                      </Button>
+                    ) : null}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
+
+            {sortedHostTasks.map((task) => {
+              const cardKey = `host:${task.id}`;
+              const isToggling = togglingScheduleKeys.has(cardKey);
+              return (
+                <div
+                  key={cardKey}
+                  data-botvis-schedule-card={cardKey}
+                  data-botvis-schedule-enabled={task.enabled ? "true" : "false"}
+                  className={`space-y-2 rounded-lg border p-2.5 text-xs transition-colors ${
+                    task.enabled
+                      ? "border-border/75 bg-background/90"
+                      : "border-dashed border-amber-500/35 bg-muted/35 dark:border-amber-400/25"
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <span
+                        className={`block truncate font-medium ${
+                          task.enabled ? "text-foreground" : "text-muted-foreground"
+                        }`}
+                      >
+                        {task.title}
+                      </span>
+                    </div>
+                    <ScheduleEnabledStatusBadge enabled={task.enabled} />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 font-mono text-[10.5px] text-muted-foreground">
+                    <span className="truncate">
+                      {formatHostScheduleSummary(task.schedule, locale)}
+                    </span>
+                    {task.enabled && task.nextRunAt ? (
+                      <span className="shrink-0 tabular-nums">
+                        {t("Next", "下次")} {formatRelativeTime(task.nextRunAt)}
+                      </span>
+                    ) : null}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1">
+                    <ScheduleExecutorBadge
+                      selection={hostModelSelectionToSelection(task.modelSelection)}
+                      entries={executorCtx.entries}
+                      systemDefaultSelection={executorCtx.systemDefaultSelection}
+                      fallbackEntry={executorCtx.fallbackEntry}
+                      fallbackModel={executorCtx.fallbackModel}
+                      compact
+                    />
+                  </div>
+
+                  <div className="space-y-1 border-t border-border/60 pt-1.5">
+                    <div className="flex items-center justify-between text-[10.5px] text-muted-foreground">
+                      <span>{t("Recent runs", "最近执行")}</span>
+                      {task.runCount > 0 ? (
+                        <span className="font-mono tabular-nums">{task.runCount}</span>
+                      ) : null}
+                    </div>
+                    {task.lastRunStatus === "never" && !task.lastRunAt ? (
+                      <div className="text-[10.5px] text-muted-foreground/80">
+                        {t("No runs yet", "暂无执行记录")}
+                      </div>
+                    ) : (
+                      <div className="space-y-0.5">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <OccurrenceStatusBadge
+                            status={mapHostRunStatusToBadge(task.lastRunStatus)}
+                          />
+                          {task.lastRunAt ? (
+                            <span className="shrink-0 font-mono text-[10px] tabular-nums text-muted-foreground">
+                              {formatShortTimestamp(task.lastRunAt)}
+                            </span>
+                          ) : null}
+                        </div>
+                        {task.lastRunError ? (
+                          <div className="truncate text-[10.5px] text-destructive-foreground">
+                            {task.lastRunError}
+                          </div>
+                        ) : null}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      onClick={() => {
+                        if (task.lastRunStatus === "failed") {
+                          dismissScheduleAlertKeys([getHostScheduleAlertKey(task)]);
+                        }
+                        onOpenHostScheduleDetail?.(task.id);
+                      }}
+                    >
+                      {t("View", "查看")}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      onClick={() =>
+                        onEditHostSchedule
+                          ? onEditHostSchedule(task.id)
+                          : onOpenHostScheduleDetail?.(task.id)
+                      }
+                    >
+                      <PencilIcon className="size-3" />
+                      {t("Edit", "编辑")}
+                    </Button>
+                    {onToggleHostSchedule ? (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        disabled={!canToggleHostSchedule || isToggling}
+                        aria-busy={isToggling}
+                        aria-label={
+                          task.enabled
+                            ? t(`Pause ${task.title}`, `暂停 ${task.title}`)
+                            : t(`Enable ${task.title}`, `启用 ${task.title}`)
+                        }
+                        data-botvis-schedule-toggle={cardKey}
+                        className={
+                          task.enabled
+                            ? "ml-auto hover:border-amber-500/40 hover:bg-amber-500/10 hover:text-amber-700 dark:hover:text-amber-300"
+                            : "ml-auto border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/18 dark:border-emerald-400/35 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:bg-emerald-500/22"
+                        }
+                        onClick={() => void onToggleHostSchedule(task)}
+                      >
+                        {isToggling ? (
+                          <Loader2Icon className="size-3 animate-spin" />
+                        ) : task.enabled ? (
+                          <PauseIcon className="size-3" />
+                        ) : (
+                          <PlayIcon className="size-3" />
+                        )}
+                        {task.enabled ? t("Pause", "暂停") : t("Enable", "启用")}
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
@@ -976,8 +1082,14 @@ interface BotTaskStatusBarProps {
   readonly onOpenTaskDetail: (taskId: string) => void;
   readonly onOpenScheduleDetail?: ((scheduleId: string) => void) | undefined;
   readonly onEditSchedule?: ((scheduleId: string) => void) | undefined;
+  readonly onToggleSchedule?: ((schedule: Schedule) => void | Promise<void>) | undefined;
   readonly onOpenHostScheduleDetail?: ((taskId: string) => void) | undefined;
   readonly onEditHostSchedule?: ((taskId: string) => void) | undefined;
+  readonly onToggleHostSchedule?:
+    | ((task: HostScheduledTaskLike) => void | Promise<void>)
+    | undefined;
+  readonly togglingScheduleKeys?: ReadonlySet<string> | undefined;
+  readonly canToggleHostSchedule?: boolean | undefined;
   readonly onOpenAllSchedules?: (() => void) | undefined;
   readonly onOpenBotSchedules?: (() => void) | undefined;
   readonly onAbandonTask?: (taskId: string) => void;
@@ -1023,8 +1135,12 @@ export function BotTaskStatusBar({
   onOpenTaskDetail,
   onOpenScheduleDetail,
   onEditSchedule,
+  onToggleSchedule,
   onOpenHostScheduleDetail,
   onEditHostSchedule,
+  onToggleHostSchedule,
+  togglingScheduleKeys,
+  canToggleHostSchedule,
   onOpenAllSchedules,
   onOpenBotSchedules,
   onAbandonTask,
@@ -1656,8 +1772,12 @@ export function BotTaskStatusBar({
           scheduleOccurrencesById={scheduleOccurrencesById}
           onOpenScheduleDetail={onOpenScheduleDetail}
           onEditSchedule={onEditSchedule}
+          onToggleSchedule={onToggleSchedule}
           onOpenHostScheduleDetail={onOpenHostScheduleDetail}
           onEditHostSchedule={onEditHostSchedule}
+          onToggleHostSchedule={onToggleHostSchedule}
+          togglingScheduleKeys={togglingScheduleKeys}
+          canToggleHostSchedule={canToggleHostSchedule}
           onOpenAllSchedules={onOpenAllSchedules}
           onOpenBotSchedules={onOpenBotSchedules}
         />

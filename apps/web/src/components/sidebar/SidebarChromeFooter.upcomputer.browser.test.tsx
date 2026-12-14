@@ -64,7 +64,7 @@ function expectedNotices(options: FooterState["options"]) {
 const STATES = [...FULL_FOOTER_STATES, ...COMPACT_FOOTER_STATES];
 
 it.each(STATES.map((state) => [state.name, state] as const))(
-  "footer, %s: the utility row holds only buttons, notices sit above it",
+  "footer, %s: the utility row keeps notices separate from navigation",
   async (_name, state) => {
     const undo = state.setup?.();
     try {
@@ -73,10 +73,26 @@ it.each(STATES.map((state) => [state.name, state] as const))(
       const footer = screen.container.querySelector('[data-sidebar="footer"]')!;
       const row = footer.querySelector(':scope > [data-sidebar="menu"]')!;
 
+      const host = row.querySelector("[data-sidebar-host-switcher]");
+      const views = footer.querySelector("[data-sidebar-view-switcher]");
+      if (views) {
+        const tabs = views.querySelectorAll('[role="tab"]');
+        expect(tabs).toHaveLength(3);
+        const first = tabs[0]!.getBoundingClientRect();
+        const last = tabs[2]!.getBoundingClientRect();
+        if (views.closest('[data-sidebar-compact="true"]')) {
+          expect(first.bottom).toBeLessThanOrEqual(last.top);
+          expect(first.width).toBeGreaterThanOrEqual(40);
+        } else {
+          expect(first.right).toBeLessThanOrEqual(last.left);
+          expect(first.height).toBeGreaterThanOrEqual(32);
+        }
+        expect(views.closest('[data-sidebar="menu"]')).toBe(row.nextElementSibling);
+      }
       // The Back button is the row's one labelled button; everything else is an icon.
       const buttons = [...row.querySelectorAll('[data-sidebar="menu-button"]')];
       expect(row.querySelectorAll(':scope > [data-sidebar="menu-item"]')).toHaveLength(
-        buttons.length,
+        buttons.length + (host ? 1 : 0),
       );
       const labelled = buttons.filter((button) => button.getAttribute("data-size") !== "icon");
       expect(labelled.map((button) => button.textContent)).toEqual(
@@ -84,7 +100,7 @@ it.each(STATES.map((state) => [state.name, state] as const))(
       );
       const rowText = buttons.reduce(
         (text, button) => text.replace(button.textContent ?? "", ""),
-        row.textContent ?? "",
+        (row.textContent ?? "").replace(host?.textContent ?? "", ""),
       );
       expect(rowText.trim()).toBe("");
       expect(row.querySelector("[inert]")).toBeNull();
@@ -94,6 +110,7 @@ it.each(STATES.map((state) => [state.name, state] as const))(
       const notices = [...footer.children].filter(
         (child) =>
           child !== row &&
+          !child.contains(views) &&
           !child.hasAttribute("data-sidebar-host-switcher") &&
           !(child as HTMLElement).hidden,
       );

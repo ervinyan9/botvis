@@ -173,6 +173,7 @@ import {
 } from "@t3tools/provider-core/server/subagentProjection";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as AccountAutoSwitchProbe from "../AccountAutoSwitchProbe.ts";
 
 const CODEX_PROVIDER = ProviderDriverKind.make("codex");
 
@@ -243,6 +244,7 @@ function codexTurnFailure(input: {
   });
 }
 const CODEX_CAPACITY_MAX_RETRIES = 5;
+const CODEX_CAPACITY_RETRY_DELAY_MS = 30_000;
 // How long Stop waits for Codex to end the turn before the user is offered Force stop.
 const CODEX_STOP_CONFIRM_TIMEOUT_MS = 10_000;
 export const CODEX_DRIVER_KIND = CODEX_PROVIDER;
@@ -1379,6 +1381,19 @@ function codexTerminalFailureClass(
   return "provider_error";
 }
 
+function isCodexCapacityFailure(input: {
+  readonly code: string | null | undefined;
+  readonly errorInfo: CodexErrorInfo | null | undefined;
+  readonly texts: ReadonlyArray<string | null | undefined>;
+}): boolean {
+  return AccountAutoSwitchProbe.isCodexCapacityErrorText({
+    code: input.code,
+    isUsageLimit: codexUsageLimitError(input.code ?? null, input.errorInfo),
+    texts: input.texts,
+    isManagedError: (text) => classifyCodexManagedError(text) !== undefined,
+  });
+}
+
 function codexTerminalErrorNeedsEvidence(
   errorInfo: CodexErrorInfo | null | undefined,
   code: string | null,
@@ -2147,6 +2162,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
   adapterOptions: CodexAdapterV2Options,
 ) {
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+  const accountAutoSwitchProbe = yield* Effect.serviceOption(
+    AccountAutoSwitchProbe.AccountAutoSwitchProbe,
+  );
   const readMcpSession = (threadId: ThreadId | null) =>
     threadId === null ? Effect.undefined : mcpSessions.read(threadId);
   const { clientFactory, digest, fileSystem, idAllocator, serverConfig } = adapterOptions;
@@ -7089,6 +7107,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           readonly status: OrchestrationV2ProviderTurn["status"];
           readonly completedAt: DateTime.Utc;
           readonly failureMessage?: string;
+          readonly failureAdditionalDetails?: string;
           readonly failureErrorInfo?: CodexErrorInfo;
           readonly continueRun?: boolean;
           readonly stalledRetry?: {
@@ -7501,24 +7520,59 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           },
         );
 
-        // Codex can end an overloaded turn without retry advice. Continue its
-        // persisted history with empty input instead of resending the user message.
+        // Codex can end an overloaded or capacity-disconnected turn without retry advice.
+        // Continue its persisted history with empty input instead of resending the user message.
         const retryCapacityFailure = Effect.fn("CodexAdapterV2.retryCapacityFailure")(function* (
           terminal: Parameters<typeof finalizeCodexTurn>[0],
         ) {
           const context = terminal.context;
+          const initialRetry = (yield* Ref.get(providerRetries)).get(context.providerTurnId);
+          const ownTurnRetry = initialRetry?.context === undefined ? initialRetry : undefined;
+          const errorInfo =
+            terminal.failureErrorInfo ??
+            context.latestProviderFailure?.errorInfo ??
+            ownTurnRetry?.errorInfo;
           const code =
-            terminal.failureErrorInfo == null
-              ? context.latestProviderFailure?.nativeCode
-              : codexErrorInfoCode(terminal.failureErrorInfo);
+            terminal.failureErrorInfo != null
+              ? codexErrorInfoCode(terminal.failureErrorInfo)
+              : (context.latestProviderFailure?.nativeCode ?? ownTurnRetry?.nativeCode ?? null);
+          const ownTurnTexts = [
+            terminal.failureMessage,
+            terminal.failureAdditionalDetails,
+            context.latestProviderFailure?.nativeMessage,
+            context.latestProviderFailure?.failure.message,
+            context.latestProviderFailure?.failure.detail,
+          ];
+          const hasOwnTurnText = ownTurnTexts.some(
+            (text) => typeof text === "string" && text.trim().length > 0,
+          );
           if (
             terminal.status !== "failed" ||
-            code !== "serverOverloaded" ||
+            !isCodexCapacityFailure({
+              code,
+              errorInfo,
+              texts: hasOwnTurnText
+                ? ownTurnTexts
+                : [ownTurnRetry?.nativeDetails, ownTurnRetry?.nativeMessage],
+            }) ||
             context.subagent !== null ||
             (context.input.message.attachments.length === 0 &&
               context.input.message.text.trim().toLowerCase() === "/compact")
           )
             return false;
+
+          if (Option.isSome(accountAutoSwitchProbe)) {
+            const shouldSwitchAccount =
+              yield* accountAutoSwitchProbe.value.hasEligibleSiblingAccount({
+                threadId: context.projectionThreadId,
+                runId: context.projectionRunId,
+                currentInstanceId: adapterOptions.instanceId,
+                model: context.input.modelSelection.model,
+              });
+            if (shouldSwitchAccount) {
+              return false;
+            }
+          }
 
           return yield* turnTerminalizationPermit.withPermits(1)(
             Effect.gen(function* () {
@@ -7534,21 +7588,28 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               context.capacityRetryAttempt = attempt;
               const pending = yield* Deferred.make<ActiveCodexTurnContext | undefined>();
               context.capacityRetryPending = pending;
-              const retryDelayMs = Math.min(2_000 * 2 ** (attempt - 1), 30_000);
+              const retryDelayMs = CODEX_CAPACITY_RETRY_DELAY_MS;
               const now = yield* DateTime.now;
               const previous = (yield* Ref.get(providerRetries)).get(context.providerTurnId);
+              const failureMessage =
+                context.latestProviderFailure?.failure.message ??
+                (terminal.failureAdditionalDetails?.trim() || undefined) ??
+                terminal.failureMessage ??
+                ownTurnRetry?.nativeDetails ??
+                ownTurnRetry?.nativeMessage;
               const state: ActiveCodexProviderRetry = {
                 context: previous?.context ?? context,
                 nativeMessage:
                   terminal.failureMessage ??
                   context.latestProviderFailure?.nativeMessage ??
+                  ownTurnRetry?.nativeMessage ??
                   "Selected model is at capacity.",
                 nativeCode: code,
+                ...(errorInfo === undefined ? {} : { errorInfo }),
                 failure: makeProviderFailure({
-                  message:
-                    context.latestProviderFailure?.failure.message ?? terminal.failureMessage,
+                  message: failureMessage,
                   code,
-                  class: "provider_error",
+                  class: codexTerminalFailureClass(errorInfo, code),
                   retryable: true,
                 }),
                 retry: { attempt, maxAttempts: CODEX_CAPACITY_MAX_RETRIES, retryDelayMs },
@@ -7684,6 +7745,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 ? {}
                 : {
                     failureMessage: payload.turn.error.message,
+                    ...(payload.turn.error.additionalDetails == null
+                      ? {}
+                      : { failureAdditionalDetails: payload.turn.error.additionalDetails }),
                     ...(payload.turn.error.codexErrorInfo == null
                       ? {}
                       : { failureErrorInfo: payload.turn.error.codexErrorInfo }),

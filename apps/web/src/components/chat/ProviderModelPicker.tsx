@@ -7,6 +7,7 @@ import {
 } from "@t3tools/contracts";
 import { RegistryContext } from "@effect/atom-react";
 import { T, useGT } from "gt-react";
+import { RefreshCwIcon } from "lucide-react";
 import {
   createContext,
   memo,
@@ -20,9 +21,14 @@ import {
 import { Badge } from "../ui/badge";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { useEnvironmentAutoSwitchAccounts } from "~/hooks/useSettings";
 import { cn } from "~/lib/utils";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { ModelPickerContent, resolveModelPickerSelectedModel } from "./ModelPickerContent";
+import {
+  resolveModelPickerAccountDisplay,
+  type ModelPickerAccountSelectionMode,
+} from "./modelPickerGroups";
 import { retainedModelWhileProviderLocked } from "./ProviderModelPicker.logic";
 import { ChatGptSharingControl } from "./ChatGptSharingControl";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
@@ -116,7 +122,23 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   onOpenChange?: (open: boolean) => void;
   onOpenProviderSetup?: (instanceId: ProviderInstanceId) => void;
   getModelDisabledReason?: (instanceId: ProviderInstanceId, model: string) => string | null;
-  onInstanceModelChange: (instanceId: ProviderInstanceId, model: string) => void;
+  onInstanceModelChange: (
+    instanceId: ProviderInstanceId,
+    model: string,
+    accountSelectionMode?: ModelPickerAccountSelectionMode,
+  ) => void;
+  /** Controlled per-selection account mode ("auto" vs pinned "manual") when managed independently of global settings. */
+  accountSelectionMode?: ModelPickerAccountSelectionMode | undefined;
+  /** Applies a controlled account mode or account switch inside the picker without closing it. */
+  onAccountSelectionModeChange?:
+    | ((
+        mode: ModelPickerAccountSelectionMode,
+        instanceId: ProviderInstanceId,
+        model: string,
+      ) => void)
+    | undefined;
+  /** Overrides whether the inline account mode / account label pill renders inside the trigger. */
+  showAccountBadge?: boolean | undefined;
   /** Shown after the model name inside the same trigger, such as the effort level. */
   triggerSuffix?: ReactNode;
   /** Names the suffix for the tooltip and screen readers. */
@@ -183,8 +205,19 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   const triggerLabel = selectedModel
     ? withUnavailable(getDisplayModelName(selectedModel), selectedModel.isUnavailable)
     : triggerTitle;
+  const environmentAutoSwitch = useEnvironmentAutoSwitchAccounts(props.environmentId);
   const showInstanceBadge =
     activeEntry !== null && shouldShowInstanceBadge(activeEntry, props.instanceEntries);
+  const accountDisplay =
+    activeEntry !== null && props.selectedModels === undefined
+      ? resolveModelPickerAccountDisplay({
+          activeEntry,
+          entries: props.instanceEntries,
+          accountSelectionMode: props.accountSelectionMode,
+          environmentAutoSwitch,
+          hasEnvironment: props.environmentId !== null,
+        })
+      : null;
 
   const setIsMenuOpen = (open: boolean) => {
     props.onOpenChange?.(open);
@@ -223,9 +256,13 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       ?.click();
   };
 
-  const handleInstanceModelChange = (instanceId: ProviderInstanceId, model: string) => {
+  const handleInstanceModelChange = (
+    instanceId: ProviderInstanceId,
+    model: string,
+    accountSelectionMode?: ModelPickerAccountSelectionMode,
+  ) => {
     if (props.disabled) return;
-    props.onInstanceModelChange(instanceId, model);
+    props.onInstanceModelChange(instanceId, model, accountSelectionMode);
     if (!docked) {
       setIsMenuOpen(false);
       return;
@@ -273,17 +310,33 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   const allModelNames = selectedEntries
     ? selectedEntries.map((selection) => selection.fullLabel).join(", ") || gt("Choose models")
     : undefined;
+  const triggerText = props.triggerLabel ?? multipleLabel ?? triggerTitle;
+  const triggerNode = props.triggerContent ?? triggerText;
+  const hasCustomTrigger = props.triggerLabel !== undefined || props.triggerContent !== undefined;
+  const showAccountBadge =
+    accountDisplay !== null &&
+    props.triggerContent === undefined &&
+    (props.showAccountBadge ?? !hasCustomTrigger);
+  const accountDetailText =
+    showAccountBadge && accountDisplay !== null
+      ? accountDisplay.mode === "auto"
+        ? gt("Auto-switch account")
+        : accountDisplay.accountLabel
+      : null;
+  const accountTooltipText =
+    showAccountBadge && accountDisplay !== null
+      ? accountDisplay.mode === "auto"
+        ? `${gt("Auto-switch account")} · ${accountDisplay.accountLabel}`
+        : accountDisplay.accountLabel
+      : null;
   const triggerTooltipContent = [
     props.triggerLabel ?? allModelNames ?? triggerLabel,
     props.triggerDetail,
+    accountTooltipText,
     shortcutLabel,
   ]
     .filter(Boolean)
     .join(" · ");
-
-  const triggerText = props.triggerLabel ?? multipleLabel ?? triggerTitle;
-  const triggerNode = props.triggerContent ?? triggerText;
-  const hasCustomTrigger = props.triggerLabel !== undefined || props.triggerContent !== undefined;
   const triggerTextProps = {
     className: cn(
       props.triggerContent !== undefined
@@ -324,6 +377,20 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
           : (props.getModelDisabledReason?.(instanceId, model) ?? null)
       }
       onInstanceModelChange={handleInstanceModelChange}
+      {...(props.accountSelectionMode !== undefined
+        ? {
+            accountSelectionMode: props.accountSelectionMode,
+            onAccountSelectionModeChange: (
+              mode: ModelPickerAccountSelectionMode,
+              instanceId: ProviderInstanceId,
+              model: string,
+            ) => {
+              if (!props.disabled) {
+                props.onAccountSelectionModeChange?.(mode, instanceId, model);
+              }
+            },
+          }
+        : {})}
       onAccountSwitch={(instanceId, model) => {
         if (!props.disabled) props.onInstanceModelChange(instanceId, model);
       }}
@@ -362,6 +429,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
             aria-label={[
               props.triggerAriaLabel ?? props.triggerLabel ?? allModelNames ?? triggerLabel,
               props.triggerDetail,
+              props.triggerAriaLabel === undefined ? accountDetailText : null,
             ]
               .filter(Boolean)
               .join(", ")}
@@ -383,7 +451,8 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
               "min-w-0 shrink justify-between whitespace-nowrap",
               props.compact
                 ? "max-w-42 shrink-0"
-                : !props.isComposerOwned && "max-w-48 sm:max-w-56",
+                : !props.isComposerOwned &&
+                    (showAccountBadge ? "max-w-80 sm:max-w-104" : "max-w-48 sm:max-w-56"),
               props.triggerClassName,
             )}
             disabled={props.disabled}
@@ -430,7 +499,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
                 accentColor={activeEntry.accentColor}
                 acpRegistryAgentId={activeEntry.acpRegistryAgentId}
                 acpRegistryIconUrl={activeEntry.acpRegistryIconUrl}
-                showBadge={showInstanceBadge}
+                showBadge={showInstanceBadge && !showAccountBadge}
                 className="size-4"
                 iconClassName={cn("size-4", props.activeProviderIconClassName)}
                 indicatorBackground={props.instanceIndicatorBackground ?? "var(--contrast-input)"}
@@ -450,6 +519,45 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
             </Tooltip>
           )}
           {props.triggerSuffix}
+          {showAccountBadge && accountDisplay ? (
+            <span
+              data-model-picker-account-badge={accountDisplay.mode}
+              className={cn(
+                "inline-flex min-w-0 items-center gap-1 rounded px-1.5 py-0.5 text-2xs leading-tight",
+                accountDisplay.mode === "auto"
+                  ? "shrink-0 bg-muted/85 font-medium text-foreground/85"
+                  : "max-w-36 shrink truncate bg-muted/75 text-muted-foreground",
+              )}
+            >
+              {accountDisplay.mode === "auto" ? (
+                <>
+                  <RefreshCwIcon
+                    aria-hidden="true"
+                    className="size-2.5 shrink-0 text-muted-foreground"
+                  />
+                  <span className="shrink-0">
+                    {props.compact || props.isComposerOwned ? (
+                      <T context="short badge indicating automatic account failover is on">Auto</T>
+                    ) : (
+                      <T>Auto-switch account</T>
+                    )}
+                  </span>
+                  {props.isComposerOwned ? (
+                    <>
+                      <span aria-hidden="true" className="shrink-0 text-muted-foreground/60">
+                        ·
+                      </span>
+                      <span className="min-w-0 max-w-28 truncate font-normal text-muted-foreground">
+                        {accountDisplay.accountLabel}
+                      </span>
+                    </>
+                  ) : null}
+                </>
+              ) : (
+                <span className="truncate">{accountDisplay.accountLabel}</span>
+              )}
+            </span>
+          ) : null}
           {selectedModel?.isUnavailable && !selectedEntries && !hasCustomTrigger ? (
             <Badge variant="outline" size="sm">
               <T context="badge on a model that cannot be selected">Unavailable</T>

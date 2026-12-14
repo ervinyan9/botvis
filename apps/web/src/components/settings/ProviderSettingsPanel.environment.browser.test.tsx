@@ -819,7 +819,7 @@ describe("EnvironmentProviderSettings health check interval", () => {
 });
 
 describe("EnvironmentProviderSettings default agent", () => {
-  it("shows the default badge on the active agent and lets the user switch agent, account, model, and reset", async () => {
+  it("shows the default badge on the active agent and lets the user switch agent, model, and reset", async () => {
     const claudeId = ProviderInstanceId.make("claudeAgent");
     const claudeWorkId = ProviderInstanceId.make("claudeAgent_work");
     await setup();
@@ -896,39 +896,39 @@ describe("EnvironmentProviderSettings default agent", () => {
     const trigger = screen.getByRole("combobox", { name: "Default agent" });
     await expect.element(trigger).toHaveTextContent("Claude");
 
-    const accountTrigger = screen.getByRole("combobox", { name: "Default account" });
-    await expect.element(accountTrigger).toHaveTextContent("Auto-switch account");
-    await userEvent.click(accountTrigger);
     await expect
-      .element(page.getByRole("option", { name: /Auto-switch account/ }))
-      .toHaveAttribute("aria-selected", "true");
-    await userEvent.click(page.getByRole("option", { name: "Claude Work" }));
-    expect(state.updateSettings).toHaveBeenCalledWith({
-      defaultModelSelection: { instanceId: claudeWorkId, model: "claude-sonnet-4-5" },
-      autoSwitchProviderAccounts: false,
-    });
-
-    state.updateSettings.mockClear();
+      .element(screen.getByRole("combobox", { name: "Default account" }))
+      .not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Open Claude" }));
+    state.confirm.mockResolvedValue(true);
+    await userEvent.click(screen.getByRole("button", { name: "Remove Claude", exact: true }));
+    await vi.waitFor(() =>
+      expect(state.mutateProviderInstance).toHaveBeenCalledWith({
+        operation: "upsert",
+        instanceId: claudeId,
+        instance: { driver: "claudeAgent", enabled: false, removed: true },
+      }),
+    );
+    const previousSettings = state.settings;
     state.settings = {
-      ...state.settings,
-      defaultModelSelection: { instanceId: claudeWorkId, model: "claude-sonnet-4-5" },
-      autoSwitchProviderAccounts: false,
+      ...previousSettings,
+      providerInstances: {
+        ...previousSettings.providerInstances,
+        [claudeId]: {
+          driver: ProviderDriverKind.make("claudeAgent"),
+          enabled: false,
+          removed: true,
+        },
+      },
     };
     await screen.rerender(panel());
-    await expect.element(accountTrigger).toHaveTextContent("Claude Work");
-    await userEvent.click(accountTrigger);
-    await userEvent.click(page.getByRole("option", { name: /Auto-switch account/ }));
-    expect(state.updateSettings).toHaveBeenCalledWith({
-      autoSwitchProviderAccounts: true,
-    });
-
-    state.updateSettings.mockClear();
-    state.settings = {
-      ...state.settings,
-      defaultModelSelection: { instanceId: claudeId, model: "claude-sonnet-4-5" },
-      autoSwitchProviderAccounts: true,
-    };
+    await expect
+      .element(screen.getByRole("button", { name: "Remove Claude", exact: true }))
+      .not.toBeInTheDocument();
+    await expect.element(screen.getByRole("button", { name: "Remove Claude Work" })).toBeVisible();
+    state.settings = previousSettings;
     await screen.rerender(panel());
+    await userEvent.click(screen.getByRole("button", { name: "Back to Providers" }));
     const modelTrigger = screen.getByRole("combobox", { name: "Default model" });
     await expect.element(modelTrigger).toHaveTextContent("Claude Sonnet 4.5");
     await userEvent.click(modelTrigger);

@@ -202,18 +202,87 @@ function subscribeLocalReadState(listener: () => void): () => void {
   };
 }
 
+const MAX_STORED_MOBILE_RUN_READS = 1000;
+
+function trimMobileRunReads(
+  state: Record<string, TaskRunLocalReadOverride>,
+): Readonly<Record<string, TaskRunLocalReadOverride>> {
+  const entries = Object.entries(state);
+  if (entries.length <= MAX_STORED_MOBILE_RUN_READS) {
+    return state;
+  }
+  return Object.fromEntries(entries.slice(-MAX_STORED_MOBILE_RUN_READS));
+}
+
+export function getMobileScheduleRunReadState(
+  environmentId: EnvironmentId | null,
+): Readonly<Record<string, TaskRunLocalReadOverride>> {
+  return environmentId ? (runReadsByEnv.get(environmentId) ?? emptyRunReads) : emptyRunReads;
+}
+
+export function useMobileScheduleRunReadState(
+  environmentId: EnvironmentId | null,
+): Readonly<Record<string, TaskRunLocalReadOverride>> {
+  const getSnapshot = useCallback(
+    () => getMobileScheduleRunReadState(environmentId),
+    [environmentId],
+  );
+  return useSyncExternalStore(subscribeLocalReadState, getSnapshot, getSnapshot);
+}
+
 export function markMobileScheduleRunRead(run: MobileScheduleRunItem): void {
   const reads = runReadsByEnv.get(run.environmentId) ?? emptyRunReads;
-  const next = {
-    ...reads,
-    [run.key]: {
-      mode: "read" as const,
-      readAt: resolveMarkReadTimestamp(getTaskRunActivityAt(run)),
-    },
+  const next: Record<string, TaskRunLocalReadOverride> = { ...reads };
+  delete next[run.key];
+  next[run.key] = {
+    mode: "read",
+    readAt: resolveMarkReadTimestamp(getTaskRunActivityAt(run)),
   };
-  const keys = Object.keys(next);
-  if (keys.length > 500) delete next[keys[0]!];
-  runReadsByEnv.set(run.environmentId, next);
+  runReadsByEnv.set(run.environmentId, trimMobileRunReads(next));
+  notifyLocalReadListeners();
+}
+
+export function setMobileScheduleRunReadOverrides(
+  environmentId: EnvironmentId,
+  updates: Readonly<Record<string, TaskRunLocalReadOverride>>,
+): void {
+  const entries = Object.entries(updates);
+  if (entries.length === 0) return;
+  const reads = runReadsByEnv.get(environmentId) ?? emptyRunReads;
+  const next: Record<string, TaskRunLocalReadOverride> = { ...reads };
+  for (const [key] of entries) {
+    delete next[key];
+  }
+  for (const [key, value] of entries) {
+    next[key] = value;
+  }
+  runReadsByEnv.set(environmentId, trimMobileRunReads(next));
+  notifyLocalReadListeners();
+}
+
+export function restoreMobileScheduleRunReadOverrides(
+  environmentId: EnvironmentId,
+  previous: Readonly<Record<string, TaskRunLocalReadOverride | undefined>>,
+): void {
+  const entries = Object.entries(previous);
+  if (entries.length === 0) return;
+  const reads = runReadsByEnv.get(environmentId) ?? emptyRunReads;
+  const next: Record<string, TaskRunLocalReadOverride> = { ...reads };
+  let changed = false;
+  for (const [key, value] of entries) {
+    if (value === undefined) {
+      if (key in next) {
+        delete next[key];
+        changed = true;
+      }
+    } else {
+      delete next[key];
+      next[key] = value;
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  runReadsByEnv.set(environmentId, trimMobileRunReads(next));
   notifyLocalReadListeners();
 }
 
@@ -1253,9 +1322,10 @@ export function useWorkspaceTabStatusBadges(): WorkspaceTabStatusBadges {
             occurrences,
             conversationIds: new Set(conversations.map((conv) => conv.id)),
             threads,
+            now: new Date(Date.parse(now)),
           })
         : [],
-    [environmentId, hostTasks, occurrences, conversations, threads],
+    [environmentId, hostTasks, occurrences, conversations, threads, now],
   );
   return useMemo(
     () => ({

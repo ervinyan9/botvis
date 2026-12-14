@@ -21,6 +21,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import {
   defaultInstanceIdForDriver,
+  isUnconfiguredDefaultInstanceEnabled,
   type EnvironmentId,
   type AcpRegistryUrlAuthAction,
   isManagedDriverAllowed,
@@ -48,23 +49,18 @@ import {
   getBackgroundActivityPresetSettings,
   resolveServerBackgroundActivitySettings,
 } from "@t3tools/shared/backgroundActivitySettings";
-import {
-  isAutoSwitchableDriver,
-  summarizeProviderAccountQuota,
-} from "@t3tools/shared/providerAccountSwitch";
+import { summarizeProviderAccountQuota } from "@t3tools/shared/providerAccountSwitch";
 import * as Arr from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Result from "effect/Result";
 import {
   ArrowLeftIcon,
-  CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   DownloadIcon,
   FolderSearchIcon,
   LogInIcon,
   PlusIcon,
-  RefreshCwIcon,
   SlidersHorizontalIcon,
 } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
@@ -73,6 +69,7 @@ import { m as resolveNow, type MessageResolver } from "../../i18n/messages";
 
 import { isDesktopLocalConnectionTarget } from "../../connection/desktopLocal";
 import {
+  getProviderSummary,
   getProviderStatusKey,
   isManagedOpenCodeBinaryPath,
   PROVIDER_STATUS_STYLES,
@@ -178,7 +175,6 @@ import {
 } from "./settingsLayout";
 import {
   buildDefaultAgentModelSelectionForDriver,
-  buildDefaultAgentModelSelectionForInstance,
   buildDefaultModelSelectionOverridePatch,
   buildDefaultRuntimeModeOverridePatch,
   buildProviderEnvironmentOptions,
@@ -196,11 +192,9 @@ import { runtimeModeConfig, runtimeModeOptions } from "../chat/runtimeModeConfig
 import { TraitsPicker } from "../chat/TraitsPicker";
 import {
   groupProviderAccountEntries,
-  isProviderInstanceDeletable,
   type ProviderDetailSection,
   type ProviderSettingsView,
   resolveProviderAccountDescriptor,
-  splitProviderCategoryRows,
   summarizeProviderAccounts,
 } from "./providerAccounts.logic";
 
@@ -672,7 +666,6 @@ function AccessGatedProviderSettings({
 
 const NO_PROJECT_IDS: readonly ProjectId[] = [];
 const NO_FAVORITES: UnifiedSettings["favorites"] = [];
-const AUTO_SWITCH_DEFAULT_ACCOUNT_VALUE = "__auto_switch__";
 
 export function EnvironmentProviderSettings({
   environmentId,
@@ -931,6 +924,7 @@ export function EnvironmentProviderSettings({
     Array<[ProviderInstanceId, ProviderInstanceConfig]>
   >();
   for (const [rawId, instance] of Object.entries(settings.providerInstances ?? {})) {
+    if (instance.removed && instance.enabled === false) continue;
     const driver = instance.driver;
     const list = instancesByDriver.get(driver) ?? [];
     list.push([rawId as ProviderInstanceId, instance]);
@@ -956,6 +950,7 @@ export function EnvironmentProviderSettings({
     const hasDefaultSlot = providerSettings.hasDefaultInstance || explicitInstance !== undefined;
     if (
       hasDefaultSlot &&
+      !(explicitInstance?.removed && explicitInstance.enabled === false) &&
       (driver === "codex" ||
         driver === "claudeAgent" ||
         isDirty ||
@@ -1058,46 +1053,7 @@ export function EnvironmentProviderSettings({
       }),
     );
   });
-  const defaultAgentAccountRows =
-    defaultAgent.driver !== null ? rows.filter((row) => row.driver === defaultAgent.driver) : [];
   const activeDefaultInstanceId = defaultAgent.selection?.instanceId ?? null;
-  const supportsDefaultAccountAutoSwitch =
-    !isProjectScoped &&
-    defaultAgent.driver !== null &&
-    isAutoSwitchableDriver(defaultAgent.driver) &&
-    defaultAgentAccountRows.length > 1;
-  const defaultAccountSelectValue =
-    supportsDefaultAccountAutoSwitch && settings.autoSwitchProviderAccounts
-      ? AUTO_SWITCH_DEFAULT_ACCOUNT_VALUE
-      : activeDefaultInstanceId;
-  const selectAutoDefaultAccount = useStableCallback(() => {
-    if (!settings.autoSwitchProviderAccounts) {
-      updateSettings({ autoSwitchProviderAccounts: true });
-    }
-  });
-  const selectDefaultAccount = useStableCallback(
-    (instanceId: ProviderInstanceId, driver: ProviderDriverKind) => {
-      const nextSelection = buildDefaultAgentModelSelectionForInstance({
-        instanceId,
-        driver,
-        settings,
-        serverProviders,
-        projectId: representativeProjectId ?? null,
-      });
-      if (
-        !isProjectScoped &&
-        supportsDefaultAccountAutoSwitch &&
-        settings.autoSwitchProviderAccounts
-      ) {
-        updateSettings({
-          defaultModelSelection: nextSelection,
-          autoSwitchProviderAccounts: false,
-        });
-        return;
-      }
-      saveDefaultModelSelection(nextSelection);
-    },
-  );
   const selectDefaultModel = useStableCallback((instanceId: ProviderInstanceId, model: string) => {
     saveDefaultModelSelection(pickModelSelection(defaultAgent.selection, instanceId, model));
   });
@@ -1231,10 +1187,16 @@ export function EnvironmentProviderSettings({
         }),
       );
       if (!confirmed) return;
-      const updateResult = await persistProviderInstance({
-        operation: "remove",
-        instanceId,
-      });
+      // Removing an override would recreate an implicitly enabled CLI account.
+      const updateResult = await persistProviderInstance(
+        isUnconfiguredDefaultInstanceEnabled(instanceId)
+          ? {
+              operation: "upsert",
+              instanceId,
+              instance: { driver: instance.driver, enabled: false, removed: true },
+            }
+          : { operation: "remove", instanceId },
+      );
       if (updateResult._tag === "Failure") {
         const error = squashAtomCommandFailure(updateResult);
         toastManager.add({
@@ -1548,8 +1510,6 @@ export function EnvironmentProviderSettings({
         };
       }),
     );
-    const { defaultRows, additionalRows } = splitProviderCategoryRows(categoryRows);
-    const showDefaultSplit = defaultRows.length > 0 && additionalRows.length > 0;
     const isRefreshingCategory =
       isRefreshingProviders ||
       categoryRows.some((row) => refreshingInstanceIds.has(row.instanceId));
@@ -1706,35 +1666,9 @@ export function EnvironmentProviderSettings({
             ) : null}
 
             {categoryRows.length > 0 ? (
-              showDefaultSplit ? (
-                <div className="divide-y divide-border/50">
-                  <div>
-                    <div className="bg-muted/35 px-3 py-1.5 text-xs font-medium text-muted-foreground sm:px-4">
-                      <T>Default account</T>
-                    </div>
-                    <div className="divide-y divide-border/50">
-                      {defaultRows.map((row) => renderProviderInstance(row, "list"))}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="flex items-center justify-between bg-muted/35 px-3 py-1.5 text-xs font-medium text-muted-foreground sm:px-4">
-                      <span>
-                        <T>Additional accounts</T>
-                      </span>
-                      <span className="text-2xs tabular-nums text-muted-foreground/75">
-                        {additionalRows.length}
-                      </span>
-                    </div>
-                    <div className="divide-y divide-border/50">
-                      {additionalRows.map((row) => renderProviderInstance(row, "list"))}
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                <div className="divide-y divide-border/50">
-                  {categoryRows.map((row) => renderProviderInstance(row, "list"))}
-                </div>
-              )
+              <div className="divide-y divide-border/50">
+                {categoryRows.map((row) => renderProviderInstance(row, "list"))}
+              </div>
             ) : (
               <div className="px-4 py-8 text-center text-sm text-muted-foreground">
                 {gt("No {provider} accounts configured.", { provider: categoryLabel })}
@@ -1906,124 +1840,6 @@ export function EnvironmentProviderSettings({
             )
           }
         />
-        {defaultAgent.driver !== null && defaultAgentAccountRows.length > 0 ? (
-          <SettingsRow
-            id="default-agent-account"
-            title={gt("Default account")}
-            description={
-              isProjectScoped
-                ? gt("Account used for new threads in this project.")
-                : gt("Account used for new threads.")
-            }
-            control={
-              <Select
-                disabled={!canEditDefaultAgent}
-                value={defaultAccountSelectValue}
-                onValueChange={(value) => {
-                  if (value === AUTO_SWITCH_DEFAULT_ACCOUNT_VALUE) {
-                    selectAutoDefaultAccount();
-                    return;
-                  }
-                  if (value && defaultAgent.driver !== null) {
-                    selectDefaultAccount(value as ProviderInstanceId, defaultAgent.driver);
-                  }
-                }}
-              >
-                <SelectTrigger size="sm" className="min-w-44" aria-label={gt("Default account")}>
-                  {defaultAccountSelectValue === AUTO_SWITCH_DEFAULT_ACCOUNT_VALUE ? (
-                    <RefreshCwIcon
-                      aria-hidden="true"
-                      className="size-3.5 shrink-0 text-muted-foreground"
-                    />
-                  ) : null}
-                  <SelectValue>
-                    {(value: string | null) => {
-                      if (value === AUTO_SWITCH_DEFAULT_ACCOUNT_VALUE) {
-                        return gt("Auto-switch account");
-                      }
-                      const matched = defaultAgentAccountRows.find(
-                        (row) => String(row.instanceId) === value,
-                      );
-                      if (!matched) return gt("Automatic");
-                      const instance = matched.explicitInstance ?? { driver: matched.driver };
-                      const name = providerInstanceName(instance);
-                      const descriptor = resolveProviderAccountDescriptor({
-                        instance,
-                        liveProvider: liveProviderByInstanceId.get(matched.instanceId),
-                      });
-                      return descriptor ? `${name} · ${descriptor.value}` : name;
-                    }}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectPopup align="end" alignItemWithTrigger={false}>
-                  {supportsDefaultAccountAutoSwitch ? (
-                    <>
-                      <SelectItem value={AUTO_SWITCH_DEFAULT_ACCOUNT_VALUE}>
-                        <div className="flex min-w-0 items-center justify-between gap-2">
-                          <div className="flex min-w-0 flex-col">
-                            <span className="inline-flex items-center gap-1.5 font-medium">
-                              <RefreshCwIcon
-                                aria-hidden="true"
-                                className="size-3.5 shrink-0 text-muted-foreground"
-                              />
-                              <span className="truncate">{gt("Auto-switch account")}</span>
-                            </span>
-                            <span className="truncate text-xs text-muted-foreground">
-                              {gt("Switch to another account when limited")}
-                            </span>
-                          </div>
-                          {defaultAccountSelectValue === AUTO_SWITCH_DEFAULT_ACCOUNT_VALUE ? (
-                            <CheckIcon
-                              aria-hidden="true"
-                              className="size-3.5 shrink-0 text-foreground"
-                            />
-                          ) : null}
-                        </div>
-                      </SelectItem>
-                      <div aria-hidden="true" className="my-1 border-t border-border/60" />
-                    </>
-                  ) : null}
-                  {defaultAgentAccountRows.map((row) => {
-                    const instance = row.explicitInstance ?? { driver: row.driver };
-                    const name = providerInstanceName(instance);
-                    const descriptor = resolveProviderAccountDescriptor({
-                      instance,
-                      liveProvider: liveProviderByInstanceId.get(row.instanceId),
-                    });
-                    const enabled = showProjectOverride
-                      ? resolveProjectProviderInstanceEnabled(
-                          settings,
-                          representativeProjectId,
-                          row.instanceId,
-                        )
-                      : resolveProviderInstanceEnabled(instance);
-                    const isSelected = defaultAccountSelectValue === row.instanceId;
-                    return (
-                      <SelectItem key={row.instanceId} value={row.instanceId} disabled={!enabled}>
-                        <div className="flex min-w-0 items-center justify-between gap-2">
-                          <div className="flex min-w-0 flex-col">
-                            <span className="truncate font-medium">{name}</span>
-                            {descriptor ? (
-                              <span className="truncate text-xs text-muted-foreground">
-                                {descriptor.value}
-                              </span>
-                            ) : null}
-                          </div>
-                          {isSelected ? (
-                            <CheckIcon
-                              aria-hidden="true"
-                              className="size-3.5 shrink-0 text-foreground"
-                            />
-                          ) : null}
-                        </div>
-                      </SelectItem>
-                    );
-                  })}
-                </SelectPopup>
-              </Select>
-            }
-          />
-        ) : null}
         {activeDefaultInstanceId !== null && defaultModelOptions.length > 0 ? (
           <SettingsRow
             id="default-agent-model"
@@ -2516,6 +2332,10 @@ export function EnvironmentProviderSettings({
                             <span className="flex shrink-0 items-center gap-2 tabular-nums text-muted-foreground">
                               {!itemEnabled ? (
                                 <span>{gt("Disabled", { $context: "provider status" })}</span>
+                              ) : itemProvider?.auth.status === "unauthenticated" ? (
+                                <span className="text-warning">
+                                  {getProviderSummary(itemProvider, m).headline}
+                                </span>
                               ) : itemQuota ? (
                                 <span
                                   className={cn(
@@ -2928,7 +2748,6 @@ function ProviderInstanceRow({
       driverOption={driverOption}
       liveProvider={liveProvider}
       mode={mode}
-      isDefault={isDefault}
       onSelect={mode === "list" ? () => actions.selectInstance(instanceId, driver) : undefined}
       detailSection={detailSection}
       onSelectDetailSection={
@@ -3037,18 +2856,7 @@ function ProviderInstanceRow({
         ) : null
       }
       onUpdate={(next) => actions.updateInstance(instanceId, instance, next)}
-      onDelete={
-        !readOnly &&
-        isProviderInstanceDeletable({
-          instanceId,
-          driver,
-          isDefault,
-          isDirty,
-          binaryPath: configuredBinaryPath(instance.config),
-        })
-          ? () => actions.deleteInstance(instanceId, instance)
-          : undefined
-      }
+      onDelete={readOnly ? undefined : () => actions.deleteInstance(instanceId, instance)}
       headerAction={
         // Resetting the app-installed OpenCode drops its binary path and its opt-in
         // (OpenCode is off by default), which leaves a new user with no agent.

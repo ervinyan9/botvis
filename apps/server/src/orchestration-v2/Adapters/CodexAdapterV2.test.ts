@@ -70,6 +70,7 @@ import packageJson from "../../../package.json" with { type: "json" };
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as AccountAutoSwitchProbe from "../AccountAutoSwitchProbe.ts";
 import * as EffectWorker from "../EffectWorker.ts";
 import * as Orchestrator from "../Orchestrator.ts";
 import * as ProviderReplayHarness from "../testkit/ProviderReplayHarness.ts";
@@ -5027,8 +5028,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
 
   it.effect.each([
     "recover",
+    "disconnected-recover",
     "completion-only",
     "exhaust",
+    "disconnected-exhaust",
+    "disconnected-different-error",
     "stop",
     "stop-continued",
     "stop-starting",
@@ -5044,11 +5048,25 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       const nativeThreadId = `native-${scenario}`;
       const nativeTurnId = (attempt: number) => `${nativeThreadId}-${attempt}`;
       const prompt = "Continue the task.";
+      const isDisconnectedOutcome =
+        outcome === "disconnected-recover" ||
+        outcome === "disconnected-exhaust" ||
+        outcome === "disconnected-different-error";
       const capacityError = {
         message: "Selected model is at capacity. Please try a different model.",
-        codexErrorInfo: "serverOverloaded",
+        codexErrorInfo: isDisconnectedOutcome
+          ? ({ responseStreamDisconnected: { httpStatusCode: null } } as const)
+          : ("serverOverloaded" as const),
       };
-      const failureEntries = (attempt: number): Array<CodexReplay.CodexAppServerReplayEntry> => [
+      const failureEntries = (
+        attempt: number,
+        error: {
+          readonly message: string;
+          readonly codexErrorInfo:
+            | "serverOverloaded"
+            | { readonly responseStreamDisconnected: { readonly httpStatusCode: number | null } };
+        } = capacityError,
+      ): Array<CodexReplay.CodexAppServerReplayEntry> => [
         {
           type: "emit_inbound",
           frame: {
@@ -5057,7 +5075,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               threadId: nativeThreadId,
               turnId: nativeTurnId(attempt),
               willRetry: false,
-              error: capacityError,
+              error,
             },
           },
         },
@@ -5069,7 +5087,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               threadId: nativeThreadId,
               turn: {
                 ...makeCodexReplayTurn({ id: nativeTurnId(attempt), status: "failed" }),
-                error: capacityError,
+                error,
               },
             },
           },
@@ -5115,7 +5133,12 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           { type: "emit_inbound", frame: { id: 4, result: {} } },
         );
       }
-      const retries = outcome === "exhaust" ? 5 : outcome === "stop" ? 0 : 1;
+      const retries =
+        outcome === "exhaust" || outcome === "disconnected-exhaust"
+          ? 5
+          : outcome === "stop"
+            ? 0
+            : 1;
       const steeredText = "Use the smaller change.";
       for (let attempt = 1; attempt <= retries; attempt++) {
         const startId = 3 + attempt + (renamedBeforeRetry || changedTier !== undefined ? 1 : 0);
@@ -5209,9 +5232,19 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             }
           }
         }
-        if (outcome === "exhaust") entries.push(...failureEntries(attempt));
+        if (outcome === "exhaust" || outcome === "disconnected-exhaust")
+          entries.push(...failureEntries(attempt));
+        if (outcome === "disconnected-different-error") {
+          entries.push(
+            ...failureEntries(attempt, {
+              message: "Connection lost.",
+              codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } },
+            }),
+          );
+        }
         if (
           outcome === "recover" ||
+          outcome === "disconnected-recover" ||
           outcome === "keep-changed-tier" ||
           outcome === "completion-only" ||
           outcome === "started-first" ||
@@ -5324,7 +5357,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         assert.deepEqual(milestone.turnItem.retry, {
           attempt,
           maxAttempts: 5,
-          retryDelayMs: Math.min(2_000 * 2 ** (attempt - 1), 30_000),
+          retryDelayMs: 30_000,
         });
         assert.isEmpty(harness.terminalEvents());
         if (outcome === "stop") {
@@ -5349,7 +5382,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             title: "Renamed",
           });
         }
-        yield* TestClock.adjust(Math.min(2_000 * 2 ** (attempt - 1), 30_000));
+        yield* TestClock.adjust(30_000);
         if (outcome === "stop-starting") {
           yield* Deferred.await(retryStarted);
           const stopping = yield* harness.runtime
@@ -5391,6 +5424,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       assert.equal(
         terminal?.status,
         outcome === "recover" ||
+          outcome === "disconnected-recover" ||
           outcome === "keep-changed-tier" ||
           outcome === "completion-only" ||
           outcome === "steer" ||
@@ -5401,6 +5435,15 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             ? "interrupted"
             : "failed",
       );
+      if (
+        (outcome === "disconnected-exhaust" || outcome === "disconnected-different-error") &&
+        terminal?.status === "failed"
+      ) {
+        assert.equal(terminal.failure.code, "responseStreamDisconnected");
+        if (outcome === "disconnected-different-error") {
+          assert.include(terminal.failure.message.toLowerCase(), "connection lost");
+        }
+      }
       assert.lengthOf(starts, 1 + retries);
       assert.lengthOf(harness.terminalEvents(), 1);
       assert.lengthOf(
@@ -5484,7 +5527,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             Stream.runHead,
             Effect.forkChild({ startImmediately: true }),
           );
-          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust("30 seconds");
           yield* Fiber.join(completed);
           yield* worker.drain();
           const projection = yield* orchestrator.getThreadProjection(threadId);
@@ -5518,6 +5561,101 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         ),
       ),
     ),
+  );
+
+  it.effect(
+    "skips in-place capacity retries when auto-switch has an eligible sibling account",
+    () =>
+      Effect.gen(function* () {
+        const scenario = "capacity-auto-switch-handoff";
+        const nativeThreadId = `native-${scenario}`;
+        const nativeTurnId = `${nativeThreadId}-0`;
+        const capacityError = {
+          message: "Selected model is at capacity. Please try a different model.",
+          codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } },
+        } as const;
+        const probeQueries: Array<AccountAutoSwitchProbe.AccountAutoSwitchCandidateQuery> = [];
+        const probe = yield* AccountAutoSwitchProbe.AccountAutoSwitchProbe;
+        yield* probe.register((query) =>
+          Effect.sync(() => {
+            probeQueries.push(query);
+            return true;
+          }),
+        );
+        const starts: Array<unknown> = [];
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario,
+            entries: [
+              ...codexReplayPreamble({
+                nativeThreadId,
+                nativeTurnId,
+                prompt: "Continue the task.",
+              }),
+              {
+                type: "emit_inbound",
+                frame: {
+                  method: "error",
+                  params: {
+                    threadId: nativeThreadId,
+                    turnId: nativeTurnId,
+                    willRetry: false,
+                    error: capacityError,
+                  },
+                },
+              },
+              {
+                type: "emit_inbound",
+                frame: {
+                  method: "turn/completed",
+                  params: {
+                    threadId: nativeThreadId,
+                    turn: {
+                      ...makeCodexReplayTurn({ id: nativeTurnId, status: "failed" }),
+                      error: capacityError,
+                    },
+                  },
+                },
+              },
+            ],
+          }),
+          undefined,
+          (method, params) =>
+            Effect.sync(() => {
+              if (method === "turn/start") starts.push(params);
+            }),
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make(scenario),
+            text: "Continue the task.",
+          }),
+        );
+        yield* harness.awaitTerminal(1);
+        assert.lengthOf(starts, 1);
+        assert.lengthOf(probeQueries, 1);
+        assert.equal(probeQueries[0]?.threadId, harness.threadId);
+        assert.equal(probeQueries[0]?.model, CODEX_TEST_MODEL_SELECTION.model);
+        const terminal = harness.terminalEvents()[0];
+        assert.equal(terminal?.status, "failed");
+        if (terminal?.status === "failed") {
+          assert.equal(terminal.failure.code, "responseStreamDisconnected");
+          assert.equal(terminal.retry, undefined);
+        }
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            AccountAutoSwitchProbe.layer,
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
   );
 
   it.effect("reports a thread another Codex client is writing to as in use", () =>
@@ -9997,7 +10135,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           }),
         );
         yield* Deferred.await(retrying);
-        yield* TestClock.adjust("2 seconds");
+        yield* TestClock.adjust("30 seconds");
         if (parentStatus === "interrupted") assert.isEmpty(harness.terminalEvents());
         else {
           yield* harness.awaitTerminal(1);
@@ -10123,7 +10261,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       const root = harness.events.find((event) => event.type === "provider_turn.updated");
       assert.equal(root?.type, "provider_turn.updated");
       if (root?.type !== "provider_turn.updated") return;
-      yield* TestClock.adjust("2 seconds");
+      yield* TestClock.adjust("30 seconds");
       yield* Deferred.await(starting);
       const stopping = yield* harness.runtime
         .interruptTurn({
@@ -12389,7 +12527,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               },
               {
                 type: "emit_inbound",
-                afterMs: 3_000,
+                afterMs: 31_000,
                 frame: { id: 4, result: { goal: codexGoal("paused", 10) } },
               },
             ],
@@ -12426,7 +12564,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           })
           .pipe(Effect.forkScoped);
         yield* Deferred.await(pausing);
-        yield* TestClock.adjust("3 seconds");
+        yield* TestClock.adjust("31 seconds");
         assert.lengthOf(
           requests.filter((method) => method === "turn/start"),
           1,

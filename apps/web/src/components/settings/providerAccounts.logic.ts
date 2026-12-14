@@ -1,14 +1,11 @@
 import {
   isProviderDriverKind,
-  isUnconfiguredDefaultInstanceEnabled,
   type ProviderDriverKind,
   type ProviderInstanceConfig,
   type ProviderInstanceId,
   type ServerProvider,
   type ServerProviderUsageWindow,
 } from "@t3tools/contracts";
-
-import { isManagedOpenCodeBinaryPath } from "./providerStatus";
 
 export type ProviderDetailSection = "account" | "runtime" | "environment" | "models" | "sessions";
 
@@ -77,21 +74,6 @@ export function parseProviderSettingsViewSearch(raw: Record<string, unknown>): {
   };
 }
 
-export function splitProviderCategoryRows<T extends { readonly isDefault: boolean }>(
-  rows: ReadonlyArray<T>,
-): {
-  readonly defaultRows: ReadonlyArray<T>;
-  readonly additionalRows: ReadonlyArray<T>;
-} {
-  const defaultRows: T[] = [];
-  const additionalRows: T[] = [];
-  for (const row of rows) {
-    if (row.isDefault) defaultRows.push(row);
-    else additionalRows.push(row);
-  }
-  return { defaultRows, additionalRows };
-}
-
 export type ProviderAccountDescriptor =
   | { readonly kind: "email"; readonly value: string }
   | { readonly kind: "endpoint"; readonly value: string }
@@ -115,20 +97,6 @@ function readPlainEnvString(
       variable.value.trim().length > 0,
   );
   return entry && typeof entry.value === "string" ? entry.value.trim() : null;
-}
-
-export function isProviderInstanceDeletable(input: {
-  readonly instanceId: ProviderInstanceId;
-  readonly driver: ProviderDriverKind;
-  readonly isDefault: boolean;
-  readonly isDirty: boolean;
-  readonly binaryPath: string;
-}): boolean {
-  if (!input.isDefault) return true;
-  if (!input.isDirty) return false;
-  if (isUnconfiguredDefaultInstanceEnabled(input.instanceId)) return false;
-  if (input.driver === "opencode" && isManagedOpenCodeBinaryPath(input.binaryPath)) return false;
-  return true;
 }
 
 export function resolveProviderAccountDescriptor(input: {

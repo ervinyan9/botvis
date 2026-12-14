@@ -2,13 +2,21 @@ import { useAtomValue } from "@effect/atom-react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
+import { minuteTick } from "@t3tools/client-runtime/clock";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import {
+  buildTaskRunsReadBatch,
+  buildUndoClearTaskRunsBatch,
+  collectClearableUnreadTaskRuns,
+  isTaskRunUnread,
+  type TaskRunLocalReadOverride,
+} from "@t3tools/client-runtime/state/task-run-badges";
 import { AuthOrchestrationOperateScope, ThreadId, type EnvironmentId } from "@t3tools/contracts";
 import * as Haptics from "expo-haptics";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -21,6 +29,7 @@ import { Chip } from "../../components/ui/Chip";
 import * as Dialog from "../../components/ui/Dialog";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { RefreshControl } from "../../components/ui/RefreshControl";
+import { Toast } from "../../components/ui/Toast";
 import { useContentTopInset } from "../../components/ui/useBarInset";
 import { cn } from "../../lib/cn";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
@@ -32,6 +41,7 @@ import { readEnvironmentScope } from "../../state/session";
 import {
   startOpeningEnvironmentThread,
   steadyNavigationThreadShellsAtom,
+  threadEnvironment,
 } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useWorkspaceState } from "../../state/workspace";
@@ -80,8 +90,12 @@ import {
 } from "./schedules.logic";
 import {
   bumpBotvisMobileRefresh,
+  getMobileScheduleRunReadState,
   markMobileScheduleRunRead,
+  restoreMobileScheduleRunReadOverrides,
+  setMobileScheduleRunReadOverrides,
   useBotvisWorkspaceSnapshot,
+  useMobileScheduleRunReadState,
   usePrimaryBotvisEnvironment,
 } from "./state";
 import type { ScheduleOccurrence, ScheduleOccurrenceStatus } from "./types";
@@ -126,6 +140,19 @@ type SchedulesTabListRow =
     };
 
 const INITIAL_NESTED_RUNS_PER_SCHEDULE = 3;
+const CLEAR_ALERTS_UNDO_TOAST_MS = 5000;
+
+function localDayStart(): number {
+  return new Date(`${minuteTick.getSnapshot()}Z`).setHours(0, 0, 0, 0);
+}
+
+interface ClearAlertsUndoState {
+  readonly key: number;
+  readonly environmentId: EnvironmentId;
+  readonly clearedRuns: ReadonlyArray<MobileScheduleRunItem>;
+  readonly previousOverrides: Readonly<Record<string, TaskRunLocalReadOverride | undefined>>;
+  readonly existingThreadIds: ReadonlySet<string>;
+}
 
 function scheduleStatusTone(
   status: UnifiedScheduleStatus,
@@ -304,6 +331,14 @@ export function SchedulesTabScreen(
     label: "botvis mobile schedule run now",
     reportFailure: false,
   });
+  const visitThread = useAtomCommand(threadEnvironment.visit, {
+    reportFailure: false,
+  });
+  const markThreadUnread = useAtomCommand(threadEnvironment.markUnread, {
+    reportFailure: false,
+  });
+  const localRunReadState = useMobileScheduleRunReadState(primaryEnv.environmentId);
+  const todayMs = useSyncExternalStore(minuteTick.subscribe, localDayStart, localDayStart);
 
   const [viewMode, setViewMode] = useState<MobileSchedulesViewMode>("runs");
   const [runFilter, setRunFilter] = useState<MobileRunFilter>("all");
@@ -314,6 +349,20 @@ export function SchedulesTabScreen(
   const [manualRefreshing, setManualRefreshing] = useState(false);
   const [expandedScheduleKeys, setExpandedScheduleKeys] = useState<ReadonlySet<string>>(
     () => new Set(),
+  );
+  const [clearUndoToast, setClearUndoToast] = useState<ClearAlertsUndoState | null>(null);
+  const clearUndoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearUndoNonceRef = useRef(0);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the pending undo-toast auto-dismiss timer when unmounting
+  useEffect(
+    () => () => {
+      if (clearUndoTimerRef.current !== null) {
+        clearTimeout(clearUndoTimerRef.current);
+        clearUndoTimerRef.current = null;
+      }
+    },
+    [],
   );
   const searchQuery =
     Platform.OS === "android"
@@ -387,6 +436,7 @@ export function SchedulesTabScreen(
       : [];
   const conversationIds = new Set(snapshot.conversations.map((conv) => conv.id));
 
+  const nowDate = new Date(todayMs);
   const { allRuns, runsByScheduleKey } =
     primaryEnv.environmentId !== null
       ? buildMobileScheduleRuns({
@@ -396,12 +446,19 @@ export function SchedulesTabScreen(
           botAvatarById,
           conversationIds,
           threads: envThreads,
+          now: nowDate,
         })
       : { allRuns: [], runsByScheduleKey: new Map<string, ReadonlyArray<MobileScheduleRunItem>>() };
 
-  const runSummary = summarizeMobileScheduleRuns(allRuns);
+  const clearableUnreadRuns = collectClearableUnreadTaskRuns(allRuns, {
+    localRunReadState,
+  });
+  const clearableUnreadCount = clearableUnreadRuns.length;
+  const hasUnreadFailedRun = clearableUnreadRuns.some((run) => run.status === "failed");
+
+  const runSummary = summarizeMobileScheduleRuns(allRuns, nowDate);
   const filteredRuns = filterMobileScheduleRuns(allRuns, runFilter, searchQuery);
-  const runRows = buildMobileRunListRows(filteredRuns, locale);
+  const runRows = buildMobileRunListRows(filteredRuns, locale, nowDate);
 
   const listRows: ReadonlyArray<SchedulesTabListRow> =
     viewMode === "runs"
@@ -411,6 +468,90 @@ export function SchedulesTabScreen(
           key: item.key,
           item,
         }));
+
+  const dismissClearUndoToast = () => {
+    if (clearUndoTimerRef.current !== null) {
+      clearTimeout(clearUndoTimerRef.current);
+      clearUndoTimerRef.current = null;
+    }
+    setClearUndoToast(null);
+  };
+
+  const handleClearAllAlerts = () => {
+    const environmentId = primaryEnv.environmentId;
+    if (!environmentId || clearableUnreadRuns.length === 0) return;
+
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    const currentReads = getMobileScheduleRunReadState(environmentId);
+    const previousOverrides: Record<string, TaskRunLocalReadOverride | undefined> = {};
+    const rootTaskIds = new Set<string>();
+    for (const run of clearableUnreadRuns) {
+      previousOverrides[run.key] = currentReads[run.key];
+      if (run.rootTaskId) {
+        rootTaskIds.add(run.rootTaskId);
+      }
+    }
+
+    const batch = buildTaskRunsReadBatch(clearableUnreadRuns);
+    setMobileScheduleRunReadOverrides(environmentId, batch.readOverrides);
+
+    const existingThreadIds = new Set(envThreads.map((thread) => String(thread.id)));
+    for (const visit of batch.threadVisits) {
+      if (existingThreadIds.has(visit.threadId)) {
+        void visitThread({
+          environmentId: visit.environmentId as EnvironmentId,
+          input: {
+            threadId: ThreadId.make(visit.threadId),
+            visitedAt: visit.visitedAt,
+          },
+        });
+      }
+    }
+
+    if (rootTaskIds.size > 0) {
+      void botvisMobileApi.markTasksRead(environmentId, [...rootTaskIds]).catch(() => undefined);
+    }
+
+    if (clearUndoTimerRef.current !== null) {
+      clearTimeout(clearUndoTimerRef.current);
+    }
+    const undoKey = ++clearUndoNonceRef.current;
+    setClearUndoToast({
+      key: undoKey,
+      environmentId,
+      clearedRuns: [...clearableUnreadRuns],
+      previousOverrides,
+      existingThreadIds,
+    });
+    clearUndoTimerRef.current = setTimeout(() => {
+      clearUndoTimerRef.current = null;
+      setClearUndoToast((current) => (current?.key === undoKey ? null : current));
+    }, CLEAR_ALERTS_UNDO_TOAST_MS);
+  };
+
+  const handleUndoClearAlerts = () => {
+    if (!clearUndoToast) return;
+    const snapshotToRestore = clearUndoToast;
+    dismissClearUndoToast();
+    void Haptics.selectionAsync().catch(() => {});
+
+    const undoBatch = buildUndoClearTaskRunsBatch(
+      snapshotToRestore.clearedRuns,
+      snapshotToRestore.previousOverrides,
+    );
+    restoreMobileScheduleRunReadOverrides(
+      snapshotToRestore.environmentId,
+      undoBatch.restoredOverrides,
+    );
+    for (const revert of undoBatch.threadUnreads) {
+      if (snapshotToRestore.existingThreadIds.has(revert.threadId)) {
+        void markThreadUnread({
+          environmentId: revert.environmentId as EnvironmentId,
+          input: { threadId: ThreadId.make(revert.threadId) },
+        });
+      }
+    }
+  };
 
   const handleRefresh = async () => {
     setManualRefreshing(true);
@@ -715,6 +856,7 @@ export function SchedulesTabScreen(
           triggeringKey,
           openingRunKey,
           expandedScheduleKeys,
+          localRunReadState,
         }}
         keyExtractor={(row) => row.key}
         estimatedItemSize={128}
@@ -842,6 +984,47 @@ export function SchedulesTabScreen(
               </View>
             )}
 
+            {clearableUnreadCount > 0 ? (
+              <View className="flex-row items-center justify-between gap-2 rounded-2xl border border-border bg-card px-3 py-2">
+                <View className="min-w-0 flex-1 flex-row items-center gap-2">
+                  <View
+                    className={cn(
+                      "size-2 shrink-0 rounded-full",
+                      hasUnreadFailedRun ? "bg-danger-foreground" : "bg-emerald-500",
+                    )}
+                  />
+                  <Text
+                    textRole="caption"
+                    className="min-w-0 flex-1 tabular-nums text-foreground-muted"
+                    numberOfLines={1}
+                  >
+                    {t(
+                      clearableUnreadCount === 1
+                        ? "1 unread alert"
+                        : `${clearableUnreadCount} unread alerts`,
+                      `${clearableUnreadCount} 条未读提醒`,
+                    )}
+                  </Text>
+                </View>
+                <Pressable
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel={t("Clear all alerts", "一键清空提醒")}
+                  onPress={handleClearAllAlerts}
+                  className="flex-row items-center gap-1 rounded-full bg-subtle px-2.5 py-1 active:opacity-70"
+                >
+                  <SymbolView
+                    name="checkmark.circle"
+                    size={13}
+                    tintColorClassName="accent-foreground"
+                  />
+                  <Text textRole="caption" className="font-t3-semibold text-foreground">
+                    {t("Clear alerts", "一键清空提醒")}
+                  </Text>
+                </Pressable>
+              </View>
+            ) : null}
+
             {combinedError ? (
               <Text textRole="caption" className="text-danger-foreground">
                 {combinedError}
@@ -878,6 +1061,10 @@ export function SchedulesTabScreen(
             const tone = runStatusTone(run.status, t);
             const duration = formatMobileRunDuration(run.startedAt, run.completedAt);
             const isOpening = openingRunKey === run.key;
+            const isUnread =
+              !run.needsApproval &&
+              !run.needsInput &&
+              isTaskRunUnread(run, { localOverride: localRunReadState[run.key] });
             const hasDirectSession = Boolean(
               run.conversationId || run.occurrenceId || (run.kind === "project" && run.threadId),
             );
@@ -892,6 +1079,14 @@ export function SchedulesTabScreen(
               >
                 <View className="flex-row items-center justify-between gap-2">
                   <View className="min-w-0 flex-1 flex-row items-center gap-1.5">
+                    {isUnread ? (
+                      <View
+                        className={cn(
+                          "size-2 shrink-0 rounded-full",
+                          run.status === "failed" ? "bg-danger-foreground" : "bg-emerald-500",
+                        )}
+                      />
+                    ) : null}
                     <StatusPill {...tone} size="compact" />
                     <View className="min-w-0 flex-row items-center gap-1 rounded-full bg-grouped-card px-2 py-0.5">
                       {run.kind === "bot" && run.botId ? (
@@ -1132,6 +1327,10 @@ export function SchedulesTabScreen(
                     const tone = runStatusTone(run.status, t);
                     const duration = formatMobileRunDuration(run.startedAt, run.completedAt);
                     const isOpening = openingRunKey === run.key;
+                    const isUnread =
+                      !run.needsApproval &&
+                      !run.needsInput &&
+                      isTaskRunUnread(run, { localOverride: localRunReadState[run.key] });
                     return (
                       <Pressable
                         key={run.key}
@@ -1141,7 +1340,19 @@ export function SchedulesTabScreen(
                         className="gap-1 rounded-xl bg-subtle/70 px-2.5 py-2 active:opacity-75"
                       >
                         <View className="flex-row items-center justify-between gap-2">
-                          <StatusPill {...tone} size="compact" />
+                          <View className="flex-row items-center gap-1.5">
+                            {isUnread ? (
+                              <View
+                                className={cn(
+                                  "size-1.5 shrink-0 rounded-full",
+                                  run.status === "failed"
+                                    ? "bg-danger-foreground"
+                                    : "bg-emerald-500",
+                                )}
+                              />
+                            ) : null}
+                            <StatusPill {...tone} size="compact" />
+                          </View>
                           <View className="flex-row items-center gap-1.5">
                             <Text className="font-mono text-2xs tabular-nums text-foreground-muted">
                               {formatShortTime(run.scheduledAt, locale)}
@@ -1228,7 +1439,7 @@ export function SchedulesTabScreen(
                         ? t("No matching execution records", "没有符合条件的执行记录")
                         : t("No matching schedules", "没有匹配的定时任务")
                       : viewMode === "runs"
-                        ? t("No execution records yet", "暂无定时执行记录")
+                        ? t("No execution records in the last 7 days", "最近 7 天暂无定时执行记录")
                         : t("No scheduled tasks yet", "暂无定时任务")
               }
               detail={
@@ -1291,6 +1502,34 @@ export function SchedulesTabScreen(
           </View>
         }
       />
+
+      {clearUndoToast ? (
+        <View
+          key={clearUndoToast.key}
+          collapsable={false}
+          pointerEvents="box-none"
+          className="absolute right-4 left-4 z-50"
+          style={{
+            bottom: Math.max(bottomSafeArea, workspace?.bottomClearance ?? 0) + 12,
+          }}
+        >
+          <Toast
+            tone="success"
+            message={t(
+              clearUndoToast.clearedRuns.length === 1
+                ? "Cleared 1 task alert"
+                : `Cleared ${clearUndoToast.clearedRuns.length} task alerts`,
+              `已清空 ${clearUndoToast.clearedRuns.length} 条任务提醒`,
+            )}
+            action={{
+              label: t("Undo", "撤销"),
+              onPress: handleUndoClearAlerts,
+            }}
+            dismissMode="swipe"
+            onDismiss={dismissClearUndoToast}
+          />
+        </View>
+      ) : null}
     </View>
   );
 }

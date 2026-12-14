@@ -33,6 +33,7 @@ import {
   isModelPickerGroupSelectable,
   modelPickerGroupKey,
   resolveGroupSelectedInstance,
+  type ModelPickerAccountSelectionMode,
   type ModelPickerProviderGroup,
 } from "./modelPickerGroups";
 import { useProviderWorkspaceSnapshotRefresh } from "./useProviderWorkspaceSnapshotRefresh";
@@ -361,7 +362,21 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   onRequestClose?: () => void;
   onOpenProviderSetup?: (instanceId: ProviderInstanceId) => void;
   getModelDisabledReason?: (instanceId: ProviderInstanceId, model: string) => string | null;
-  onInstanceModelChange: (instanceId: ProviderInstanceId, model: string) => void;
+  onInstanceModelChange: (
+    instanceId: ProviderInstanceId,
+    model: string,
+    accountSelectionMode?: ModelPickerAccountSelectionMode,
+  ) => void;
+  /** Controlled per-selection account mode ("auto" vs pinned "manual") when the caller manages it independently of global settings. */
+  accountSelectionMode?: ModelPickerAccountSelectionMode | undefined;
+  /** Applies a controlled account mode or account switch inside the picker without closing it. */
+  onAccountSelectionModeChange?:
+    | ((
+        mode: ModelPickerAccountSelectionMode,
+        instanceId: ProviderInstanceId,
+        model: string,
+      ) => void)
+    | undefined;
   /** Applies an account switch inside a docked picker without moving focus away from the picker. */
   onAccountSwitch?: (instanceId: ProviderInstanceId, model: string) => void;
   /** The owning popup moves focus here when it opens (its `initialFocus`). */
@@ -389,6 +404,9 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   } = props;
   const navigate = useNavigate();
   const [searchQuery, setSearchQuery] = useState("");
+  const [pendingAccountModeByGroup, setPendingAccountModeByGroup] = useState<
+    ReadonlyMap<string, ModelPickerAccountSelectionMode>
+  >(() => new Map());
   const modelListRef = useRef<LegendListRef | null>(null);
   const pickerContentRef = useRef<HTMLDivElement>(null);
   const selectedInstanceByGroupRef = useRef(new Map<string, ProviderInstanceId>());
@@ -550,7 +568,12 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     if (additive && onToggleModel) {
       onToggleModel(instanceId, resolvedModel);
     } else {
-      onInstanceModelChange(instanceId, resolvedModel);
+      const targetGroupKey = modelPickerGroupKey(entry);
+      const resolvedAccountMode =
+        props.accountSelectionMode !== undefined
+          ? (pendingAccountModeByGroup.get(targetGroupKey) ?? props.accountSelectionMode)
+          : undefined;
+      onInstanceModelChange(instanceId, resolvedModel, resolvedAccountMode);
     }
     return resolvedModel;
   };
@@ -748,6 +771,19 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     handleSelectInstance(nextInstanceId);
   };
 
+  const resolveTargetModelForInstance = (nextInstanceId: ProviderInstanceId): string | null => {
+    const nextEntry = entryByInstanceId.get(nextInstanceId);
+    const nextOptions = modelOptionsByInstance.get(nextInstanceId);
+    if (!nextEntry || !nextOptions || nextOptions.length === 0) return activeModelSlug || null;
+    const targetSlug =
+      (activeModelSlug &&
+        resolveSelectableModel(nextEntry.driverKind, activeModelSlug, nextOptions)) ||
+      nextOptions.find((option) => option.isDefault && !option.isUnavailable)?.slug ||
+      nextOptions.find((option) => !option.isUnavailable)?.slug;
+    if (!targetSlug || getModelDisabledReason?.(nextInstanceId, targetSlug)) return null;
+    return targetSlug;
+  };
+
   const handleSelectAccount = (nextInstanceId: ProviderInstanceId) => {
     if (selectedGroup) {
       selectedInstanceByGroupRef.current.set(selectedGroup.key, nextInstanceId);
@@ -765,17 +801,42 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     ) {
       return;
     }
-    const nextEntry = entryByInstanceId.get(nextInstanceId);
-    const nextOptions = modelOptionsByInstance.get(nextInstanceId);
-    if (!nextEntry || !nextOptions || nextOptions.length === 0) return;
-    const targetSlug =
-      (activeModelSlug &&
-        resolveSelectableModel(nextEntry.driverKind, activeModelSlug, nextOptions)) ||
-      nextOptions.find((option) => option.isDefault && !option.isUnavailable)?.slug ||
-      nextOptions.find((option) => !option.isUnavailable)?.slug;
-    if (!targetSlug || getModelDisabledReason?.(nextInstanceId, targetSlug)) return;
+    const targetSlug = resolveTargetModelForInstance(nextInstanceId);
+    if (!targetSlug) return;
     (props.onAccountSwitch ?? onInstanceModelChange)(nextInstanceId, targetSlug);
   };
+
+  const handleAccountSelectionModeChange = (
+    mode: ModelPickerAccountSelectionMode,
+    nextInstanceId: ProviderInstanceId,
+  ) => {
+    if (selectedGroup) {
+      selectedInstanceByGroupRef.current.set(selectedGroup.key, nextInstanceId);
+      setPendingAccountModeByGroup((current) => {
+        const next = new Map(current);
+        next.set(selectedGroup.key, mode);
+        return next;
+      });
+    }
+    handleSelectInstance(nextInstanceId);
+
+    if (
+      onToggleModel !== undefined ||
+      selectedGroup === null ||
+      activeEntry === undefined ||
+      !selectedGroup.entries.some((entry) => entry.instanceId === activeEntry.instanceId)
+    ) {
+      return;
+    }
+    const targetSlug = resolveTargetModelForInstance(nextInstanceId);
+    if (!targetSlug) return;
+    props.onAccountSelectionModeChange?.(mode, nextInstanceId, targetSlug);
+  };
+
+  const effectiveSwitcherAccountMode: ModelPickerAccountSelectionMode | undefined =
+    props.accountSelectionMode !== undefined && selectedGroup !== null
+      ? (pendingAccountModeByGroup.get(selectedGroup.key) ?? props.accountSelectionMode)
+      : undefined;
 
   const filteredModels = (() => {
     let result = flatModels;
@@ -1138,6 +1199,12 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                 environmentId={props.environmentId}
                 group={selectedGroup}
                 selectedInstanceId={selectedInstanceId}
+                {...(effectiveSwitcherAccountMode !== undefined
+                  ? {
+                      accountSelectionMode: effectiveSwitcherAccountMode,
+                      onAccountSelectionModeChange: handleAccountSelectionModeChange,
+                    }
+                  : {})}
                 disabledInstanceIds={lockedDisabledInstanceIds}
                 selectableUnavailableInstanceIds={selectableUnavailableInstanceIds}
                 onSelectAccount={handleSelectAccount}

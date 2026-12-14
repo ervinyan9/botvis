@@ -52,6 +52,7 @@ import { BotvisShell } from "../components/BotvisShell.tsx";
 import {
   bumpBotvisEventVersion,
   useBotvisApi,
+  useBotvisEnvironmentId,
   useBotvisRefreshEffect,
 } from "../context/BotvisContext.tsx";
 import { BOTVIS_V02_LABELS, useBotvisText } from "../i18n.ts";
@@ -78,7 +79,8 @@ function triggerJsonDownload(filename: string, data: unknown) {
 }
 
 export function BotvisVaultContent({ embedded = true }: { readonly embedded?: boolean }) {
-  const api = useBotvisApi();
+  const activeEnvironmentId = useBotvisEnvironmentId();
+  const api = useBotvisApi(activeEnvironmentId);
   const t = useBotvisText();
 
   const [secrets, setSecrets] = useState<SecretMetadata[]>([]);
@@ -156,7 +158,7 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
     }
   }, [api, logSecretFilter, scopeFilter, t]);
 
-  useBotvisRefreshEffect(loadAll);
+  useBotvisRefreshEffect(loadAll, activeEnvironmentId);
 
   const openCreateSecret = () => {
     setEditingSecret(null);

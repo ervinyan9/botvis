@@ -990,6 +990,7 @@ export function AgentsView(props: AgentsViewProps) {
                         lockedProvider={null}
                         instanceEntries={selectedProviderCatalog?.entries ?? []}
                         triggerLabel={getAgentModelName(detailModelProvider, detailModelSlug)}
+                        showAccountBadge
                         modelOptionsByInstance={
                           selectedProviderCatalog?.modelOptionsByInstance ?? new Map()
                         }
@@ -1348,6 +1349,7 @@ export function AgentsView(props: AgentsViewProps) {
                         lockedProvider={null}
                         instanceEntries={selectedProviderCatalog?.entries ?? []}
                         triggerLabel={getAgentModelName(detailModelProvider, detailModelSlug)}
+                        showAccountBadge
                         modelOptionsByInstance={
                           selectedProviderCatalog?.modelOptionsByInstance ?? new Map()
                         }

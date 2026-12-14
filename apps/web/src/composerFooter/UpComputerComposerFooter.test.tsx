@@ -335,6 +335,89 @@ describe("UpComputerComposerFooter", () => {
     expect(container.querySelector('[data-testid="effort-suffix"]')?.textContent).toBe("High");
   });
 
+  it("shows both Auto indicator and routed account in the composer badge when auto-switch is active", async () => {
+    const primaryId = ProviderInstanceId.make("codex");
+    const backupId = ProviderInstanceId.make("codex_backup");
+    const entries = deriveProviderInstanceEntries([
+      {
+        instanceId: primaryId,
+        driver: ProviderDriverKind.make("codex"),
+        displayName: "Codex - alpha@example.com",
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: "ready",
+        auth: { status: "authenticated", email: "alpha@example.com" },
+        checkedAt: "2026-10-06T00:00:00.000Z",
+        models: [],
+        slashCommands: [],
+        skills: [],
+      },
+      {
+        instanceId: backupId,
+        driver: ProviderDriverKind.make("codex"),
+        displayName: "Codex - beta@example.com",
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: "ready",
+        auth: { status: "authenticated", email: "beta@example.com" },
+        checkedAt: "2026-10-06T00:00:00.000Z",
+        models: [],
+        slashCommands: [],
+        skills: [],
+      },
+    ]);
+    const options = new Map(
+      entries.map((e) => [e.instanceId, [{ slug: "gpt-6.3-astra", name: "6.3 Astra" }]]),
+    );
+
+    await render(
+      footerProps({
+        modelPicker: (
+          <ComposerFooterModelPicker
+            environmentId={null}
+            activeInstanceId={primaryId}
+            model="gpt-6.3-astra"
+            accountSelectionMode="auto"
+            lockedProvider={null}
+            instanceEntries={entries}
+            modelOptionsByInstance={options}
+            onInstanceModelChange={spies.onModelChange}
+          />
+        ),
+      }),
+    );
+
+    const autoBadge = container.querySelector<HTMLElement>('[data-composer-account-badge="true"]');
+    expect(autoBadge?.getAttribute("data-account-selection-mode")).toBe("auto");
+    expect(autoBadge?.textContent).toContain("Auto");
+    expect(autoBadge?.textContent).toContain("alpha@example.com");
+
+    await render(
+      footerProps({
+        modelPicker: (
+          <ComposerFooterModelPicker
+            environmentId={null}
+            activeInstanceId={primaryId}
+            model="gpt-6.3-astra"
+            accountSelectionMode="manual"
+            lockedProvider={null}
+            instanceEntries={entries}
+            modelOptionsByInstance={options}
+            onInstanceModelChange={spies.onModelChange}
+          />
+        ),
+      }),
+    );
+
+    const manualBadge = container.querySelector<HTMLElement>(
+      '[data-composer-account-badge="true"]',
+    );
+    expect(manualBadge?.getAttribute("data-account-selection-mode")).toBe("manual");
+    expect(manualBadge?.textContent).toBe("alpha@example.com");
+  });
+
   it("shows access as its text label, with upstream's access menu", async () => {
     await render(footerProps());
     const access = container.querySelector<HTMLElement>("[data-composer-footer-access]")!;

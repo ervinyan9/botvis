@@ -1,12 +1,13 @@
 import { useGT } from "gt-react";
 import { BotIcon, CalendarClockIcon, FolderIcon } from "lucide-react";
 
-import { useSidebarFooterTooltipSide } from "../adaptiveSidebar/adaptiveSidebar";
-import { SidebarMenuButton, SidebarMenuItem } from "../components/ui/sidebar";
+import { SidebarCompactTooltip, useSidebarCompact } from "../adaptiveSidebar/adaptiveSidebar";
+import { SidebarMenuItem } from "../components/ui/sidebar";
 import { SlidingTabIndicator } from "../components/ui/motion";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { cn } from "../lib/utils";
 import {
+  getSidebarViewMode,
+  setSidebarViewMode,
   formatSidebarUnreadCount,
   getSidebarCategoryBadgeTotal,
   resolveSidebarCategoryBadgeTone,
@@ -21,12 +22,6 @@ const BADGE_TONE_CLASS: Record<SidebarViewBadgeTone, string> = {
   pending_approval: "bg-amber-500/15 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300",
   running: "bg-sky-500/15 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300",
   unread: "bg-emerald-500/15 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300",
-};
-
-const COMPACT_BADGE_TONE_CLASS: Record<SidebarViewBadgeTone, string> = {
-  pending_approval: "bg-amber-500 text-white",
-  running: "bg-sky-500 text-white",
-  unread: "bg-emerald-500 text-white",
 };
 
 function TabStatusBadge({
@@ -58,133 +53,106 @@ function TabStatusBadge({
   );
 }
 
-/**
- * Compact Bot / Projects / Tasks view switch in the sidebar footer.
- * In full sidebar width it renders as a 3-way segmented pill; in compact
- * icon-rail mode it collapses into a single cycling icon button.
- */
+const modes = ["bots", "projects", "tasks"] as const;
+
+function bindSwipe(node: HTMLDivElement | null) {
+  if (!node) return;
+  let last = -Infinity;
+  let distance = 0;
+  let switched = false;
+  function onWheel(event: WheelEvent) {
+    if (event.ctrlKey || event.metaKey || Math.abs(event.deltaX) <= Math.abs(event.deltaY)) return;
+    event.preventDefault();
+    // Trackpad inertia belongs to the same gesture.
+    if (event.timeStamp - last > 160) {
+      distance = 0;
+      switched = false;
+    }
+    last = event.timeStamp;
+    if (switched) return;
+    distance += event.deltaX * (event.deltaMode === 0 ? 1 : 16);
+    if (Math.abs(distance) < 32) return;
+    switched = true;
+    const next = modes[modes.indexOf(getSidebarViewMode()) + Math.sign(distance)];
+    if (next) setSidebarViewMode(next);
+  }
+  node.addEventListener("wheel", onWheel, { passive: false });
+  return () => node.removeEventListener("wheel", onWheel);
+}
+
 export function SidebarViewModeToggle() {
   const gt = useGT();
   const [mode, setMode] = useSidebarViewMode();
-  const unreadCounts = useSidebarViewUnreadCounts();
-  const tooltipSide = useSidebarFooterTooltipSide();
-  const isBots = mode === "bots";
-  const isProjects = mode === "projects";
-  const isTasks = mode === "tasks";
-  const combinedCounts: SidebarViewCategoryBadgeCounts = {
-    pendingApproval:
-      unreadCounts.bots.pendingApproval +
-      unreadCounts.projects.pendingApproval +
-      unreadCounts.tasks.pendingApproval,
-    running: unreadCounts.bots.running + unreadCounts.projects.running + unreadCounts.tasks.running,
-    unread: unreadCounts.bots.unread + unreadCounts.projects.unread + unreadCounts.tasks.unread,
+  const counts = useSidebarViewUnreadCounts();
+  const compact = useSidebarCompact();
+  const labels = {
+    bots: gt("Bot", { $context: "sidebar view mode toggle" }),
+    projects: gt("Projects"),
+    tasks: gt("Tasks", { $context: "sidebar view mode toggle" }),
   };
-  const compactTotalBadge = formatSidebarUnreadCount(getSidebarCategoryBadgeTotal(combinedCounts));
-  const compactTone = resolveSidebarCategoryBadgeTone(combinedCounts);
-
-  const nextMode: SidebarViewMode = isBots ? "projects" : isProjects ? "tasks" : "bots";
-  const compactSwitchLabel = isBots
-    ? gt("Switch to Projects view")
-    : isProjects
-      ? gt("Switch to Tasks view")
-      : gt("Switch to Bots view");
-
+  const icons = { bots: BotIcon, projects: FolderIcon, tasks: CalendarClockIcon };
   return (
-    <SidebarMenuItem data-sidebar-view-switcher="" className="min-w-0 flex-1">
-      {/* Full sidebar segmented toggle */}
+    <SidebarMenuItem data-sidebar-view-switcher="" className="min-w-0 w-full">
       <div
-        data-sidebar-view-switcher-full=""
+        ref={compact ? undefined : bindSwipe}
         role="tablist"
         aria-label={gt("Sidebar view")}
-        className="relative isolate flex h-7 w-full items-center gap-0.5 rounded-md border border-sidebar-border/80 bg-sidebar-row-hover/40 p-0.5"
+        aria-orientation={compact ? "vertical" : "horizontal"}
+        className="relative isolate flex h-10 w-full items-center gap-0.5 rounded-lg border border-sidebar-border/80 bg-sidebar-row-hover/40 p-0.5"
       >
         <SlidingTabIndicator variant="compact" />
-        <button
-          type="button"
-          role="tab"
-          aria-selected={isBots}
-          data-testid="sidebar-view-mode-bots"
-          data-track="sidebar.view_mode.bots"
-          onClick={() => setMode("bots")}
-          className={cn(
-            "relative z-1 inline-flex h-full min-w-0 flex-1 cursor-pointer items-center justify-center gap-1 rounded-sm px-1 text-2xs whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-            isBots
-              ? "bg-background font-medium text-sidebar-foreground shadow-2xs in-[[data-sliding-indicator-ready]]:bg-transparent in-[[data-sliding-indicator-ready]]:shadow-none"
-              : "text-sidebar-muted-foreground hover:text-sidebar-foreground",
-          )}
-        >
-          <BotIcon aria-hidden className="size-3 shrink-0" />
-          <span className="truncate">{gt("Bot", { $context: "sidebar view mode toggle" })}</span>
-          <TabStatusBadge category="bots" counts={unreadCounts.bots} />
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={isProjects}
-          data-testid="sidebar-view-mode-projects"
-          data-track="sidebar.view_mode.projects"
-          onClick={() => setMode("projects")}
-          className={cn(
-            "relative z-1 inline-flex h-full min-w-0 flex-1 cursor-pointer items-center justify-center gap-1 rounded-sm px-1 text-2xs whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-            isProjects
-              ? "bg-background font-medium text-sidebar-foreground shadow-2xs in-[[data-sliding-indicator-ready]]:bg-transparent in-[[data-sliding-indicator-ready]]:shadow-none"
-              : "text-sidebar-muted-foreground hover:text-sidebar-foreground",
-          )}
-        >
-          <FolderIcon aria-hidden className="size-3 shrink-0" />
-          <span className="truncate">{gt("Projects")}</span>
-          <TabStatusBadge category="projects" counts={unreadCounts.projects} />
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={isTasks}
-          data-testid="sidebar-view-mode-tasks"
-          data-track="sidebar.view_mode.tasks"
-          onClick={() => setMode("tasks")}
-          className={cn(
-            "relative z-1 inline-flex h-full min-w-0 flex-1 cursor-pointer items-center justify-center gap-1 rounded-sm px-1 text-2xs whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-            isTasks
-              ? "bg-background font-medium text-sidebar-foreground shadow-2xs in-[[data-sliding-indicator-ready]]:bg-transparent in-[[data-sliding-indicator-ready]]:shadow-none"
-              : "text-sidebar-muted-foreground hover:text-sidebar-foreground",
-          )}
-        >
-          <CalendarClockIcon aria-hidden className="size-3 shrink-0" />
-          <span className="truncate">{gt("Tasks", { $context: "sidebar view mode toggle" })}</span>
-          <TabStatusBadge category="tasks" counts={unreadCounts.tasks} />
-        </button>
-      </div>
-
-      {/* Compact icon-rail toggle */}
-      <div data-sidebar-view-switcher-compact="" className="hidden">
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <SidebarMenuButton
-                aria-label={compactSwitchLabel}
-                data-track="sidebar.view_mode.toggle"
-                size="icon"
-                className="relative"
-                onClick={() => setMode(nextMode)}
+        {modes.map((category, index) => {
+          const Icon = icons[category];
+          const selected = mode === category;
+          return (
+            <SidebarCompactTooltip key={category} label={labels[category]}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                tabIndex={selected ? 0 : -1}
+                data-testid={`sidebar-view-mode-${category}`}
+                data-track={`sidebar.view_mode.${category}`}
+                onClick={() => setMode(category)}
+                onKeyDown={(event) => {
+                  if (event.altKey || event.ctrlKey || event.metaKey) return;
+                  const target =
+                    event.key === "Home"
+                      ? 0
+                      : event.key === "End"
+                        ? modes.length - 1
+                        : event.key === (compact ? "ArrowDown" : "ArrowRight")
+                          ? (index + 1) % modes.length
+                          : event.key === (compact ? "ArrowUp" : "ArrowLeft")
+                            ? (index + modes.length - 1) % modes.length
+                            : -1;
+                  const next = modes[target];
+                  if (!next) return;
+                  event.preventDefault();
+                  const tabs =
+                    event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(
+                      '[role="tab"]',
+                    );
+                  tabs?.[target]?.focus();
+                  setMode(next);
+                }}
+                className={cn(
+                  "relative z-1 inline-flex min-w-0 cursor-pointer items-center justify-center gap-1 rounded-md text-xs whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                  "h-full flex-1 px-1",
+                  selected
+                    ? "bg-background font-medium text-sidebar-foreground shadow-2xs in-[[data-sliding-indicator-ready]]:bg-transparent in-[[data-sliding-indicator-ready]]:shadow-none"
+                    : "text-sidebar-muted-foreground hover:text-sidebar-foreground hover:bg-sidebar-row-hover",
+                )}
               >
-                {isProjects ? <FolderIcon /> : isTasks ? <CalendarClockIcon /> : <BotIcon />}
-                {compactTotalBadge && compactTone ? (
-                  <span
-                    data-testid="sidebar-view-mode-compact-badge"
-                    data-badge-tone={compactTone}
-                    className={cn(
-                      "pointer-events-none absolute -top-0.5 -right-0.5 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full px-1 font-mono text-4xs leading-none font-semibold tabular-nums",
-                      COMPACT_BADGE_TONE_CLASS[compactTone],
-                    )}
-                  >
-                    {compactTotalBadge}
-                  </span>
-                ) : null}
-              </SidebarMenuButton>
-            }
-          />
-          <TooltipPopup side={tooltipSide}>{compactSwitchLabel}</TooltipPopup>
-        </Tooltip>
+                <Icon aria-hidden className="size-3.5 shrink-0" />
+                <span className="truncate in-[[data-sidebar-compact=true]]:sr-only">
+                  {labels[category]}
+                </span>
+                <TabStatusBadge category={category} counts={counts[category]} />
+              </button>
+            </SidebarCompactTooltip>
+          );
+        })}
       </div>
     </SidebarMenuItem>
   );

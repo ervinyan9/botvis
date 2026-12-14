@@ -457,6 +457,21 @@ export const botvisMobileApi = {
     };
   },
 
+  async markTasksRead(
+    environmentId: EnvironmentId,
+    taskIds: ReadonlyArray<string>,
+    userId = "local-user",
+  ): Promise<void> {
+    if (taskIds.length === 0 || isBotvisDemoEnvironmentId(environmentId)) {
+      return;
+    }
+    await requestEnvironmentJson<unknown>(environmentId, {
+      path: `${BOTVIS_HTTP_BASE_PATH}/tasks/read-receipts`,
+      method: "POST",
+      body: { taskIds: [...taskIds], userId },
+    });
+  },
+
   async ensureBotChatProfile(
     environmentId: EnvironmentId,
     botId: string,

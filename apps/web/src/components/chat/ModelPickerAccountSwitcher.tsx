@@ -36,6 +36,7 @@ import {
   formatQuotaWindowTag,
   isModelPickerEntrySelectable,
   resolveAutoSwitchAccountInstance,
+  type ModelPickerAccountSelectionMode,
   type ModelPickerProviderGroup,
 } from "./modelPickerGroups";
 
@@ -92,9 +93,13 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
   readonly environmentId: EnvironmentId | null;
   readonly group: ModelPickerProviderGroup;
   readonly selectedInstanceId: ProviderInstanceId;
+  readonly accountSelectionMode?: ModelPickerAccountSelectionMode | undefined;
   readonly disabledInstanceIds?: ReadonlySet<ProviderInstanceId> | undefined;
   readonly selectableUnavailableInstanceIds?: ReadonlySet<ProviderInstanceId> | undefined;
   readonly onSelectAccount: (instanceId: ProviderInstanceId) => void;
+  readonly onAccountSelectionModeChange?:
+    | ((mode: ModelPickerAccountSelectionMode, instanceId: ProviderInstanceId) => void)
+    | undefined;
   readonly onRequestClose?: (() => void) | undefined;
 }) {
   const gt = useGT();
@@ -102,6 +107,7 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
   const [openGroupKey, setOpenGroupKey] = useState<string | null>(null);
   const isMultiAccount = props.group.entries.length > 1;
   const isOpen = isMultiAccount && openGroupKey === props.group.key;
+  const isControlledMode = props.accountSelectionMode !== undefined;
   const autoSwitchEnabled = useEnvironmentAutoSwitchAccounts(props.environmentId);
   const providerInstances = useEnvironmentProviderInstances(props.environmentId);
   const updateSettings = useUpdateEnvironmentSettings(props.environmentId);
@@ -114,9 +120,12 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
   });
   const supportsAutoSwitch =
     isMultiAccount &&
-    props.environmentId !== null &&
+    (isControlledMode || props.environmentId !== null) &&
     isAutoSwitchableDriver(props.group.driverKind);
-  const isAutoSelected = supportsAutoSwitch && autoSwitchEnabled;
+  const isAutoSelected =
+    supportsAutoSwitch &&
+    (isControlledMode ? props.accountSelectionMode === "auto" : autoSwitchEnabled);
+  const canToggleAuto = isControlledMode || canWriteSettings;
   const [now, setNow] = useState(() => Date.now());
   const [isRefreshingQuota, setIsRefreshingQuota] = useState(false);
   const refreshingQuotaRef = useRef(false);
@@ -296,20 +305,24 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
                     type="button"
                     role="option"
                     aria-selected={isAutoSelected}
-                    disabled={!canWriteSettings}
+                    disabled={!canToggleAuto}
                     data-model-picker-account-option="auto"
                     onClick={() => {
-                      if (!canWriteSettings) return;
+                      if (!canToggleAuto) return;
                       closeMenu();
-                      if (!autoSwitchEnabled) {
-                        void updateSettings({ autoSwitchProviderAccounts: true });
-                      }
                       const bestInstanceId = resolveAutoSwitchAccountInstance(props.group, {
                         currentInstanceId: props.selectedInstanceId,
                         disabledInstanceIds: props.disabledInstanceIds,
                         selectableUnavailableInstanceIds: props.selectableUnavailableInstanceIds,
                         now,
                       });
+                      if (isControlledMode) {
+                        props.onAccountSelectionModeChange?.("auto", bestInstanceId);
+                        return;
+                      }
+                      if (!autoSwitchEnabled) {
+                        void updateSettings({ autoSwitchProviderAccounts: true });
+                      }
                       if (bestInstanceId !== props.selectedInstanceId) {
                         props.onSelectAccount(bestInstanceId);
                       }
@@ -317,7 +330,7 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
                     className={cn(
                       "flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent/70 focus-visible:bg-accent/70 focus-visible:outline-none",
                       isAutoSelected && "bg-accent/50",
-                      !canWriteSettings && "cursor-not-allowed opacity-50 hover:bg-transparent",
+                      !canToggleAuto && "cursor-not-allowed opacity-50 hover:bg-transparent",
                     )}
                   >
                     <RefreshCwIcon
@@ -381,6 +394,10 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
                     onClick={() => {
                       if (!selectable) return;
                       closeMenu();
+                      if (isControlledMode) {
+                        props.onAccountSelectionModeChange?.("manual", entry.instanceId);
+                        return;
+                      }
                       if (isAutoSelected && canWriteSettings) {
                         void updateSettings({ autoSwitchProviderAccounts: false });
                       }

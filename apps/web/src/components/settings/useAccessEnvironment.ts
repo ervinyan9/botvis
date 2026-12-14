@@ -1,5 +1,6 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 
+import { useResolvedActiveHostEnvironmentId } from "../../state/activeHost";
 import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
 import { resolveAccessEnvironmentId } from "./ConnectionsSettings.logic";
 import { settingsScopeEnvironmentLabel } from "./settingsScopeAxis";
@@ -12,14 +13,17 @@ import { settingsScopeEnvironmentLabel } from "./settingsScopeAxis";
 export function useAccessEnvironment(requested: EnvironmentId | null) {
   const { environments } = useEnvironments();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const activeHostEnvironmentId = useResolvedActiveHostEnvironmentId();
+  const preferredEnvironmentId = activeHostEnvironmentId ?? primaryEnvironmentId;
   const candidates = environments.filter(
     (environment) =>
+      environment.environmentId === preferredEnvironmentId ||
       environment.environmentId === primaryEnvironmentId ||
       environment.environmentId === requested ||
       environment.entry.enabled,
   );
   const environmentId = resolveAccessEnvironmentId({
-    primaryEnvironmentId,
+    primaryEnvironmentId: preferredEnvironmentId,
     environments: candidates.map((environment) => ({
       environmentId: environment.environmentId,
       connected: environment.connection.phase === "connected",

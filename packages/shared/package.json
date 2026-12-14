@@ -523,6 +523,10 @@
       "types": "./src/providerAuthReturnUrl.ts",
       "import": "./src/providerAuthReturnUrl.ts"
     },
+    "./codexAccountImport": {
+      "types": "./src/codexAccountImport.ts",
+      "import": "./src/codexAccountImport.ts"
+    },
     "./codexAuthCallback": {
       "types": "./src/codexAuthCallback.ts",
       "import": "./src/codexAuthCallback.ts"

@@ -5,6 +5,7 @@ import {
   executorSpecToSchedulePermission,
   executorSpecToSelection,
   extractEffortLabel,
+  findProviderEntryForSelection,
   hostModelSelectionToSelection,
   resolveScheduleExecutorDisplay,
   selectionToExecutorOverride,
@@ -28,11 +29,48 @@ function makeEntry(
       }>;
     };
   }>,
+  overrides?: {
+    email?: string;
+    usedPercent?: number;
+    isDefault?: boolean;
+  },
 ): ProviderInstanceEntry {
   return {
     instanceId,
     driverKind,
     displayName,
+    enabled: true,
+    installed: true,
+    status: "ready",
+    isDefault: overrides?.isDefault ?? false,
+    isAvailable: true,
+    snapshot: {
+      instanceId,
+      driver: driverKind,
+      displayName,
+      enabled: true,
+      installed: true,
+      status: "ready",
+      auth: {
+        status: "authenticated",
+        ...(overrides?.email ? { email: overrides.email } : {}),
+      },
+      ...(overrides?.usedPercent !== undefined
+        ? {
+            usageLimits: {
+              checkedAt: "2026-12-04T11:55:00.000Z",
+              windows: [
+                {
+                  id: "primary",
+                  kind: "session",
+                  label: "5h",
+                  usedPercent: overrides.usedPercent,
+                },
+              ],
+            },
+          }
+        : {}),
+    },
     models,
   } as unknown as ProviderInstanceEntry;
 }
@@ -201,5 +239,93 @@ describe("scheduleExecutor logic", () => {
 
     const autoEdits = applySchedulePermissionToExecutorOverride(inherited, "auto-accept-edits");
     expect(autoEdits).toEqual({ model: "gpt-5.4", runtimeMode: "auto-accept-edits" });
+  });
+
+  it("distinguishes auto-account vs pinned account in multi-account executor display and picks healthy quota account", () => {
+    const multiEntries: ReadonlyArray<ProviderInstanceEntry> = [
+      makeEntry(
+        "codex-primary",
+        "codex",
+        "Codex - alpha@example.com",
+        [{ slug: "gpt-6.3-astra", name: "6.3 Astra" }],
+        { email: "alpha@example.com", usedPercent: 100, isDefault: true },
+      ),
+      makeEntry(
+        "codex-backup",
+        "codex",
+        "Codex - beta@example.com",
+        [{ slug: "gpt-6.3-astra", name: "6.3 Astra" }],
+        { email: "beta@example.com", usedPercent: 15 },
+      ),
+    ];
+
+    // Omitting instanceId means auto-select account for this provider and prefers non-exhausted account.
+    const autoEntry = findProviderEntryForSelection(
+      { provider: "codex", model: "gpt-6.3-astra" },
+      multiEntries,
+      Date.parse("2026-12-04T12:00:00.000Z"),
+    );
+    expect(autoEntry?.instanceId).toBe("codex-backup");
+
+    const autoDisplay = resolveScheduleExecutorDisplay({
+      selection: { provider: "codex", model: "gpt-6.3-astra" },
+      entries: multiEntries,
+      systemDefaultSelection: null,
+      fallbackEntry: multiEntries[0] ?? null,
+      fallbackModel: "gpt-6.3-astra",
+      locale: "zh",
+      autoSwitchAccounts: false,
+    });
+    expect(autoDisplay.accountDisplay).toEqual({
+      mode: "auto",
+      accountLabel: "beta@example.com",
+    });
+
+    // Specifying instanceId pins that specific account even when global auto-switch is true.
+    const pinnedDisplay = resolveScheduleExecutorDisplay({
+      selection: { instanceId: "codex-primary", provider: "codex", model: "gpt-6.3-astra" },
+      entries: multiEntries,
+      systemDefaultSelection: null,
+      fallbackEntry: multiEntries[0] ?? null,
+      fallbackModel: "gpt-6.3-astra",
+      locale: "zh",
+      autoSwitchAccounts: true,
+    });
+    expect(pinnedDisplay.accountDisplay).toEqual({
+      mode: "manual",
+      accountLabel: "alpha@example.com",
+    });
+
+    // System default follows global autoSwitchAccounts.
+    const defaultAuto = resolveScheduleExecutorDisplay({
+      selection: null,
+      entries: multiEntries,
+      systemDefaultSelection: {
+        instanceId: "codex-primary" as never,
+        model: "gpt-6.3-astra",
+      },
+      fallbackEntry: multiEntries[0] ?? null,
+      fallbackModel: "gpt-6.3-astra",
+      locale: "zh",
+      autoSwitchAccounts: true,
+    });
+    expect(defaultAuto.accountDisplay?.mode).toBe("auto");
+
+    const defaultPinned = resolveScheduleExecutorDisplay({
+      selection: null,
+      entries: multiEntries,
+      systemDefaultSelection: {
+        instanceId: "codex-primary" as never,
+        model: "gpt-6.3-astra",
+      },
+      fallbackEntry: multiEntries[0] ?? null,
+      fallbackModel: "gpt-6.3-astra",
+      locale: "zh",
+      autoSwitchAccounts: false,
+    });
+    expect(defaultPinned.accountDisplay).toEqual({
+      mode: "manual",
+      accountLabel: "alpha@example.com",
+    });
   });
 });

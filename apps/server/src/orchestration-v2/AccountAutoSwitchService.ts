@@ -11,16 +11,19 @@ import { selectAutoSwitchSiblingAccount } from "@t3tools/shared/providerAccountS
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FiberMap from "effect/FiberMap";
+import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as AccountAutoSwitchProbe from "./AccountAutoSwitchProbe.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
 export const DEFAULT_AUTO_SWITCH_COOLDOWN_MS = 5 * 60 * 1000;
+const CAPACITY_COOLDOWN_MS = 30 * 60 * 1000;
 const MAX_AUTO_SWITCH_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
 function latestRootErrorItem(
@@ -75,14 +78,80 @@ function resolveCooldownUntilMs(resetAt: string | null | undefined, nowMs: numbe
 
 /**
  * Automatically switches to another healthy account of the same provider when a run
- * fails with `usage_limit`, continuing the thread via cross-instance context handoff.
+ * fails with `usage_limit` or a Codex capacity error, continuing the thread via
+ * cross-instance context handoff.
  */
 export const make = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const settings = yield* ServerSettings.ServerSettingsService;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+  const probe = yield* Effect.serviceOption(AccountAutoSwitchProbe.AccountAutoSwitchProbe);
   const cooldownRef = yield* Ref.make<ReadonlyMap<ProviderInstanceId, number>>(new Map());
+
+  const hasEligibleSiblingAccount = Effect.fn("AccountAutoSwitchService.hasEligibleSiblingAccount")(
+    function* (query: AccountAutoSwitchProbe.AccountAutoSwitchCandidateQuery) {
+      const currentSettings = yield* settings.getSettings;
+      if (!currentSettings.autoSwitchProviderAccounts) return false;
+
+      const records = yield* projections.getThreadRecords(
+        query.threadId,
+        ["runs", "runtimeRequests"],
+        {
+          runtimeRequestStatuses: ["pending"],
+        },
+      );
+      const { thread, runs, runtimeRequests } = records;
+      if (
+        thread.archivedAt !== null ||
+        thread.deletedAt !== null ||
+        thread.settledOverride === "settled" ||
+        runtimeRequests.length > 0
+      ) {
+        return false;
+      }
+
+      const activeRuns = runs.filter((candidate) => candidate.status !== "rolled_back");
+      const latestRun = activeRuns.reduce<OrchestrationV2Run | undefined>(
+        (latest, candidate) =>
+          latest === undefined || candidate.ordinal > latest.ordinal ? candidate : latest,
+        undefined,
+      );
+      if (query.runId !== null && latestRun?.id !== query.runId) return false;
+
+      const excludedInstanceIds = new Set<ProviderInstanceId>([query.currentInstanceId]);
+      if (latestRun !== undefined) {
+        excludedInstanceIds.add(latestRun.providerInstanceId);
+      }
+      const precedingRuns = activeRuns
+        .filter((run) => latestRun === undefined || run.ordinal < latestRun.ordinal)
+        .toSorted((a, b) => b.ordinal - a.ordinal);
+      for (const run of precedingRuns) {
+        if (run.status !== "failed") break;
+        excludedInstanceIds.add(run.providerInstanceId);
+      }
+
+      const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+      const cooldownUntilByInstance = yield* Ref.get(cooldownRef);
+      const providers = yield* providerRegistry.getProviders;
+      const match = selectAutoSwitchSiblingAccount({
+        currentInstanceId: query.currentInstanceId,
+        model: query.model,
+        providers,
+        now: nowMs,
+        settings: currentSettings,
+        projectId: thread.projectId,
+        excludedInstanceIds,
+        cooldownUntilByInstance,
+      });
+      return match !== null;
+    },
+    (effect) => effect.pipe(Effect.orElseSucceed(() => false)),
+  );
+
+  if (Option.isSome(probe)) {
+    yield* probe.value.register(hasEligibleSiblingAccount);
+  }
 
   const handleFailedRun = Effect.fn("AccountAutoSwitchService.handleFailedRun")(
     function* (threadId: ThreadId, failedRunId: RunId) {
@@ -117,16 +186,27 @@ export const make = Effect.gen(function* () {
       if (latestRun?.id !== failedRunId || latestRun.status !== "failed") return;
 
       const errorItem = latestRootErrorItem(latestRun, turnItems);
-      if (errorItem?.failure.class !== "usage_limit") return;
+      if (!errorItem) return;
+      const { failure } = errorItem;
+      const atCapacity = AccountAutoSwitchProbe.isCodexCapacityErrorText({
+        code: failure.code,
+        texts: [failure.message, failure.detail],
+      });
+      if (!atCapacity && failure.class !== "usage_limit") return;
 
       const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-      const cooldownUntil = resolveCooldownUntilMs(errorItem.failure.resetAt, nowMs);
+      const cooldownUntil = atCapacity
+        ? nowMs + CAPACITY_COOLDOWN_MS
+        : resolveCooldownUntilMs(failure.resetAt, nowMs);
       const cooldownUntilByInstance = yield* Ref.updateAndGet(cooldownRef, (previous) => {
         const next = new Map<ProviderInstanceId, number>();
         for (const [instanceId, until] of previous) {
           if (until > nowMs) next.set(instanceId, until);
         }
-        next.set(latestRun.providerInstanceId, cooldownUntil);
+        next.set(
+          latestRun.providerInstanceId,
+          Math.max(cooldownUntil, previous.get(latestRun.providerInstanceId) ?? 0),
+        );
         return next;
       });
 
@@ -211,5 +291,5 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  return { start, handleFailedRun };
+  return { start, handleFailedRun, hasEligibleSiblingAccount };
 });

@@ -1,17 +1,18 @@
 import { useMemo } from "react";
 import { useMessages } from "gt-react";
-import { BotIcon, RotateCcwIcon } from "lucide-react";
+import { BotIcon, RefreshCwIcon, RotateCcwIcon } from "lucide-react";
 import type { ModelSelection, ProviderInstanceId } from "@t3tools/contracts";
 
 import {
   ComposerEffortColumn,
   describeComposerEffort,
 } from "~/components/chat/ComposerModelEffort";
+import type { ModelPickerAccountSelectionMode } from "~/components/chat/modelPickerGroups";
 import { ProviderInstanceIcon } from "~/components/chat/ProviderInstanceIcon";
 import { ProviderModelPicker } from "~/components/chat/ProviderModelPicker";
 import type { TraitsSelectionInput } from "~/components/chat/TraitsPicker";
 import { Button } from "~/components/ui/button";
-import { useEnvironmentSettings } from "~/hooks/useSettings";
+import { useEnvironmentAutoSwitchAccounts, useEnvironmentSettings } from "~/hooks/useSettings";
 import { getCustomModelOptionsByInstance } from "~/modelSelection";
 import { providerInstanceEntriesFor, type ProviderInstanceEntry } from "~/providerInstances";
 import { useEnvironmentProviders } from "~/state/environments";
@@ -23,6 +24,7 @@ import { pickFirstValidModelWithQuota } from "../defaultAgentModel.ts";
 import { useBotvisLocale, useBotvisText } from "../i18n.ts";
 import {
   findProviderEntryForSelection,
+  isEntryMultiAccountAutoSwitchable,
   resolveScheduleExecutorDisplay,
   toBotvisProviderId,
   type ScheduleExecutorSelection,
@@ -75,6 +77,7 @@ interface ScheduleExecutorBadgeProps {
   readonly systemDefaultSelection: ModelSelection | null;
   readonly fallbackEntry: ProviderInstanceEntry | null;
   readonly fallbackModel: string;
+  readonly autoSwitchAccounts?: boolean | undefined;
   readonly compact?: boolean | undefined;
 }
 
@@ -84,10 +87,16 @@ export function ScheduleExecutorBadge({
   systemDefaultSelection,
   fallbackEntry,
   fallbackModel,
+  autoSwitchAccounts,
   compact = false,
 }: ScheduleExecutorBadgeProps) {
   const t = useBotvisText();
   const locale = useBotvisLocale();
+  const primaryEnvironment = useBotvisEnvironment();
+  const environmentAutoSwitch = useEnvironmentAutoSwitchAccounts(
+    primaryEnvironment?.environmentId ?? null,
+  );
+  const effectiveAutoSwitch = autoSwitchAccounts ?? environmentAutoSwitch;
 
   const resolved = useMemo(
     () =>
@@ -98,23 +107,37 @@ export function ScheduleExecutorBadge({
         fallbackEntry,
         fallbackModel,
         locale,
+        autoSwitchAccounts: effectiveAutoSwitch,
       }),
-    [entries, fallbackEntry, fallbackModel, locale, selection, systemDefaultSelection],
+    [
+      effectiveAutoSwitch,
+      entries,
+      fallbackEntry,
+      fallbackModel,
+      locale,
+      selection,
+      systemDefaultSelection,
+    ],
   );
+
+  const accountSummary = resolved.accountDisplay
+    ? resolved.accountDisplay.mode === "auto"
+      ? t("Auto-switch account", "自动切换账号")
+      : resolved.accountDisplay.accountLabel
+    : null;
+  const fullAriaLabel = resolved.isSystemDefault
+    ? t(
+        `Follows system default${resolved.modelLabel ? `: ${resolved.modelLabel}` : ""}${resolved.effortLabel ? ` · ${resolved.effortLabel}` : ""}${accountSummary ? ` · ${accountSummary}` : ""}`,
+        `跟随系统默认${resolved.modelLabel ? `：${resolved.modelLabel}` : ""}${resolved.effortLabel ? ` · ${resolved.effortLabel}` : ""}${accountSummary ? ` · ${accountSummary}` : ""}`,
+      )
+    : `${resolved.providerLabel ?? ""}${resolved.modelLabel ? ` · ${resolved.modelLabel}` : ""}${resolved.effortLabel ? ` · ${resolved.effortLabel}` : ""}${accountSummary ? ` · ${accountSummary}` : ""}`;
 
   return (
     <span
       className={`inline-flex max-w-full items-center gap-1.5 rounded-md border border-border/75 bg-card/80 px-1.5 py-0.5 text-foreground ${
         compact ? "text-[10.5px]" : "text-[11px]"
       }`}
-      aria-label={
-        resolved.isSystemDefault
-          ? t(
-              `Follows system default${resolved.modelLabel ? `: ${resolved.modelLabel}` : ""}${resolved.effortLabel ? ` · ${resolved.effortLabel}` : ""}`,
-              `跟随系统默认${resolved.modelLabel ? `：${resolved.modelLabel}` : ""}${resolved.effortLabel ? ` · ${resolved.effortLabel}` : ""}`,
-            )
-          : `${resolved.providerLabel ?? ""}${resolved.modelLabel ? ` · ${resolved.modelLabel}` : ""}${resolved.effortLabel ? ` · ${resolved.effortLabel}` : ""}`
-      }
+      aria-label={fullAriaLabel}
     >
       {resolved.entry ? (
         <ProviderInstanceIcon
@@ -138,6 +161,27 @@ export function ScheduleExecutorBadge({
         <span className="shrink-0 rounded bg-muted px-1 py-px font-mono text-[10px] text-muted-foreground">
           {resolved.effortLabel}
         </span>
+      ) : null}
+
+      {resolved.accountDisplay ? (
+        resolved.accountDisplay.mode === "auto" ? (
+          <span
+            data-executor-account-badge="auto"
+            className="inline-flex shrink-0 items-center gap-0.5 rounded bg-muted/85 px-1 py-px text-[10px] font-medium text-foreground/85"
+          >
+            <RefreshCwIcon aria-hidden="true" className="size-2.5 shrink-0 text-muted-foreground" />
+            <span>
+              {compact ? t("Auto", "自动切换") : t("Auto-switch account", "自动切换账号")}
+            </span>
+          </span>
+        ) : (
+          <span
+            data-executor-account-badge="manual"
+            className="min-w-0 max-w-28 shrink truncate rounded bg-muted/75 px-1 py-px text-[10px] text-muted-foreground"
+          >
+            {resolved.accountDisplay.accountLabel}
+          </span>
+        )
       ) : null}
 
       {resolved.isSystemDefault ? (
@@ -204,8 +248,37 @@ export function ScheduleExecutorPicker({
     [activeInstanceId, activeModel, ctx.primarySettings, ctx.serverProviders],
   );
 
+  const activeMultiAccountAuto = isEntryMultiAccountAutoSwitchable(activeEntry, ctx.entries);
+  const currentAccountSelectionMode: ModelPickerAccountSelectionMode = activeMultiAccountAuto
+    ? value?.instanceId
+      ? "manual"
+      : "auto"
+    : ctx.primarySettings.autoSwitchProviderAccounts
+      ? "auto"
+      : "manual";
+
+  const commitExecutorSelection = (
+    instanceId: ProviderInstanceId,
+    model: string,
+    accountMode: ModelPickerAccountSelectionMode,
+  ) => {
+    const nextEntry = ctx.entries.find((entry) => String(entry.instanceId) === String(instanceId));
+    const nextProvider = nextEntry ? toBotvisProviderId(nextEntry, undefined) : undefined;
+    const nextMultiAccountAuto = isEntryMultiAccountAutoSwitchable(nextEntry, ctx.entries);
+    const useAutoAccount = nextMultiAccountAuto && accountMode === "auto";
+    const sameModel = value?.model === model && value?.provider === nextProvider;
+    const keepOptions = sameModel ? value?.modelOptions : undefined;
+    onChange({
+      ...(useAutoAccount ? {} : { instanceId: String(instanceId) }),
+      provider: nextProvider,
+      model,
+      ...(keepOptions && keepOptions.length > 0 ? { modelOptions: keepOptions } : {}),
+    });
+  };
+
   const traitsInput: TraitsSelectionInput | null = useMemo(() => {
     if (!activeEntry || !activeInstanceId) return null;
+    const keepAutoAccount = activeMultiAccountAuto && !value?.instanceId;
     return {
       provider: activeEntry.driverKind,
       instanceId: activeInstanceId,
@@ -215,7 +288,7 @@ export function ScheduleExecutorPicker({
       allowPromptInjectedEffort: false,
       onModelOptionsChange: (next) => {
         onChange({
-          instanceId: String(activeInstanceId),
+          ...(keepAutoAccount ? {} : { instanceId: String(activeInstanceId) }),
           provider: toBotvisProviderId(activeEntry, undefined),
           model: activeModel,
           ...(next && next.length > 0
@@ -224,7 +297,15 @@ export function ScheduleExecutorPicker({
         });
       },
     };
-  }, [activeEntry, activeInstanceId, activeModel, activeOptions, onChange]);
+  }, [
+    activeEntry,
+    activeInstanceId,
+    activeModel,
+    activeMultiAccountAuto,
+    activeOptions,
+    onChange,
+    value?.instanceId,
+  ]);
 
   const effort = describeComposerEffort(
     traitsInput,
@@ -245,8 +326,10 @@ export function ScheduleExecutorPicker({
             value: item.value,
           }))
         : undefined;
+    const startInAutoAccount =
+      activeMultiAccountAuto && ctx.primarySettings.autoSwitchProviderAccounts;
     onChange({
-      instanceId: String(activeInstanceId),
+      ...(startInAutoAccount ? {} : { instanceId: String(activeInstanceId) }),
       provider: toBotvisProviderId(activeEntry, undefined),
       model: activeModel,
       ...(defaultOptions ? { modelOptions: defaultOptions } : {}),
@@ -312,6 +395,7 @@ export function ScheduleExecutorPicker({
             systemDefaultSelection={ctx.systemDefaultSelection}
             fallbackEntry={ctx.fallbackEntry}
             fallbackModel={ctx.fallbackModel}
+            autoSwitchAccounts={ctx.primarySettings.autoSwitchProviderAccounts}
             compact
           />
         </div>
@@ -324,6 +408,8 @@ export function ScheduleExecutorPicker({
             lockedProvider={null}
             instanceEntries={ctx.entries}
             modelOptionsByInstance={modelOptionsByInstance}
+            accountSelectionMode={currentAccountSelectionMode}
+            triggerClassName="max-w-full"
             triggerSuffix={effort.suffix}
             triggerDetail={effort.detail}
             effortColumn={<ComposerEffortColumn traits={traitsInput} />}
@@ -331,20 +417,11 @@ export function ScheduleExecutorPicker({
               triggerAriaLabel ??
               t("Select agent and model for schedule", "选择定时任务的智能体与模型")
             }
-            onInstanceModelChange={(instanceId, model) => {
-              const nextEntry = ctx.entries.find(
-                (entry) => String(entry.instanceId) === String(instanceId),
-              );
-              const keepOptions =
-                value?.instanceId === String(instanceId) && value?.model === model
-                  ? value.modelOptions
-                  : undefined;
-              onChange({
-                instanceId: String(instanceId),
-                provider: nextEntry ? toBotvisProviderId(nextEntry, undefined) : undefined,
-                model,
-                ...(keepOptions && keepOptions.length > 0 ? { modelOptions: keepOptions } : {}),
-              });
+            onAccountSelectionModeChange={(mode, instanceId, model) => {
+              commitExecutorSelection(instanceId, model, mode);
+            }}
+            onInstanceModelChange={(instanceId, model, mode) => {
+              commitExecutorSelection(instanceId, model, mode ?? currentAccountSelectionMode);
             }}
           />
         </div>

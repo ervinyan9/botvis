@@ -36,11 +36,16 @@ import type {
   ThreadBotvisContextResponse,
   ThreadMemoryCitation,
 } from "@botvis/contracts";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import { AuthOrchestrationOperateScope, type EnvironmentId, ThreadId } from "@t3tools/contracts";
 
 import { deriveThreadPendingBackgroundTasks } from "~/components/ChatView.logic";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
+import { stackedThreadToast, toastManager } from "~/components/ui/toast";
 import { cn } from "~/lib/utils";
 import type {
   ExperimentalWebChatComposerAccessoryProps,
@@ -53,7 +58,7 @@ import { createEnvironmentFetch } from "~/state/environmentFetch";
 import { useEnvironmentHttpBaseUrl } from "~/state/environments";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
-import { readEnvironmentScope } from "~/state/session";
+import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import {
   makeBotSessionNavKey,
   makeThreadSessionNavKey,
@@ -61,6 +66,7 @@ import {
   type SessionNavEntry,
 } from "~/state/sessionNavStack";
 import { threadEnvironment } from "~/state/threads";
+import { useAtomCommand } from "~/state/use-atom-command";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 
 import {
@@ -95,7 +101,10 @@ import {
   useBotvisText,
   type BotvisLocale,
 } from "../i18n.ts";
-import { filterHostScheduledTasksForBot } from "../scheduledTasksAdapter.ts";
+import {
+  filterHostScheduledTasksForBot,
+  type HostScheduledTaskLike,
+} from "../scheduledTasksAdapter.ts";
 import { abandonTask, dismissTasksAttention } from "../taskActions.ts";
 import { BotChoiceCardView, extractMessageChoiceCard } from "./BotChoiceCard.tsx";
 import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
@@ -751,6 +760,9 @@ export function BotModeSidebarStatusPanel(props: {
   const [busyBackgroundTaskId, setBusyBackgroundTaskId] = useState<string | null>(null);
   const [abandoningTaskId, setAbandoningTaskId] = useState<string | null>(null);
   const [dismissingAttention, setDismissingAttention] = useState(false);
+  const [togglingScheduleKeys, setTogglingScheduleKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
 
   const threadProjection =
     useQuietThreadProjection({
@@ -764,6 +776,13 @@ export function BotModeSidebarStatusPanel(props: {
       input: {},
     }),
   );
+  const canToggleHostSchedule = useEnvironmentScope(
+    props.environmentId,
+    AuthOrchestrationOperateScope,
+  );
+  const setHostTaskEnabled = useAtomCommand(serverEnvironment.setScheduledTaskEnabled, {
+    reportFailure: false,
+  });
   const { onInsertPrompt, onRefreshContext } = props;
   const interruptThreadTurn = useOrchestrationCommand(threadEnvironment.interruptTurn, {
     reportFailure: false,
@@ -975,6 +994,94 @@ export function BotModeSidebarStatusPanel(props: {
     },
     [navigate, props.environmentId],
   );
+  const handleToggleScheduleCb = useCallback(
+    async (schedule: Schedule) => {
+      const key = `botvis:${schedule.id}`;
+      const nextEnabled = !schedule.enabled;
+      setTogglingScheduleKeys((prev) => {
+        const next = new Set(prev);
+        next.add(key);
+        return next;
+      });
+      try {
+        const updated = await api.updateSchedule(schedule.id, { enabled: nextEnabled });
+        setPanelDataByBot((prev) => {
+          const current = prev[props.botId];
+          if (!current) return prev;
+          return {
+            ...prev,
+            [props.botId]: {
+              ...current,
+              botSchedules: current.botSchedules.map((item) =>
+                item.id === schedule.id ? { ...item, ...updated, enabled: nextEnabled } : item,
+              ),
+            },
+          };
+        });
+        bumpBotvisEventVersion();
+        await loadBotPanelData();
+      } catch (err) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: t("Failed to update schedule", "更新定时任务状态失败"),
+            description: err instanceof Error ? err.message : String(err),
+          }),
+        );
+      } finally {
+        setTogglingScheduleKeys((prev) => {
+          if (!prev.has(key)) return prev;
+          const next = new Set(prev);
+          next.delete(key);
+          return next;
+        });
+      }
+    },
+    [api, loadBotPanelData, props.botId, t],
+  );
+  const handleToggleHostScheduleCb = useCallback(
+    async (task: HostScheduledTaskLike) => {
+      if (!readEnvironmentScope(props.environmentId, AuthOrchestrationOperateScope)) return;
+      const key = `host:${task.id}`;
+      setTogglingScheduleKeys((prev) => {
+        const next = new Set(prev);
+        next.add(key);
+        return next;
+      });
+      try {
+        const result = await setHostTaskEnabled({
+          environmentId: props.environmentId,
+          input: { id: task.id as never, enabled: !task.enabled },
+        });
+        if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+          const failure = squashAtomCommandFailure(result);
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: t("Failed to update schedule", "更新定时任务状态失败"),
+              description: failure instanceof Error ? failure.message : String(failure),
+            }),
+          );
+        }
+      } catch (err) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: t("Failed to update schedule", "更新定时任务状态失败"),
+            description: err instanceof Error ? err.message : String(err),
+          }),
+        );
+      } finally {
+        setTogglingScheduleKeys((prev) => {
+          if (!prev.has(key)) return prev;
+          const next = new Set(prev);
+          next.delete(key);
+          return next;
+        });
+      }
+    },
+    [props.environmentId, setHostTaskEnabled, t],
+  );
   const activeBotName = activeBotProfile?.name;
 
   const onOpenAllSchedules = useCallback(() => {
@@ -1140,8 +1247,12 @@ export function BotModeSidebarStatusPanel(props: {
       onOpenTaskDetail,
       onOpenScheduleDetail,
       onEditSchedule,
+      onToggleSchedule: handleToggleScheduleCb,
       onOpenHostScheduleDetail,
       onEditHostSchedule,
+      onToggleHostSchedule: handleToggleHostScheduleCb,
+      togglingScheduleKeys,
+      canToggleHostSchedule,
       onOpenAllSchedules,
       onOpenBotSchedules,
       onAbandonTask: handleAbandonCb,
@@ -1169,6 +1280,7 @@ export function BotModeSidebarStatusPanel(props: {
       botHostScheduledTasks,
       botSchedules,
       busyBackgroundTaskId,
+      canToggleHostSchedule,
       effectiveManagedProjects,
       effectiveQuickCommandProposals,
       handleAbandonCb,
@@ -1176,6 +1288,8 @@ export function BotModeSidebarStatusPanel(props: {
       handleOpenQuickCommandLogsCb,
       handleRestartBackgroundTaskCb,
       handleStopBackgroundTaskCb,
+      handleToggleHostScheduleCb,
+      handleToggleScheduleCb,
       loadBotPanelData,
       mergedBotTasks,
       onEditHostSchedule,
@@ -1197,6 +1311,7 @@ export function BotModeSidebarStatusPanel(props: {
       quickCommands,
       scheduleOccurrencesById,
       sessionBackgroundTasks,
+      togglingScheduleKeys,
     ],
   );
 
@@ -1231,8 +1346,12 @@ export function BotModeSidebarStatusPanel(props: {
       onOpenTaskDetail={onOpenTaskDetail}
       onOpenScheduleDetail={onOpenScheduleDetail}
       onEditSchedule={onEditSchedule}
+      onToggleSchedule={handleToggleScheduleCb}
       onOpenHostScheduleDetail={onOpenHostScheduleDetail}
       onEditHostSchedule={onEditHostSchedule}
+      onToggleHostSchedule={handleToggleHostScheduleCb}
+      togglingScheduleKeys={togglingScheduleKeys}
+      canToggleHostSchedule={canToggleHostSchedule}
       onOpenAllSchedules={onOpenAllSchedules}
       onOpenBotSchedules={onOpenBotSchedules}
       onAbandonTask={handleAbandonCb}

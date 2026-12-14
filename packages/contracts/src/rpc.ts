@@ -172,6 +172,10 @@ import {
   ProviderDiscoverLocalAccountsInput,
   ProviderDiscoverLocalAccountsResult,
 } from "./providerDiscovery.ts";
+import {
+  ProviderImportCodexAccountsInput,
+  ProviderImportCodexAccountsResult,
+} from "./codexAccountImport.ts";
 import { ProviderInstanceId, ProviderInstanceMutation } from "./providerInstance.ts";
 import {
   IssueCandidates,
@@ -507,6 +511,7 @@ export const WS_METHODS = {
   providerInstallSubscribe: "provider.install.subscribe",
   providerInstallRemove: "provider.install.remove",
   providerDiscoverLocalAccounts: "provider.discoverLocalAccounts",
+  providerImportCodexAccounts: "provider.importCodexAccounts",
 
   vcsPull: "vcs.pull",
   vcsRefreshStatus: "vcs.refreshStatus",
@@ -966,6 +971,12 @@ const WsServerDiscoverSourceControlRpc = Rpc.make(WS_METHODS.serverDiscoverSourc
 const WsProviderDiscoverLocalAccountsRpc = Rpc.make(WS_METHODS.providerDiscoverLocalAccounts, {
   payload: ProviderDiscoverLocalAccountsInput,
   success: ProviderDiscoverLocalAccountsResult,
+  error: Schema.Union([ServerSettingsError, EnvironmentAuthorizationError]),
+});
+
+const WsProviderImportCodexAccountsRpc = Rpc.make(WS_METHODS.providerImportCodexAccounts, {
+  payload: ProviderImportCodexAccountsInput,
+  success: ProviderImportCodexAccountsResult,
   error: Schema.Union([ServerSettingsError, EnvironmentAuthorizationError]),
 });
 
@@ -2402,6 +2413,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsPeerLinksAnswerRequestRpc,
   WsServerDiscoverSourceControlRpc,
   WsProviderDiscoverLocalAccountsRpc,
+  WsProviderImportCodexAccountsRpc,
   WsServerCheckSecretSourceRpc,
   WsServerSearchAcpRegistryRpc,
   WsServerPrepareAcpRegistryAgentRpc,

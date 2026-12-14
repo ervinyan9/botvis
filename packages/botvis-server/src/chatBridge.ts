@@ -439,11 +439,74 @@ const readSystemDefaultRuntimeMode = Effect.gen(function* () {
   return settings?.defaultRuntimeMode ?? DEFAULT_RUNTIME_MODE;
 });
 
+function remainingQuotaScore(
+  provider: ServerProvider,
+  nowMs: number,
+): { readonly exhausted: boolean; readonly remaining: number } {
+  const limits = provider.usageLimits;
+  if (!limits || limits.unavailable !== undefined || limits.windows.length === 0) {
+    return { exhausted: false, remaining: 50 };
+  }
+  const activeWindows = limits.windows.filter((window) => {
+    if (
+      window.resetsAt !== undefined &&
+      Number.isFinite(Date.parse(window.resetsAt)) &&
+      Date.parse(window.resetsAt) <= nowMs
+    ) {
+      return false;
+    }
+    return true;
+  });
+  if (activeWindows.length === 0) {
+    return { exhausted: false, remaining: 50 };
+  }
+  const maxUsed = Math.max(
+    ...activeWindows.map((window) => Math.min(100, Math.max(0, window.usedPercent))),
+  );
+  return { exhausted: maxUsed >= 100, remaining: Math.max(0, 100 - maxUsed) };
+}
+
+function selectBestHealthyProvider(
+  candidates: ReadonlyArray<ServerProvider>,
+  preferredModel: string | undefined,
+  nowMs: number,
+): ServerProvider | undefined {
+  if (candidates.length <= 1) return candidates[0];
+  let best: ServerProvider | undefined;
+  let bestScore: readonly [number, number, number] | undefined;
+  for (const candidate of candidates) {
+    const quota = remainingQuotaScore(candidate, nowMs);
+    const exactModelMatch =
+      !preferredModel ||
+      candidate.models.length === 0 ||
+      candidate.models.some((m) => m.slug === preferredModel)
+        ? 1
+        : 0;
+    const score: readonly [number, number, number] = [
+      quota.exhausted ? 0 : 1,
+      exactModelMatch,
+      quota.remaining,
+    ];
+    if (
+      !best ||
+      !bestScore ||
+      score[0] > bestScore[0] ||
+      (score[0] === bestScore[0] &&
+        (score[1] > bestScore[1] || (score[1] === bestScore[1] && score[2] > bestScore[2])))
+    ) {
+      best = candidate;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
 export function resolveHostModelSelection(
   providers: ReadonlyArray<ServerProvider>,
   executorSpec: DynamicExecutorSpec,
   bot: BotProfile | null,
   systemDefaultSelection?: ModelSelection | null,
+  nowMs = Date.now(),
 ): {
   readonly modelSelection: ModelSelection;
   readonly providerId: string;
@@ -474,9 +537,10 @@ export function resolveHostModelSelection(
   if (!matched && effectiveProvider) {
     const driver = normalizeProviderId(effectiveProvider);
     const sameDriver = (p: ServerProvider) => normalizeProviderId(String(p.driver)) === driver;
+    const healthySameDriver = providers.filter((p) => sameDriver(p) && isProviderHealthy(p));
     // Older Bot profiles stored the instance ID in the provider field.
     matched =
-      providers.find((p) => sameDriver(p) && isProviderHealthy(p)) ??
+      selectBestHealthyProvider(healthySameDriver, preferredModel, nowMs) ??
       (hasExplicitRequest ? providers.find(sameDriver) : undefined) ??
       providers.find((p) => String(p.instanceId) === effectiveProvider && isProviderHealthy(p)) ??
       (hasExplicitRequest
@@ -2518,6 +2582,7 @@ export function patchTaskMetadata(
   return updated;
 }
 
+const INACTIVE_SCHEDULE_ERROR = "Previous occurrence had no active execution and was cleared";
 const activeScheduleTaskIds = new Set<string>();
 
 function isBotvisScheduleTaskLive(taskId: string): boolean {
@@ -2529,6 +2594,16 @@ function syncScheduleOccurrencesForTask(cp: BotvisControlPlane, task: Task): voi
   if (task.status !== "done" && task.status !== "failed" && task.status !== "cancelled") return;
   activeScheduleTaskIds.delete(task.id);
   const reconciled = cp.store.schedules.reconcileActiveOccurrences(task.scheduleId);
+  if (task.status === "done" && task.occurrenceId) {
+    const occurrence = cp.store.schedules.getScheduleOccurrence(task.occurrenceId);
+    if (
+      occurrence?.rootTaskId === task.id &&
+      occurrence.status === "failed" &&
+      occurrence.error === INACTIVE_SCHEDULE_ERROR
+    ) {
+      reconciled.push(cp.store.schedules.updateOccurrenceStatus(occurrence.id, "completed"));
+    }
+  }
   for (const occ of reconciled) {
     cp.publishDomainEvent("schedule", occ.scheduleId, "schedule.occurrence_updated", {
       occurrence: occ,
@@ -3406,16 +3481,53 @@ export const refineScheduleWithAi = Effect.fn("BotvisChatBridge.refineScheduleWi
   },
 );
 
+// Desktop and development hosts can share the schedule database but have separate thread stores.
+function hasOtherScheduleOwner(pid: unknown): boolean {
+  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid)
+    return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
 export const reconcileScheduleOccurrencesForHost = Effect.fn(
   "BotvisChatBridge.reconcileScheduleOccurrences",
 )(function* (cp: BotvisControlPlane, scheduleId?: string) {
   const hasRuntime = yield* hasHostChatRuntime;
+  const threads = yield* Effect.serviceOption(ThreadManagementService);
+  const confirmedInactive = new Map<string, string | null>();
+  if (hasRuntime && Option.isSome(threads)) {
+    const cutoff = Date.now() - 2 * BOTVIS_SCHEDULE_TICK_MS;
+    for (const occ of cp.store.schedules.listActiveOccurrences(scheduleId)) {
+      if (
+        !occ.startedAt ||
+        Date.parse(occ.startedAt) > cutoff ||
+        activeScheduleTaskIds.has(occ.rootTaskId)
+      )
+        continue;
+      const task = cp.store.inbox.getTask(occ.rootTaskId);
+      if (!task || hasOtherScheduleOwner(task.metadata?.scheduleOwnerPid)) continue;
+      const threadId =
+        typeof task.metadata?.threadId === "string"
+          ? task.metadata.threadId
+          : botConversationThreadId(buildScheduleChildConversationId(task.id));
+      const inactive = yield* threads.value.getThreadShell(ThreadId.make(threadId)).pipe(
+        Effect.map((shell) => !shell?.activeRunId),
+        Effect.orElseSucceed(() => false),
+      );
+      if (inactive) confirmedInactive.set(occ.id, occ.startedAt);
+    }
+  }
   const reconciled = cp.store.schedules.reconcileActiveOccurrences(
     scheduleId,
     hasRuntime
       ? {
           isTaskActive: isBotvisScheduleTaskLive,
-          reason: "Previous occurrence had no active execution and was cleared",
+          confirmedInactive,
+          reason: INACTIVE_SCHEDULE_ERROR,
         }
       : undefined,
   );
@@ -3737,6 +3849,7 @@ export const launchBotvisScheduleOccurrence = Effect.fn(
   patchTaskMetadata(cp, rootTask.id, {
     targetConversationId: childConversationId,
     reportConversationId,
+    scheduleOwnerPid: process.pid,
     threadId: `botvis:conv:${childConversationId}`,
   });
   activeScheduleTaskIds.add(rootTask.id);

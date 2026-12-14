@@ -619,14 +619,7 @@ export class ScheduleStore {
     };
   }
 
-  reconcileActiveOccurrences(
-    scheduleId?: string,
-    options: {
-      readonly isTaskActive?: ((taskId: string) => boolean) | undefined;
-      readonly clearInactive?: boolean | undefined;
-      readonly reason?: string | undefined;
-    } = {},
-  ): ScheduleOccurrence[] {
+  listActiveOccurrences(scheduleId?: string): ScheduleOccurrence[] {
     const rows = (
       scheduleId
         ? this.db
@@ -639,9 +632,20 @@ export class ScheduleStore {
             .all()
     ) as Array<Record<string, unknown>>;
 
+    return rows.map(rowToOccurrence);
+  }
+
+  reconcileActiveOccurrences(
+    scheduleId?: string,
+    options: {
+      readonly isTaskActive?: ((taskId: string) => boolean) | undefined;
+      readonly confirmedInactive?: ReadonlyMap<string, string | null>;
+      readonly clearInactive?: boolean | undefined;
+      readonly reason?: string | undefined;
+    } = {},
+  ): ScheduleOccurrence[] {
     const reconciled: ScheduleOccurrence[] = [];
-    for (const row of rows) {
-      const occ = rowToOccurrence(row);
+    for (const occ of this.listActiveOccurrences(scheduleId)) {
       const rootTask = occ.rootTaskId ? this.inbox.getTask(occ.rootTaskId) : null;
 
       if (!rootTask) {
@@ -667,6 +671,9 @@ export class ScheduleStore {
         continue;
       }
 
+      // A retry can reuse the occurrence ID while the host is checking the previous run.
+      if (options.confirmedInactive && options.confirmedInactive.get(occ.id) !== occ.startedAt)
+        continue;
       if (options.clearInactive || options.isTaskActive) {
         const childTasks = this.inbox.listTasks({
           parentTaskId: rootTask.id,
@@ -758,6 +765,7 @@ export class ScheduleStore {
           const cleanedMeta: Record<string, unknown> = { ...rootTask.metadata };
           delete cleanedMeta.error;
           delete cleanedMeta.resultSummary;
+          delete cleanedMeta.scheduleOwnerPid;
           cleanedMeta.projectScopeMode = schedule.projectScopeMode ?? "inherit_bot";
           cleanedMeta.resolvedProjectIds = hintProjectIds;
           cleanedMeta.hintProjectIds = hintProjectIds;
@@ -1105,7 +1113,7 @@ export class ScheduleStore {
       startedAt: current.startedAt ?? (status === "running" ? nowIso : null),
       completedAt:
         status === "completed" || status === "failed" || status === "skipped" ? nowIso : null,
-      error: error ?? current.error ?? null,
+      error: status === "completed" ? null : (error ?? current.error ?? null),
     };
     this.upsertOccurrenceRow(updated);
     this.events.append(

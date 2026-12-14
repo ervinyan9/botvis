@@ -1553,6 +1553,10 @@ export function createServerEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) => JSON.stringify([environmentId, input]),
       },
     }),
+    importCodexAccounts: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:provider:import-codex-accounts",
+      tag: WS_METHODS.providerImportCodexAccounts,
+    }),
     providerInstallState: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:provider:install-state",
       tag: WS_METHODS.providerInstallSubscribe,

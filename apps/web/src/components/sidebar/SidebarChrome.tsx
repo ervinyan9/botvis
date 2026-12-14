@@ -61,6 +61,7 @@ import { hasBotvisFeature, ProductSidebarFooterNavigation } from "~/product/Prod
 import { SidebarViewModeToggle } from "~/sidebarViewMode/SidebarViewModeToggle";
 import {
   observeSidebarFooterHeight,
+  useSidebarCompact,
   useSidebarFooterTooltipSide,
 } from "~/adaptiveSidebar/adaptiveSidebar";
 
@@ -289,6 +290,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   // UpComputer: follows the page on screen, like the settings nav that replaces
   // this sidebar, rather than a path whose page is still loading.
   const locationPathname = useLocation({ select: (location) => location.pathname });
+  const compact = useSidebarCompact();
   const isOnUtilityPage = isSidebarUtilityPage(useShownPathname() ?? locationPathname);
   const pullRequestsSupported = usePullRequestsSupported();
   const issuesShown = useIssuesShown();
@@ -415,82 +417,99 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     </div>
   );
 
+  const showViews = hasBotvisFeature && !isOnUtilityPage;
+  const inlineHost = showViews && !compact;
   return (
-    <SidebarMenu className="flex-row items-center">
-      {isOnUtilityPage ? (
-        <SidebarMenuItem className="min-w-0 flex-1">
-          <SidebarMenuButton data-track="sidebar.back" onClick={handleBackClick}>
-            <ArrowLeftIcon />
-            <span>
-              <T>Back</T>
-            </span>
-          </SidebarMenuButton>
-        </SidebarMenuItem>
-      ) : hasBotvisFeature ? (
-        <>
-          <SidebarViewModeToggle />
-          <SidebarUtilityItem
-            icon={<SettingsIcon />}
-            label={gt("Settings")}
-            track="sidebar.settings"
-            onClick={handleSettingsClick}
-          />
-          {productSurface("sidebarNotifications") === "upcomputer" ? (
-            <SidebarNotifications triggerKind="more" moreMenuHeader={renderBotvisMoreMenuHeader} />
-          ) : (
+    <>
+      {!inlineHost && <SidebarHostSwitcher />}
+      <SidebarMenu className="flex-row items-center">
+        {isOnUtilityPage ? (
+          <SidebarMenuItem className="min-w-0 flex-1">
+            <SidebarMenuButton data-track="sidebar.back" onClick={handleBackClick}>
+              <ArrowLeftIcon />
+              <span>
+                <T>Back</T>
+              </span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        ) : hasBotvisFeature ? (
+          <>
+            {inlineHost && (
+              <SidebarMenuItem className="min-w-0 flex-1">
+                <SidebarHostSwitcher />
+              </SidebarMenuItem>
+            )}
+            <SidebarUtilityItem
+              icon={<SettingsIcon />}
+              label={gt("Settings")}
+              track="sidebar.settings"
+              onClick={handleSettingsClick}
+            />
+            {productSurface("sidebarNotifications") === "upcomputer" ? (
+              <SidebarNotifications
+                triggerKind="more"
+                moreMenuHeader={renderBotvisMoreMenuHeader}
+              />
+            ) : (
+              <SidebarUtilityItem
+                icon={<ChartNoAxesColumnIcon />}
+                label={gt("Usage")}
+                track="sidebar.usage"
+                onClick={handleUsageClick}
+              />
+            )}
+          </>
+        ) : (
+          <>
+            <SidebarUtilityItem
+              icon={<SettingsIcon />}
+              label={gt("Settings")}
+              track="sidebar.settings"
+              onClick={handleSettingsClick}
+            />
+            <ProductSidebarFooterNavigation />
+            {pullRequestsSupported ? (
+              <SidebarUtilityItem
+                icon={<PullRequestGlyph.pullRequest />}
+                label={gt("Pull requests")}
+                track="sidebar.pull_requests"
+                onClick={handlePullRequestsClick}
+              />
+            ) : null}
+            {issuesSupported ? (
+              <SidebarUtilityItem
+                icon={<IssueGlyph.issue />}
+                label={gt("Issues", { $context: "sidebar link to the list of issues" })}
+                track="sidebar.issues"
+                onClick={handleIssuesClick}
+              />
+            ) : null}
             <SidebarUtilityItem
               icon={<ChartNoAxesColumnIcon />}
               label={gt("Usage")}
               track="sidebar.usage"
               onClick={handleUsageClick}
             />
-          )}
-        </>
-      ) : (
-        <>
-          <SidebarUtilityItem
-            icon={<SettingsIcon />}
-            label={gt("Settings")}
-            track="sidebar.settings"
-            onClick={handleSettingsClick}
-          />
-          <ProductSidebarFooterNavigation />
-          {pullRequestsSupported ? (
-            <SidebarUtilityItem
-              icon={<PullRequestGlyph.pullRequest />}
-              label={gt("Pull requests")}
-              track="sidebar.pull_requests"
-              onClick={handlePullRequestsClick}
-            />
-          ) : null}
-          {issuesSupported ? (
-            <SidebarUtilityItem
-              icon={<IssueGlyph.issue />}
-              label={gt("Issues", { $context: "sidebar link to the list of issues" })}
-              track="sidebar.issues"
-              onClick={handleIssuesClick}
-            />
-          ) : null}
-          <SidebarUtilityItem
-            icon={<ChartNoAxesColumnIcon />}
-            label={gt("Usage")}
-            track="sidebar.usage"
-            onClick={handleUsageClick}
-          />
-        </>
-      )}
-      {/* UpComputer: the row holds only buttons; notices sit above it (SidebarFooterNotices). */}
-      {!hasBotvisFeature || isOnUtilityPage ? (
-        productSurface("sidebarNotifications") === "upcomputer" ? (
-          <SidebarNotifications />
-        ) : (
-          <>
-            <SidebarThreadUndoNotice />
-            <SidebarUpdatePill />
           </>
-        )
-      ) : null}
-    </SidebarMenu>
+        )}
+        {/* UpComputer: the row holds only buttons; notices sit above it (SidebarFooterNotices). */}
+        {!hasBotvisFeature || isOnUtilityPage ? (
+          productSurface("sidebarNotifications") === "upcomputer" ? (
+            <SidebarNotifications />
+          ) : (
+            <>
+              <SidebarThreadUndoNotice />
+              <SidebarUpdatePill />
+            </>
+          )
+        ) : null}
+      </SidebarMenu>
+      {showViews && (
+        <SidebarMenu>
+          <SidebarViewModeToggle />
+        </SidebarMenu>
+      )}
+    </>
   );
 });
 
@@ -503,7 +522,6 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
       ) : (
         <SidebarUpdateArchitectureWarning />
       )}
-      <SidebarHostSwitcher />
       <SidebarUtilityMenu />
     </SidebarFooter>
   );

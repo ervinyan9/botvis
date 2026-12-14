@@ -525,8 +525,34 @@ describe("bot schedule cron and draft helpers", () => {
     expect(draft.scheduleMode).toBe("fixed");
     expect(draft.timeOfDay).toBe("09:00");
     expect(draft.modelKey).toBe("claude-main:claude-sonnet");
+    expect(draft.accountSelectionMode).toBe("manual");
     expect(draft.inheritBotSkills).toBe(false);
     expect(draft.maxActiveOccurrences).toBe("2");
+
+    const autoDraft = botScheduleToDraft(
+      {
+        id: "sched-2",
+        name: "Auto account check",
+        promptTemplate: "Inspect issues",
+        cron: "0 9 * * 1-5",
+        timezone: "Etc/UTC",
+        enabled: true,
+        botId: "bot-1",
+        projectScopeMode: "none",
+        filterTags: [],
+        targetProjectIds: [],
+        inheritBotMemory: true,
+        inheritBotSkills: true,
+        executorOverride: { provider: "claude", model: "claude-sonnet" },
+        concurrencyPolicy: "skip",
+        misfirePolicy: "run_once",
+        maxActiveOccurrences: 1,
+        nextRunAt: null,
+        lastRunAt: null,
+      },
+      [],
+    );
+    expect(autoDraft.accountSelectionMode).toBe("auto");
     expect(botScheduleSummaryLabel("0 9 * * 1-5", "Etc/UTC")).toBe("Weekdays at 09:00 UTC");
     expect(botScheduleSummaryLabel("0 9 1 * *", "Etc/UTC")).toBe("0 9 1 * * · UTC");
   });

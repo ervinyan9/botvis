@@ -18,6 +18,8 @@ import {
   SettingsScopeProvider,
   useSettingsScope,
 } from "../components/settings/SettingsScopeContext";
+import { hasBotvisFeature } from "../product/ProductSlots";
+import { useResolvedActiveHostEnvironmentId } from "../state/activeHost";
 import { useEnvironments } from "../state/environments";
 import { SettingsScopeNotice } from "../components/settings/SettingsScopeNotice";
 import { SETTINGS_DEVICE_ONLY_PATHS } from "../components/settings/SettingsScopeSentence";
@@ -26,6 +28,10 @@ import {
   retainSettingsScope,
   validateSettingsRouteSearch,
 } from "../components/settings/settingsScopeNavigation";
+import {
+  isSingleEnvironmentSettingsPath,
+  resolveInitialSettingsScopeSearch,
+} from "../components/settings/settingsTargetMachine.logic";
 import {
   getSettingsSearchTargetScope,
   getThreadAutoSettlementSearchAvailability,
@@ -126,18 +132,30 @@ function SettingsScopeBoundary({ pathname, children }: { pathname: string; child
   return children;
 }
 
+const CLIENT_PREFERENCE_ONLY_PATHS: ReadonlySet<string> = new Set([
+  "/settings/general",
+  "/settings/appearance",
+  "/settings/chat",
+  "/settings/diffs",
+  "/settings/snap-shot",
+]);
+
 function SettingsContentLayout() {
   const gt = useGT();
   const contentArea = workspaceAreaProps("settings", 1, gt("Settings content"));
   const location = useLocation();
   const shownPathname = useShownPathname();
-  const { search, environment } = useSettingsScope();
+  const { search, environment, targetEnvironment, isRemoteTarget } = useSettingsScope();
   const isUsagePage = location.pathname === "/settings/usage";
   const contentScopeKey =
     location.pathname === "/settings/diagnostics" || location.pathname === "/settings/providers"
       ? environment?.environmentId
       : JSON.stringify(search);
   const [restoreSignal, setRestoreSignal] = useState(0);
+  const showClientPreferenceNotice =
+    isRemoteTarget &&
+    targetEnvironment !== null &&
+    CLIENT_PREFERENCE_ONLY_PATHS.has(location.pathname);
 
   return (
     <AppRouteModal label={gt("Settings")}>
@@ -157,6 +175,18 @@ function SettingsContentLayout() {
               </div>
             </header>
           )}
+          {showClientPreferenceNotice ? (
+            <div className="shrink-0 border-b border-border/60 bg-muted/35 px-5 py-2 text-xs text-muted-foreground">
+              <T>
+                This page controls local client preferences on this device. Providers, agents,
+                schedules, and other host settings apply to{" "}
+                <span className="font-medium text-foreground">
+                  <Var>{targetEnvironment.label}</Var>
+                </span>
+                .
+              </T>
+            </div>
+          ) : null}
           {isProjectsSettingsTabPath(location.pathname) ? (
             <ProjectsSettingsTabs pathname={location.pathname} />
           ) : null}
@@ -179,12 +209,24 @@ function SettingsRouteLayout() {
   const rawSearch = Route.useSearch();
   const navigate = Route.useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
+  const activeHostEnvironmentId = useResolvedActiveHostEnvironmentId();
+  const { environments: availableEnvironments } = useEnvironments();
+  const [explicitAllMachine, setExplicitAllMachine] = useState(false);
+  const effectiveSearch = resolveInitialSettingsScopeSearch({
+    rawSearch,
+    activeHostEnvironmentId,
+    availableEnvironments,
+    explicitAllMachine,
+  });
   return (
     <SettingsScopeProvider
-      search={rawSearch}
-      singleEnvironment={pathname === "/settings/providers" || pathname === "/settings/secrets"}
+      search={effectiveSearch}
+      singleEnvironment={isSingleEnvironmentSettingsPath(pathname, { hasBotvisFeature })}
       deviceOnly={SETTINGS_DEVICE_ONLY_PATHS.has(pathname)}
       onChange={(next) => {
+        const nextIsExplicitAll =
+          next.machine === undefined && next.project === undefined && next.checkout === undefined;
+        setExplicitAllMachine(nextIsExplicitAll);
         // Send every axis so retain middleware recognizes "all" as an explicit target.
         void navigate({
           to: pathname,

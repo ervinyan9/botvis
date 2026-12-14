@@ -194,6 +194,7 @@ import * as ProviderMaintenanceRunner from "./provider/providerMaintenanceRunner
 import * as ProviderAuthService from "./provider/ProviderAuthService.ts";
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
 import { discoverLocalProviderAccounts } from "./provider/LocalProviderAccountDiscovery.ts";
+import { importCodexAccounts } from "./provider/CodexAccountImportService.ts";
 import { discoverExternalProjects } from "./project/ExternalProjectDiscovery.ts";
 import { pickProjectDirectory } from "./project/ProjectDirectoryPicker.ts";
 import { scanProjectDirectory } from "./project/ProjectDirectoryScanner.ts";
@@ -2890,6 +2891,24 @@ export const layerWsRpc = (
               settings.providerInstances,
               config.stateDir,
             );
+          }),
+        [WS_METHODS.providerImportCodexAccounts]:
+          /* Request instrumentation already owns the span; keep this handler thin. */
+          Effect.fnUntraced(function* (input) {
+            const liveProviders = yield* providerRegistry.getProviders;
+            const result = yield* importCodexAccounts(input, {
+              serverSettings,
+              liveProviders,
+            });
+            const updatedIds = new Set(
+              result.items
+                .filter((item) => item.status === "updated" && item.instanceId !== undefined)
+                .map((item) => item.instanceId!),
+            );
+            for (const instanceId of updatedIds) {
+              yield* providerRegistry.refreshInstance(instanceId).pipe(Effect.ignore);
+            }
+            return result;
           }),
         [WS_METHODS.serverUpdateServer]: (input) => serverSelfUpdate.update(input),
         [WS_METHODS.serverGetNpmRelease]: (input) => npmRelease.get(input),

@@ -52,6 +52,7 @@ import {
   bumpBotvisEventVersion,
   openBotvisTaskDrawer,
   useBotvisApi,
+  useBotvisEnvironmentId,
   useBotvisRefreshEffect,
 } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
@@ -81,7 +82,8 @@ export function BotvisApprovalsAndOpsContent({
 }: {
   readonly defaultTab?: OpsTab;
 }) {
-  const api = useBotvisApi();
+  const activeEnvironmentId = useBotvisEnvironmentId();
+  const api = useBotvisApi(activeEnvironmentId);
   const t = useBotvisText();
 
   const [tab, setTab] = useState<OpsTab>(defaultTab);
@@ -135,7 +137,7 @@ export function BotvisApprovalsAndOpsContent({
     }
   }, [api, memoryScopeFilter]);
 
-  useBotvisRefreshEffect(loadAll);
+  useBotvisRefreshEffect(loadAll, activeEnvironmentId);
 
   const handleDecideApproval = async (approvalId: string, decision: "approved" | "rejected") => {
     setBusyKey(`decide:${approvalId}`);

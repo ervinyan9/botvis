@@ -76,8 +76,12 @@ export function BotSchedulesRightPanelSurface(props: ExperimentalWebRightPanelSu
         scheduleOccurrencesById={state.scheduleOccurrencesById}
         onOpenScheduleDetail={state.onOpenScheduleDetail}
         onEditSchedule={state.onEditSchedule}
+        onToggleSchedule={state.onToggleSchedule}
         onOpenHostScheduleDetail={state.onOpenHostScheduleDetail}
         onEditHostSchedule={state.onEditHostSchedule}
+        onToggleHostSchedule={state.onToggleHostSchedule}
+        togglingScheduleKeys={state.togglingScheduleKeys}
+        canToggleHostSchedule={state.canToggleHostSchedule}
         onOpenAllSchedules={state.onOpenAllSchedules}
         onOpenBotSchedules={state.onOpenBotSchedules}
         showHeader

@@ -4,7 +4,16 @@ import type {
   ProviderInstanceId,
   ProviderOptionSelection,
 } from "@t3tools/contracts";
-import type { ProviderInstanceEntry } from "~/providerInstances";
+import {
+  isAutoSwitchableDriver,
+  summarizeProviderAccountQuota,
+} from "@t3tools/shared/providerAccountSwitch";
+import {
+  modelPickerGroupKey,
+  resolveModelPickerAccountDisplay,
+  type ModelPickerAccountDisplay,
+} from "~/components/chat/modelPickerGroups";
+import { isProviderInstancePickerReady, type ProviderInstanceEntry } from "~/providerInstances";
 
 export function toBotvisProviderId(
   entry: ProviderInstanceEntry | null | undefined,
@@ -161,9 +170,26 @@ export function selectionToHostModelSelection(
   };
 }
 
+export function isEntryMultiAccountAutoSwitchable(
+  entry: ProviderInstanceEntry | null | undefined,
+  entries: ReadonlyArray<ProviderInstanceEntry>,
+): boolean {
+  if (!entry || !isAutoSwitchableDriver(entry.driverKind)) return false;
+  const targetKey = modelPickerGroupKey(entry);
+  let count = 0;
+  for (const candidate of entries) {
+    if (modelPickerGroupKey(candidate) === targetKey) {
+      count += 1;
+      if (count > 1) return true;
+    }
+  }
+  return false;
+}
+
 export function findProviderEntryForSelection(
   selection: ScheduleExecutorSelection | null,
   entries: ReadonlyArray<ProviderInstanceEntry>,
+  now = Date.now(),
 ): ProviderInstanceEntry | null {
   if (!selection || entries.length === 0) return null;
   if (selection.instanceId) {
@@ -172,12 +198,25 @@ export function findProviderEntryForSelection(
   }
   if (selection.provider) {
     const target = selection.provider.trim().toLowerCase();
-    const byProvider = entries.find((entry) => {
+    const matching = entries.filter((entry) => {
       const driver = String(entry.driverKind).toLowerCase();
       const botvisId = toBotvisProviderId(entry, "").toLowerCase();
       return driver === target || botvisId === target;
     });
-    if (byProvider) return byProvider;
+    if (matching.length > 0) {
+      const readyNonExhausted = matching.filter(
+        (entry) =>
+          isProviderInstancePickerReady(entry) &&
+          summarizeProviderAccountQuota(entry.snapshot, now, selection.model || undefined)
+            ?.exhausted !== true,
+      );
+      const defaultReady = readyNonExhausted.find((entry) => entry.isDefault);
+      if (defaultReady) return defaultReady;
+      if (readyNonExhausted[0]) return readyNonExhausted[0];
+      const anyReady = matching.find(isProviderInstancePickerReady);
+      if (anyReady) return anyReady;
+      return matching[0]!;
+    }
   }
   return null;
 }
@@ -239,6 +278,7 @@ export interface ResolvedScheduleExecutorDisplay {
   readonly providerLabel: string | null;
   readonly modelLabel: string | null;
   readonly effortLabel: string | null;
+  readonly accountDisplay: ModelPickerAccountDisplay | null;
 }
 
 export function resolveScheduleExecutorDisplay(input: {
@@ -248,9 +288,17 @@ export function resolveScheduleExecutorDisplay(input: {
   readonly fallbackEntry: ProviderInstanceEntry | null;
   readonly fallbackModel: string;
   readonly locale: "en" | "zh";
+  readonly autoSwitchAccounts?: boolean | undefined;
 }): ResolvedScheduleExecutorDisplay {
-  const { selection, entries, systemDefaultSelection, fallbackEntry, fallbackModel, locale } =
-    input;
+  const {
+    selection,
+    entries,
+    systemDefaultSelection,
+    fallbackEntry,
+    fallbackModel,
+    locale,
+    autoSwitchAccounts,
+  } = input;
 
   if (!selection) {
     const defaultSel = hostModelSelectionToSelection(systemDefaultSelection);
@@ -260,12 +308,18 @@ export function resolveScheduleExecutorDisplay(input: {
     const modelSlug = defaultSel?.model || fallbackModel || "";
     const modelObj = entry?.models.find((m) => m.slug === modelSlug);
     const effortLabel = extractEffortLabel(defaultSel?.modelOptions, entry, modelSlug, locale);
+    const accountDisplay = resolveModelPickerAccountDisplay({
+      activeEntry: entry,
+      entries,
+      environmentAutoSwitch: autoSwitchAccounts ?? true,
+    });
     return {
       isSystemDefault: true,
       entry,
       providerLabel: entry?.displayName ?? null,
       modelLabel: modelObj?.name ?? (modelSlug || null),
       effortLabel,
+      accountDisplay,
     };
   }
 
@@ -273,6 +327,11 @@ export function resolveScheduleExecutorDisplay(input: {
   const modelSlug = selection.model || entry?.models[0]?.slug || "";
   const modelObj = entry?.models.find((m) => m.slug === modelSlug);
   const effortLabel = extractEffortLabel(selection.modelOptions, entry, modelSlug, locale);
+  const accountDisplay = resolveModelPickerAccountDisplay({
+    activeEntry: entry,
+    entries,
+    accountSelectionMode: selection.instanceId ? "manual" : "auto",
+  });
 
   return {
     isSystemDefault: false,
@@ -280,6 +339,7 @@ export function resolveScheduleExecutorDisplay(input: {
     providerLabel: entry?.displayName ?? selection.provider ?? selection.instanceId ?? null,
     modelLabel: modelObj?.name ?? (modelSlug || null),
     effortLabel,
+    accountDisplay,
   };
 }
 

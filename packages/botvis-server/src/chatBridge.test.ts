@@ -36,6 +36,8 @@ import {
   launchBotvisScheduleOccurrence,
   makeBotWebhookHandler,
   launchBotvisTaskSession,
+  reconcileScheduleOccurrencesForHost,
+  safeTransitionTaskStatus,
   reconcileBotvisTaskStatus,
   reconcileBotvisTasksForConversation,
   reconcileStaleBotvisChatMessages,
@@ -239,6 +241,43 @@ describe("Botvis chatBridge", () => {
         model: "gemini-old",
       })?.modelSelection,
     ).toEqual({ instanceId: claude.instanceId, model: "claude-sonnet-4-6" });
+  });
+
+  it("prefers a non-exhausted healthy sibling account when provider is set without a pinned instanceId", () => {
+    const exhaustedPrimary = {
+      ...makeFakeProvider("codex", "codex", [{ slug: "gpt-6.3-astra", name: "6.3 Astra" }]),
+      usageLimits: {
+        checkedAt: "2026-12-04T11:55:00.000Z",
+        windows: [{ id: "primary", kind: "session", label: "5h", usedPercent: 100 }],
+      },
+    } as unknown as ServerProvider;
+    const healthyBackup = {
+      ...makeFakeProvider("codex_backup", "codex", [{ slug: "gpt-6.3-astra", name: "6.3 Astra" }]),
+      usageLimits: {
+        checkedAt: "2026-12-04T11:55:00.000Z",
+        windows: [{ id: "primary", kind: "session", label: "5h", usedPercent: 20 }],
+      },
+    } as unknown as ServerProvider;
+
+    const autoResolved = resolveHostModelSelection(
+      [exhaustedPrimary, healthyBackup],
+      { provider: "codex", model: "gpt-6.3-astra" },
+      null,
+      null,
+      Date.parse("2026-12-04T12:00:00.000Z"),
+    );
+    expect(autoResolved?.instanceId).toBe("codex_backup");
+    expect(autoResolved?.model).toBe("gpt-6.3-astra");
+
+    // When a specific instanceId is pinned, keep that exact instance.
+    const pinnedResolved = resolveHostModelSelection(
+      [exhaustedPrimary, healthyBackup],
+      { instanceId: "codex", provider: "codex", model: "gpt-6.3-astra" },
+      null,
+      null,
+      Date.parse("2026-12-04T12:00:00.000Z"),
+    );
+    expect(pinnedResolved?.instanceId).toBe("codex");
   });
 
   it.effect(
@@ -1886,6 +1925,7 @@ describe("Botvis chatBridge", () => {
           const expectedChildConvId = buildScheduleChildConversationId(rootTask.id);
           const expectedThreadId = ThreadId.make(`botvis:conv:${expectedChildConvId}`);
           const runId = RunId.make("run:sched-iso-1");
+          let activeThreadId: string | null = null;
 
           const taskDone = yield* Deferred.make<void>();
           const unsub = cp.subscribe((ev) => {
@@ -1912,6 +1952,8 @@ describe("Botvis chatBridge", () => {
               }),
           });
           const fakeThreads = Layer.mock(ThreadManagementService)({
+            getThreadShell: (id) =>
+              Effect.succeed(id === activeThreadId ? ({ id, activeRunId: runId } as never) : null),
             hasReceipt: () => Effect.succeed(false),
             dispatch: () => Effect.succeed({ sequence: 1 } as never),
             sendToThread: (input) => {
@@ -1947,15 +1989,18 @@ describe("Botvis chatBridge", () => {
               } as never),
           });
 
+          const runtime = Layer.mergeAll(settings, fakeProviders, fakeProjects, fakeThreads);
+          const reconcile = reconcileScheduleOccurrencesForHost(cp, schedule.id).pipe(
+            Effect.provide(runtime),
+          );
+          expect(yield* reconcile).toEqual([]);
           const launched = yield* launchBotvisScheduleOccurrence({
             cp,
             schedule,
             occurrence: triggered.occurrence,
             rootTask,
             childTasks: triggered.childTasks,
-          }).pipe(
-            Effect.provide(Layer.mergeAll(settings, fakeProviders, fakeProjects, fakeThreads)),
-          );
+          }).pipe(Effect.provide(runtime));
 
           expect(launched).toBe(true);
           yield* Deferred.await(taskDone);
@@ -2049,6 +2094,29 @@ describe("Botvis chatBridge", () => {
           expect(cp.store.inbox.listConversationMessages(mainConv.id).at(-1)?.content).toContain(
             'Webhook "Alerts" completed.',
           );
+          const stale = cp.store.schedules.triggerSchedule(schedule.id, {
+            scheduledAt: "2020-01-01T00:00:00.000Z",
+            now: new Date("2020-01-01T00:00:00.000Z"),
+            manual: true,
+          });
+          expect(stale.skipped).toBe(false);
+          const staleTask = stale.rootTask!;
+          cp.store.inbox.upsertTaskRow({
+            ...staleTask,
+            metadata: { ...staleTask.metadata, scheduleOwnerPid: process.ppid },
+          });
+          expect(yield* reconcile).toEqual([]);
+          cp.store.inbox.upsertTaskRow(staleTask);
+          activeThreadId = `botvis:conv:${buildScheduleChildConversationId(staleTask.id)}`;
+          expect(yield* reconcile).toEqual([]);
+          activeThreadId = null;
+          expect(yield* reconcile).toMatchObject([{ id: stale.occurrence.id, status: "failed" }]);
+
+          safeTransitionTaskStatus(cp, staleTask.id, "done");
+          expect(cp.store.schedules.getScheduleOccurrence(stale.occurrence.id)).toMatchObject({
+            status: "completed",
+            error: null,
+          });
           cp.updateBot(bot.id, { enabled: false });
           expect(yield* Effect.isFailure(runHook("delivery:3"))).toBe(true);
         } finally {

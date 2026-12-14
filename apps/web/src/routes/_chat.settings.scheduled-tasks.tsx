@@ -1,6 +1,7 @@
 import { lazy, Suspense } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { validateScheduledTasksSearch } from "../components/settings/scheduledTasksSettings.logic";
+import { useSettingsScope } from "../components/settings/SettingsScopeContext";
 import { hasBotvisFeature } from "../product/ProductSlots";
 
 import { ScheduledTasksSettings } from "../components/settings/ScheduledTasksSettings";
@@ -13,11 +14,14 @@ const BotvisSchedulesSettingsPage = lazy(() =>
 
 function SettingsScheduledTasksRoute() {
   const target = Route.useSearch();
+  const { targetEnvironment, environment } = useSettingsScope();
   if (hasBotvisFeature) {
     return (
       <Suspense fallback={null}>
         <BotvisSchedulesSettingsPage
-          initialEnvironmentId={target.environmentId}
+          initialEnvironmentId={
+            target.environmentId ?? targetEnvironment?.environmentId ?? environment?.environmentId
+          }
           initialTaskId={target.taskId}
         />
       </Suspense>

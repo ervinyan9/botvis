@@ -60,6 +60,7 @@ import {
 } from "@t3tools/shared/serverSettings";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
+import { cleanupRemovedCodexAccountHome } from "./provider/CodexAccountImportService.ts";
 import { secretProviderDefinitions } from "./secrets/secretProviderDefinitions.ts";
 import {
   readSecretFieldValues,
@@ -1475,15 +1476,42 @@ const make = Effect.gen(function* () {
           Effect.as(applyServerSettingsPatch(current, patch)),
         ),
       ),
-    updateProviderInstance: (mutation, patch = {}) =>
-      updateAndPersistSettings(patch, (current) =>
+    updateProviderInstance: Effect.fn("ServerSettings.updateProviderInstance")(function* (
+      mutation: ProviderInstanceMutation,
+      patch: ServerSettingsPatch = {},
+    ) {
+      let removedInstance: ProviderInstanceConfig | undefined;
+      const nextSettings = yield* updateAndPersistSettings(patch, (current) =>
         Effect.gen(function* () {
           yield* ensureSecretProviderWritesAllowed(patch, settingsPath);
           yield* ensureProviderInstanceMutationAllowed(current, mutation, settingsPath);
+          if (mutation.operation === "remove") {
+            removedInstance = Object.hasOwn(current.providerInstances, mutation.instanceId)
+              ? current.providerInstances[mutation.instanceId]
+              : undefined;
+          }
           const patched = applyServerSettingsPatch(current, patch);
           return applyProviderInstanceMutation(patched, mutation);
         }),
-      ),
+      );
+      if (mutation.operation === "remove" && removedInstance !== undefined) {
+        yield* cleanupRemovedCodexAccountHome({
+          removedInstanceId: mutation.instanceId,
+          removedInstance,
+          remainingInstances: nextSettings.providerInstances,
+        }).pipe(
+          Effect.provideService(FileSystem.FileSystem, fs),
+          Effect.provideService(Path.Path, pathService),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to clean up imported Codex home directory", {
+              instanceId: mutation.instanceId,
+              cause,
+            }),
+          ),
+        );
+      }
+      return nextSettings;
+    }),
     withSettingsSnapshot,
     get streamChanges() {
       return materializeChanges(Stream.fromPubSub(changesPubSub));

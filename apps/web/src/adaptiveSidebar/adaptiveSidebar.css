@@ -51,7 +51,7 @@
   [data-sidebar="footer"]
   [data-sidebar="menu"]:not(
     :has(> [data-sidebar="menu-item"] > [data-sidebar="menu-button"]:not([data-size="icon"])),
-    :has(> [data-sidebar-view-switcher])
+    :has([data-sidebar-host-switcher])
   )
   > [data-sidebar="menu-item"] {
   flex: 1 1 0;
@@ -60,7 +60,7 @@
 [data-sidebar-compact="false"]
   [data-app-sidebar]
   [data-sidebar="footer"]
-  [data-sidebar="menu"]:not(:has(> [data-sidebar-view-switcher]))
+  [data-sidebar="menu"]:not(:has([data-sidebar-host-switcher]))
   [data-sidebar="menu-item"]
   > [data-sidebar="menu-button"][data-size="icon"] {
   width: 100%;
@@ -68,26 +68,33 @@
 [data-sidebar-compact="false"]
   [data-app-sidebar]
   [data-sidebar="footer"]
-  [data-sidebar="menu"]:has(> [data-sidebar-view-switcher]) {
+  [data-sidebar="menu"]:has([data-sidebar-host-switcher]) {
   gap: 0.125rem;
 }
 [data-sidebar-compact="false"]
   [data-app-sidebar]
   [data-sidebar="footer"]
-  [data-sidebar="menu"]:has(> [data-sidebar-view-switcher])
+  [data-sidebar="menu"]:has([data-sidebar-host-switcher])
   > [data-sidebar="menu-item"]
   > [data-sidebar="menu-button"][data-size="icon"] {
   width: 1.75rem;
   height: 1.75rem;
 }
-[data-sidebar-compact="true"] [data-app-sidebar] [data-sidebar-view-switcher-full] {
-  display: none;
-}
-[data-sidebar-compact="true"] [data-app-sidebar] [data-sidebar-view-switcher-compact] {
-  display: block;
-}
-[data-sidebar-compact="true"] [data-app-sidebar] [data-sidebar-view-switcher] {
-  flex: 0 0 auto;
+[data-sidebar-compact="true"] [data-sidebar-view-switcher] {
+  & [role="tablist"] {
+    flex-direction: column;
+    height: auto;
+  }
+  & [role="tab"] {
+    flex: none;
+    width: 2.5rem;
+    height: 2.5rem;
+  }
+  & [data-badge-tone] {
+    position: absolute;
+    top: 0;
+    right: 0;
+  }
 }
 [data-sidebar-compact="true"] [data-app-sidebar] [data-sidebar-host-switcher-full] {
   display: none;

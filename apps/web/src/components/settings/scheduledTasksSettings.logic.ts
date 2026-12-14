@@ -31,6 +31,7 @@ import {
   type LegacyProjectSettingsFields,
 } from "@t3tools/shared/projectSettings";
 import { getActiveLocale, m, type MessageResolver } from "../../i18n/messages";
+import type { ModelPickerAccountSelectionMode } from "../chat/modelPickerGroups";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 
 import type { ResolvedSettingsScope } from "./settingsScope";
@@ -542,6 +543,7 @@ export interface BotScheduleDraft {
   readonly inheritBotMemory: boolean;
   readonly inheritBotSkills: boolean;
   readonly modelKey: string;
+  readonly accountSelectionMode?: ModelPickerAccountSelectionMode | undefined;
   readonly concurrencyPolicy: BotScheduleConcurrencyPolicy;
   readonly misfirePolicy: BotScheduleMisfirePolicy;
   readonly maxActiveOccurrences: string;
@@ -749,6 +751,11 @@ export function botScheduleToDraft(
     inheritBotMemory: schedule.inheritBotMemory ?? true,
     inheritBotSkills: schedule.inheritBotSkills ?? true,
     modelKey: resolveBotScheduleModelKey(schedule.executorOverride, entries),
+    ...(schedule.executorOverride?.model?.trim()
+      ? {
+          accountSelectionMode: schedule.executorOverride.instanceId?.trim() ? "manual" : "auto",
+        }
+      : {}),
     concurrencyPolicy: schedule.concurrencyPolicy,
     misfirePolicy: schedule.misfirePolicy,
     maxActiveOccurrences: String(Math.max(1, schedule.maxActiveOccurrences || 1)),

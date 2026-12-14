@@ -142,6 +142,8 @@ import { Label } from "../ui/label";
 import { Menu, MenuTrigger, MenuPopup, MenuItem, MenuSeparator } from "../ui/menu";
 import { ToggleGroup, Toggle } from "../ui/toggle-group";
 import { Empty, EmptyHeader, EmptyTitle, EmptyDescription, EmptyMedia } from "../ui/empty";
+import { isAutoSwitchableDriver } from "@t3tools/shared/providerAccountSwitch";
+import { modelPickerGroupKey } from "../chat/modelPickerGroups";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -1901,7 +1903,7 @@ function ScheduledTaskEditorForm({
   );
   const [botDraft, setBotDraft] = useState<BotScheduleDraft>(() =>
     botSchedule
-      ? botScheduleToDraft(botSchedule, [])
+      ? botScheduleToDraft(botSchedule, providerInstanceEntriesFor(providers, settings, null))
       : {
           ...createEmptyBotDraft(savedBotHook?.id ?? initialBotId),
           concurrencyPolicy: savedBotHook?.concurrency ?? (initialWebhook ? "queue" : "skip"),
@@ -2084,6 +2086,16 @@ function ScheduledTaskEditorForm({
         ? "claude"
         : String(matchedEntry.driverKind)
       : undefined;
+    const isMultiAccountAutoEntry =
+      matchedEntry !== undefined &&
+      isAutoSwitchableDriver(matchedEntry.driverKind) &&
+      instanceEntries.filter(
+        (candidate) => modelPickerGroupKey(candidate) === modelPickerGroupKey(matchedEntry),
+      ).length > 1;
+    const useAutoAccount =
+      isMultiAccountAutoEntry &&
+      (botDraft.accountSelectionMode ??
+        (settings.autoSwitchProviderAccounts ? "auto" : "manual")) === "auto";
     const baseSpec = botSchedule?.executorOverride ?? null;
     const preservedSpec: NonNullable<BotScheduleItem["executorOverride"]> = baseSpec
       ? {
@@ -2102,7 +2114,7 @@ function ScheduledTaskEditorForm({
       parsedBotModel !== null
         ? {
             ...preservedSpec,
-            instanceId: String(parsedBotModel.instanceId),
+            ...(useAutoAccount ? {} : { instanceId: String(parsedBotModel.instanceId) }),
             ...(resolvedProvider ? { provider: resolvedProvider } : {}),
             model: parsedBotModel.model,
           }
@@ -2746,12 +2758,25 @@ function ScheduledTaskEditorForm({
                     lockedProvider={null}
                     instanceEntries={instanceEntries}
                     modelOptionsByInstance={botModelOptionsByInstance}
+                    accountSelectionMode={
+                      botDraft.accountSelectionMode ??
+                      (settings.autoSwitchProviderAccounts ? "auto" : "manual")
+                    }
+                    showAccountBadge={Boolean(botDraft.modelKey)}
                     isComposerOwned={false}
                     triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-                    onInstanceModelChange={(instanceId, model) =>
+                    onAccountSelectionModeChange={(mode, instanceId, model) =>
                       setBotDraft((current) => ({
                         ...current,
                         modelKey: `${instanceId}:${model}`,
+                        accountSelectionMode: mode,
+                      }))
+                    }
+                    onInstanceModelChange={(instanceId, model, mode) =>
+                      setBotDraft((current) => ({
+                        ...current,
+                        modelKey: `${instanceId}:${model}`,
+                        ...(mode !== undefined ? { accountSelectionMode: mode } : {}),
                       }))
                     }
                   />
@@ -2760,7 +2785,13 @@ function ScheduledTaskEditorForm({
                       type="button"
                       variant="ghost"
                       size="xs"
-                      onClick={() => setBotDraft((current) => ({ ...current, modelKey: "" }))}
+                      onClick={() =>
+                        setBotDraft((current) => ({
+                          ...current,
+                          modelKey: "",
+                          accountSelectionMode: undefined,
+                        }))
+                      }
                     >
                       <T>Use Bot default</T>
                     </Button>

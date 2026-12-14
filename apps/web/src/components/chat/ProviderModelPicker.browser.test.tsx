@@ -444,3 +444,103 @@ it("groups multiple accounts of one provider under one sidebar icon and switches
     expect(document.querySelector("[data-model-picker-content]")).toBeNull();
   });
 });
+
+it("explicitly distinguishes auto-switch account from a pinned account on the picker trigger", async () => {
+  const codexPrimary = ProviderInstanceId.make("codex");
+  const codexBackup = ProviderInstanceId.make("codex_backup");
+  const entries = deriveProviderInstanceEntries([
+    {
+      instanceId: codexPrimary,
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Codex - alpha@example.com",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated", email: "alpha@example.com" },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      models: [{ slug: "gpt-6.3-astra", name: "6.3 Astra", isCustom: false, capabilities: {} }],
+      slashCommands: [],
+      skills: [],
+    },
+    {
+      instanceId: codexBackup,
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Codex - beta@example.com",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated", email: "beta@example.com" },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      models: [{ slug: "gpt-6.3-astra", name: "6.3 Astra", isCustom: false, capabilities: {} }],
+      slashCommands: [],
+      skills: [],
+    },
+  ]);
+  const options = new Map(entries.map((entry) => [entry.instanceId, entry.models]));
+
+  function ControlledAccountPicker() {
+    const [selection, setSelection] = useState<{
+      instanceId: ProviderInstanceId;
+      model: string;
+      accountMode: "auto" | "manual";
+    }>({
+      instanceId: codexPrimary,
+      model: "gpt-6.3-astra",
+      accountMode: "auto",
+    });
+
+    return (
+      <ProviderModelPicker
+        environmentId={null}
+        activeInstanceId={selection.instanceId}
+        model={selection.model}
+        accountSelectionMode={selection.accountMode}
+        lockedProvider={null}
+        instanceEntries={entries}
+        modelOptionsByInstance={options}
+        effortColumn={<div />}
+        onAccountSelectionModeChange={(mode, instanceId, model) =>
+          setSelection({ instanceId, model, accountMode: mode })
+        }
+        onInstanceModelChange={(instanceId, model, mode) =>
+          setSelection({
+            instanceId,
+            model,
+            accountMode: mode ?? selection.accountMode,
+          })
+        }
+      />
+    );
+  }
+
+  await using screen = await render(<ControlledAccountPicker />);
+  const trigger = screen.container.querySelector<HTMLButtonElement>(
+    "[data-chat-provider-model-picker]",
+  )!;
+  await expect
+    .element(
+      screen.container.querySelector<HTMLElement>('[data-model-picker-account-badge="auto"]')!,
+    )
+    .toHaveTextContent("Auto-switch account");
+
+  await userEvent.click(trigger);
+  await page.getByRole("button", { name: "Switch account for Codex" }).click();
+  await page.getByRole("option", { name: /beta@example\.com/ }).click();
+
+  await vi.waitFor(() => {
+    const manualBadge = screen.container.querySelector(
+      '[data-model-picker-account-badge="manual"]',
+    );
+    expect(manualBadge?.textContent).toBe("beta@example.com");
+  });
+
+  await page.getByRole("button", { name: "Switch account for Codex" }).click();
+  await page.getByRole("option", { name: /Auto-switch account/ }).click();
+
+  await vi.waitFor(() => {
+    const autoBadge = screen.container.querySelector('[data-model-picker-account-badge="auto"]');
+    expect(autoBadge?.textContent).toBe("Auto-switch account");
+  });
+});

@@ -4,6 +4,7 @@ import {
   type ProviderInstanceId,
 } from "@t3tools/contracts";
 import {
+  isAutoSwitchableDriver,
   summarizeProviderAccountQuota,
   type ProviderAccountQuotaSummary,
 } from "@t3tools/shared/providerAccountSwitch";
@@ -243,6 +244,58 @@ export function formatAccountSecondaryLabel(
     }
   }
   return parts.length > 0 ? parts.join(" · ") : null;
+}
+
+export type ModelPickerAccountSelectionMode = "auto" | "manual";
+
+export interface ModelPickerAccountDisplay {
+  readonly mode: ModelPickerAccountSelectionMode;
+  readonly accountLabel: string;
+}
+
+/**
+ * Resolves the compact account indicator for a selected provider entry.
+ * Returns `null` when the provider only has a single account in its group.
+ */
+export function resolveModelPickerAccountDisplay(input: {
+  readonly activeEntry: ProviderInstanceEntry | null;
+  readonly entries: ReadonlyArray<ProviderInstanceEntry>;
+  readonly accountSelectionMode?: ModelPickerAccountSelectionMode | undefined;
+  readonly environmentAutoSwitch?: boolean | undefined;
+  readonly hasEnvironment?: boolean | undefined;
+}): ModelPickerAccountDisplay | null {
+  const { activeEntry, entries } = input;
+  if (!activeEntry) return null;
+
+  const groupKey = modelPickerGroupKey(activeEntry);
+  let groupCount = 0;
+  for (const candidate of entries) {
+    if (modelPickerGroupKey(candidate) === groupKey) {
+      groupCount += 1;
+      if (groupCount > 1) break;
+    }
+  }
+  if (groupCount <= 1) return null;
+
+  const driverLabel =
+    activeEntry.driverKind !== "acpRegistry" && activeEntry.driverKind !== "openaiCompatible"
+      ? PROVIDER_DISPLAY_NAMES[activeEntry.driverKind]
+      : undefined;
+  const groupLabel = driverLabel ?? activeEntry.displayName;
+  const accountLabel = formatAccountShortLabel(activeEntry, groupLabel);
+
+  const supportsAutoSwitch = isAutoSwitchableDriver(activeEntry.driverKind);
+  const isAuto =
+    input.accountSelectionMode !== undefined
+      ? supportsAutoSwitch && input.accountSelectionMode === "auto"
+      : supportsAutoSwitch &&
+        input.hasEnvironment !== false &&
+        input.environmentAutoSwitch === true;
+
+  return {
+    mode: isAuto ? "auto" : "manual",
+    accountLabel,
+  };
 }
 
 export function formatQuotaWindowTag(quota: ProviderAccountQuotaSummary): string {

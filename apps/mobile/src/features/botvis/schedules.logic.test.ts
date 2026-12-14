@@ -1,4 +1,10 @@
-import { countTaskRunBadgeCounts } from "@t3tools/client-runtime/state/task-run-badges";
+import {
+  buildTaskRunsReadBatch,
+  buildUndoClearTaskRunsBatch,
+  collectClearableUnreadTaskRuns,
+  countTaskRunBadgeCounts,
+  getTaskRunRetentionCutoffMs,
+} from "@t3tools/client-runtime/state/task-run-badges";
 import { EnvironmentId, ProjectId, ScheduledTaskId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -359,6 +365,7 @@ describe("mobile schedule runs helpers", () => {
         },
       ],
       occurrences: [],
+      now: new Date("2026-12-08T05:00:00Z"),
     });
     expect(countTaskRunBadgeCounts(allRuns)).toEqual({ pendingApproval: 1, running: 1, unread: 1 });
     const read = {
@@ -433,6 +440,7 @@ describe("mobile schedule runs helpers", () => {
           lastVisitedAt: "2026-12-10T01:31:15Z",
         },
       ],
+      now,
     });
 
     expect(allRuns.map((r) => r.key)).toEqual(["occ:occ-today", "occ:occ-yesterday"]);
@@ -463,5 +471,128 @@ describe("mobile schedule runs helpers", () => {
       expect(rows[0].failedCount).toBe(1);
     }
     expect(formatMobileRunDuration("2026-12-11T01:30:00Z", "2026-12-11T01:31:15Z")).toBe("1m 15s");
+  });
+
+  it("retains only the last 7 days of settled mobile runs and supports one-click clear with undo", () => {
+    const now = new Date(2026, 11, 13, 15, 0, 0);
+    const cutoffMs = getTaskRunRetentionCutoffMs(now);
+    const dayIso = (dayOffset: number) =>
+      new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate() + dayOffset,
+        10,
+        0,
+        0,
+      ).toISOString();
+
+    const botSchedule = makeBotItem({ id: "sched-daily", name: "每日巡检" });
+    const oldFallbackProject = makeProjectItem({
+      id: "proj-old",
+      title: "Old Project Task",
+      lastRunAt: dayIso(-10),
+      lastRunStatus: "failed",
+      lastRunError: "Old failure",
+    });
+    const recentProject = makeProjectItem({
+      id: "proj-recent",
+      title: "Recent Project Task",
+      lastRunAt: dayIso(-1),
+      lastRunStatus: "succeeded",
+      threadId: ThreadId.make("thread-recent"),
+    });
+
+    const { allRuns, runsByScheduleKey } = buildMobileScheduleRuns({
+      environmentId: ENV_1,
+      schedules: [botSchedule, oldFallbackProject, recentProject],
+      occurrences: [
+        {
+          id: "occ-recent",
+          scheduleId: "sched-daily",
+          botId: "bot-1",
+          dedupeKey: "d-recent",
+          rootTaskId: "task-recent",
+          scheduledAt: dayIso(0),
+          startedAt: dayIso(0),
+          completedAt: dayIso(0),
+          status: "failed",
+          error: "Timeout",
+        },
+        {
+          id: "occ-expired",
+          scheduleId: "sched-daily",
+          botId: "bot-1",
+          dedupeKey: "d-expired",
+          rootTaskId: "task-expired",
+          scheduledAt: new Date(cutoffMs - 1000).toISOString(),
+          startedAt: new Date(cutoffMs - 1000).toISOString(),
+          completedAt: new Date(cutoffMs - 1000).toISOString(),
+          status: "completed",
+          error: null,
+        },
+        {
+          id: "occ-old-running",
+          scheduleId: "sched-daily",
+          botId: "bot-1",
+          dedupeKey: "d-running",
+          rootTaskId: "task-running",
+          scheduledAt: dayIso(-9),
+          startedAt: dayIso(-9),
+          completedAt: null,
+          status: "running",
+          error: null,
+        },
+      ],
+      threads: [
+        {
+          id: ThreadId.make("thread-recent"),
+          environmentId: ENV_1,
+          title: "Recent Run",
+          scheduledTaskId: "proj-recent",
+          createdAt: dayIso(-1),
+          updatedAt: dayIso(-1),
+          latestRun: { status: "completed", completedAt: dayIso(-1) },
+        },
+        {
+          id: ThreadId.make("thread-expired"),
+          environmentId: ENV_1,
+          title: "Expired Run",
+          scheduledTaskId: "proj-recent",
+          createdAt: dayIso(-8),
+          updatedAt: dayIso(-8),
+          latestRun: { status: "completed", completedAt: dayIso(-8) },
+        },
+      ],
+      now,
+    });
+
+    expect(allRuns.map((r) => r.key)).toEqual([
+      "occ:occ-recent",
+      "host-thread:thread-recent",
+      "occ:occ-old-running",
+    ]);
+    expect(runsByScheduleKey.get(oldFallbackProject.key)).toBeUndefined();
+
+    const clearable = collectClearableUnreadTaskRuns(allRuns);
+    expect(clearable.map((r) => r.key)).toEqual(["occ:occ-recent", "host-thread:thread-recent"]);
+
+    const clearBatch = buildTaskRunsReadBatch(clearable, now.getTime());
+    expect(
+      countTaskRunBadgeCounts(allRuns, { localRunReadState: clearBatch.readOverrides }),
+    ).toEqual({
+      pendingApproval: 0,
+      running: 1,
+      unread: 0,
+    });
+
+    const undoBatch = buildUndoClearTaskRunsBatch(clearable, {}, now.getTime() + 1000);
+    const restoredReadState = Object.fromEntries(
+      Object.entries(undoBatch.restoredOverrides).filter(([, value]) => value !== undefined),
+    ) as Record<string, NonNullable<(typeof undoBatch.restoredOverrides)[string]>>;
+    expect(countTaskRunBadgeCounts(allRuns, { localRunReadState: restoredReadState })).toEqual({
+      pendingApproval: 0,
+      running: 1,
+      unread: 2,
+    });
   });
 });

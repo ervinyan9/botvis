@@ -3,7 +3,13 @@ import { m as resolveMessage } from "~/i18n/messages";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 
 import { Radio as RadioPrimitive } from "@base-ui/react/radio";
-import { CheckIcon, ChevronDownIcon, FolderSearchIcon, RefreshCwIcon } from "lucide-react";
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  FileJsonIcon,
+  FolderSearchIcon,
+  RefreshCwIcon,
+} from "lucide-react";
 import { useState } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
@@ -18,6 +24,7 @@ import {
   ProviderInstanceId,
   ProviderDriverKind,
   type EnvironmentId,
+  type ProviderImportCodexAccountsResult,
   type ProviderInstanceConfig,
   type ProviderInstanceEnvironmentVariable,
   isManagedDriverAllowed,
@@ -29,8 +36,11 @@ import {
 } from "../../hooks/useSettings";
 
 import { cn } from "../../lib/utils";
+import { useEnvironmentProviders } from "../../state/environments";
 import { managedInstanceLocks, useManagedPolicy } from "../../state/managedPolicy";
+import { serverEnvironment } from "../../state/server";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { ChatGptConnectionButton } from "./ChatGptConnectionButton";
 import { Dialog } from "../ui/dialog";
@@ -55,6 +65,14 @@ import { AcpRegistrySearchStep, useAcpRegistrySearch } from "./AcpRegistrySearch
 import { ProviderWizardAuthenticationStep } from "./ProviderWizardAuthenticationStep";
 import { resolveOfficialAcpRegistryIconUrl } from "./AcpRegistryIcon";
 import { AddManagedCodexAccountDialog } from "./CodexSetupSection";
+import { CodexJsonImportSection, type LoadedJsonFile } from "./CodexJsonImportSection";
+import {
+  buildCodexJsonImportPreview,
+  collectExistingCodexSummaries,
+  defaultSelectedPreviewRowIds,
+  toCodexImportEntryInput,
+  type CodexJsonImportPreviewValidItem,
+} from "./CodexJsonImportSection.logic";
 import {
   DiscoveredLocalAccountRow,
   discoveredLocalAccountKey,
@@ -163,10 +181,25 @@ export function AddProviderInstanceDialog({
   const secretSources = useSecretSources(environmentId);
   const persistProviderInstance = usePersistEnvironmentProviderInstanceMutation(environmentId);
   const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
+  const providersByEnvironment = useEnvironmentProviders();
+  const importCodexAccounts = useAtomCommand(serverEnvironment.importCodexAccounts, {
+    reportFailure: false,
+  });
+  const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
+    reportFailure: false,
+  });
 
   const [wizardStep, setWizardStep] = useState(0);
-  const [addMode, setAddMode] = useState<"local" | "new">("local");
+  const [addMode, setAddMode] = useState<"local" | "json" | "new">("local");
   const [addingChatGptAccount, setAddingChatGptAccount] = useState(false);
+  const [jsonFiles, setJsonFiles] = useState<ReadonlyArray<LoadedJsonFile>>([]);
+  const [jsonPastedText, setJsonPastedText] = useState("");
+  const [jsonSelectionOverrides, setJsonSelectionOverrides] = useState<
+    Readonly<Record<string, boolean>>
+  >({});
+  const [isImportingJsonAccounts, setIsImportingJsonAccounts] = useState(false);
+  const [jsonImportResult, setJsonImportResult] =
+    useState<ProviderImportCodexAccountsResult | null>(null);
   // Drivers the administrator's policy leaves out are not offered at all.
   const managedPolicy = useManagedPolicy(environmentId);
   const featuredDriverOptions = FEATURED_DRIVER_OPTIONS.filter((option) =>
@@ -260,6 +293,7 @@ export function AddProviderInstanceDialog({
     setAddMode("local");
     setIsManualAcpConfiguration(false);
     setHasAttemptedSubmit(false);
+    setJsonImportResult(null);
   };
 
   const applyWizardNavigation = (navigation: WizardNavigation) => {
@@ -439,8 +473,120 @@ export function AddProviderInstanceDialog({
     selectedDriverLocalAccounts.length === readyDriverLocalAccounts.length;
   const hasReadyLocalAccounts =
     !isAcpRegistry && wizardStep === 0 && readyDriverLocalAccounts.length > 0;
-  const effectiveAddMode: "local" | "new" = hasReadyLocalAccounts ? addMode : "new";
+  const canImportCodexJson = driver === "codex" && wizardStep === 0;
+  const effectiveAddMode: "local" | "json" | "new" =
+    canImportCodexJson && addMode === "json"
+      ? "json"
+      : hasReadyLocalAccounts && addMode === "local"
+        ? "local"
+        : "new";
   const isImportingLocal = wizardStep === 0 && effectiveAddMode === "local";
+  const isImportingJson = wizardStep === 0 && effectiveAddMode === "json";
+
+  const environmentProviders = providersByEnvironment.get(environmentId) ?? [];
+  const existingCodexSummaries = collectExistingCodexSummaries({
+    serverProviders: environmentProviders,
+    providerInstances: settings.providerInstances,
+    localAccounts: localAccounts.allowedAccounts,
+  });
+  const [jsonPreviewNowMs] = useState(() => Date.now());
+  const jsonPreviewItems = isImportingJson
+    ? buildCodexJsonImportPreview({
+        files: jsonFiles,
+        pastedText: jsonPastedText,
+        existingCodexProviders: existingCodexSummaries,
+        nowMs: jsonPreviewNowMs,
+      })
+    : [];
+  const defaultJsonSelectedRowIds = defaultSelectedPreviewRowIds(jsonPreviewItems);
+  const jsonSelectedRowIds = new Set<string>();
+  for (const item of jsonPreviewItems) {
+    if (item.kind !== "valid") continue;
+    const override = jsonSelectionOverrides[item.rowId];
+    if (override !== undefined ? override : defaultJsonSelectedRowIds.has(item.rowId)) {
+      jsonSelectedRowIds.add(item.rowId);
+    }
+  }
+  const selectedJsonPreviewItems = jsonPreviewItems.filter(
+    (item): item is CodexJsonImportPreviewValidItem =>
+      item.kind === "valid" && jsonSelectedRowIds.has(item.rowId),
+  );
+
+  const resetJsonImport = () => {
+    setJsonFiles([]);
+    setJsonPastedText("");
+    setJsonSelectionOverrides({});
+    setJsonImportResult(null);
+  };
+
+  const handleToggleJsonRow = (rowId: string, checked: boolean) => {
+    setJsonSelectionOverrides((previous) => ({ ...previous, [rowId]: checked }));
+  };
+
+  const handleToggleSelectAllJson = () => {
+    const validItems = jsonPreviewItems.filter((item) => item.kind === "valid");
+    const allSelected =
+      validItems.length > 0 && validItems.every((item) => jsonSelectedRowIds.has(item.rowId));
+    const next: Record<string, boolean> = {};
+    for (const item of validItems) {
+      next[item.rowId] = !allSelected;
+    }
+    setJsonSelectionOverrides(next);
+  };
+
+  const handleImportJsonAccounts = async () => {
+    if (
+      isImportingJsonAccounts ||
+      selectedJsonPreviewItems.length === 0 ||
+      !readEnvironmentScope(environmentId, AuthProvidersManageScope)
+    ) {
+      return;
+    }
+    setIsImportingJsonAccounts(true);
+    const entries = selectedJsonPreviewItems.map((item) => toCodexImportEntryInput(item.account));
+    const result = await importCodexAccounts({
+      environmentId,
+      input: { accounts: entries },
+    });
+    setIsImportingJsonAccounts(false);
+
+    if (result._tag === "Failure") {
+      const error = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: gt("Could not import Codex accounts"),
+        description:
+          error instanceof Error
+            ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
+            : gt("The Codex account import failed."),
+      });
+      return;
+    }
+
+    setJsonImportResult(result.value);
+    if (result.value.created > 0 || result.value.updated > 0) {
+      void refreshProviders({ environmentId, input: { fresh: true } });
+      localAccounts.triggerRescan();
+      toastManager.add({
+        type: result.value.failed > 0 ? "warning" : "success",
+        title: gt("Codex accounts imported"),
+        description: gt("{created} created, {updated} updated, {failed} failed.", {
+          created: result.value.created,
+          updated: result.value.updated,
+          failed: result.value.failed,
+        }),
+      });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt("Could not import Codex accounts"),
+        description: gt("All {count} account(s) failed to import.", {
+          count: result.value.failed,
+        }),
+      });
+    }
+  };
+
   const supportsGuidedSignIn = GUIDED_SIGN_IN_DRIVERS.has(driver);
   const antigravityUsesApiCredentials =
     driver === "antigravity" &&
@@ -451,6 +597,7 @@ export function AddProviderInstanceDialog({
     driver === "cursor";
   const showWizardSteps =
     !isImportingLocal &&
+    !isImportingJson &&
     (createdInstanceId !== null ||
       (isAcpRegistry && !isLocalAcp) ||
       hasConfigStep ||
@@ -566,7 +713,9 @@ export function AddProviderInstanceDialog({
                 <ProviderOptionGrid
                   options={featuredDriverOptions}
                   value={driver}
-                  disabled={isPreparingRegistryAgent || localAccounts.isAdding}
+                  disabled={
+                    isPreparingRegistryAgent || localAccounts.isAdding || isImportingJsonAccounts
+                  }
                   onValueChange={selectDriver}
                   aria-labelledby="add-instance-driver-label"
                 />
@@ -589,7 +738,11 @@ export function AddProviderInstanceDialog({
                       <ProviderOptionGrid
                         options={moreDriverOptions}
                         value={driver}
-                        disabled={isPreparingRegistryAgent || localAccounts.isAdding}
+                        disabled={
+                          isPreparingRegistryAgent ||
+                          localAccounts.isAdding ||
+                          isImportingJsonAccounts
+                        }
                         onValueChange={selectDriver}
                         aria-label={gt("More providers")}
                       />
@@ -672,42 +825,59 @@ export function AddProviderInstanceDialog({
                 </Collapsible>
               ) : null}
 
-              {wizardStep === 0 && hasReadyLocalAccounts ? (
+              {wizardStep === 0 && (hasReadyLocalAccounts || canImportCodexJson) ? (
                 <div className="grid min-w-0 gap-3 pt-4">
                   <ToggleGroup
                     value={[effectiveAddMode]}
                     onValueChange={(nextValue) => {
                       const nextMode = nextValue[0];
-                      if (nextMode === "local" || nextMode === "new") {
+                      if (nextMode === "local" || nextMode === "json" || nextMode === "new") {
                         setAddMode(nextMode);
                       }
                     }}
-                    className="grid w-full grid-cols-2"
+                    className={cn(
+                      "grid w-full",
+                      hasReadyLocalAccounts && canImportCodexJson ? "grid-cols-3" : "grid-cols-2",
+                    )}
                     aria-label={gt("Add method")}
                   >
-                    <ToggleGroupItem
-                      value="local"
-                      disabled={localAccounts.isAdding}
-                      className="w-full justify-center"
-                    >
-                      <FolderSearchIcon aria-hidden className="size-3.5" />
-                      <span>
-                        <T>Import local</T>
-                      </span>
-                      <Badge variant="info" size="sm">
-                        {readyDriverLocalAccounts.length}
-                      </Badge>
-                    </ToggleGroupItem>
+                    {hasReadyLocalAccounts ? (
+                      <ToggleGroupItem
+                        value="local"
+                        disabled={localAccounts.isAdding || isImportingJsonAccounts}
+                        className="w-full justify-center"
+                      >
+                        <FolderSearchIcon aria-hidden className="size-3.5" />
+                        <span>
+                          <T>Import local</T>
+                        </span>
+                        <Badge variant="info" size="sm">
+                          {readyDriverLocalAccounts.length}
+                        </Badge>
+                      </ToggleGroupItem>
+                    ) : null}
+                    {canImportCodexJson ? (
+                      <ToggleGroupItem
+                        value="json"
+                        disabled={localAccounts.isAdding || isImportingJsonAccounts}
+                        className="w-full justify-center"
+                      >
+                        <FileJsonIcon aria-hidden className="size-3.5" />
+                        <span>
+                          <T>Import JSON</T>
+                        </span>
+                      </ToggleGroupItem>
+                    ) : null}
                     <ToggleGroupItem
                       value="new"
-                      disabled={localAccounts.isAdding}
+                      disabled={localAccounts.isAdding || isImportingJsonAccounts}
                       className="w-full justify-center"
                     >
                       <T>Set up new</T>
                     </ToggleGroupItem>
                   </ToggleGroup>
 
-                  {effectiveAddMode === "local" ? (
+                  {effectiveAddMode === "local" && hasReadyLocalAccounts ? (
                     <div className="min-w-0 rounded-lg border border-border/70 bg-muted/30 p-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
@@ -770,6 +940,35 @@ export function AddProviderInstanceDialog({
                       </div>
                     </div>
                   ) : null}
+
+                  {effectiveAddMode === "json" ? (
+                    <CodexJsonImportSection
+                      files={jsonFiles}
+                      pastedText={jsonPastedText}
+                      previewItems={jsonPreviewItems}
+                      selectedRowIds={jsonSelectedRowIds}
+                      isImporting={isImportingJsonAccounts}
+                      result={jsonImportResult}
+                      onAddFiles={(loaded) => {
+                        setJsonImportResult(null);
+                        setJsonSelectionOverrides({});
+                        setJsonFiles((previous) => [...previous, ...loaded]);
+                      }}
+                      onRemoveFile={(id) => {
+                        setJsonImportResult(null);
+                        setJsonSelectionOverrides({});
+                        setJsonFiles((previous) => previous.filter((file) => file.id !== id));
+                      }}
+                      onPastedTextChange={(value) => {
+                        setJsonImportResult(null);
+                        setJsonSelectionOverrides({});
+                        setJsonPastedText(value);
+                      }}
+                      onToggleRow={handleToggleJsonRow}
+                      onToggleSelectAll={handleToggleSelectAllJson}
+                      onClearAll={resetJsonImport}
+                    />
+                  ) : null}
                 </div>
               ) : null}
 
@@ -802,95 +1001,137 @@ export function AddProviderInstanceDialog({
                   <span className="text-xs text-muted-foreground">
                     <T>Reuses existing local sign-ins without logging in again.</T>
                   </span>
+                ) : isImportingJson ? (
+                  <span className="text-xs text-muted-foreground">
+                    <T>Stores isolated Codex credentials with owner-only permissions.</T>
+                  </span>
                 ) : undefined
               }
             >
-              <Button
-                variant={wizardStep === 0 ? "ghost-muted" : "outline"}
-                size="sm"
-                disabled={isSaving || isPreparingRegistryAgent || localAccounts.isAdding}
-                onClick={() => {
-                  if (wizardStep === 0) {
-                    onOpenChange(false);
-                    return;
-                  }
-                  setWizardStep((step) => Math.max(0, step - 1));
-                }}
-              >
-                {wizardStep === 0 ? gt("Cancel") : gt("Back")}
-              </Button>
-              {isImportingLocal ? (
-                <Button
-                  size="sm"
-                  disabled={
-                    localAccounts.isAdding ||
-                    selectedDriverLocalAccounts.length === 0 ||
-                    !canManageProviders
-                  }
-                  onClick={() => void localAccounts.addAccounts(selectedDriverLocalAccounts)}
-                >
-                  {localAccounts.isAdding ? (
-                    gt("Adding…")
-                  ) : selectedDriverLocalAccounts.length > 0 ? (
-                    <T>
-                      Import selected (<Var>{selectedDriverLocalAccounts.length}</Var>)
-                    </T>
-                  ) : (
-                    <T>Import selected</T>
-                  )}
-                </Button>
-              ) : wizardStep === 0 && driver === "codex" ? (
+              {isImportingJson && jsonImportResult !== null ? (
                 <>
-                  <Button variant="outline" size="sm" onClick={() => navigateToStep(1)}>
-                    <T>Configure manually</T>
+                  <Button variant="outline" size="sm" onClick={resetJsonImport}>
+                    <T>Import more</T>
                   </Button>
-                  {driverLocks?.configKeys.has("setupMode") ? null : (
-                    <ChatGptConnectionButton
-                      size="sm"
-                      onClick={() => setAddingChatGptAccount(true)}
-                    />
-                  )}
+                  <Button size="sm" onClick={() => onOpenChange(false)}>
+                    <T>Done</T>
+                  </Button>
                 </>
-              ) : wizardStep === 0 && supportsGuidedSignIn ? (
+              ) : (
                 <>
-                  {hasConfigStep ? (
+                  <Button
+                    variant={wizardStep === 0 ? "ghost-muted" : "outline"}
+                    size="sm"
+                    disabled={
+                      isSaving ||
+                      isPreparingRegistryAgent ||
+                      localAccounts.isAdding ||
+                      isImportingJsonAccounts
+                    }
+                    onClick={() => {
+                      if (wizardStep === 0) {
+                        onOpenChange(false);
+                        return;
+                      }
+                      setWizardStep((step) => Math.max(0, step - 1));
+                    }}
+                  >
+                    {wizardStep === 0 ? gt("Cancel") : gt("Back")}
+                  </Button>
+                  {isImportingLocal ? (
                     <Button
-                      variant="outline"
                       size="sm"
-                      disabled={isSaving || isPreparingRegistryAgent}
+                      disabled={
+                        localAccounts.isAdding ||
+                        selectedDriverLocalAccounts.length === 0 ||
+                        !canManageProviders
+                      }
+                      onClick={() => void localAccounts.addAccounts(selectedDriverLocalAccounts)}
+                    >
+                      {localAccounts.isAdding ? (
+                        gt("Adding…")
+                      ) : selectedDriverLocalAccounts.length > 0 ? (
+                        <T>
+                          Import selected (<Var>{selectedDriverLocalAccounts.length}</Var>)
+                        </T>
+                      ) : (
+                        <T>Import selected</T>
+                      )}
+                    </Button>
+                  ) : isImportingJson ? (
+                    <Button
+                      size="sm"
+                      disabled={
+                        isImportingJsonAccounts ||
+                        selectedJsonPreviewItems.length === 0 ||
+                        !canManageProviders
+                      }
+                      onClick={() => void handleImportJsonAccounts()}
+                    >
+                      {isImportingJsonAccounts ? (
+                        gt("Importing…")
+                      ) : selectedJsonPreviewItems.length > 0 ? (
+                        <T>
+                          Import selected (<Var>{selectedJsonPreviewItems.length}</Var>)
+                        </T>
+                      ) : (
+                        <T>Import selected</T>
+                      )}
+                    </Button>
+                  ) : wizardStep === 0 && driver === "codex" ? (
+                    <>
+                      <Button variant="outline" size="sm" onClick={() => navigateToStep(1)}>
+                        <T>Configure manually</T>
+                      </Button>
+                      {driverLocks?.configKeys.has("setupMode") ? null : (
+                        <ChatGptConnectionButton
+                          size="sm"
+                          onClick={() => setAddingChatGptAccount(true)}
+                        />
+                      )}
+                    </>
+                  ) : wizardStep === 0 && supportsGuidedSignIn ? (
+                    <>
+                      {hasConfigStep ? (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={isSaving || isPreparingRegistryAgent}
+                          onClick={() => navigateToStep(1)}
+                        >
+                          <T>Configure manually</T>
+                        </Button>
+                      ) : null}
+                      <Button
+                        size="sm"
+                        disabled={isSaving || isPreparingRegistryAgent || !canManageProviders}
+                        onClick={() => void handleSave({ forceSignIn: true })}
+                      >
+                        {isSaving ? gt("Adding...") : gt("Continue to sign-in")}
+                      </Button>
+                    </>
+                  ) : wizardStep === 0 && hasConfigStep ? (
+                    <Button
+                      size="sm"
+                      disabled={isPreparingRegistryAgent}
                       onClick={() => navigateToStep(1)}
                     >
-                      <T>Configure manually</T>
+                      <T>Next</T>
                     </Button>
-                  ) : null}
-                  <Button
-                    size="sm"
-                    disabled={isSaving || isPreparingRegistryAgent || !canManageProviders}
-                    onClick={() => void handleSave({ forceSignIn: true })}
-                  >
-                    {isSaving ? gt("Adding...") : gt("Continue to sign-in")}
-                  </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      disabled={isSaving || isPreparingRegistryAgent || !canManageProviders}
+                      onClick={() => void handleSave()}
+                    >
+                      {isSaving
+                        ? gt("Adding...")
+                        : manualSaveContinuesToSignIn
+                          ? gt("Continue to sign-in")
+                          : gt("Add instance")}
+                    </Button>
+                  )}
                 </>
-              ) : wizardStep === 0 && hasConfigStep ? (
-                <Button
-                  size="sm"
-                  disabled={isPreparingRegistryAgent}
-                  onClick={() => navigateToStep(1)}
-                >
-                  <T>Next</T>
-                </Button>
-              ) : (
-                <Button
-                  size="sm"
-                  disabled={isSaving || isPreparingRegistryAgent || !canManageProviders}
-                  onClick={() => void handleSave()}
-                >
-                  {isSaving
-                    ? gt("Adding...")
-                    : manualSaveContinuesToSignIn
-                      ? gt("Continue to sign-in")
-                      : gt("Add instance")}
-                </Button>
               )}
             </WizardFooter>
           </>

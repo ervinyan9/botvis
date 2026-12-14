@@ -1,7 +1,10 @@
 import {
-  getTaskRunActivityAt,
+  buildTaskRunsReadBatch,
   isTaskRunUnread,
+  isTaskRunWithinRetentionWindow,
+  TASK_RUN_RETENTION_DAYS,
   type TaskRunLocalReadOverride,
+  type TaskRunThreadVisit,
 } from "@t3tools/client-runtime/state/task-run-badges";
 import type {
   Conversation,
@@ -22,10 +25,16 @@ import { isThreadStatusRunning } from "./botLiveStatus.logic.ts";
 import { getBotvisScheduleAlertKey } from "./BotTaskStatusBar.logic.ts";
 
 export {
+  buildUndoClearTaskRunsBatch,
+  collectClearableUnreadTaskRuns,
   countTaskRunBadgeCounts,
   getTaskRunActivityAt,
+  getTaskRunRetentionCutoffMs,
   isTaskRunUnread,
+  isTaskRunWithinRetentionWindow,
   type TaskRunLocalReadOverride,
+  type TaskRunThreadUnreadRevert,
+  type TaskRunThreadVisit,
 } from "@t3tools/client-runtime/state/task-run-badges";
 
 export type TasksSidebarListMode = "runs" | "schedules";
@@ -39,7 +48,7 @@ export type TasksSidebarStatusFilter =
 export const TASKS_SIDEBAR_LIST_MODE_STORAGE_KEY = "botvis:tasks-sidebar-list-mode";
 export const TASKS_SIDEBAR_READ_STATE_STORAGE_KEY = "botvis:tasks-sidebar-read-state";
 export const DEFAULT_TASKS_SIDEBAR_LIST_MODE: TasksSidebarListMode = "runs";
-export const TASKS_SIDEBAR_RETENTION_DAYS = 7;
+export const TASKS_SIDEBAR_RETENTION_DAYS = TASK_RUN_RETENTION_DAYS;
 
 export type TaskRunIndicatorKind =
   | "approval"
@@ -189,34 +198,6 @@ function parseIsoMs(iso: string | null | undefined): number {
   if (!iso) return 0;
   const parsed = Date.parse(iso);
   return Number.isNaN(parsed) ? 0 : parsed;
-}
-
-export function getTaskRunRetentionCutoffMs(
-  now: Date = new Date(),
-  retentionDays: number = TASKS_SIDEBAR_RETENTION_DAYS,
-): number {
-  const safeDays = Math.max(1, Math.floor(retentionDays));
-  return new Date(now.getFullYear(), now.getMonth(), now.getDate() - (safeDays - 1)).getTime();
-}
-
-export function isTaskRunWithinRetentionWindow(
-  run: Pick<
-    SidebarTaskRunItem,
-    "status" | "needsApproval" | "needsInput" | "scheduledAt" | "startedAt" | "completedAt"
-  >,
-  now: Date = new Date(),
-  retentionDays: number = TASKS_SIDEBAR_RETENTION_DAYS,
-): boolean {
-  if (run.needsApproval || run.needsInput || run.status === "running" || run.status === "pending") {
-    return true;
-  }
-  const runTimeMs = Math.max(
-    parseIsoMs(run.completedAt),
-    parseIsoMs(run.startedAt),
-    parseIsoMs(run.scheduledAt),
-  );
-  if (runTimeMs <= 0) return false;
-  return runTimeMs >= getTaskRunRetentionCutoffMs(now, retentionDays);
 }
 
 function resolveHostThreadOccurrenceStatus(
@@ -991,52 +972,6 @@ export function countUnreadTaskRuns(
   return count;
 }
 
-export function collectClearableUnreadTaskRuns<
-  T extends Pick<
-    SidebarTaskRunItem,
-    | "key"
-    | "status"
-    | "needsApproval"
-    | "needsInput"
-    | "completedAt"
-    | "startedAt"
-    | "scheduledAt"
-    | "threadId"
-    | "environmentId"
-    | "threadLastVisitedAt"
-  >,
->(
-  runs: ReadonlyArray<T>,
-  options: {
-    readonly localRunReadState: Readonly<Record<string, TaskRunLocalReadOverride>>;
-    readonly threadLastVisitedAtById: Readonly<Record<string, string>>;
-  },
-): T[] {
-  const clearable: T[] = [];
-  for (const run of runs) {
-    if (run.needsApproval || run.needsInput) continue;
-    const localThreadLastVisitedAt =
-      run.threadId && run.environmentId
-        ? options.threadLastVisitedAtById[`${run.environmentId}:${run.threadId}`]
-        : undefined;
-    if (
-      isTaskRunUnread(run, {
-        localOverride: options.localRunReadState[run.key],
-        localThreadLastVisitedAt,
-      })
-    ) {
-      clearable.push(run);
-    }
-  }
-  return clearable;
-}
-
-export interface TaskRunThreadVisit {
-  readonly environmentId: string;
-  readonly threadId: string;
-  readonly visitedAt: string;
-}
-
 export interface MarkTaskRunsReadBatch {
   readonly readOverrides: Readonly<Record<string, TaskRunLocalReadOverride>>;
   readonly threadVisits: ReadonlyArray<TaskRunThreadVisit>;
@@ -1063,31 +998,11 @@ export function buildMarkTaskRunsReadBatch(
   >,
   nowMs: number = Date.now(),
 ): MarkTaskRunsReadBatch {
-  const readOverrides: Record<string, TaskRunLocalReadOverride> = {};
-  const threadVisitsByKey = new Map<string, TaskRunThreadVisit>();
+  const { readOverrides, threadVisits } = buildTaskRunsReadBatch(runs, nowMs);
   const rootTaskIdSet = new Set<string>();
   const botvisAlertKeySet = new Set<string>();
 
   for (const run of runs) {
-    const activityAt = getTaskRunActivityAt(run);
-    const activityMs = Date.parse(activityAt);
-    const readAtIso = new Date(
-      !Number.isNaN(activityMs) ? Math.max(nowMs, activityMs) : nowMs,
-    ).toISOString();
-    readOverrides[run.key] = { mode: "read", readAt: readAtIso };
-
-    if (run.threadId && run.environmentId) {
-      const scopedKey = `${run.environmentId}:${run.threadId}`;
-      const existing = threadVisitsByKey.get(scopedKey);
-      if (!existing || Date.parse(readAtIso) > Date.parse(existing.visitedAt)) {
-        threadVisitsByKey.set(scopedKey, {
-          environmentId: run.environmentId,
-          threadId: run.threadId,
-          visitedAt: readAtIso,
-        });
-      }
-    }
-
     if (run.rootTaskId) {
       rootTaskIdSet.add(run.rootTaskId);
     }
@@ -1099,81 +1014,9 @@ export function buildMarkTaskRunsReadBatch(
 
   return {
     readOverrides,
-    threadVisits: [...threadVisitsByKey.values()],
+    threadVisits,
     rootTaskIds: [...rootTaskIdSet],
     botvisScheduleAlertKeys: [...botvisAlertKeySet],
-  };
-}
-
-export interface TaskRunThreadUnreadRevert {
-  readonly environmentId: string;
-  readonly threadId: string;
-  readonly activityAt: string;
-}
-
-export interface UndoClearTaskRunsBatch {
-  readonly restoredOverrides: Readonly<Record<string, TaskRunLocalReadOverride | undefined>>;
-  readonly threadUnreads: ReadonlyArray<TaskRunThreadUnreadRevert>;
-}
-
-export function buildUndoClearTaskRunsBatch(
-  clearedRuns: ReadonlyArray<
-    Pick<
-      SidebarTaskRunItem,
-      "key" | "completedAt" | "startedAt" | "scheduledAt" | "threadId" | "environmentId"
-    >
-  >,
-  previousOverrides: Readonly<Record<string, TaskRunLocalReadOverride | undefined>>,
-  undoAtMs: number = Date.now(),
-): UndoClearTaskRunsBatch {
-  const restoredOverrides: Record<string, TaskRunLocalReadOverride | undefined> = {};
-  const threadUnreadsByKey = new Map<string, TaskRunThreadUnreadRevert>();
-  const maxThreadActivityMs = new Map<string, number>();
-
-  for (const run of clearedRuns) {
-    if (!run.threadId || !run.environmentId) continue;
-    const scopedKey = `${run.environmentId}:${run.threadId}`;
-    const activityMs = Date.parse(getTaskRunActivityAt(run));
-    if (!Number.isNaN(activityMs)) {
-      const prev = maxThreadActivityMs.get(scopedKey) ?? -Infinity;
-      if (activityMs > prev) {
-        maxThreadActivityMs.set(scopedKey, activityMs);
-      }
-    }
-  }
-
-  for (const run of clearedRuns) {
-    const activityAt = getTaskRunActivityAt(run);
-    if (run.threadId && run.environmentId) {
-      const scopedKey = `${run.environmentId}:${run.threadId}`;
-      const activityMs = Date.parse(activityAt);
-      const threadMaxMs = maxThreadActivityMs.get(scopedKey) ?? -Infinity;
-      const markedMs = Math.max(
-        undoAtMs,
-        Number.isNaN(activityMs) ? -Infinity : activityMs,
-        threadMaxMs,
-      );
-      restoredOverrides[run.key] = {
-        mode: "unread",
-        targetActivityAt: activityAt,
-        markedAt: new Date(markedMs).toISOString(),
-      };
-      const existing = threadUnreadsByKey.get(scopedKey);
-      if (!existing || Date.parse(activityAt) > Date.parse(existing.activityAt)) {
-        threadUnreadsByKey.set(scopedKey, {
-          environmentId: run.environmentId,
-          threadId: run.threadId,
-          activityAt,
-        });
-      }
-    } else {
-      restoredOverrides[run.key] = previousOverrides[run.key];
-    }
-  }
-
-  return {
-    restoredOverrides,
-    threadUnreads: [...threadUnreadsByKey.values()],
   };
 }
 

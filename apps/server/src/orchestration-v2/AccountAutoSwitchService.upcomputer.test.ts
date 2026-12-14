@@ -22,6 +22,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as AccountAutoSwitchProbe from "./AccountAutoSwitchProbe.ts";
 import * as AccountAutoSwitchService from "./AccountAutoSwitchService.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -87,7 +88,13 @@ function makeFailedRun(input: {
 
 function makeErrorItem(
   runId: RunId,
-  failureClass: "usage_limit" | "provider_error",
+  failureClass: "usage_limit" | "provider_error" | "transport_error",
+  overrides?: {
+    readonly code?: string | null;
+    readonly message?: string;
+    readonly detail?: string;
+    readonly resetAt?: string | null;
+  },
 ): OrchestrationV2TurnItem {
   return {
     id: TurnItemId.make(`err:${runId}`),
@@ -107,10 +114,11 @@ function makeErrorItem(
     updatedAt: NOW,
     failure: {
       class: failureClass,
-      code: null,
-      message: "Usage limit reached",
+      code: overrides?.code ?? null,
+      message: overrides?.message ?? "Usage limit reached",
+      ...(overrides?.detail === undefined ? {} : { detail: overrides.detail }),
       retryable: true,
-      resetAt: "2026-12-04T15:00:00.000Z",
+      resetAt: overrides?.resetAt !== undefined ? overrides.resetAt : "2026-12-04T15:00:00.000Z",
     },
   };
 }
@@ -357,6 +365,224 @@ describe("AccountAutoSwitchService", () => {
         yield* runCase(false, "usage_limit");
         yield* runCase(true, "provider_error");
         assert.equal(dispatched.length, 0);
+      }),
+  );
+
+  it.effect.each([
+    {
+      name: "responseStreamDisconnected capacity error",
+      failureClass: "transport_error" as const,
+      code: "responseStreamDisconnected",
+      message:
+        "Codex reported an error: selected model is at capacity. Please try a different model.. Send the message again.",
+      detail: "Selected model is at capacity. Please try a different model.",
+      shouldSwitch: true,
+    },
+    {
+      name: "serverOverloaded capacity error",
+      failureClass: "provider_error" as const,
+      code: "serverOverloaded",
+      message: "Selected model is at capacity. Please try a different model.",
+      detail: undefined,
+      shouldSwitch: true,
+    },
+    {
+      name: "non-capacity responseStreamDisconnected error",
+      failureClass: "transport_error" as const,
+      code: "responseStreamDisconnected",
+      message: "Codex reported an error: connection lost. Send the message again.",
+      detail: "Connection lost.",
+      shouldSwitch: false,
+    },
+  ])("handles $name for auto-switch", (scenario) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW_ISO));
+      const dispatched: Array<OrchestrationV2ServerCommand> = [];
+      let currentRun = makeFailedRun({ id: "run:1", ordinal: 1, instanceId: "codex" });
+      const providers = [
+        makeProvider({ instanceId: "codex" }),
+        makeProvider({ instanceId: "codex_b" }),
+      ];
+
+      const layer = Layer.mergeAll(
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          streamDomainEvents: Stream.empty,
+          dispatch: (command) => {
+            dispatched.push(command);
+            return Effect.succeed({} as never);
+          },
+        }),
+        Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          getThreadRecords: () =>
+            Effect.succeed({
+              thread: {
+                id: THREAD_ID,
+                projectId: PROJECT_ID,
+                archivedAt: null,
+                deletedAt: null,
+                settledOverride: null,
+                modelSelection: currentRun.modelSelection,
+              },
+              runs: [currentRun],
+              turnItems: [
+                makeErrorItem(currentRun.id, scenario.failureClass, {
+                  code: scenario.code,
+                  message: scenario.message,
+                  ...(scenario.detail === undefined ? {} : { detail: scenario.detail }),
+                  resetAt: null,
+                }),
+              ],
+              runtimeRequests: [],
+            } as never),
+        }),
+        Layer.mock(ServerSettings.ServerSettingsService)({
+          getSettings: Effect.succeed({
+            ...DEFAULT_SERVER_SETTINGS,
+            autoSwitchProviderAccounts: true,
+            providerInstances: {
+              [ProviderInstanceId.make("codex_b")]: {
+                driver: ProviderDriverKind.make("codex"),
+                enabled: true,
+              },
+            },
+          }),
+          streamChanges: Stream.never,
+        }),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed(providers),
+          refreshInstance: () => Effect.succeed(providers),
+        }),
+      );
+
+      yield* Effect.gen(function* () {
+        const service = yield* AccountAutoSwitchService.make;
+        yield* service.handleFailedRun(THREAD_ID, currentRun.id);
+        if (scenario.shouldSwitch) {
+          currentRun = makeFailedRun({ id: "run:2", ordinal: 2, instanceId: "codex_b" });
+          yield* TestClock.adjust("29 minutes");
+          yield* service.handleFailedRun(THREAD_ID, currentRun.id);
+          assert.equal(dispatched.length, 1);
+          yield* TestClock.adjust("1 minute");
+          currentRun = makeFailedRun({ id: "run:3", ordinal: 3, instanceId: "codex_b" });
+          yield* service.handleFailedRun(THREAD_ID, currentRun.id);
+          assert.equal(dispatched.length, 2);
+        }
+      }).pipe(Effect.provide(layer));
+
+      assert.equal(dispatched.length, scenario.shouldSwitch ? 2 : 0);
+      if (scenario.shouldSwitch) {
+        const command = dispatched[0];
+        assert.equal(command?.type, "message.dispatch");
+        if (command?.type === "message.dispatch") {
+          assert.equal(command.modelSelection?.instanceId, ProviderInstanceId.make("codex_b"));
+          assert.equal(command.modelSelection?.model, "gpt-5.4");
+        }
+      }
+    }),
+  );
+
+  it.effect(
+    "exposes live sibling availability on AccountAutoSwitchProbe and falls back on the last account",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW_ISO));
+        const run1 = {
+          ...makeFailedRun({ id: "run:1", ordinal: 1, instanceId: "codex" }),
+          status: "running" as const,
+        };
+        const run2 = {
+          ...makeFailedRun({ id: "run:2", ordinal: 2, instanceId: "codex_b" }),
+          status: "running" as const,
+        };
+        const providers = [
+          makeProvider({ instanceId: "codex" }),
+          makeProvider({ instanceId: "codex_b" }),
+        ];
+
+        const probeAvailability = (input: {
+          readonly autoSwitch: boolean;
+          readonly runs: ReadonlyArray<OrchestrationV2Run>;
+          readonly currentInstanceId: string;
+          readonly runId: RunId;
+        }) =>
+          Effect.gen(function* () {
+            yield* AccountAutoSwitchService.make;
+            const probe = yield* AccountAutoSwitchProbe.AccountAutoSwitchProbe;
+            return yield* probe.hasEligibleSiblingAccount({
+              threadId: THREAD_ID,
+              runId: input.runId,
+              currentInstanceId: ProviderInstanceId.make(input.currentInstanceId),
+              model: "gpt-5.4",
+            });
+          }).pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                AccountAutoSwitchProbe.layer,
+                Layer.mock(Orchestrator.OrchestratorV2)({
+                  streamDomainEvents: Stream.empty,
+                  dispatch: () => Effect.succeed({} as never),
+                }),
+                Layer.mock(ProjectionStore.ProjectionStoreV2)({
+                  getThreadRecords: () =>
+                    Effect.succeed({
+                      thread: {
+                        id: THREAD_ID,
+                        projectId: PROJECT_ID,
+                        archivedAt: null,
+                        deletedAt: null,
+                        settledOverride: null,
+                        modelSelection: run1.modelSelection,
+                      },
+                      runs: input.runs,
+                      turnItems: [],
+                      runtimeRequests: [],
+                    } as never),
+                }),
+                Layer.mock(ServerSettings.ServerSettingsService)({
+                  getSettings: Effect.succeed({
+                    ...DEFAULT_SERVER_SETTINGS,
+                    autoSwitchProviderAccounts: input.autoSwitch,
+                    providerInstances: {
+                      [ProviderInstanceId.make("codex_b")]: {
+                        driver: ProviderDriverKind.make("codex"),
+                        enabled: true,
+                      },
+                    },
+                  }),
+                  streamChanges: Stream.never,
+                }),
+                Layer.mock(ProviderRegistry.ProviderRegistry)({
+                  getProviders: Effect.succeed(providers),
+                  refreshInstance: () => Effect.succeed(providers),
+                }),
+              ),
+            ),
+          );
+
+        assert.isTrue(
+          yield* probeAvailability({
+            autoSwitch: true,
+            runs: [run1],
+            currentInstanceId: "codex",
+            runId: run1.id,
+          }),
+        );
+        assert.isFalse(
+          yield* probeAvailability({
+            autoSwitch: false,
+            runs: [run1],
+            currentInstanceId: "codex",
+            runId: run1.id,
+          }),
+        );
+        assert.isFalse(
+          yield* probeAvailability({
+            autoSwitch: true,
+            runs: [{ ...run1, status: "failed" }, run2],
+            currentInstanceId: "codex_b",
+            runId: run2.id,
+          }),
+        );
       }),
   );
 });

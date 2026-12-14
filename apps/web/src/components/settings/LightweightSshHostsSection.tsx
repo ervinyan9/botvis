@@ -1,4 +1,4 @@
-import type { DesktopSshEnvironmentTarget } from "@t3tools/contracts";
+import type { DesktopSshEnvironmentTarget, EnvironmentId } from "@t3tools/contracts";
 
 interface LightweightSshHost {
   readonly id: string;
@@ -32,6 +32,8 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 
 import { connectSshEnvironment as connectSshEnvironmentAtom } from "~/connection/onboarding";
+import { useResolvedActiveHostEnvironmentId } from "~/state/activeHost";
+import { createEnvironmentFetch } from "~/state/environmentFetch";
 import { useEnvironmentHttpBaseUrl, usePrimaryEnvironmentId } from "~/state/environments";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { Button } from "../ui/button";
@@ -56,11 +58,20 @@ function toDesktopSshTarget(host: LightweightSshHost): DesktopSshEnvironmentTarg
   };
 }
 
-export function LightweightSshHostsSection({ refreshSignal }: { readonly refreshSignal: number }) {
+export function LightweightSshHostsSection({
+  refreshSignal,
+  environmentId,
+}: {
+  readonly refreshSignal: number;
+  readonly environmentId?: EnvironmentId | null | undefined;
+}) {
   const gt = useGT();
   const desktopBridge = window.desktopBridge;
   const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const httpBaseUrl = useEnvironmentHttpBaseUrl(primaryEnvironmentId);
+  const activeHostEnvironmentId = useResolvedActiveHostEnvironmentId();
+  const targetEnvironmentId =
+    environmentId !== undefined ? environmentId : (activeHostEnvironmentId ?? primaryEnvironmentId);
+  const httpBaseUrl = useEnvironmentHttpBaseUrl(targetEnvironmentId);
   const connectSshEnvironment = useAtomCommand(connectSshEnvironmentAtom, {
     reportFailure: false,
   });
@@ -71,7 +82,8 @@ export function LightweightSshHostsSection({ refreshSignal }: { readonly refresh
   const [removingHostId, setRemovingHostId] = useState<string | null>(null);
 
   const fetchHosts = async () => {
-    const response = await fetch(resolveRelayApiUrl(httpBaseUrl, "/api/botvis/v1/ssh-hosts"), {
+    const envFetch = createEnvironmentFetch(targetEnvironmentId);
+    const response = await envFetch(resolveRelayApiUrl(httpBaseUrl, "/api/botvis/v1/ssh-hosts"), {
       method: "GET",
       credentials: "include",
       headers: { Accept: "application/json" },
@@ -96,7 +108,8 @@ export function LightweightSshHostsSection({ refreshSignal }: { readonly refresh
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads SSH hosts from the server when the environment or refresh signal changes
   useEffect(() => {
     let cancelled = false;
-    void fetch(resolveRelayApiUrl(httpBaseUrl, "/api/botvis/v1/ssh-hosts"), {
+    const envFetch = createEnvironmentFetch(targetEnvironmentId);
+    void envFetch(resolveRelayApiUrl(httpBaseUrl, "/api/botvis/v1/ssh-hosts"), {
       method: "GET",
       credentials: "include",
       headers: { Accept: "application/json" },
@@ -107,18 +120,20 @@ export function LightweightSshHostsSection({ refreshSignal }: { readonly refresh
         return Array.isArray(payload.hosts) ? payload.hosts : null;
       })
       .then((nextHosts) => {
-        if (!cancelled && nextHosts) {
-          setHosts(nextHosts);
+        if (!cancelled) {
+          setHosts(nextHosts ?? []);
         }
       })
       .catch(() => {
-        // Ignore transient fetch errors when primary server is not ready yet.
+        if (!cancelled) {
+          setHosts([]);
+        }
       });
     return () => {
       cancelled = true;
     };
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- refreshSignal intentionally retriggers the host list fetch
-  }, [httpBaseUrl, refreshSignal]);
+  }, [httpBaseUrl, refreshSignal, targetEnvironmentId]);
 
   const handleOpenTerminal = async (host: LightweightSshHost) => {
     if (!desktopBridge?.openSshTerminal) {
@@ -170,7 +185,8 @@ export function LightweightSshHostsSection({ refreshSignal }: { readonly refresh
   const handleRemove = async (host: LightweightSshHost) => {
     setRemovingHostId(host.id);
     try {
-      const response = await fetch(
+      const envFetch = createEnvironmentFetch(targetEnvironmentId);
+      const response = await envFetch(
         resolveRelayApiUrl(httpBaseUrl, `/api/botvis/v1/ssh-hosts/${encodeURIComponent(host.id)}`),
         {
           method: "DELETE",

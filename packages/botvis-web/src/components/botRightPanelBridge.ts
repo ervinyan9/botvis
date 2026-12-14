@@ -35,8 +35,14 @@ export interface BotRightPanelBridgeState {
   readonly onOpenTaskDetail: (taskId: string) => void;
   readonly onOpenScheduleDetail: (scheduleId: string) => void;
   readonly onEditSchedule: (scheduleId: string) => void;
+  readonly onToggleSchedule?: ((schedule: Schedule) => void | Promise<void>) | undefined;
   readonly onOpenHostScheduleDetail: (taskId: string) => void;
   readonly onEditHostSchedule: (taskId: string) => void;
+  readonly onToggleHostSchedule?:
+    | ((task: HostScheduledTaskLike) => void | Promise<void>)
+    | undefined;
+  readonly togglingScheduleKeys?: ReadonlySet<string> | undefined;
+  readonly canToggleHostSchedule?: boolean | undefined;
   readonly onOpenAllSchedules: () => void;
   readonly onOpenBotSchedules: () => void;
   readonly onAbandonTask: (taskId: string) => void;

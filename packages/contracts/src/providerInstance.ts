@@ -86,6 +86,7 @@ export const ProviderInstanceConfig = Schema.Struct({
   subscriptionExpiresAt: Schema.optional(ProviderSubscriptionExpiresAt),
   environment: Schema.optionalKey(ProviderInstanceEnvironment),
   enabled: Schema.optionalKey(Schema.Boolean),
+  removed: Schema.optionalKey(Schema.Boolean),
   config: Schema.optionalKey(Schema.Unknown),
 });
 export type ProviderInstanceConfig = typeof ProviderInstanceConfig.Type;

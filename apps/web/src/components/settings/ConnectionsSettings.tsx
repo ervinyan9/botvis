@@ -148,6 +148,7 @@ import {
 import { AddEnvironmentDialog } from "./AddEnvironmentDialog";
 import { LightweightSshHostsSection } from "./LightweightSshHostsSection";
 import { RemoteRelayCard } from "./RemoteRelayCard";
+import { useOptionalSettingsScope } from "./SettingsScopeContext";
 import { isProductFeatureShown } from "../../product/productFlags";
 import { useIsServerStillUpToDate } from "../../serverUpToDate/serverUpToDate";
 import {
@@ -186,6 +187,7 @@ export function ConnectionsSettings({ view }: { readonly view: "environments" | 
 
 function AccessSettings() {
   const gt = useGT();
+  const settingsScope = useOptionalSettingsScope();
   // A link that names an environment, such as the MCP wizard's, opens the page on it. The
   // settings layout remounts this page when the link changes.
   const linkedEnvironmentId = useSearch({
@@ -193,9 +195,12 @@ function AccessSettings() {
     select: (search) =>
       typeof search.machine === "string" ? EnvironmentId.make(search.machine) : null,
   });
-  const [selectedEnvironmentId, setSelectedEnvironmentId] = useState(linkedEnvironmentId);
-  const { candidates, environment: accessEnvironment } =
-    useAccessEnvironment(selectedEnvironmentId);
+  const scopedEnvironmentId =
+    settingsScope?.targetEnvironment?.environmentId ?? linkedEnvironmentId;
+  const [selectedEnvironmentId, setSelectedEnvironmentId] = useState(scopedEnvironmentId);
+  const { candidates, environment: accessEnvironment } = useAccessEnvironment(
+    scopedEnvironmentId ?? selectedEnvironmentId,
+  );
   const accessEnvironmentId = accessEnvironment?.environmentId ?? null;
   const picker =
     candidates.length > 1 && accessEnvironmentId !== null ? (
@@ -206,7 +211,10 @@ function AccessSettings() {
         <Select
           value={accessEnvironmentId}
           onValueChange={(next) => {
-            if (next !== null) setSelectedEnvironmentId(next);
+            if (next !== null) {
+              setSelectedEnvironmentId(next);
+              settingsScope?.selectScope({ machine: next });
+            }
           }}
         >
           <SelectTrigger size="sm" className="w-auto max-w-72" aria-label={gt("Environment")}>
@@ -271,6 +279,7 @@ function ConnectionsSettingsContent({
   const gt = useGT();
   const m = useMessages();
   const desktopBridge = window.desktopBridge;
+  const settingsScope = useOptionalSettingsScope();
   const { environments } = useEnvironments();
   const primaryEnvironment = usePrimaryEnvironment();
   const peerLinkHosts = usePeerLinkHosts();
@@ -279,6 +288,8 @@ function ConnectionsSettingsContent({
     reportFailure: false,
   });
   const primaryEnvironmentId = primaryEnvironment?.environmentId ?? null;
+  const scopedTargetEnvironmentId =
+    settingsScope?.targetEnvironment?.environmentId ?? primaryEnvironmentId;
   const accessEnvironment = useEnvironment(accessEnvironmentId);
   // Desktop network, Tailscale, and WSL controls change the backend this app spawned.
   const isPrimaryAccess =
@@ -1399,7 +1410,9 @@ function ConnectionsSettingsContent({
             ) : null}
           </SettingsSection>
 
-          {isPrimaryAccess ? <RemoteRelayCard /> : null}
+          {accessEnvironment?.connection.phase === "connected" ? (
+            <RemoteRelayCard environmentId={accessEnvironmentId} />
+          ) : null}
 
           {canReadAccess || canWriteAccess ? (
             <FoldedSettingsSection
@@ -1824,8 +1837,11 @@ function ConnectionsSettingsContent({
           savedEnvironments={savedEnvironments}
         />
       </SettingsSection>
-      <LightweightSshHostsSection refreshSignal={sshHostsRefreshSignal} />
-      <RemoteRelayCard />
+      <LightweightSshHostsSection
+        refreshSignal={sshHostsRefreshSignal}
+        environmentId={scopedTargetEnvironmentId}
+      />
+      <RemoteRelayCard environmentId={scopedTargetEnvironmentId} />
       {hasCloudPublicConfig() ? (
         <RemoveT3ConnectEnvironmentDialog
           environmentLabel={pendingT3ConnectRemoval?.label ?? null}

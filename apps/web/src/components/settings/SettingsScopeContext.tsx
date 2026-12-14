@@ -5,7 +5,9 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { useMessages } from "gt-react";
 import { type Context, createContext, type ReactNode, useContext } from "react";
 
+import { useResolvedActiveHostEnvironmentId } from "../../state/activeHost";
 import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
+import { localEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { getProjectFileQueryAtom, optimisticFileAtom } from "../files/projectFilesQueryState";
 import { useSettingsProjectGroups } from "./useSettingsProjectGroups";
 import {
@@ -16,6 +18,7 @@ import {
 } from "./scopedSettings";
 import { resolveSettingsScope, type SettingsScopeSearch } from "./settingsScope";
 import { selectSingleEnvironmentScope } from "./settingsScopeAxis";
+import { isRemoteSettingsEnvironment } from "./settingsTargetMachine.logic";
 
 type ProjectFileMember = readonly [
   environmentId: EnvironmentId,
@@ -65,13 +68,16 @@ function useResolvedSettingsScope(rawSearch: SettingsScopeSearch, singleEnvironm
   const groups = useSettingsProjectGroups();
   const { environments: availableEnvironments } = useEnvironments();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const activeHostEnvironmentId = useResolvedActiveHostEnvironmentId();
+  const localEnvironmentId = useAtomValue(localEnvironmentIdAtom);
+  const preferredEnvironmentId = activeHostEnvironmentId ?? primaryEnvironmentId;
   const m = useMessages();
   const search = singleEnvironment
     ? selectSingleEnvironmentScope(
         rawSearch,
         resolveSettingsScope(rawSearch, groups, availableEnvironments, m),
         availableEnvironments,
-        primaryEnvironmentId,
+        preferredEnvironmentId,
       )
     : rawSearch;
   const scope = resolveSettingsScope(search, groups, availableEnvironments, m);
@@ -80,7 +86,7 @@ function useResolvedSettingsScope(rawSearch: SettingsScopeSearch, singleEnvironm
   const selected = selectScopedSettingsEnvironments(
     scope,
     availableEnvironments,
-    primaryEnvironmentId,
+    preferredEnvironmentId,
   );
   const targets = resolveScopedSettingsTargets(
     scope,
@@ -91,7 +97,36 @@ function useResolvedSettingsScope(rawSearch: SettingsScopeSearch, singleEnvironm
     targets.find((candidate) => candidate.environmentId === selected.environment?.environmentId) ??
     targets[0] ??
     null;
-  return { scope, groups, search, ...selected, targets, target };
+  const targetedEnvironmentId =
+    scope.kind === "environment" || scope.kind === "checkout"
+      ? scope.environmentId
+      : scope.kind === "project" && scope.environmentId !== null
+        ? scope.environmentId
+        : singleEnvironment
+          ? (selected.environment?.environmentId ?? null)
+          : null;
+  const targetEnvironment =
+    targetedEnvironmentId !== null
+      ? (availableEnvironments.find(
+          (candidate) => candidate.environmentId === targetedEnvironmentId,
+        ) ?? null)
+      : null;
+  const isRemoteTarget = isRemoteSettingsEnvironment({
+    environment: targetEnvironment,
+    localEnvironmentId,
+    primaryEnvironmentId,
+  });
+  return {
+    scope,
+    groups,
+    search,
+    ...selected,
+    targets,
+    target,
+    targetEnvironment,
+    isRemoteTarget,
+    localEnvironmentId,
+  };
 }
 
 type SettingsScopeContextValue = ReturnType<typeof useResolvedSettingsScope> & {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "r
 import type { ApprovalRequest, Conversation, DomainEvent, InboxTask } from "@botvis/contracts";
 import type { EnvironmentId } from "@t3tools/contracts";
 
+import { useOptionalSettingsScope } from "~/components/settings/SettingsScopeContext";
 import { useResolvedActiveHostEnvironmentId } from "~/state/activeHost";
 import { createEnvironmentFetch } from "~/state/environmentFetch";
 import {
@@ -781,7 +782,17 @@ export function updateBotvisBadges(partial: Partial<BotvisBadgeCounts>) {
 }
 
 export function useBotvisEnvironmentId(): EnvironmentId | null {
-  return useResolvedActiveHostEnvironmentId();
+  const settingsScope = useOptionalSettingsScope();
+  const activeHostEnvironmentId = useResolvedActiveHostEnvironmentId();
+  if (settingsScope !== null) {
+    if (settingsScope.targetEnvironment !== null) {
+      return settingsScope.targetEnvironment.environmentId;
+    }
+    if (settingsScope.environment !== null) {
+      return settingsScope.environment.environmentId;
+    }
+  }
+  return activeHostEnvironmentId;
 }
 
 export function useBotvisEnvironment(

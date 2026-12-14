@@ -49,9 +49,16 @@ export const COMPOSER_MODEL_PICKER_TRIGGER_CLASS = `${COMPOSER_CONTROL_TEXT_TRIG
 /** V1's model picker trigger width when an account pill is also shown inside the trigger. */
 export const COMPOSER_MODEL_PICKER_WITH_ACCOUNT_TRIGGER_CLASS = `${COMPOSER_CONTROL_TEXT_TRIGGER_CLASS} max-w-96 shrink sm:max-w-112`;
 
+/** Wider model picker trigger when the pill shows both the Auto tag and the currently routed account. */
+export const COMPOSER_MODEL_PICKER_WITH_AUTO_ACCOUNT_TRIGGER_CLASS = `${COMPOSER_CONTROL_TEXT_TRIGGER_CLASS} max-w-108 shrink sm:max-w-128`;
+
 /** Compact muted pill for the active account inside the model picker trigger; shrinks and truncates before the model name or effort. */
 export const COMPOSER_MODEL_PICKER_ACCOUNT_BADGE_CLASS =
   "min-w-0 max-w-24 shrink-[10] truncate rounded bg-muted/70 px-1.5 py-0.5 text-xs leading-tight text-muted-foreground sm:max-w-32";
+
+/** Pill for auto-selected accounts inside the model picker trigger: keeps the Auto tag visible while truncating the routed account name if space is tight. */
+export const COMPOSER_MODEL_PICKER_AUTO_ACCOUNT_BADGE_CLASS =
+  "inline-flex min-w-0 max-w-36 shrink-[8] items-center gap-1 overflow-hidden rounded bg-muted/75 px-1.5 py-0.5 text-xs leading-tight sm:max-w-48";
 
 /**
  * The footer's paperclip and send are concentric with the card's bottom

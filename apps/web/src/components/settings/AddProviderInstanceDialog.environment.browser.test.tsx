@@ -1,14 +1,17 @@
 import {
   EnvironmentId,
+  NonNegativeInt,
   ProviderDriverKind,
   ProviderInstanceId,
   type AcpRegistrySearchAgent,
   type DiscoveredLocalProviderAccount,
+  type ProviderImportCodexAccountsResult,
 } from "@t3tools/contracts";
 import { userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { act, render } from "../../../test/render";
+import { serverEnvironment } from "../../state/server";
 
 const actions = vi.hoisted(() => ({
   toast: vi.fn(),
@@ -17,7 +20,7 @@ const actions = vi.hoisted(() => ({
 }));
 const settingsHooks = vi.hoisted(() => {
   const state = {
-    read: vi.fn(() => ({ providerInstances: {} })),
+    read: vi.fn(() => ({ providerInstances: {} as Record<string, unknown> })),
     mutate: vi.fn(),
     useMutation: vi.fn(),
     discoveredAccounts: [] as DiscoveredLocalProviderAccount[],
@@ -25,6 +28,19 @@ const settingsHooks = vi.hoisted(() => {
       _tag: "Success" as const,
       value: { accounts: [] as DiscoveredLocalProviderAccount[] },
     })),
+    importCodex: vi.fn(
+      async (): Promise<{ _tag: "Success"; value: ProviderImportCodexAccountsResult }> => ({
+        _tag: "Success" as const,
+        value: {
+          total: NonNegativeInt.make(0),
+          created: NonNegativeInt.make(0),
+          updated: NonNegativeInt.make(0),
+          failed: NonNegativeInt.make(0),
+          items: [],
+        },
+      }),
+    ),
+    refreshProviders: vi.fn(async () => ({ _tag: "Success" as const, value: { providers: [] } })),
   };
   return state;
 });
@@ -56,7 +72,16 @@ vi.mock(import("../../state/use-atom-command"), async (original) => {
   return {
     ...actual,
     useAtomCommand: ((command: unknown, options: unknown) => {
-      if (settingsHooks.discoveredAccounts.length > 0) {
+      if (command === serverEnvironment.importCodexAccounts) {
+        return settingsHooks.importCodex;
+      }
+      if (command === serverEnvironment.refreshProviders) {
+        return settingsHooks.refreshProviders;
+      }
+      if (
+        command === serverEnvironment.discoverLocalProviderAccounts &&
+        settingsHooks.discoveredAccounts.length > 0
+      ) {
         return settingsHooks.discover;
       }
       return actual.useAtomCommand(command as never, options as never);
@@ -175,6 +200,20 @@ function setup() {
     _tag: "Success" as const,
     value: { accounts: settingsHooks.discoveredAccounts },
   }));
+  settingsHooks.importCodex.mockReset().mockResolvedValue({
+    _tag: "Success" as const,
+    value: {
+      total: NonNegativeInt.make(0),
+      created: NonNegativeInt.make(0),
+      updated: NonNegativeInt.make(0),
+      failed: NonNegativeInt.make(0),
+      items: [],
+    },
+  });
+  settingsHooks.refreshProviders.mockReset().mockResolvedValue({
+    _tag: "Success" as const,
+    value: { providers: [] },
+  });
 }
 
 describe("AddProviderInstanceDialog environment routing", () => {
@@ -403,5 +442,202 @@ describe("AddProviderInstanceDialog environment routing", () => {
       instance: { driver: codexDriver, enabled: true, displayName: "Codex Work" },
     });
     expect(actions.onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it("previews, filters, and imports Codex JSON credentials in batch and shows the summary", async () => {
+    setup();
+    const codexDriver = ProviderDriverKind.make("codex");
+    settingsHooks.read.mockReturnValue({
+      providerInstances: {
+        codex_alice: {
+          driver: codexDriver,
+          displayName: "Codex - alice@example.com",
+          enabled: true,
+        },
+      },
+    });
+    settingsHooks.importCodex.mockResolvedValue({
+      _tag: "Success",
+      value: {
+        total: NonNegativeInt.make(1),
+        created: NonNegativeInt.make(1),
+        updated: NonNegativeInt.make(0),
+        failed: NonNegativeInt.make(0),
+        items: [
+          {
+            status: "created",
+            email: "bob@example.com",
+            accountId: "acct-bob",
+            planType: "team",
+            instanceId: ProviderInstanceId.make("codex_bob_example"),
+            displayName: "Codex - bob@example.com",
+            homePath: "~/.codex-bob-example",
+          },
+        ],
+      },
+    });
+
+    await using screen = await render(dialog());
+
+    // Switch Codex add mode to Import JSON.
+    const jsonTab = [...document.querySelectorAll("button")].find((element) =>
+      element.textContent?.includes("Import JSON"),
+    );
+    expect(jsonTab).toBeDefined();
+    await act(async () => jsonTab!.click());
+    expect(button("Import selected").disabled).toBe(true);
+
+    // Paste a batch with one existing account, one new account, and one invalid entry.
+    const futureExp = 4_102_444_800;
+    const makeJwt = (payload: Record<string, unknown>) =>
+      `${btoa(JSON.stringify({ alg: "RS256" }))}.${btoa(JSON.stringify(payload))}.sig`;
+    const batchJson = JSON.stringify({
+      accounts: [
+        {
+          platform: "openai",
+          credentials: {
+            email: "alice@example.com",
+            chatgpt_account_id: "acct-alice",
+            plan_type: "pro",
+            access_token: makeJwt({ exp: futureExp }),
+            refresh_token: "rt-alice",
+          },
+        },
+        {
+          platform: "openai",
+          credentials: {
+            email: "bob@example.com",
+            chatgpt_account_id: "acct-bob",
+            plan_type: "team",
+            access_token: makeJwt({ exp: futureExp }),
+            refresh_token: "rt-bob",
+          },
+        },
+        {
+          platform: "openai",
+          credentials: {
+            email: "broken@example.com",
+          },
+        },
+      ],
+    });
+
+    const textarea = document.querySelector<HTMLTextAreaElement>("textarea");
+    expect(textarea).not.toBeNull();
+    await userEvent.fill(textarea!, batchJson);
+
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("alice@example.com");
+      expect(document.body.textContent).toContain("bob@example.com");
+      expect(document.body.textContent).toContain("Will update");
+      expect(document.body.textContent).toContain("1 invalid");
+      expect(button("Import selected (2)").disabled).toBe(false);
+    });
+
+    // Uncheck alice so only bob is imported.
+    await userEvent.click(screen.getByText("alice@example.com"));
+    expect(button("Import selected (1)").disabled).toBe(false);
+
+    await click("Import selected (1)");
+
+    await vi.waitFor(() => {
+      expect(settingsHooks.importCodex).toHaveBeenCalledTimes(1);
+    });
+    expect(settingsHooks.importCodex).toHaveBeenCalledWith({
+      environmentId: remoteEnvironmentId,
+      input: {
+        accounts: [
+          expect.objectContaining({
+            email: "bob@example.com",
+            accountId: "acct-bob",
+            planType: "team",
+            refreshToken: "rt-bob",
+          }),
+        ],
+      },
+    });
+    expect(settingsHooks.refreshProviders).toHaveBeenCalledWith({
+      environmentId: remoteEnvironmentId,
+      input: { fresh: true },
+    });
+
+    // Summary panel shows imported account and Done closes the dialog.
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("Import complete");
+      expect(document.body.textContent).toContain("codex_bob_example");
+      expect(document.body.textContent).toContain("~/.codex-bob-example");
+    });
+
+    await click("Done");
+    expect(actions.onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it("supports selecting multiple Codex JSON files for batch import", async () => {
+    setup();
+    await using _screen = await render(dialog());
+
+    const jsonTab = [...document.querySelectorAll("button")].find((element) =>
+      element.textContent?.includes("Import JSON"),
+    );
+    expect(jsonTab).toBeDefined();
+    await act(async () => jsonTab!.click());
+
+    const fileInput = document.querySelector<HTMLInputElement>('input[type="file"]');
+    expect(fileInput).not.toBeNull();
+    expect(fileInput!.multiple).toBe(true);
+
+    const futureExp = 4_102_444_800;
+    const makeJwt = (payload: Record<string, unknown>) =>
+      `${btoa(JSON.stringify({ alg: "RS256" }))}.${btoa(JSON.stringify(payload))}.sig`;
+
+    const fileA = new File(
+      [
+        JSON.stringify({
+          accounts: [
+            {
+              credentials: {
+                email: "first@example.com",
+                chatgpt_account_id: "acct-first",
+                plan_type: "team",
+                access_token: makeJwt({ exp: futureExp }),
+                refresh_token: "rt-first",
+              },
+            },
+          ],
+        }),
+      ],
+      "first.json",
+      { type: "application/json" },
+    );
+    const fileB = new File(
+      [
+        JSON.stringify({
+          auth_mode: "chatgpt",
+          tokens: {
+            id_token: makeJwt({
+              email: "second@example.com",
+              "https://api.openai.com/auth": {
+                chatgpt_account_id: "acct-second",
+                chatgpt_plan_type: "pro",
+              },
+            }),
+            access_token: makeJwt({ exp: futureExp }),
+            refresh_token: "rt-second",
+          },
+        }),
+      ],
+      "second-auth.json",
+      { type: "application/json" },
+    );
+
+    await userEvent.upload(fileInput!, [fileA, fileB]);
+
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("first.json");
+      expect(document.body.textContent).toContain("second-auth.json");
+      expect(document.body.textContent).toContain("first@example.com");
+      expect(document.body.textContent).toContain("second@example.com");
+      expect(button("Import selected (2)").disabled).toBe(false);
+    });
   });
 });

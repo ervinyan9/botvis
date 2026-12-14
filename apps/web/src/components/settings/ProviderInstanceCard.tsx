@@ -730,7 +730,6 @@ interface ProviderInstanceCardProps {
   readonly driverOption: ProviderClientDefinition | undefined;
   readonly liveProvider: ServerProvider | undefined;
   readonly mode: "list" | "editor";
-  readonly isDefault?: boolean;
   readonly selected?: boolean | undefined;
   readonly onSelect?: (() => void) | undefined;
   readonly detailSection?: ProviderDetailSection | undefined;
@@ -812,7 +811,6 @@ export function ProviderInstanceCard({
   driverOption,
   liveProvider,
   mode,
-  isDefault = false,
   selected = false,
   onSelect,
   detailSection,
@@ -1304,11 +1302,6 @@ export function ProviderInstanceCard({
             <span className="min-w-0 flex-1">
               <span className="flex min-w-0 flex-wrap items-center gap-1.5">
                 <span className="truncate text-sm font-medium text-foreground">{displayName}</span>
-                {isDefault ? (
-                  <Badge variant="outline" size="sm">
-                    <T>Default</T>
-                  </Badge>
-                ) : null}
                 {planBadge ? (
                   <Badge variant="secondary" size="sm">
                     {planBadge}
@@ -1373,7 +1366,7 @@ export function ProviderInstanceCard({
               </span>
             </span>
           </div>
-          <span className="pointer-events-none relative flex h-5 shrink-0 items-center gap-1 *:pointer-events-auto">
+          <span className="pointer-events-none relative flex min-h-10 shrink-0 items-center gap-2 *:pointer-events-auto">
             {listQuickAction}
             {projectOverride?.value !== undefined ? (
               <span className="flex items-center">
@@ -1436,6 +1429,7 @@ export function ProviderInstanceCard({
             {/* The policy refuses switching it on; switching it off stays the user's call. */}
             <ManagedControl reason={enabled ? undefined : managedDriverReason}>
               <Switch
+                size="lg"
                 checked={enabled}
                 disabled={readOnly || (projectOverride !== undefined && !canWriteSettings)}
                 onCheckedChange={(checked) => updateEnabled(Boolean(checked))}
@@ -1510,7 +1504,7 @@ export function ProviderInstanceCard({
         className={cn("inline-flex items-center gap-1 empty:hidden", readOnly && "opacity-50")}
       >
         {titleTailNode}
-        {!headerAction && onDelete ? (
+        {onDelete ? (
           <Tooltip>
             <TooltipTrigger
               render={

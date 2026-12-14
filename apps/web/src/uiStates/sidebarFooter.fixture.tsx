@@ -288,7 +288,11 @@ async function playUndoNotice(cell: HTMLElement, step: NoticeStep) {
 
 // Opens the bell's popover: an open trigger gets Base UI focus guards beside it.
 async function openNotifications(cell: HTMLElement) {
-  cell.querySelector<HTMLElement>('[data-track="sidebar.notifications"]')!.click();
+  cell
+    .querySelector<HTMLElement>(
+      '[data-track="sidebar.notifications"], [data-track="sidebar.more"]',
+    )!
+    .click();
   await vi.waitFor(() => {
     if (!cell.querySelector("[data-base-ui-focus-guard]")) throw new Error("popover not open");
   });
