@@ -11,6 +11,7 @@ import {
   getSidebarViewUnreadCounts,
   requestSidebarProjectLocate,
   resetSidebarViewModeForTest,
+  resolveSidebarCategoryBadgeDisplay,
   resolveSidebarCategoryBadgeTone,
   setSidebarViewMode,
   setSidebarViewUnreadCounts,
@@ -110,6 +111,78 @@ describe("sidebarViewMode", () => {
     expect(formatSidebarUnreadCount(7)).toBe("7");
     expect(formatSidebarUnreadCount(99)).toBe("99");
     expect(formatSidebarUnreadCount(100)).toBe("99+");
+
+    expect(
+      resolveSidebarCategoryBadgeDisplay({ pendingApproval: 0, running: 0, unread: 0 }),
+    ).toBeNull();
+    expect(
+      resolveSidebarCategoryBadgeDisplay({ pendingApproval: 0, running: 3, unread: 0 }),
+    ).toEqual({
+      tone: "running",
+      total: 3,
+      completed: 0,
+      running: 3,
+      pendingApproval: 0,
+      readyText: "0",
+      totalText: "3",
+      text: "0/3",
+      isProgress: true,
+    });
+    expect(
+      resolveSidebarCategoryBadgeDisplay({ pendingApproval: 0, running: 1, unread: 2 }),
+    ).toEqual({
+      tone: "running",
+      total: 3,
+      completed: 2,
+      running: 1,
+      pendingApproval: 0,
+      readyText: "2",
+      totalText: "3",
+      text: "2/3",
+      isProgress: true,
+    });
+    expect(
+      resolveSidebarCategoryBadgeDisplay({ pendingApproval: 0, running: 0, unread: 3 }),
+    ).toEqual({
+      tone: "unread",
+      total: 3,
+      completed: 3,
+      running: 0,
+      pendingApproval: 0,
+      readyText: null,
+      totalText: "3",
+      text: "3",
+      isProgress: false,
+    });
+    expect(
+      resolveSidebarCategoryBadgeDisplay({ pendingApproval: 1, running: 1, unread: 1 }),
+    ).toEqual({
+      tone: "pending_approval",
+      total: 3,
+      completed: 1,
+      running: 1,
+      pendingApproval: 1,
+      readyText: "2",
+      totalText: "3",
+      text: "2/3",
+      isProgress: true,
+    });
+    expect(
+      resolveSidebarCategoryBadgeDisplay({ pendingApproval: 1, running: 0, unread: 2 }),
+    ).toEqual({
+      tone: "pending_approval",
+      total: 3,
+      completed: 2,
+      running: 0,
+      pendingApproval: 1,
+      readyText: null,
+      totalText: "3",
+      text: "3",
+      isProgress: false,
+    });
+    expect(
+      resolveSidebarCategoryBadgeDisplay({ pendingApproval: 0, running: 5, unread: 100 })?.text,
+    ).toBe("99+/99+");
 
     resetSidebarViewModeForTest();
     expect(getSidebarViewUnreadCounts()).toEqual(EMPTY_SIDEBAR_VIEW_UNREAD_COUNTS);

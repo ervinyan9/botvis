@@ -1,16 +1,15 @@
 import { useGT } from "gt-react";
 import { BotIcon, CalendarClockIcon, FolderIcon } from "lucide-react";
 
-import { SidebarCompactTooltip, useSidebarCompact } from "../adaptiveSidebar/adaptiveSidebar";
+import { useSidebarCompact, useSidebarFooterTooltipSide } from "../adaptiveSidebar/adaptiveSidebar";
 import { SidebarMenuItem } from "../components/ui/sidebar";
 import { SlidingTabIndicator } from "../components/ui/motion";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { cn } from "../lib/utils";
 import {
   getSidebarViewMode,
+  resolveSidebarCategoryBadgeDisplay,
   setSidebarViewMode,
-  formatSidebarUnreadCount,
-  getSidebarCategoryBadgeTotal,
-  resolveSidebarCategoryBadgeTone,
   type SidebarViewBadgeTone,
   type SidebarViewCategoryBadgeCounts,
   type SidebarViewMode,
@@ -24,6 +23,38 @@ const BADGE_TONE_CLASS: Record<SidebarViewBadgeTone, string> = {
   unread: "bg-emerald-500/15 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300",
 };
 
+function formatStatusSummary(
+  gt: ReturnType<typeof useGT>,
+  counts: SidebarViewCategoryBadgeCounts,
+): string | null {
+  const parts: string[] = [];
+  if (counts.pendingApproval > 0) {
+    parts.push(
+      gt("{count} awaiting approval", {
+        count: counts.pendingApproval,
+        $context: "sidebar view mode tab status tooltip",
+      }),
+    );
+  }
+  if (counts.unread > 0) {
+    parts.push(
+      gt("{count} completed", {
+        count: counts.unread,
+        $context: "sidebar view mode tab status tooltip",
+      }),
+    );
+  }
+  if (counts.running > 0) {
+    parts.push(
+      gt("{count} running", {
+        count: counts.running,
+        $context: "sidebar view mode tab status tooltip",
+      }),
+    );
+  }
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
 function TabStatusBadge({
   category,
   counts,
@@ -31,24 +62,47 @@ function TabStatusBadge({
   readonly category: SidebarViewMode;
   readonly counts: SidebarViewCategoryBadgeCounts;
 }) {
-  const total = getSidebarCategoryBadgeTotal(counts);
-  const label = formatSidebarUnreadCount(total);
-  const tone = resolveSidebarCategoryBadgeTone(counts);
-  if (!label || !tone) return null;
+  const display = resolveSidebarCategoryBadgeDisplay(counts);
+  if (!display) return null;
   return (
     <span
       data-testid={`sidebar-view-mode-${category}-badge`}
       data-unread-category={category}
-      data-badge-tone={tone}
-      data-pending-approval={counts.pendingApproval}
-      data-running={counts.running}
-      data-unread={counts.unread}
+      data-badge-tone={display.tone}
+      data-badge-progress={display.isProgress ? "true" : undefined}
+      data-pending-approval={display.pendingApproval}
+      data-running={display.running}
+      data-unread={display.completed}
       className={cn(
-        "inline-flex h-3.5 min-w-3.5 shrink-0 items-center justify-center rounded-full px-1 font-mono text-3xs leading-none font-semibold tabular-nums",
-        BADGE_TONE_CLASS[tone],
+        "inline-flex h-3.5 min-w-3.5 shrink-0 items-center justify-center rounded-full font-mono text-3xs leading-none font-semibold tabular-nums",
+        display.isProgress ? "px-1.5" : "px-1",
+        BADGE_TONE_CLASS[display.tone],
       )}
     >
-      {label}
+      {display.isProgress ? (
+        <>
+          <span
+            data-badge-ready=""
+            className={cn(
+              display.tone === "running" && display.completed > 0
+                ? "text-success-foreground"
+                : display.tone === "running"
+                  ? "opacity-55"
+                  : undefined,
+            )}
+          >
+            {display.readyText}
+          </span>
+          <span aria-hidden className="mx-px opacity-40">
+            /
+          </span>
+          <span className={display.tone === "pending_approval" ? "opacity-75" : undefined}>
+            {display.totalText}
+          </span>
+        </>
+      ) : (
+        display.text
+      )}
     </span>
   );
 }
@@ -85,6 +139,7 @@ export function SidebarViewModeToggle() {
   const [mode, setMode] = useSidebarViewMode();
   const counts = useSidebarViewUnreadCounts();
   const compact = useSidebarCompact();
+  const tooltipSide = useSidebarFooterTooltipSide();
   const labels = {
     bots: gt("Bot", { $context: "sidebar view mode toggle" }),
     projects: gt("Projects"),
@@ -104,53 +159,72 @@ export function SidebarViewModeToggle() {
         {modes.map((category, index) => {
           const Icon = icons[category];
           const selected = mode === category;
+          const categoryCounts = counts[category];
+          const statusSummary = formatStatusSummary(gt, categoryCounts);
+          const tooltipLabel = compact
+            ? statusSummary
+              ? `${labels[category]} · ${statusSummary}`
+              : labels[category]
+            : statusSummary;
+          const accessibleLabel =
+            compact || statusSummary
+              ? statusSummary
+                ? `${labels[category]}, ${statusSummary}`
+                : labels[category]
+              : undefined;
           return (
-            <SidebarCompactTooltip key={category} label={labels[category]}>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                tabIndex={selected ? 0 : -1}
-                data-testid={`sidebar-view-mode-${category}`}
-                data-track={`sidebar.view_mode.${category}`}
-                onClick={() => setMode(category)}
-                onKeyDown={(event) => {
-                  if (event.altKey || event.ctrlKey || event.metaKey) return;
-                  const target =
-                    event.key === "Home"
-                      ? 0
-                      : event.key === "End"
-                        ? modes.length - 1
-                        : event.key === (compact ? "ArrowDown" : "ArrowRight")
-                          ? (index + 1) % modes.length
-                          : event.key === (compact ? "ArrowUp" : "ArrowLeft")
-                            ? (index + modes.length - 1) % modes.length
-                            : -1;
-                  const next = modes[target];
-                  if (!next) return;
-                  event.preventDefault();
-                  const tabs =
-                    event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(
-                      '[role="tab"]',
-                    );
-                  tabs?.[target]?.focus();
-                  setMode(next);
-                }}
-                className={cn(
-                  "relative z-1 inline-flex min-w-0 cursor-pointer items-center justify-center gap-1 rounded-md text-xs whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                  "h-full flex-1 px-1",
-                  selected
-                    ? "bg-background font-medium text-sidebar-foreground shadow-2xs in-[[data-sliding-indicator-ready]]:bg-transparent in-[[data-sliding-indicator-ready]]:shadow-none"
-                    : "text-sidebar-muted-foreground hover:text-sidebar-foreground hover:bg-sidebar-row-hover",
-                )}
-              >
-                <Icon aria-hidden className="size-3.5 shrink-0" />
-                <span className="truncate in-[[data-sidebar-compact=true]]:sr-only">
-                  {labels[category]}
-                </span>
-                <TabStatusBadge category={category} counts={counts[category]} />
-              </button>
-            </SidebarCompactTooltip>
+            <Tooltip key={category} disabled={!tooltipLabel}>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    aria-label={accessibleLabel}
+                    tabIndex={selected ? 0 : -1}
+                    data-testid={`sidebar-view-mode-${category}`}
+                    data-track={`sidebar.view_mode.${category}`}
+                    onClick={() => setMode(category)}
+                    onKeyDown={(event) => {
+                      if (event.altKey || event.ctrlKey || event.metaKey) return;
+                      const target =
+                        event.key === "Home"
+                          ? 0
+                          : event.key === "End"
+                            ? modes.length - 1
+                            : event.key === (compact ? "ArrowDown" : "ArrowRight")
+                              ? (index + 1) % modes.length
+                              : event.key === (compact ? "ArrowUp" : "ArrowLeft")
+                                ? (index + modes.length - 1) % modes.length
+                                : -1;
+                      const next = modes[target];
+                      if (!next) return;
+                      event.preventDefault();
+                      const tabs =
+                        event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(
+                          '[role="tab"]',
+                        );
+                      tabs?.[target]?.focus();
+                      setMode(next);
+                    }}
+                    className={cn(
+                      "relative z-1 inline-flex min-w-0 cursor-pointer items-center justify-center gap-1 rounded-md text-xs whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                      "h-full flex-1 px-1",
+                      selected
+                        ? "bg-background font-medium text-sidebar-foreground shadow-2xs in-[[data-sliding-indicator-ready]]:bg-transparent in-[[data-sliding-indicator-ready]]:shadow-none"
+                        : "text-sidebar-muted-foreground hover:text-sidebar-foreground hover:bg-sidebar-row-hover",
+                    )}
+                  >
+                    <Icon aria-hidden className="size-3.5 shrink-0" />
+                    <span className="truncate in-[[data-sidebar-compact=true]]:sr-only">
+                      {labels[category]}
+                    </span>
+                    <TabStatusBadge category={category} counts={categoryCounts} />
+                  </button>
+                }
+              />
+              {tooltipLabel ? <TooltipPopup side={tooltipSide}>{tooltipLabel}</TooltipPopup> : null}
+            </Tooltip>
           );
         })}
       </div>

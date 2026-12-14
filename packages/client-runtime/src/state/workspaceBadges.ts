@@ -46,6 +46,58 @@ export function formatSidebarUnreadCount(count: number): string | null {
   return normalized > 99 ? "99+" : String(normalized);
 }
 
+export interface SidebarCategoryBadgeDisplay {
+  readonly tone: SidebarViewBadgeTone;
+  readonly total: number;
+  readonly completed: number;
+  readonly running: number;
+  readonly pendingApproval: number;
+  /** Ready/completed numerator when work is still running, null otherwise. */
+  readonly readyText: string | null;
+  readonly totalText: string;
+  /** Plain formatted label, e.g. "2/3" while work is running or "3" when nothing is running. */
+  readonly text: string;
+  readonly isProgress: boolean;
+}
+
+export function resolveSidebarCategoryBadgeDisplay(
+  input: SidebarViewCategoryBadgeCounts,
+): SidebarCategoryBadgeDisplay | null {
+  const counts = normalizeCategoryCounts(input);
+  const total = getSidebarCategoryBadgeTotal(counts);
+  const tone = resolveSidebarCategoryBadgeTone(counts);
+  const totalText = formatSidebarUnreadCount(total);
+  if (!tone || !totalText) return null;
+
+  const ready = counts.pendingApproval + counts.unread;
+  if (counts.running > 0) {
+    const readyText = ready > 99 ? "99+" : String(ready);
+    return {
+      tone,
+      total,
+      completed: counts.unread,
+      running: counts.running,
+      pendingApproval: counts.pendingApproval,
+      readyText,
+      totalText,
+      text: `${readyText}/${totalText}`,
+      isProgress: true,
+    };
+  }
+
+  return {
+    tone,
+    total,
+    completed: counts.unread,
+    running: 0,
+    pendingApproval: counts.pendingApproval,
+    readyText: null,
+    totalText,
+    text: totalText,
+    isProgress: false,
+  };
+}
+
 const BOTVIS_CHAT_PROJECT_ID = "botvis-chat-project";
 
 export function isBotvisInternalThread(

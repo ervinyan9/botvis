@@ -7,7 +7,9 @@ import { useSyncExternalStore } from "react";
 export {
   formatSidebarUnreadCount,
   getSidebarCategoryBadgeTotal,
+  resolveSidebarCategoryBadgeDisplay,
   resolveSidebarCategoryBadgeTone,
+  type SidebarCategoryBadgeDisplay,
   type SidebarViewBadgeTone,
   type SidebarViewCategoryBadgeCounts,
 } from "@t3tools/client-runtime/state/workspace-badges";

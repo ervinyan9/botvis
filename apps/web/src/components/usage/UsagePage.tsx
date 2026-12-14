@@ -957,15 +957,22 @@ function UsageOverview({
                   return (
                     <tr
                       key={key}
-                      className="relative border-b border-border/50 text-right whitespace-nowrap text-muted-foreground tabular-nums transition-colors hover:bg-muted/50 has-focus-visible:bg-muted/50"
+                      onClick={() => {
+                        if (globalThis.window.getSelection()?.toString()) return;
+                        onSelectModel(key);
+                      }}
+                      className="cursor-pointer border-b border-border/50 text-right whitespace-nowrap text-muted-foreground tabular-nums transition-colors hover:bg-muted/50 has-focus-visible:bg-muted/50"
                     >
                       <td className="py-2.5 pr-3 pl-2 text-left text-xs">{index + 1}</td>
                       <td className="py-2.5 text-left whitespace-normal">
                         <button
                           type="button"
-                          onClick={() => onSelectModel(key)}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onSelectModel(key);
+                          }}
                           className={cn(
-                            "flex items-center gap-2 text-left text-foreground outline-none after:absolute after:inset-0",
+                            "flex cursor-pointer items-center gap-2 text-left text-foreground outline-none",
                             !hasBar && "py-1",
                           )}
                         >
