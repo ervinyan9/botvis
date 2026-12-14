@@ -637,4 +637,54 @@ func TestInboxConcurrentRaceSafety(t *testing.T) {
 	wg.Wait()
 }
 
+func TestResolveTaskProposal(t *testing.T) {
+	ctx := context.Background()
+	st := openInboxTestStore(t)
+	svc := NewService(st)
+
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	meta := `{"inboxProposal":{"kind":"finding","resolution":null,"sourceLabel":"Daily Warmup"}}`
+	if _, err := st.DB().ExecContext(ctx, `
+		INSERT INTO tasks (id, title, description, scope, assigned_bot_id, source, status, needs_action, priority, metadata, created_at, updated_at)
+		VALUES ('task_finding_1', 'FB-UK-01 Ready', 'Warmup reached 5/5', 'bot', 'bot-1', 'chat', 'idea', 1, 'normal', ?, ?, ?)
+	`, meta, now, now); err != nil {
+		t.Fatalf("insert finding task: %v", err)
+	}
+
+	ack, err := svc.ResolveTaskProposal(ctx, "task_finding_1", domain.ResolveTaskProposalInput{
+		Decision: "acknowledge",
+		Note:     "Got it",
+	})
+	if err != nil {
+		t.Fatalf("acknowledge: %v", err)
+	}
+	if ack.Task.Status != "done" || ack.Task.NeedsAction || !ack.Task.IsRead {
+		t.Fatalf("unexpected task state after acknowledge: %+v", ack.Task)
+	}
+	prop, ok := ack.Task.Metadata["inboxProposal"].(map[string]any)
+	if !ok || prop["resolution"] != "acknowledged" || prop["resolvedNote"] != "Got it" {
+		t.Fatalf("unexpected inboxProposal after acknowledge: %+v", ack.Task.Metadata)
+	}
+
+	reopened, err := svc.ResolveTaskProposal(ctx, "task_finding_1", domain.ResolveTaskProposalInput{
+		Decision: "reopen",
+	})
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	if reopened.Task.Status != "idea" || !reopened.Task.NeedsAction {
+		t.Fatalf("unexpected task state after reopen: %+v", reopened.Task)
+	}
+
+	dismissed, err := svc.ResolveTaskProposal(ctx, "task_finding_1", domain.ResolveTaskProposalInput{
+		Decision: "dismiss",
+	})
+	if err != nil {
+		t.Fatalf("dismiss: %v", err)
+	}
+	if dismissed.Task.Status != "cancelled" || dismissed.Task.NeedsAction {
+		t.Fatalf("unexpected task state after dismiss: %+v", dismissed.Task)
+	}
+}
+
 func strPtr(s string) *string { return &s }

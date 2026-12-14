@@ -11,6 +11,7 @@ import type {
   ThreadPullRequestLink,
 } from "@t3tools/contracts";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { isHostPath } from "@t3tools/shared/path";
 import { lazy, Suspense } from "react";
 import SideChatPane from "./SideChatPane";
 import type { ComposerImageAttachment, DraftId } from "../../composerDraftStore";
@@ -268,12 +269,15 @@ export function RightPanelSurfaceContent(props: {
     case "file": {
       const files = props.files;
       const attachment = surface.kind === "file" ? surface.attachment : undefined;
-      if (!attachment && (files.projectName === null || !files.workspaceRoot)) return null;
+      const isHostFile = surface.kind === "file" && isHostPath(surface.relativePath);
+      if (!attachment && !isHostFile && (files.projectName === null || !files.workspaceRoot)) {
+        return null;
+      }
       return (
         <Suspense fallback={null}>
           <FilePreviewPanel
             key={`${props.environmentId}:${
-              attachment ? `attachment:${attachment.id}` : files.workspaceRoot
+              attachment ? `attachment:${attachment.id}` : (files.workspaceRoot ?? "host")
             }`}
             environmentId={props.environmentId}
             cwd={files.workspaceRoot ?? ""}

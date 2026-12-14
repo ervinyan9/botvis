@@ -7,9 +7,12 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { promptFileCommentEntries, remapFileCommentAnnotations } from "./fileCommentAnnotations";
 import {
+  HOST_FILE_FALLBACK_CWD,
   filePreviewReadErrorMessage,
+  hostFileDownloadResource,
   isMarkdownPreviewFile,
   resolveFilePreviewPath,
+  resolveProjectReadFileCwd,
   shouldShowFileExplorer,
   workspaceAssetResource,
 } from "./filePreviewMode";
@@ -144,6 +147,43 @@ describe("workspaceAssetResource", () => {
     expect(
       workspaceAssetResource({ ...input, absolutePath: "/tmp/screenshots/shot.png", draft: true }),
     ).toEqual({ _tag: "draft-workspace-file", cwd: "/repo", path: "/tmp/screenshots/shot.png" });
+    expect(
+      workspaceAssetResource({
+        ...input,
+        workspaceRoot: "",
+        absolutePath: "/tmp/qa.txt",
+        draft: true,
+      }),
+    ).toEqual({
+      _tag: "draft-workspace-file",
+      cwd: HOST_FILE_FALLBACK_CWD,
+      path: "/tmp/qa.txt",
+    });
+    expect(
+      hostFileDownloadResource({
+        threadRef: undefined,
+        workspaceRoot: "",
+        absolutePath: "/tmp/qa.txt",
+      }),
+    ).toEqual({
+      _tag: "draft-workspace-file",
+      cwd: HOST_FILE_FALLBACK_CWD,
+      path: "/tmp/qa.txt",
+      disposition: "attachment",
+    });
+  });
+});
+
+describe("resolveProjectReadFileCwd", () => {
+  it.each([
+    ["/repo", "src/app.ts", "/repo"],
+    ["/repo", "/tmp/qa.txt", "/repo"],
+    ["", "/tmp/qa.txt", HOST_FILE_FALLBACK_CWD],
+    ["", "~/notes/qa.txt", HOST_FILE_FALLBACK_CWD],
+    ["", "src/app.ts", null],
+    ["", null, null],
+  ])("resolves cwd for (%j, %j)", (cwd, relativePath, expected) => {
+    expect(resolveProjectReadFileCwd(cwd, relativePath)).toBe(expected);
   });
 });
 

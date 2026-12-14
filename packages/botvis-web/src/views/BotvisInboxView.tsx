@@ -47,7 +47,10 @@ import {
   SelectValue,
 } from "~/components/ui/select";
 
+import { ThreadId } from "@t3tools/contracts";
 import { readInboxProposal } from "../contracts.ts";
+import { extractTaskSessionTarget } from "../components/BotTaskStatusBar.logic.ts";
+import { resolveTaskTargetBotId } from "../components/BotvisThreadIntegration.logic.ts";
 import { BotvisProjectPicker } from "../components/BotvisProjectPicker.tsx";
 import { BotvisShell } from "../components/BotvisShell.tsx";
 import { TaskStatusBadge } from "../components/StatusBadges.tsx";
@@ -61,6 +64,7 @@ import {
   setBotvisWorkspaceMode,
   syncBotvisInboxSnapshot,
   useBotvisApi,
+  useBotvisEnvironmentId,
   useBotvisRefreshEffect,
   useBotvisStore,
 } from "../context/BotvisContext.tsx";
@@ -98,12 +102,14 @@ interface DispatchedBanner {
   readonly title: string;
   readonly botId: string | null;
   readonly conversationId: string | null;
+  readonly threadId: string | null;
   readonly taskId: string | null;
 }
 
 export function BotvisInboxContent({ embedded = true }: { readonly embedded?: boolean }) {
   const api = useBotvisApi();
   const navigate = useNavigate();
+  const activeEnvironmentId = useBotvisEnvironmentId();
   const { bots, chatReturnTarget, conversations } = useBotvisStore();
   const t = useBotvisText();
 
@@ -219,6 +225,7 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
   const openConversationOrTask = useCallback(
     (input: {
       readonly conversationId?: string | null | undefined;
+      readonly threadId?: string | null | undefined;
       readonly botId?: string | null | undefined;
       readonly taskId?: string | null | undefined;
     }) => {
@@ -234,11 +241,21 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
           return;
         }
       }
+      if (input.threadId && activeEnvironmentId) {
+        void navigate({
+          to: "/$environmentId/$threadId",
+          params: {
+            environmentId: activeEnvironmentId,
+            threadId: ThreadId.make(input.threadId),
+          },
+        });
+        return;
+      }
       if (input.taskId) {
         openBotvisTaskDrawer(input.taskId);
       }
     },
-    [conversationMap, navigate],
+    [activeEnvironmentId, conversationMap, navigate],
   );
 
   const handleResolveProposal = async (task: InboxTask, decisionChoice: InboxProposalDecision) => {
@@ -254,8 +271,9 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
         const proposal = readInboxProposal(result.task);
         setDispatchedBanner({
           title: task.title,
-          botId: proposal?.targetBotId ?? task.assignedBotId ?? null,
+          botId: proposal?.targetBotId ?? resolveTaskTargetBotId(task),
           conversationId: result.dispatchedConversationId ?? null,
+          threadId: result.dispatchedThreadId ?? null,
           taskId: result.dispatchedTaskId ?? result.task.id,
         });
       }
@@ -518,14 +536,16 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-            {dispatchedBanner.conversationId || dispatchedBanner.taskId ? (
+            {dispatchedBanner.conversationId ||
+            dispatchedBanner.threadId ||
+            dispatchedBanner.taskId ? (
               <Button
                 size="xs"
                 variant="outline"
                 onClick={() => openConversationOrTask(dispatchedBanner)}
               >
                 <ArrowUpRightIcon className="size-3" />
-                {dispatchedBanner.conversationId
+                {dispatchedBanner.conversationId || dispatchedBanner.threadId
                   ? t("Open Session", "打开执行会话")
                   : t("Inspect Task", "查看任务")}
               </Button>
@@ -983,6 +1003,18 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
                     : null;
                   const bot = task.assignedBotId ? botMap.get(task.assignedBotId) : null;
                   const summary = getInboxTaskSummary(task);
+                  const sessionTarget = extractTaskSessionTarget(task);
+                  const openTarget = {
+                    conversationId:
+                      sessionTarget?.kind === "conversation"
+                        ? sessionTarget.conversationId
+                        : sessionTarget?.kind === "thread"
+                          ? null
+                          : task.sourceConversationId,
+                    threadId: sessionTarget?.kind === "thread" ? sessionTarget.threadId : null,
+                    botId: resolveTaskTargetBotId(task),
+                    taskId: task.id,
+                  };
                   return (
                     <div
                       key={task.id}
@@ -1011,13 +1043,7 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
                           </div>
                           <button
                             type="button"
-                            onClick={() =>
-                              openConversationOrTask({
-                                conversationId: task.sourceConversationId,
-                                botId: task.assignedBotId,
-                                taskId: task.id,
-                              })
-                            }
+                            onClick={() => openConversationOrTask(openTarget)}
                             className="cursor-pointer text-left text-[13px] font-medium text-foreground hover:underline"
                           >
                             {task.title}
@@ -1031,16 +1057,10 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
                           <Button
                             size="xs"
                             variant="outline"
-                            onClick={() =>
-                              openConversationOrTask({
-                                conversationId: task.sourceConversationId,
-                                botId: task.assignedBotId,
-                                taskId: task.id,
-                              })
-                            }
+                            onClick={() => openConversationOrTask(openTarget)}
                           >
                             <ExternalLinkIcon className="size-3" />
-                            {task.sourceConversationId
+                            {openTarget.conversationId || openTarget.threadId
                               ? t("Open Chat", "去处理")
                               : t("Inspect", "详情")}
                           </Button>
@@ -1116,8 +1136,17 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
                     task.status === "in_progress" ||
                     task.status === "queued" ||
                     task.activeRunCount > 0;
+                  const sessionTarget = extractTaskSessionTarget(task);
                   const targetConversationId =
-                    proposal?.dispatchedConversationId ?? task.sourceConversationId;
+                    sessionTarget?.kind === "conversation"
+                      ? sessionTarget.conversationId
+                      : sessionTarget?.kind === "thread"
+                        ? null
+                        : (proposal?.dispatchedConversationId ?? task.sourceConversationId);
+                  const targetThreadId =
+                    sessionTarget?.kind === "thread"
+                      ? sessionTarget.threadId
+                      : (proposal?.dispatchedThreadId ?? null);
 
                   return (
                     <div
@@ -1129,7 +1158,8 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
                         onClick={() =>
                           openConversationOrTask({
                             conversationId: targetConversationId,
-                            botId: proposal?.targetBotId ?? task.assignedBotId,
+                            threadId: targetThreadId,
+                            botId: proposal?.targetBotId ?? resolveTaskTargetBotId(task),
                             taskId: proposal?.dispatchedTaskId ?? task.id,
                           })
                         }

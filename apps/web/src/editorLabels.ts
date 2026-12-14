@@ -25,7 +25,10 @@ export function openInEditorMenuLabel(
   editorId: EditorId | null,
   resolve: MessageResolver = m,
 ): string {
-  return editorId === null || editorId === "file-manager"
+  if (editorId === "file-manager") {
+    return resolve(msg("Open with default app"));
+  }
+  return editorId === null
     ? resolve(msg("Open in editor"))
     : resolve(
         msg("Open in {editor}", {

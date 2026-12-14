@@ -86,6 +86,7 @@ import {
   selectBotvisBot,
   selectBotvisConversation,
   setBotvisChatReturnTarget,
+  setBotvisDraftConversation,
   setBotvisWorkspaceMode,
   subscribeBotvisRefresh,
   syncBotvisBots,
@@ -114,7 +115,7 @@ import {
   BotProjectActionInlineCard,
   extractMessageProjectAction,
 } from "./BotProjectActionDialog.tsx";
-import { BotTaskStatusBar, extractTaskSessionTarget } from "./BotTaskStatusBar.tsx";
+import { BotTaskStatusBar } from "./BotTaskStatusBar.tsx";
 import {
   clearBotRightPanelBridgeState,
   makeBotRightPanelThreadKey,
@@ -136,8 +137,9 @@ import {
   findTurnEnrichmentForMessage,
   hasProjectThreadOverlayContent,
   resolveLinkedTasksForEnrichment,
+  resolveTaskNavigationTarget,
+  resolveTaskTargetDisplay,
   summarizeThreadOverlayContext,
-  toInboxTask,
 } from "./BotvisThreadIntegration.logic.ts";
 
 const RECALL_REASONS = {
@@ -1506,7 +1508,6 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
   };
 
   const openTaskConversation = (task: NonNullable<typeof context>["tasks"][number]) => {
-    const sessionTarget = extractTaskSessionTarget(toInboxTask(task));
     const currentOrigin: SessionNavEntry =
       props.isBotMode && (props.botId ?? context?.bot?.id)
         ? {
@@ -1527,35 +1528,41 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
               ? context?.bot?.name || effectiveBotName
               : context?.project?.name || t("Project", "项目"),
           };
-    if (task.assignedBotId) {
-      const targetConvId =
-        sessionTarget?.kind === "conversation"
-          ? sessionTarget.conversationId
-          : (task.sourceConversationId ?? null);
-      pushSessionNavOrigin(currentOrigin, makeBotSessionNavKey(task.assignedBotId, targetConvId));
-      selectBotvisBot(task.assignedBotId);
-      if (targetConvId) {
-        selectBotvisConversation(task.assignedBotId, targetConvId);
+    const navTarget = resolveTaskNavigationTarget(task, {
+      isBotMode: Boolean(props.isBotMode),
+      botId: props.botId ?? context?.bot?.id ?? null,
+      conversationId: props.conversationId ?? context?.conversationId ?? null,
+      threadId: rawThreadId,
+    });
+    if (navTarget.kind === "bot") {
+      pushSessionNavOrigin(
+        currentOrigin,
+        makeBotSessionNavKey(navTarget.botId, navTarget.conversationId),
+      );
+      selectBotvisBot(navTarget.botId);
+      setBotvisDraftConversation(navTarget.botId, false);
+      if (navTarget.conversationId) {
+        selectBotvisConversation(navTarget.botId, navTarget.conversationId);
       }
       setBotvisWorkspaceMode("bot");
       void navigate({ to: "/$", params: { _splat: "botvis" } });
       return;
     }
-    if (sessionTarget?.kind === "thread") {
+    if (navTarget.kind === "thread") {
       pushSessionNavOrigin(
         currentOrigin,
-        makeThreadSessionNavKey(props.environmentId, sessionTarget.threadId),
+        makeThreadSessionNavKey(props.environmentId, navTarget.threadId),
       );
       void navigate({
         to: "/$environmentId/$threadId",
         params: {
           environmentId: props.environmentId,
-          threadId: ThreadId.make(sessionTarget.threadId),
+          threadId: ThreadId.make(navTarget.threadId),
         },
       });
       return;
     }
-    openBotvisTaskDrawer(task.id);
+    openBotvisTaskDrawer(navTarget.taskId);
   };
 
   const effectiveBotId = props.botId ?? context?.bot?.id ?? null;
@@ -1581,10 +1588,11 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
         >
           <div className="flex flex-wrap items-center gap-1.5">
             {summary.tasks.map((task) => {
-              const targetBot = task.assignedBotId ? botsById.get(task.assignedBotId) : undefined;
-              const targetProject = task.primaryProjectId
-                ? projectsById.get(task.primaryProjectId)
-                : undefined;
+              const targetDisplay = resolveTaskTargetDisplay({
+                task,
+                botsById,
+                projectsById,
+              });
               return (
                 <div
                   key={task.id}
@@ -1598,9 +1606,11 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
                   >
                     {task.title}
                   </button>
-                  {targetBot || targetProject ? (
+                  {targetDisplay.targetLabel ? (
                     <span className="text-[11px] text-muted-foreground">
-                      {targetBot ? `@${targetBot.name}` : targetProject?.name}
+                      {targetDisplay.targetKind === "bot"
+                        ? `@${targetDisplay.targetLabel}`
+                        : targetDisplay.targetLabel}
                     </span>
                   ) : null}
                   <button
@@ -1921,7 +1931,6 @@ export function BotvisThreadMessageFooter(props: ExperimentalWebChatMessageFoote
       {linkedTasks.length > 0 ? (
         <div className="space-y-1.5" data-botvis-linked-tasks="">
           {linkedTasks.map(({ task, childTasks, targetKind, targetLabel }) => {
-            const sessionTarget = extractTaskSessionTarget(toInboxTask(task));
             const openTaskConversation = () => {
               const currentOrigin: SessionNavEntry =
                 props.isBotMode && context?.bot?.id
@@ -1944,38 +1953,41 @@ export function BotvisThreadMessageFooter(props: ExperimentalWebChatMessageFoote
                         ? effectiveBotName
                         : context?.project?.name || t("Project", "项目"),
                     };
-              if (task.assignedBotId) {
-                const targetConvId =
-                  sessionTarget?.kind === "conversation"
-                    ? sessionTarget.conversationId
-                    : (task.sourceConversationId ?? null);
+              const navTarget = resolveTaskNavigationTarget(task, {
+                isBotMode: Boolean(props.isBotMode),
+                botId: context?.bot?.id ?? null,
+                conversationId: context?.conversationId ?? null,
+                threadId: rawThreadId,
+              });
+              if (navTarget.kind === "bot") {
                 pushSessionNavOrigin(
                   currentOrigin,
-                  makeBotSessionNavKey(task.assignedBotId, targetConvId),
+                  makeBotSessionNavKey(navTarget.botId, navTarget.conversationId),
                 );
-                selectBotvisBot(task.assignedBotId);
-                if (targetConvId) {
-                  selectBotvisConversation(task.assignedBotId, targetConvId);
+                selectBotvisBot(navTarget.botId);
+                setBotvisDraftConversation(navTarget.botId, false);
+                if (navTarget.conversationId) {
+                  selectBotvisConversation(navTarget.botId, navTarget.conversationId);
                 }
                 setBotvisWorkspaceMode("bot");
                 void navigate({ to: "/$", params: { _splat: "botvis" } });
                 return;
               }
-              if (sessionTarget?.kind === "thread") {
+              if (navTarget.kind === "thread") {
                 pushSessionNavOrigin(
                   currentOrigin,
-                  makeThreadSessionNavKey(props.environmentId, sessionTarget.threadId),
+                  makeThreadSessionNavKey(props.environmentId, navTarget.threadId),
                 );
                 void navigate({
                   to: "/$environmentId/$threadId",
                   params: {
                     environmentId: props.environmentId,
-                    threadId: ThreadId.make(sessionTarget.threadId),
+                    threadId: ThreadId.make(navTarget.threadId),
                   },
                 });
                 return;
               }
-              openBotvisTaskDrawer(task.id);
+              openBotvisTaskDrawer(navTarget.taskId);
             };
             return (
               <div

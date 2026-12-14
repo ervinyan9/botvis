@@ -74,6 +74,7 @@ vi.mock(import("~/browser/previewRuntime"), async (original) => ({
 vi.mock(import("~/state/environments"), async (original) => ({
   ...(await original()),
   useEnvironmentHttpBaseUrl: () => "http://environment.test",
+  usePrimaryEnvironmentId: () => EnvironmentId.make("markdown-preview-test"),
 }));
 vi.mock(import("~/state/assets"), async (original) => {
   const actual = await original();
@@ -508,5 +509,49 @@ describe("rendered Markdown select all", () => {
     // A toggled checkbox keeps focus on an input inside the preview.
     await userEvent.click(screen.getByRole("checkbox"));
     await expectFileOnlySelection();
+  });
+});
+
+describe("host text file preview and open with default app", () => {
+  it("previews a host text file without a workspace and opens it with the default app", async () => {
+    using _settings = setup();
+    state.file = {
+      relativePath: "/tmp/qa.txt",
+      contents: "ArcFace: count=25, mean=0.9778\nSyncNet: confidence=4.09\n",
+      byteLength: 56,
+      truncated: false,
+    };
+    await using screen = await render(
+      <FilePreviewPanel
+        environmentId={environmentId}
+        cwd=""
+        projectName=""
+        relativePath="/tmp/qa.txt"
+        threadRef={threadRef}
+        composerDraftTarget={threadRef}
+        keybindings={[]}
+        availableEditors={["cursor", "file-manager"]}
+        openInShortcutEnabled={false}
+        revealLine={null}
+        revealRequestId={0}
+        onOpenFile={vi.fn()}
+        onNavigateFolder={vi.fn()}
+        folderTrail={undefined}
+        onPendingChange={vi.fn()}
+        selectedFilePending={false}
+        workspaceMutationId={null}
+      />,
+    );
+
+    const button = screen.getByRole("button", { name: "Open with default app" });
+    await expect.element(button).toBeVisible();
+    await userEvent.click(button);
+
+    await vi.waitFor(() =>
+      expect(state.writeFile).toHaveBeenCalledWith({
+        environmentId,
+        input: { cwd: "/tmp/qa.txt", editor: "file-manager" },
+      }),
+    );
   });
 });

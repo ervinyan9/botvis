@@ -19,6 +19,7 @@ import { useFilesystemReadAccess } from "~/state/filesystem";
 import { projectEnvironment } from "~/state/projects";
 import { useProjectPathSearch } from "~/state/queries";
 import { revisionedQuery } from "~/state/revisionedQuery";
+import { resolveProjectReadFileCwd } from "./filePreviewMode";
 
 const EMPTY_PROJECT_FILE_PATH = "";
 const EMPTY_PROJECT_ENTRIES_QUERY_ATOM = Atom.make(
@@ -73,10 +74,11 @@ export function getProjectFileQueryAtom(
   cwd: string,
   relativePath: string | null,
 ) {
+  const effectiveCwd = resolveProjectReadFileCwd(cwd, relativePath) ?? cwd;
   return projectEnvironment.readFile({
     environmentId,
     input: {
-      cwd,
+      cwd: effectiveCwd,
       relativePath: relativePath ?? EMPTY_PROJECT_FILE_PATH,
       ...(relativePath === T3_PROJECT_FILE_NAME ? { allowMissing: true } : {}),
     },
@@ -254,9 +256,10 @@ export function useProjectFileQuery(
   const fileAccess = useFilesystemReadAccess(environmentId, resolve);
   const { canReadFiles } = fileAccess;
   const isQueryEnabled = enabled;
+  const readCwd = resolveProjectReadFileCwd(cwd, relativePath);
   const atom =
-    enabled && canReadFiles
-      ? getProjectFileQueryAtom(environmentId, cwd, relativePath)
+    enabled && canReadFiles && readCwd !== null
+      ? getProjectFileQueryAtom(environmentId, readCwd, relativePath)
       : EMPTY_PROJECT_FILE_QUERY_ATOM;
   const result = useAtomValue(atom);
   const refreshAtom = useAtomRefresh(atom);

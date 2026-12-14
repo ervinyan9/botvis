@@ -2030,6 +2030,162 @@ func (s *Service) executeBatchTaskAction(
 	}, nil
 }
 
+// ResolveTaskProposal resolves a proactive inbox finding/proposal locally (acknowledge, dismiss, or reopen).
+// Accepting a proposal to dispatch a new execution run requires the upstream runtime.
+func (s *Service) ResolveTaskProposal(ctx context.Context, taskID string, input domain.ResolveTaskProposalInput) (domain.ResolveTaskProposalResult, error) {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return domain.ResolveTaskProposalResult{}, domain.NewValidationError("taskId is required")
+	}
+	decision := strings.TrimSpace(input.Decision)
+	switch decision {
+	case "acknowledge", "dismiss", "reopen":
+	default:
+		return domain.ResolveTaskProposalResult{}, domain.NewValidationError("invalid proposal decision %q; expected acknowledge, dismiss, or reopen", input.Decision)
+	}
+
+	note := strings.TrimSpace(input.Note)
+	var noteVal any
+	if note != "" {
+		noteVal = note
+	}
+
+	nowTS := s.now().UTC()
+	nowISO := nowTS.Format(time.RFC3339Nano)
+	var updatedEv domain.DomainEvent
+
+	err := s.st.InTx(ctx, func(tx *sql.Tx) error {
+		var metaRaw string
+		var curStatus string
+		rowErr := tx.QueryRowContext(ctx, `SELECT status, metadata FROM tasks WHERE id = ?`, taskID).Scan(&curStatus, &metaRaw)
+		if rowErr == sql.ErrNoRows {
+			return domain.NewNotFoundError("task %q not found", taskID)
+		}
+		if rowErr != nil {
+			return fmt.Errorf("load task for proposal resolve: %w", rowErr)
+		}
+
+		meta := map[string]any{}
+		if strings.TrimSpace(metaRaw) != "" {
+			_ = json.Unmarshal([]byte(metaRaw), &meta)
+		}
+		proposal := map[string]any{}
+		if rawProp, ok := meta["inboxProposal"].(map[string]any); ok && rawProp != nil {
+			for k, v := range rawProp {
+				proposal[k] = v
+			}
+		}
+		if kind, ok := proposal["kind"].(string); !ok || (kind != "finding" && kind != "proposed_task") {
+			proposal["kind"] = "proposed_task"
+		}
+
+		var nextStatus string
+		var nextNeedsAction int
+		var completedAt any
+		var reason string
+
+		switch decision {
+		case "reopen":
+			nextStatus = "idea"
+			nextNeedsAction = 1
+			completedAt = nil
+			proposal["resolution"] = nil
+			proposal["resolvedAt"] = nil
+			proposal["resolvedNote"] = nil
+			reason = "Reopened inbox proposal"
+			if note != "" {
+				reason = note
+			}
+		case "acknowledge":
+			nextStatus = "done"
+			nextNeedsAction = 0
+			completedAt = nowISO
+			proposal["resolution"] = "acknowledged"
+			proposal["resolvedAt"] = nowISO
+			proposal["resolvedNote"] = noteVal
+			reason = "Proposal acknowledged"
+			if note != "" {
+				reason = note
+			}
+		case "dismiss":
+			nextStatus = "cancelled"
+			nextNeedsAction = 0
+			completedAt = nowISO
+			proposal["resolution"] = "dismissed"
+			proposal["resolvedAt"] = nowISO
+			proposal["resolvedNote"] = noteVal
+			reason = "Proposal dismissed"
+			if note != "" {
+				reason = note
+			}
+		}
+
+		meta["inboxProposal"] = proposal
+		nextMetaBytes, err := json.Marshal(meta)
+		if err != nil {
+			return fmt.Errorf("marshal task metadata: %w", err)
+		}
+
+		if _, err := tx.ExecContext(
+			ctx,
+			`UPDATE tasks
+			 SET status = ?, needs_action = ?, metadata = ?, updated_at = ?, completed_at = ?
+			 WHERE id = ?`,
+			nextStatus,
+			nextNeedsAction,
+			string(nextMetaBytes),
+			nowISO,
+			completedAt,
+			taskID,
+		); err != nil {
+			return fmt.Errorf("update task proposal: %w", err)
+		}
+
+		if decision != "reopen" {
+			if _, err := tx.ExecContext(
+				ctx,
+				`INSERT INTO read_receipts (task_id, user_id, read_at)
+				 VALUES (?, ?, ?)
+				 ON CONFLICT(task_id, user_id) DO UPDATE SET read_at = excluded.read_at`,
+				taskID,
+				defaultUserID,
+				nowISO,
+			); err != nil {
+				return fmt.Errorf("upsert read receipt: %w", err)
+			}
+		}
+
+		ev, err := s.st.Events().AppendTx(ctx, tx, "task", taskID, "task.updated", map[string]any{
+			"taskId":      taskID,
+			"from":        curStatus,
+			"to":          nextStatus,
+			"needsAction": nextNeedsAction != 0,
+			"decision":    decision,
+			"reason":      reason,
+		}, nowTS)
+		if err != nil {
+			return err
+		}
+		updatedEv = ev
+		return nil
+	})
+	if err != nil {
+		return domain.ResolveTaskProposalResult{}, err
+	}
+	if updatedEv.ID != "" {
+		s.st.Events().Publish(updatedEv)
+	}
+
+	enriched, err := s.getEnrichedTask(ctx, taskID, defaultUserID)
+	if err != nil {
+		return domain.ResolveTaskProposalResult{}, err
+	}
+	return domain.ResolveTaskProposalResult{
+		Task:     enriched,
+		Decision: decision,
+	}, nil
+}
+
 // GetTaskDetail returns the full task detail including parent, children, linked projects,
 // runs, handoffs, approvals, and sequenced timeline.
 func (s *Service) GetTaskDetail(ctx context.Context, taskID string) (domain.TaskDetail, error) {

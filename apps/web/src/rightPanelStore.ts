@@ -1433,7 +1433,9 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             const surfaces = current.surfaces.filter(
               (surface) =>
                 surface.kind !== "files" &&
-                (surface.kind !== "file" || surface.attachment !== undefined),
+                (surface.kind !== "file" ||
+                  surface.attachment !== undefined ||
+                  isHostPath(surface.relativePath)),
             );
             if (surfaces.length === current.surfaces.length) return current;
             const activeStillExists = surfaces.some(

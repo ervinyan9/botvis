@@ -1,6 +1,13 @@
 import { useCallback, useMemo, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { ArrowUpRightIcon, ExternalLinkIcon, ListTodoIcon, RefreshCwIcon } from "lucide-react";
+import {
+  ArrowUpRightIcon,
+  ExternalLinkIcon,
+  LightbulbIcon,
+  ListTodoIcon,
+  RefreshCwIcon,
+  SparklesIcon,
+} from "lucide-react";
 import type { Conversation, InboxTask, ProjectInstance } from "@botvis/contracts";
 
 import { Badge } from "~/components/ui/badge";
@@ -21,11 +28,17 @@ import {
 } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
 import { formatRelativeTime, sortInboxTasks } from "../sorting.ts";
+import {
+  filterBotTasks,
+  getBotTaskProposalDisplay,
+  summarizeBotTaskCounts,
+  type BotTaskFilter,
+} from "./BotTasksTab.logic.ts";
 import { extractTaskSessionTarget } from "./BotTaskStatusBar.tsx";
 import { BotvisProjectIdentity } from "./BotvisProjectIdentity.tsx";
 import { TaskStatusBadge } from "./StatusBadges.tsx";
 
-type TaskFilter = "all" | "active" | "needs_action" | "done";
+type TaskFilter = BotTaskFilter;
 
 export interface BotTasksTabProps {
   readonly bot: BotRosterItem;
@@ -89,25 +102,10 @@ export function BotTasksTab({
     return sortInboxTasks(matched);
   }, [activityTaskIds, bot.id, botConversationIds, tasks]);
 
-  const filteredTasks = useMemo(() => {
-    switch (filter) {
-      case "active":
-        return botTasks.filter((task) => task.status !== "done" && task.status !== "cancelled");
-      case "needs_action":
-        return botTasks.filter((task) => task.needsAction);
-      case "done":
-        return botTasks.filter((task) => task.status === "done" || task.status === "cancelled");
-      default:
-        return botTasks;
-    }
-  }, [botTasks, filter]);
+  const filteredTasks = useMemo(() => filterBotTasks(botTasks, filter), [botTasks, filter]);
 
-  const activeCount = useMemo(
-    () => botTasks.filter((task) => task.status !== "done" && task.status !== "cancelled").length,
-    [botTasks],
-  );
-  const needsActionCount = useMemo(
-    () => botTasks.filter((task) => task.needsAction).length,
+  const { active: activeCount, needsAction: needsActionCount } = useMemo(
+    () => summarizeBotTaskCounts(botTasks),
     [botTasks],
   );
 
@@ -176,6 +174,7 @@ export function BotTasksTab({
             const linkedProjects = task.linkedProjectIds
               .map((projectId) => projectMap.get(projectId))
               .filter((project): project is ProjectInstance => Boolean(project));
+            const proposalDisplay = getBotTaskProposalDisplay(task);
             const sessionTarget = extractTaskSessionTarget(task);
             const canOpenSession =
               sessionTarget !== null &&
@@ -196,12 +195,53 @@ export function BotTasksTab({
                     <span className="truncate text-[13px] font-medium text-foreground">
                       {task.title}
                     </span>
-                    <TaskStatusBadge status={task.status} />
-                    {task.needsAction ? (
-                      <Badge size="sm" variant="warning">
-                        {t("Action Needed", "待确认")}
-                      </Badge>
-                    ) : null}
+                    {proposalDisplay ? (
+                      <>
+                        <span
+                          className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                            proposalDisplay.kind === "finding"
+                              ? "bg-sky-500/14 text-sky-700 dark:text-sky-300"
+                              : "bg-amber-500/14 text-amber-700 dark:text-amber-300"
+                          }`}
+                        >
+                          {proposalDisplay.kind === "finding" ? (
+                            <LightbulbIcon className="size-3" />
+                          ) : (
+                            <SparklesIcon className="size-3" />
+                          )}
+                          {proposalDisplay.kind === "finding"
+                            ? t("Finding", "洞察")
+                            : t("Proposed Task", "任务提案")}
+                        </span>
+                        {proposalDisplay.pending ? (
+                          <Badge
+                            size="sm"
+                            variant={proposalDisplay.kind === "finding" ? "info" : "warning"}
+                          >
+                            {proposalDisplay.kind === "finding"
+                              ? t("Needs Review", "待查看")
+                              : t("Action Needed", "待确认")}
+                          </Badge>
+                        ) : proposalDisplay.resolution ? (
+                          <Badge size="sm" variant="secondary">
+                            {proposalDisplay.resolution === "acknowledged"
+                              ? t("Acknowledged", "已知悉")
+                              : proposalDisplay.resolution === "accepted"
+                                ? t("Accepted", "已接受")
+                                : t("Dismissed", "已忽略")}
+                          </Badge>
+                        ) : null}
+                      </>
+                    ) : (
+                      <>
+                        <TaskStatusBadge status={task.status} />
+                        {task.needsAction ? (
+                          <Badge size="sm" variant="warning">
+                            {t("Action Needed", "待确认")}
+                          </Badge>
+                        ) : null}
+                      </>
+                    )}
                   </div>
                   {task.description ? (
                     <p className="line-clamp-1 text-[11px] text-muted-foreground">
@@ -262,7 +302,9 @@ export function BotTasksTab({
                     }}
                   >
                     <ExternalLinkIcon className="size-3" />
-                    {t("Open Session", "进入会话")}
+                    {proposalDisplay?.pending
+                      ? t("Source Chat", "来源对话")
+                      : t("Open Session", "进入会话")}
                   </Button>
                 ) : null}
               </div>

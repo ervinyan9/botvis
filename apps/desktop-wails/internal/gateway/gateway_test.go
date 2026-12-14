@@ -396,6 +396,21 @@ func (m *mockControlPlane) BatchTaskAction(ctx context.Context, input domain.Bat
 	return domain.BatchTaskResult{Action: input.Action, Total: len(input.TaskIDs), Succeeded: len(input.TaskIDs), Items: []domain.BatchTaskItemResult{}}, nil
 }
 
+func (m *mockControlPlane) ResolveTaskProposal(ctx context.Context, taskID string, input domain.ResolveTaskProposalInput) (domain.ResolveTaskProposalResult, error) {
+	status := "done"
+	needsAction := false
+	if input.Decision == "dismiss" {
+		status = "cancelled"
+	} else if input.Decision == "reopen" {
+		status = "idea"
+		needsAction = true
+	}
+	return domain.ResolveTaskProposalResult{
+		Task:     domain.InboxTask{Task: domain.Task{ID: taskID, Title: "Proposal", Status: status, NeedsAction: needsAction}, LinkedProjectIds: []string{}},
+		Decision: input.Decision,
+	}, nil
+}
+
 func (m *mockControlPlane) GetTaskDetail(ctx context.Context, taskID string) (domain.TaskDetail, error) {
 	if taskID == "missing" {
 		return domain.TaskDetail{}, domain.NewNotFoundError("task %q not found", taskID)
@@ -1063,6 +1078,18 @@ func TestGatewayRemoteAuthPairingRelayHealthAndUpstreamFederation(t *testing.T) 
 			default:
 				_, _ = w.Write([]byte(`{"authenticated":false}`))
 			}
+		case botvisBasePath + "/tasks/task-prop-1/proposal/resolve":
+			if r.Method != http.MethodPost {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			if r.Header.Get("Authorization") != "Bearer up-access-admin" {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":"missing upstream bearer"}`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"task":{"id":"task-prop-1","status":"done","needsAction":false},"decision":"acknowledge"}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -1199,6 +1226,14 @@ func TestGatewayRemoteAuthPairingRelayHealthAndUpstreamFederation(t *testing.T) 
 	if rr := doJSONReq(t, h, http.MethodGet, botvisBasePath+"/tasks", "bad-upstream-token", nil); rr.Code != http.StatusUnauthorized {
 		t.Fatalf("unknown token expected 401, got %d", rr.Code)
 	}
+
+	// 6. POST /tasks/:taskId/proposal/resolve exchanges desktop local auth for upstream Bearer token.
+	propRR := doJSONReq(t, h, http.MethodPost, botvisBasePath+"/tasks/task-prop-1/proposal/resolve", adminTok, map[string]any{
+		"decision": "acknowledge",
+	})
+	if propRR.Code != http.StatusOK || !strings.Contains(propRR.Body.String(), `"decision":"acknowledge"`) {
+		t.Fatalf("proxied proposal/resolve got %d: %s", propRR.Code, propRR.Body.String())
+	}
 }
 
 func TestGatewayStandaloneFallbackStatuses(t *testing.T) {
@@ -1213,6 +1248,16 @@ func TestGatewayStandaloneFallbackStatuses(t *testing.T) {
 	}
 	if rr := doJSONReq(t, h, http.MethodGet, "/unknown/path", srv.auth.CurrentBootstrapToken(), nil); rr.Code != http.StatusNotFound {
 		t.Fatalf("standalone unknown route expected 404, got %d", rr.Code)
+	}
+	adminTok := srv.auth.CurrentBootstrapToken()
+	if rr := doJSONReq(t, h, http.MethodPost, botvisBasePath+"/tasks/task-1/proposal/resolve", adminTok, map[string]any{"decision": "acknowledge"}); rr.Code != http.StatusOK {
+		t.Fatalf("standalone proposal acknowledge expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	if rr := doJSONReq(t, h, http.MethodPost, botvisBasePath+"/tasks/task-1/proposal/resolve", adminTok, map[string]any{"decision": "accept"}); rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("standalone proposal accept expected 503, got %d: %s", rr.Code, rr.Body.String())
+	}
+	if rr := doJSONReq(t, h, http.MethodPost, botvisBasePath+"/tasks/task-1/proposal/resolve", adminTok, map[string]any{"decision": "bogus"}); rr.Code != http.StatusBadRequest {
+		t.Fatalf("standalone invalid proposal decision expected 400, got %d: %s", rr.Code, rr.Body.String())
 	}
 }
 

@@ -7,6 +7,7 @@ import type {
   ScheduleOccurrence,
 } from "@botvis/contracts";
 
+import { isPendingInboxProposal, readInboxProposal } from "../contracts.ts";
 import type { HostScheduledTaskLike } from "../scheduledTasksAdapter.ts";
 
 export const INITIAL_IN_PROGRESS_TASKS_LIMIT = 5;
@@ -140,6 +141,30 @@ export function extractTaskSessionTarget(
   if (threadId) {
     return { kind: "thread", threadId };
   }
+  const proposal = readInboxProposal(task);
+  if (proposal) {
+    if (proposal.dispatchedConversationId) {
+      return { kind: "conversation", conversationId: proposal.dispatchedConversationId };
+    }
+    if (proposal.dispatchedThreadId) {
+      return { kind: "thread", threadId: proposal.dispatchedThreadId };
+    }
+    const sourceConversationId =
+      typeof task?.sourceConversationId === "string" && task.sourceConversationId.trim().length > 0
+        ? task.sourceConversationId.trim()
+        : null;
+    if (sourceConversationId) {
+      return { kind: "conversation", conversationId: sourceConversationId };
+    }
+    const sourceThreadId =
+      typeof task?.metadata?.sourceThreadId === "string" &&
+      task.metadata.sourceThreadId.trim().length > 0
+        ? task.metadata.sourceThreadId.trim()
+        : null;
+    if (sourceThreadId) {
+      return { kind: "thread", threadId: sourceThreadId };
+    }
+  }
   return null;
 }
 
@@ -173,7 +198,8 @@ export function partitionBotTasksForStatusBar(
     if (
       task.status === "needs_user" ||
       task.status === "approval" ||
-      (task.status === "failed" && task.needsAction)
+      (task.status === "failed" && task.needsAction) ||
+      isPendingInboxProposal(task)
     ) {
       needsConfirmTasks.push(task);
     } else if (

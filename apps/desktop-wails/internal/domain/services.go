@@ -284,6 +284,21 @@ type BatchTaskActionInput struct {
 	Reason         string   `json:"reason,omitempty"`
 }
 
+type ResolveTaskProposalInput struct {
+	Decision  string  `json:"decision"`
+	Note      string  `json:"note,omitempty"`
+	ProjectID *string `json:"projectId,omitempty"`
+	BotID     *string `json:"botId,omitempty"`
+}
+
+type ResolveTaskProposalResult struct {
+	Task                     InboxTask `json:"task"`
+	Decision                 string    `json:"decision"`
+	DispatchedTaskID         *string   `json:"dispatchedTaskId,omitempty"`
+	DispatchedConversationID *string   `json:"dispatchedConversationId,omitempty"`
+	DispatchedThreadID       *string   `json:"dispatchedThreadId,omitempty"`
+}
+
 type TaskDetail struct {
 	Task           InboxTask             `json:"task"`
 	ParentTask     *Task                 `json:"parentTask"`
@@ -830,6 +845,7 @@ type InboxService interface {
 	CreateChildTask(ctx context.Context, parentTaskID string, input CreateChildTaskInput) (InboxTask, error)
 	MarkTasksRead(ctx context.Context, taskIDs []string, userID string) ([]TaskReadReceipt, error)
 	BatchTaskAction(ctx context.Context, input BatchTaskActionInput) (BatchTaskResult, error)
+	ResolveTaskProposal(ctx context.Context, taskID string, input ResolveTaskProposalInput) (ResolveTaskProposalResult, error)
 	GetTaskDetail(ctx context.Context, taskID string) (TaskDetail, error)
 }
 

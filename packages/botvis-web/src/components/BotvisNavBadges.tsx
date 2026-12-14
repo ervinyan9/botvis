@@ -32,6 +32,7 @@ import {
   openBotvisTaskDrawer,
   selectBotvisBot,
   selectBotvisConversation,
+  setBotvisDraftConversation,
   setBotvisWorkspaceMode,
   useBotvisApi,
   useBotvisLiveSync,
@@ -39,7 +40,6 @@ import {
 } from "../context/BotvisContext.tsx";
 import { BOTVIS_V02_LABELS, useBotvisText } from "../i18n.ts";
 import { BotvisBrandMark } from "./BotvisBrandMark.tsx";
-import { extractTaskSessionTarget } from "./BotTaskStatusBar.tsx";
 import { BotvisTrayUnreadCoordinator } from "./BotvisTrayUnreadCoordinator.tsx";
 import { InterruptedTasksCoordinator } from "./InterruptedTasksCoordinator.tsx";
 import {
@@ -58,7 +58,10 @@ import { QuickCommandLogDrawer } from "./QuickCommandLogDrawer.tsx";
 import { ScheduleDetailDrawer } from "./ScheduleDetailDrawer.tsx";
 import { TaskStatusBadge } from "./StatusBadges.tsx";
 import { TaskDetailDrawer } from "./TaskDetailDrawer.tsx";
-import { toInboxTask } from "./BotvisThreadIntegration.logic.ts";
+import {
+  resolveTaskNavigationTarget,
+  resolveTaskTargetDisplay,
+} from "./BotvisThreadIntegration.logic.ts";
 import { canRetryTask, retryTask } from "../taskActions.ts";
 
 function getProposalScopeLabel(
@@ -532,34 +535,39 @@ export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceP
         {tasks.length > 0 ? (
           <div className="max-h-44 space-y-1.5 overflow-y-auto pr-0.5">
             {tasks.map((task) => {
-              const targetBot = task.assignedBotId ? botsById.get(task.assignedBotId) : undefined;
-              const targetProject = task.primaryProjectId
-                ? projectsById.get(task.primaryProjectId)
-                : undefined;
-              const sessionTarget = extractTaskSessionTarget(toInboxTask(task));
+              const targetDisplay = resolveTaskTargetDisplay({
+                task,
+                botsById,
+                projectsById,
+              });
               const openTaskConversation = () => {
-                if (task.assignedBotId) {
-                  selectBotvisBot(task.assignedBotId);
-                  if (sessionTarget?.kind === "conversation") {
-                    selectBotvisConversation(task.assignedBotId, sessionTarget.conversationId);
-                  } else if (task.sourceConversationId) {
-                    selectBotvisConversation(task.assignedBotId, task.sourceConversationId);
+                const navTarget = resolveTaskNavigationTarget(task, {
+                  isBotMode: context?.mode === "bot",
+                  botId: resolvedBotId,
+                  conversationId: context?.conversationId ?? null,
+                  threadId: rawThreadId,
+                });
+                if (navTarget.kind === "bot") {
+                  selectBotvisBot(navTarget.botId);
+                  setBotvisDraftConversation(navTarget.botId, false);
+                  if (navTarget.conversationId) {
+                    selectBotvisConversation(navTarget.botId, navTarget.conversationId);
                   }
                   setBotvisWorkspaceMode("bot");
                   void navigate({ to: "/$", params: { _splat: "botvis" } });
                   return;
                 }
-                if (sessionTarget?.kind === "thread") {
+                if (navTarget.kind === "thread") {
                   void navigate({
                     to: "/$environmentId/$threadId",
                     params: {
                       environmentId: props.environmentId,
-                      threadId: ThreadId.make(sessionTarget.threadId),
+                      threadId: ThreadId.make(navTarget.threadId),
                     },
                   });
                   return;
                 }
-                openBotvisTaskDrawer(task.id);
+                openBotvisTaskDrawer(navTarget.taskId);
               };
               return (
                 <div
@@ -576,16 +584,14 @@ export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceP
                     </button>
                     <TaskStatusBadge status={task.status} />
                   </div>
-                  {targetBot || targetProject ? (
+                  {targetDisplay.targetLabel ? (
                     <div className="flex items-center gap-1 text-[10.5px] text-muted-foreground">
-                      {targetBot ? (
+                      {targetDisplay.targetKind === "bot" ? (
                         <BotIcon className="size-3 shrink-0" />
                       ) : (
                         <FolderGit2Icon className="size-3 shrink-0" />
                       )}
-                      <span className="truncate">
-                        {targetBot ? targetBot.name : targetProject?.name}
-                      </span>
+                      <span className="truncate">{targetDisplay.targetLabel}</span>
                     </div>
                   ) : null}
                   <div className="flex flex-wrap items-center gap-1.5">

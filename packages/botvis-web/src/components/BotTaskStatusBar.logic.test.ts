@@ -99,9 +99,24 @@ describe("BotTaskStatusBar logic", () => {
       needsAction: false,
     };
 
-    const summary = partitionBotTasksForStatusBar([failedPending, failedDismissed], 0, 5);
-    expect(summary.needsConfirmCount).toBe(1);
-    expect(summary.pendingTasks.map((t) => t.id)).toEqual(["fail-pending"]);
+    const pendingFinding: InboxTask = {
+      ...makeTask("finding-pending", "idea", "2026-12-05T15:25:00.000Z"),
+      needsAction: true,
+      metadata: {
+        inboxProposal: {
+          kind: "finding",
+          resolution: null,
+        },
+      },
+    };
+
+    const summary = partitionBotTasksForStatusBar(
+      [pendingFinding, failedPending, failedDismissed],
+      0,
+      5,
+    );
+    expect(summary.needsConfirmCount).toBe(2);
+    expect(summary.pendingTasks.map((t) => t.id)).toEqual(["finding-pending", "fail-pending"]);
     expect(summary.recentFinishedTasks.map((t) => t.id)).toEqual(["fail-dismissed"]);
   });
 
@@ -134,6 +149,56 @@ describe("BotTaskStatusBar logic", () => {
     expect(
       extractTaskSessionTarget(makeTask("none-1", "queued", "2026-12-05T15:00:00.000Z")),
     ).toBeNull();
+
+    // Inbox proposals fall back to their source conversation/thread when pending,
+    // and prefer their dispatched session once accepted.
+    const findingFromConv: InboxTask = {
+      ...makeTask("finding-conv", "idea", "2026-12-05T15:00:00.000Z"),
+      sourceConversationId: "conv-sched-1",
+      metadata: {
+        sourceThreadId: "botvis:conv:conv-sched-1",
+        inboxProposal: {
+          kind: "finding",
+          resolution: null,
+        },
+      },
+    };
+    expect(extractTaskSessionTarget(findingFromConv)).toEqual({
+      kind: "conversation",
+      conversationId: "conv-sched-1",
+    });
+
+    const findingFromThreadOnly: InboxTask = {
+      ...makeTask("finding-thread", "idea", "2026-12-05T15:00:00.000Z"),
+      sourceConversationId: null,
+      metadata: {
+        sourceThreadId: "thread-origin-1",
+        inboxProposal: {
+          kind: "finding",
+          resolution: null,
+        },
+      },
+    };
+    expect(extractTaskSessionTarget(findingFromThreadOnly)).toEqual({
+      kind: "thread",
+      threadId: "thread-origin-1",
+    });
+
+    const acceptedProposal: InboxTask = {
+      ...makeTask("proposal-accepted", "done", "2026-12-05T15:00:00.000Z"),
+      sourceConversationId: "conv-origin",
+      metadata: {
+        inboxProposal: {
+          kind: "proposed_task",
+          resolution: "accepted",
+          dispatchedConversationId: "conv-dispatched",
+        },
+      },
+    };
+    expect(extractTaskSessionTarget(acceptedProposal)).toEqual({
+      kind: "conversation",
+      conversationId: "conv-dispatched",
+    });
   });
 
   it("orders enabled schedules first by nextRunAt and caps recent occurrences newest-first", () => {

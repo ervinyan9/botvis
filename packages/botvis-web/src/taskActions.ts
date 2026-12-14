@@ -1,5 +1,7 @@
 import type { BatchTaskAction, BatchTaskResult, InboxTask } from "@botvis/contracts";
 
+import { isPendingInboxProposal } from "./contracts.ts";
+
 export interface AbandonTaskApi {
   batchTaskAction(
     action: BatchTaskAction,
@@ -66,9 +68,13 @@ export async function retryTask(
 }
 
 export function canDismissTaskAttention(
-  task: Pick<InboxTask, "status" | "needsAction">,
+  task: Pick<InboxTask, "status" | "needsAction"> & {
+    readonly metadata?: InboxTask["metadata"] | undefined;
+    readonly archivedAt?: InboxTask["archivedAt"] | undefined;
+  },
 ): boolean {
   if (!task.needsAction) return false;
+  if (isPendingInboxProposal(task)) return false;
   return task.status !== "approval" && task.status !== "blocked";
 }
 

@@ -13,7 +13,6 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
-  CircleDotIcon,
   FolderIcon,
   FolderOpenIcon,
   Loader2Icon,
@@ -975,11 +974,6 @@ function BotvisBotsSidebarSection() {
     const active = isOnBotWorkspace && selectedBotId === bot.id;
     const isUnread = isBotCompletionUnread(bot, localBotReadState[bot.id]);
     const status = resolveBotSidebarStatus(bot, t, { isUnread });
-    const canMarkUnread =
-      !isUnread &&
-      status.kind !== "running" &&
-      status.kind !== "waiting" &&
-      Boolean(bot.lastCompletedAt);
     const preview =
       status.kind === "running"
         ? (formatSidebarPreviewText(bot.lastMessagePreview) ??
@@ -1164,7 +1158,7 @@ function BotvisBotsSidebarSection() {
           </div>
         </button>
 
-        <div className="pointer-events-none absolute top-1/2 right-1.5 hidden -translate-y-1/2 items-center gap-0.5 group-hover/bot-row:pointer-events-auto group-hover/bot-row:flex">
+        <div className="pointer-events-none absolute top-2 right-2 hidden items-center gap-0.5 rounded-md bg-sidebar/95 p-0.5 shadow-2xs group-hover/bot-row:pointer-events-auto group-hover/bot-row:flex">
           {status.kind === "attention" ? (
             <Tooltip>
               <TooltipTrigger
@@ -1176,7 +1170,7 @@ function BotvisBotsSidebarSection() {
                       e.stopPropagation();
                       openBotAttention(bot);
                     }}
-                    className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full bg-[var(--botvis-signal,#e54826)]/15 px-2 text-[10px] font-medium text-[var(--botvis-signal,#e54826)] transition-colors hover:bg-[var(--botvis-signal,#e54826)]/25"
+                    className="inline-flex h-5 cursor-pointer items-center gap-1 rounded-full bg-[var(--botvis-signal,#e54826)]/15 px-1.5 text-[10px] leading-none font-medium text-[var(--botvis-signal,#e54826)] transition-colors hover:bg-[var(--botvis-signal,#e54826)]/25"
                   >
                     <span
                       aria-hidden="true"
@@ -1191,27 +1185,6 @@ function BotvisBotsSidebarSection() {
               </TooltipPopup>
             </Tooltip>
           ) : null}
-          {canMarkUnread ? (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <button
-                    type="button"
-                    aria-label={t("Mark as unread", "标为未读")}
-                    data-testid={`botvis-sidebar-mark-unread-${bot.id}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      markUnreadNow(bot);
-                    }}
-                    className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md bg-sidebar/90 text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-                  >
-                    <CircleDotIcon className="size-3" />
-                  </button>
-                }
-              />
-              <TooltipPopup side="right">{t("Mark as unread", "标为未读")}</TooltipPopup>
-            </Tooltip>
-          ) : null}
           <button
             type="button"
             aria-label={t("Pin Bot", "置顶 Bot")}
@@ -1219,7 +1192,7 @@ function BotvisBotsSidebarSection() {
               e.stopPropagation();
               togglePin(bot.id);
             }}
-            className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md bg-sidebar/90 text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+            className="inline-flex size-5 cursor-pointer items-center justify-center rounded text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
           >
             <PinIcon className="size-3" />
           </button>

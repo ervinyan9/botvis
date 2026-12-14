@@ -187,7 +187,13 @@ it("removes host actions after revocation while keeping file preview and copying
   using _setup = setup();
   await using screen = await renderMarkdown("[Readme](docs/readme.md)");
   await screen.openContextMenu();
-  expect(offeredActions()).toEqual(["open", "reveal", "copy-relative", "copy-full"]);
+  expect(offeredActions()).toEqual([
+    "open",
+    "open-default",
+    "reveal",
+    "copy-relative",
+    "copy-full",
+  ]);
   await setAllowed(false);
   state.choose.mockResolvedValue("copy-full");
   await screen.openContextMenu();
@@ -322,4 +328,36 @@ it("preserves keyboard activation of a file-options button", async () => {
   }
   await userEvent.click(button);
   await vi.waitFor(() => expect(state.choose.mock.lastCall?.[2]).toBe("mouse"));
+});
+
+it("offers Open with default app in the file chip context menu", async () => {
+  using _setup = setup();
+  const onOpenWithDefaultApp = vi.fn().mockResolvedValue(AsyncResult.success(undefined));
+  state.choose.mockResolvedValue("open-default");
+  await using screen = await render(
+    <MarkdownFileLink
+      environmentId={EnvironmentId.make("env-1")}
+      href="/tmp/qa.txt"
+      targetPath="/tmp/qa.txt"
+      iconPath="/tmp/qa.txt"
+      workspaceRelativePath={null}
+      panelPath="/tmp/qa.txt"
+      label="qa.txt"
+      copyMarkdown="[qa.txt](/tmp/qa.txt)"
+      theme="dark"
+      onOpen={vi.fn().mockResolvedValue(AsyncResult.success(undefined))}
+      onOpenWithDefaultApp={onOpenWithDefaultApp}
+      onOpenInPanel={vi.fn()}
+      resolveDragPath={async () => "/tmp/qa.txt"}
+      resolveCopyPaths={async () => ({ relativePath: "/tmp/qa.txt", fullPath: "/tmp/qa.txt" })}
+      openInEditorMenuLabel="Open in Cursor"
+    />,
+  );
+  const link = screen.container.querySelector("a")!;
+  link.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 10, clientY: 10 }));
+  await vi.waitFor(() => expect(onOpenWithDefaultApp).toHaveBeenCalledTimes(1));
+  expect(state.choose.mock.lastCall?.[0]).toContainEqual({
+    id: "open-default",
+    label: "Open with default app",
+  });
 });

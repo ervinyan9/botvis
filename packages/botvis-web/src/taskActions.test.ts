@@ -100,6 +100,13 @@ describe("dismissTasksAttention", () => {
     expect(canDismissTaskAttention({ status: "failed", needsAction: false })).toBe(false);
     expect(canDismissTaskAttention({ status: "approval", needsAction: true })).toBe(false);
     expect(canDismissTaskAttention({ status: "blocked", needsAction: true })).toBe(false);
+    expect(
+      canDismissTaskAttention({
+        status: "idea",
+        needsAction: true,
+        metadata: { inboxProposal: { kind: "finding", resolution: null } },
+      }),
+    ).toBe(false);
   });
 
   it("dispatches dismiss_attention with deduplicated task IDs", async () => {

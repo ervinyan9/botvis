@@ -5,6 +5,18 @@ import { msg } from "gt-react";
 
 import { m, type MessageResolver } from "~/i18n/messages";
 
+/**
+ * Host paths can be previewed even when a thread has no workspace root (e.g. Bot chats).
+ * `ProjectReadFileInput.cwd` requires a non-empty string; `"/"` satisfies the schema without
+ * approving network paths under `isWithinRoot`.
+ */
+export const HOST_FILE_FALLBACK_CWD = "/";
+
+export function resolveProjectReadFileCwd(cwd: string, relativePath: string | null): string | null {
+  if (cwd.trim().length > 0) return cwd;
+  return relativePath !== null && isHostPath(relativePath) ? HOST_FILE_FALLBACK_CWD : null;
+}
+
 export function resolveFilePreviewPath(path: string | null, cwd: string): string | null {
   if (path === null) return null;
   return path === "." || workspaceRelativeFilePath(path, cwd) === "." ? null : path;
@@ -61,7 +73,11 @@ export function workspaceAssetResource(input: {
   readonly absolutePath: string;
 }): AssetResource {
   if (input.draft || input.threadRef === undefined) {
-    return { _tag: "draft-workspace-file", cwd: input.workspaceRoot, path: input.absolutePath };
+    return {
+      _tag: "draft-workspace-file",
+      cwd: input.workspaceRoot.trim().length > 0 ? input.workspaceRoot : HOST_FILE_FALLBACK_CWD,
+      path: input.absolutePath,
+    };
   }
   const insideWorkspace =
     mediaFileReference(input.absolutePath, input.workspaceRoot).relativePath !== undefined;
@@ -87,7 +103,7 @@ export function hostFileDownloadResource(input: {
       }
     : {
         _tag: "draft-workspace-file",
-        cwd: input.workspaceRoot,
+        cwd: input.workspaceRoot.trim().length > 0 ? input.workspaceRoot : HOST_FILE_FALLBACK_CWD,
         path: input.absolutePath,
         disposition: "attachment",
       };

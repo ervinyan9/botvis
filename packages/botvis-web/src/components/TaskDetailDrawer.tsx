@@ -3,23 +3,31 @@ import { ThreadId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import {
   ArrowLeftRightIcon,
+  ArrowUpRightIcon,
   CheckCheckIcon,
+  CheckCircle2Icon,
+  CheckIcon,
   ExternalLinkIcon,
   FolderGit2Icon,
   GitBranchIcon,
+  LightbulbIcon,
+  MessageSquarePlusIcon,
   PauseIcon,
   PlayIcon,
   RefreshCwIcon,
   RotateCcwIcon,
   ShieldAlertIcon,
+  SparklesIcon,
   SquareIcon,
   XCircleIcon,
+  XIcon,
 } from "lucide-react";
-import type { HandoffRecord } from "@botvis/contracts";
+import type { HandoffRecord, InboxProposalDecision } from "@botvis/contracts";
 
 import { Badge } from "~/components/ui/badge";
 import { SessionErrorBoundary } from "~/components/SessionErrorBoundary";
 import { Button } from "~/components/ui/button";
+import { Input } from "~/components/ui/input";
 import {
   Sheet,
   SheetDescription,
@@ -29,6 +37,7 @@ import {
 } from "~/components/ui/sheet";
 
 import type { TaskDetailResponse } from "../api.ts";
+import { isPendingInboxProposal, readInboxProposal } from "../contracts.ts";
 import {
   bumpBotvisEventVersion,
   closeBotvisTaskDrawer,
@@ -36,6 +45,7 @@ import {
   openBotvisTaskDrawer,
   selectBotvisBot,
   selectBotvisConversation,
+  setBotvisDraftConversation,
   setBotvisWorkspaceMode,
   useBotvisApi,
   useBotvisEnvironmentId,
@@ -53,6 +63,7 @@ import {
   retryTask,
 } from "../taskActions.ts";
 import { extractTaskSessionTarget } from "./BotTaskStatusBar.tsx";
+import { resolveTaskTargetBotId } from "./BotvisThreadIntegration.logic.ts";
 import {
   ApprovalStatusBadge,
   RiskLevelBadge,
@@ -71,6 +82,15 @@ export function TaskDetailDrawer() {
   const [error, setError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [selectedHandoffId, setSelectedHandoffId] = useState<string | null>(null);
+  const [proposalNoteOpen, setProposalNoteOpen] = useState(false);
+  const [proposalNote, setProposalNote] = useState("");
+  const [dispatchedNotice, setDispatchedNotice] = useState<{
+    readonly sourceTaskId: string;
+    readonly botId: string | null;
+    readonly conversationId: string | null;
+    readonly threadId: string | null;
+    readonly taskId: string | null;
+  } | null>(null);
 
   const loadDetail = useCallback(async () => {
     if (!activeTaskId) {
@@ -173,10 +193,85 @@ export function TaskDetailDrawer() {
     }
   };
 
+  const handleResolveProposal = async (decision: InboxProposalDecision) => {
+    if (!detail) return;
+    setBusyAction(`proposal:${decision}`);
+    setError(null);
+    try {
+      const note = proposalNote.trim() || undefined;
+      const result = await api.resolveInboxProposal(detail.task.id, {
+        decision,
+        ...(note ? { note } : {}),
+      });
+      if (decision === "accept") {
+        const resolvedProposal = readInboxProposal(result.task);
+        setDispatchedNotice({
+          sourceTaskId: detail.task.id,
+          botId: resolvedProposal?.targetBotId ?? detail.task.assignedBotId ?? null,
+          conversationId: result.dispatchedConversationId ?? null,
+          threadId: result.dispatchedThreadId ?? null,
+          taskId: result.dispatchedTaskId ?? null,
+        });
+      } else {
+        setDispatchedNotice((prev) => (prev?.sourceTaskId === detail.task.id ? null : prev));
+      }
+      setProposalNote("");
+      setProposalNoteOpen(false);
+      bumpBotvisEventVersion();
+      await loadDetail();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Failed to resolve proposal", "处理提案失败"),
+      );
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const inspectedHandoff: HandoffRecord | null =
     detail?.handoffs.find((h) => h.id === selectedHandoffId) ?? detail?.handoffs[0] ?? null;
 
+  const inboxProposal = detail ? readInboxProposal(detail.task) : null;
+  const pendingProposal = detail ? isPendingInboxProposal(detail.task) : false;
   const taskSessionTarget = detail ? extractTaskSessionTarget(detail.task) : null;
+  const activeDispatchedNotice =
+    dispatchedNotice && detail && dispatchedNotice.sourceTaskId === detail.task.id
+      ? dispatchedNotice
+      : null;
+
+  const openTargetSession = (target: {
+    readonly botId?: string | null | undefined;
+    readonly conversationId?: string | null | undefined;
+    readonly threadId?: string | null | undefined;
+    readonly taskId?: string | null | undefined;
+  }) => {
+    if (target.conversationId) {
+      const targetBotId = target.botId ?? detail?.task.assignedBotId ?? null;
+      if (targetBotId) {
+        selectBotvisBot(targetBotId);
+        setBotvisDraftConversation(targetBotId, false);
+        selectBotvisConversation(targetBotId, target.conversationId);
+        setBotvisWorkspaceMode("bot");
+        closeBotvisTaskDrawer();
+        void navigate({ to: "/$", params: { _splat: "botvis" } });
+        return;
+      }
+    }
+    if (target.threadId && environmentId) {
+      closeBotvisTaskDrawer();
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: {
+          environmentId,
+          threadId: ThreadId.make(target.threadId),
+        },
+      });
+      return;
+    }
+    if (target.taskId) {
+      openBotvisTaskDrawer(target.taskId);
+    }
+  };
 
   const handleRetryTask = async () => {
     if (!detail) return;
@@ -196,9 +291,10 @@ export function TaskDetailDrawer() {
   const handleOpenTaskSession = () => {
     if (!detail || !taskSessionTarget) return;
     if (taskSessionTarget.kind === "conversation") {
-      const targetBotId = detail.task.assignedBotId ?? null;
+      const targetBotId = resolveTaskTargetBotId(detail.task);
       if (targetBotId) {
         selectBotvisBot(targetBotId);
+        setBotvisDraftConversation(targetBotId, false);
         selectBotvisConversation(targetBotId, taskSessionTarget.conversationId);
         setBotvisWorkspaceMode("bot");
         closeBotvisTaskDrawer();
@@ -234,14 +330,59 @@ export function TaskDetailDrawer() {
                   ? t(`Task ${activeTaskId}`, `任务 ${activeTaskId}`)
                   : t("Task Details", "任务详情"))}
             </SheetTitle>
-            {detail ? <TaskStatusBadge status={detail.task.status} /> : null}
-            {detail?.task.needsAction ? (
-              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-medium text-primary">
-                <span className="inline-block size-1.5 rounded-full bg-primary" />
-                {t("Needs Action", "待处理")}
-              </span>
+            {detail ? (
+              inboxProposal ? (
+                <>
+                  <span
+                    className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                      inboxProposal.kind === "finding"
+                        ? "bg-sky-500/14 text-sky-700 dark:text-sky-300"
+                        : "bg-amber-500/14 text-amber-700 dark:text-amber-300"
+                    }`}
+                  >
+                    {inboxProposal.kind === "finding" ? (
+                      <LightbulbIcon className="size-3" />
+                    ) : (
+                      <SparklesIcon className="size-3" />
+                    )}
+                    {inboxProposal.kind === "finding"
+                      ? t("Finding", "洞察")
+                      : t("Proposed Task", "任务提案")}
+                  </span>
+                  {pendingProposal ? (
+                    <Badge
+                      size="sm"
+                      variant={inboxProposal.kind === "finding" ? "info" : "warning"}
+                    >
+                      {inboxProposal.kind === "finding"
+                        ? t("Needs Review", "待查看")
+                        : t("Action Needed", "待确认")}
+                    </Badge>
+                  ) : inboxProposal.resolution ? (
+                    <Badge size="sm" variant="secondary">
+                      {inboxProposal.resolution === "acknowledged"
+                        ? t("Acknowledged", "已知悉")
+                        : inboxProposal.resolution === "accepted"
+                          ? t("Accepted", "已接受")
+                          : t("Dismissed", "已忽略")}
+                    </Badge>
+                  ) : (
+                    <TaskStatusBadge status={detail.task.status} />
+                  )}
+                </>
+              ) : (
+                <>
+                  <TaskStatusBadge status={detail.task.status} />
+                  {detail.task.needsAction ? (
+                    <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-medium text-primary">
+                      <span className="inline-block size-1.5 rounded-full bg-primary" />
+                      {t("Needs Action", "待处理")}
+                    </span>
+                  ) : null}
+                </>
+              )
             ) : null}
-            {detail && !detail.task.isRead ? (
+            {detail && !detail.task.isRead && !pendingProposal ? (
               <span className="font-mono text-[11px] text-muted-foreground">
                 {t("Unread", "未读")}
               </span>
@@ -271,14 +412,19 @@ export function TaskDetailDrawer() {
 
           {detail ? (
             <div className="flex flex-wrap items-center gap-2 pt-2">
-              {(taskSessionTarget?.kind === "conversation" && detail.task.assignedBotId) ||
+              {(taskSessionTarget?.kind === "conversation" &&
+                resolveTaskTargetBotId(detail.task)) ||
               (taskSessionTarget?.kind === "thread" && environmentId) ? (
-                <Button size="xs" variant="default" onClick={handleOpenTaskSession}>
+                <Button
+                  size="xs"
+                  variant={pendingProposal ? "outline" : "default"}
+                  onClick={handleOpenTaskSession}
+                >
                   <ExternalLinkIcon className="size-3.5" />
-                  {t("Open Session", "进入会话")}
+                  {pendingProposal ? t("Source Chat", "来源对话") : t("Open Session", "进入会话")}
                 </Button>
               ) : null}
-              {!detail.task.isRead ? (
+              {!detail.task.isRead && !pendingProposal ? (
                 <Button
                   size="xs"
                   variant="outline"
@@ -300,7 +446,7 @@ export function TaskDetailDrawer() {
                   {busyAction === "retry" ? t("Retrying...", "重试中...") : t("Retry", "重试")}
                 </Button>
               ) : null}
-              {canAbandonTask(detail.task) ? (
+              {canAbandonTask(detail.task) && !pendingProposal ? (
                 <Button
                   size="xs"
                   variant="destructive-outline"
@@ -343,6 +489,225 @@ export function TaskDetailDrawer() {
 
             {detail ? (
               <div className="divide-y divide-border">
+                {activeDispatchedNotice ? (
+                  <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/8 px-3 py-2 text-xs">
+                    <div className="flex min-w-0 items-center gap-2 text-emerald-700 dark:text-emerald-300">
+                      <CheckCircle2Icon className="size-3.5 shrink-0" />
+                      <span className="truncate font-medium">
+                        {t("Accepted and dispatched", "已接受并派发执行")}
+                      </span>
+                    </div>
+                    {activeDispatchedNotice.conversationId ||
+                    activeDispatchedNotice.threadId ||
+                    activeDispatchedNotice.taskId ? (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        onClick={() => openTargetSession(activeDispatchedNotice)}
+                      >
+                        <ArrowUpRightIcon className="size-3" />
+                        {activeDispatchedNotice.conversationId || activeDispatchedNotice.threadId
+                          ? t("Open Session", "打开执行会话")
+                          : t("Inspect Task", "查看派发任务")}
+                      </Button>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                {inboxProposal ? (
+                  <section className="space-y-2.5 py-4 first:pt-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                        {inboxProposal.kind === "finding" ? (
+                          <LightbulbIcon className="size-3.5 text-sky-600 dark:text-sky-400" />
+                        ) : (
+                          <SparklesIcon className="size-3.5 text-amber-600 dark:text-amber-400" />
+                        )}
+                        {inboxProposal.kind === "finding"
+                          ? t("Inbox Finding", "收件箱洞察")
+                          : t("Inbox Proposal", "任务提案")}
+                      </h3>
+                      {inboxProposal.sourceLabel ? (
+                        <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                          {inboxProposal.sourceLabel}
+                        </span>
+                      ) : null}
+                    </div>
+
+                    <div className="space-y-2.5 rounded-lg border border-border bg-card p-3.5 text-xs">
+                      {inboxProposal.recommendation ? (
+                        <div className="rounded-md bg-muted/55 px-2.5 py-2 text-xs leading-relaxed text-foreground/90">
+                          <span className="font-medium text-foreground">
+                            {t("Recommendation: ", "建议：")}
+                          </span>
+                          {inboxProposal.recommendation}
+                        </div>
+                      ) : null}
+
+                      {inboxProposal.evidence && inboxProposal.evidence.length > 0 ? (
+                        <div className="space-y-1">
+                          <div className="text-[11px] font-medium text-muted-foreground">
+                            {t("Evidence", "依据")}
+                          </div>
+                          <ul className="space-y-0.5 border-l-2 border-border pl-2.5 font-mono text-[11px] text-muted-foreground">
+                            {inboxProposal.evidence.map((line) => (
+                              <li key={line} className="break-all leading-snug">
+                                {line}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : null}
+
+                      {pendingProposal ? (
+                        <div className="space-y-2 border-t border-border pt-2.5">
+                          {proposalNoteOpen ? (
+                            <div className="flex items-center gap-1.5">
+                              <Input
+                                size="sm"
+                                value={proposalNote}
+                                onChange={(e) => setProposalNote(e.target.value)}
+                                placeholder={t(
+                                  "Add direction or constraint before running...",
+                                  "补充决策或约束条件再执行...",
+                                )}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" && !e.shiftKey) {
+                                    e.preventDefault();
+                                    void handleResolveProposal("accept");
+                                  }
+                                }}
+                              />
+                              <Button
+                                size="xs"
+                                disabled={busyAction !== null}
+                                onClick={() => void handleResolveProposal("accept")}
+                              >
+                                {t("Run", "执行")}
+                              </Button>
+                            </div>
+                          ) : null}
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {inboxProposal.kind === "finding" ? (
+                              <>
+                                <Button
+                                  size="xs"
+                                  variant="default"
+                                  disabled={busyAction !== null}
+                                  data-testid="task-drawer-proposal-ack"
+                                  onClick={() => void handleResolveProposal("acknowledge")}
+                                >
+                                  <CheckIcon className="size-3.5" />
+                                  {busyAction === "proposal:acknowledge"
+                                    ? t("Saving...", "处理中...")
+                                    : t("Got it", "知道了")}
+                                </Button>
+                                <Button
+                                  size="xs"
+                                  variant="outline"
+                                  disabled={busyAction !== null}
+                                  data-testid="task-drawer-proposal-accept"
+                                  onClick={() => void handleResolveProposal("accept")}
+                                >
+                                  <ArrowUpRightIcon className="size-3.5" />
+                                  {busyAction === "proposal:accept"
+                                    ? t("Dispatching...", "派发中...")
+                                    : t("Run as Task", "转为任务")}
+                                </Button>
+                              </>
+                            ) : (
+                              <Button
+                                size="xs"
+                                variant="default"
+                                disabled={busyAction !== null}
+                                data-testid="task-drawer-proposal-accept"
+                                onClick={() => void handleResolveProposal("accept")}
+                              >
+                                <CheckIcon className="size-3.5" />
+                                {busyAction === "proposal:accept"
+                                  ? t("Accepting...", "派发中...")
+                                  : t("Accept", "接受并执行")}
+                              </Button>
+                            )}
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              disabled={busyAction !== null}
+                              onClick={() => setProposalNoteOpen((prev) => !prev)}
+                            >
+                              <MessageSquarePlusIcon className="size-3.5" />
+                              {t("Add Note", "补充说明")}
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              disabled={busyAction !== null}
+                              data-testid="task-drawer-proposal-dismiss"
+                              onClick={() => void handleResolveProposal("dismiss")}
+                            >
+                              <XIcon className="size-3.5" />
+                              {t("Dismiss", "忽略")}
+                            </Button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2.5">
+                          <div className="space-y-0.5 text-[11px] text-muted-foreground">
+                            <div>
+                              {inboxProposal.resolution === "acknowledged"
+                                ? t("Marked as acknowledged", "已标记为「知道了」")
+                                : inboxProposal.resolution === "accepted"
+                                  ? t("Accepted and dispatched", "已接受并派发执行")
+                                  : t("Dismissed", "已忽略")}
+                              {inboxProposal.resolvedAt
+                                ? ` · ${formatRelativeTime(inboxProposal.resolvedAt)}`
+                                : ""}
+                            </div>
+                            {inboxProposal.resolvedNote ? (
+                              <div className="text-foreground/90">{inboxProposal.resolvedNote}</div>
+                            ) : null}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            {inboxProposal.dispatchedConversationId ||
+                            inboxProposal.dispatchedThreadId ||
+                            inboxProposal.dispatchedTaskId ? (
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                onClick={() =>
+                                  openTargetSession({
+                                    botId: inboxProposal.targetBotId ?? detail.task.assignedBotId,
+                                    conversationId: inboxProposal.dispatchedConversationId,
+                                    threadId: inboxProposal.dispatchedThreadId,
+                                    taskId: inboxProposal.dispatchedTaskId,
+                                  })
+                                }
+                              >
+                                <ArrowUpRightIcon className="size-3" />
+                                {inboxProposal.dispatchedConversationId ||
+                                inboxProposal.dispatchedThreadId
+                                  ? t("Open Session", "打开执行会话")
+                                  : t("Inspect Task", "查看派发任务")}
+                              </Button>
+                            ) : null}
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              disabled={busyAction !== null}
+                              data-testid="task-drawer-proposal-reopen"
+                              onClick={() => void handleResolveProposal("reopen")}
+                            >
+                              <RotateCcwIcon className="size-3" />
+                              {t("Reopen", "重新打开")}
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </section>
+                ) : null}
+
                 {detail.task.description ? (
                   <section className="space-y-2 py-4 first:pt-1">
                     <h3 className="text-xs font-semibold text-foreground">

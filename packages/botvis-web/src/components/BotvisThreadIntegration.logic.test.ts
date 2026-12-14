@@ -18,6 +18,7 @@ import {
   isBotModeThreadId,
   normalizeBotvisMessageIdCandidates,
   resolveLinkedTasksForEnrichment,
+  resolveTaskNavigationTarget,
   summarizeThreadOverlayContext,
 } from "./BotvisThreadIntegration.logic.ts";
 
@@ -80,7 +81,8 @@ function makeTask(overrides: Partial<Task> = {}): Task {
     title: overrides.title ?? "Check API",
     description: overrides.description ?? "Verify contract endpoints",
     scope: overrides.scope ?? "project",
-    primaryProjectId: overrides.primaryProjectId ?? "proj-2",
+    primaryProjectId:
+      overrides.primaryProjectId !== undefined ? overrides.primaryProjectId : "proj-2",
     parentTaskId: overrides.parentTaskId ?? null,
     sourceConversationId: overrides.sourceConversationId ?? null,
     scheduleId: overrides.scheduleId ?? null,
@@ -184,24 +186,50 @@ describe("BotvisThreadIntegration logic", () => {
       primaryProjectId: "proj-2",
     });
 
+    const botDispatchedProjectTask = makeTask({
+      id: "task-bot-proj",
+      scope: "project",
+      assignedBotId: "bot-reviewer",
+      primaryProjectId: "proj-2",
+      sourceConversationId: "conv-1",
+      metadata: { threadId: "botvis:task:task-bot-proj" },
+    });
+    const botToBotTask = makeTask({
+      id: "task-bot-conv",
+      scope: "project",
+      assignedBotId: "bot-reviewer",
+      primaryProjectId: "proj-2",
+      sourceConversationId: "conv-1",
+      metadata: {
+        targetBotId: "bot-reviewer",
+        targetConversationId: "conv-2",
+        threadId: "botvis:conv:conv-2",
+      },
+    });
     const enrichment: ThreadTurnEnrichment = {
       threadId: "thread-1",
       messageId: "assist-1",
       botId: null,
       projectId: "proj-1",
-      dispatchedTaskIds: ["task-bot", "task-proj", "task-missing"],
+      dispatchedTaskIds: [
+        "task-bot",
+        "task-proj",
+        "task-bot-proj",
+        "task-bot-conv",
+        "task-missing",
+      ],
       createdAt: "2026-12-07T01:00:00.000Z",
       updatedAt: "2026-12-07T01:00:00.000Z",
     };
 
     const linked = resolveLinkedTasksForEnrichment({
       enrichment,
-      tasks: [botTask, projectTask, childTask],
+      tasks: [botTask, projectTask, childTask, botDispatchedProjectTask, botToBotTask],
       botsById: new Map([[bot.id, bot]]),
       projectsById: new Map([[proj2.id, proj2]]),
     });
 
-    expect(linked).toHaveLength(2);
+    expect(linked).toHaveLength(4);
     expect(linked[0]).toMatchObject({
       targetKind: "bot",
       targetLabel: "CodeReviewer",
@@ -212,6 +240,124 @@ describe("BotvisThreadIntegration logic", () => {
       targetLabel: "backend-api",
     });
     expect(linked[1]?.childTasks).toHaveLength(1);
+    expect(linked[2]).toMatchObject({
+      targetKind: "project",
+      targetLabel: "backend-api",
+    });
+    expect(linked[3]).toMatchObject({
+      targetKind: "bot",
+      targetLabel: "CodeReviewer",
+    });
+  });
+
+  it("navigates bot-dispatched project tasks to their project thread instead of looping back to the bot conversation", () => {
+    const projectTask = makeTask({
+      id: "task-img2url",
+      scope: "project",
+      assignedBotId: "bot-ops",
+      primaryProjectId: "proj-img2url",
+      sourceConversationId: "conv-ops-1",
+      metadata: {
+        threadId: "botvis:task:task-img2url",
+        sourceThreadId: "botvis:conv:conv-ops-1",
+      },
+    });
+    const botOrigin = {
+      isBotMode: true,
+      botId: "bot-ops",
+      conversationId: "conv-ops-1",
+      threadId: "botvis:conv:conv-ops-1",
+    };
+
+    expect(resolveTaskNavigationTarget(projectTask, botOrigin)).toEqual({
+      kind: "thread",
+      threadId: "botvis:task:task-img2url",
+    });
+
+    // When already viewing the project thread itself, open the task drawer instead of a no-op.
+    expect(
+      resolveTaskNavigationTarget(projectTask, {
+        isBotMode: false,
+        threadId: "botvis:task:task-img2url",
+      }),
+    ).toEqual({
+      kind: "drawer",
+      taskId: "task-img2url",
+    });
+
+    // Combined multi-project bot session or bot-to-bot delegation navigates to targetConversationId.
+    const combinedBotTask = makeTask({
+      id: "task-combined",
+      scope: "portfolio",
+      assignedBotId: "bot-ops",
+      primaryProjectId: null,
+      sourceConversationId: "conv-ops-1",
+      metadata: {
+        targetConversationId: "conv-combined-2",
+        threadId: "botvis:conv:conv-combined-2",
+      },
+    });
+    expect(resolveTaskNavigationTarget(combinedBotTask, botOrigin)).toEqual({
+      kind: "bot",
+      botId: "bot-ops",
+      conversationId: "conv-combined-2",
+    });
+    expect(
+      resolveTaskNavigationTarget(combinedBotTask, {
+        isBotMode: true,
+        botId: "bot-ops",
+        conversationId: "conv-combined-2",
+      }),
+    ).toEqual({
+      kind: "drawer",
+      taskId: "task-combined",
+    });
+
+    // Multi-project per_project parent task with no thread/conversation opens task drawer.
+    const portfolioParent = makeTask({
+      id: "task-parent",
+      scope: "portfolio",
+      assignedBotId: "bot-ops",
+      primaryProjectId: null,
+      sourceConversationId: "conv-ops-1",
+      metadata: { executionMode: "per_project", targetCount: 2 },
+    });
+    expect(resolveTaskNavigationTarget(portfolioParent, botOrigin)).toEqual({
+      kind: "drawer",
+      taskId: "task-parent",
+    });
+
+    // Bot-scoped task without explicit targetConversationId opened from a project thread falls back to bot conversation.
+    const legacyBotTask = makeTask({
+      id: "task-bot-legacy",
+      scope: "bot",
+      assignedBotId: "bot-ops",
+      primaryProjectId: null,
+      sourceConversationId: "conv-ops-1",
+    });
+    expect(
+      resolveTaskNavigationTarget(legacyBotTask, {
+        isBotMode: false,
+        threadId: "thread-proj-1",
+      }),
+    ).toEqual({
+      kind: "bot",
+      botId: "bot-ops",
+      conversationId: "conv-ops-1",
+    });
+    // Legacy botvis:conv:* threadId without targetConversationId still routes to bot mode.
+    const convThreadOnlyTask = makeTask({
+      id: "task-conv-thread-only",
+      scope: "bot",
+      assignedBotId: "bot-ops",
+      primaryProjectId: null,
+      metadata: { threadId: "botvis:conv:conv-ops-9" },
+    });
+    expect(resolveTaskNavigationTarget(convThreadOnlyTask, botOrigin)).toEqual({
+      kind: "bot",
+      botId: "bot-ops",
+      conversationId: "conv-ops-9",
+    });
   });
 
   it("hides project composer overlay when context has no tasks, proposals, or citations", () => {

@@ -43,6 +43,7 @@ func (s *Server) registerTaskRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+botvisBasePath+"/tasks", s.handleCreateTask)
 	mux.HandleFunc("POST "+botvisBasePath+"/tasks/{taskId}/children", s.handleCreateChildTask)
 	mux.HandleFunc("POST "+botvisBasePath+"/tasks/{taskId}/route", s.handleRouteTask)
+	mux.HandleFunc("POST "+botvisBasePath+"/tasks/{taskId}/proposal/resolve", s.handleResolveTaskProposal)
 	mux.HandleFunc("POST "+botvisBasePath+"/tasks/read-receipts", s.handleTaskReadReceipts)
 	mux.HandleFunc("POST "+botvisBasePath+"/tasks/batch", s.handleBatchTaskAction)
 	mux.HandleFunc("GET "+botvisBasePath+"/tasks/{taskId}/timeline", s.handleGetTaskTimeline)
@@ -741,6 +742,41 @@ func (s *Server) handleRouteTask(w http.ResponseWriter, r *http.Request) {
 			ResourceID:   taskID,
 		}, nil
 	})
+}
+
+func (s *Server) handleResolveTaskProposal(w http.ResponseWriter, r *http.Request) {
+	if s.proxyToUpstreamWithAuth(w, r) {
+		return
+	}
+	if !s.requireControlPlane(w) {
+		return
+	}
+	taskID := strings.TrimSpace(r.PathValue("taskId"))
+	if taskID == "" {
+		writeDomainError(w, domain.NewValidationError("Missing route parameter ':taskId'"))
+		return
+	}
+	var body domain.ResolveTaskProposalInput
+	if !decodeJSONObject(w, r, &body) {
+		return
+	}
+	decision := strings.TrimSpace(body.Decision)
+	switch decision {
+	case "accept":
+		writeErrorJSON(w, http.StatusServiceUnavailable, "UPSTREAM_UNAVAILABLE", "accepting a proposal requires the upstream runtime")
+		return
+	case "acknowledge", "dismiss", "reopen":
+	default:
+		writeDomainError(w, domain.NewValidationError("Invalid proposal decision %q. Expected accept, acknowledge, dismiss, or reopen.", body.Decision))
+		return
+	}
+	body.Decision = decision
+	res, err := s.cp.ResolveTaskProposal(r.Context(), taskID, body)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleTaskReadReceipts(w http.ResponseWriter, r *http.Request) {

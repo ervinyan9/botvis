@@ -46,6 +46,7 @@ interface MarkdownFileLinkProps {
   /** No thread panel: `onOpenInPanel` opens the file in a window, after media. */
   opensInFileWindow?: boolean | undefined;
   onOpen?: (() => Promise<AtomCommandResult<unknown, unknown>>) | undefined;
+  onOpenWithDefaultApp?: (() => Promise<AtomCommandResult<unknown, unknown>>) | undefined;
   onOpenInPanel: (panelPath: string, line: number | undefined) => void;
   resolveDragPath: () => Promise<string>;
   resolveCopyPaths: () => Promise<ReturnType<typeof markdownFileCopyPaths>>;
@@ -73,6 +74,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
   threadRef,
   opensInFileWindow = false,
   onOpen,
+  onOpenWithDefaultApp,
   onOpenInPanel,
   openInEditorMenuLabel,
   onOpenInBrowser,
@@ -109,6 +111,44 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
       } catch (cause) {
         reportMarkdownActionFailure(
           { operation: "open-file-in-editor", target: targetPath },
+          cause,
+        );
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt("Unable to open file"),
+            description: errorToastDescription(cause),
+          }),
+        );
+      }
+    })();
+  };
+
+  const handleOpenWithDefaultApp = () => {
+    if (!onOpenWithDefaultApp) {
+      return;
+    }
+    void (async () => {
+      try {
+        const result = await onOpenWithDefaultApp();
+        if (result._tag === "Success" || isAtomCommandInterrupted(result)) {
+          return;
+        }
+        reportMarkdownActionFailure(
+          { operation: "open-file-in-default-app", target: targetPath },
+          result.cause,
+        );
+        const error = squashAtomCommandFailure(result);
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt("Unable to open file"),
+            description: errorToastDescription(error),
+          }),
+        );
+      } catch (cause) {
+        reportMarkdownActionFailure(
+          { operation: "open-file-in-default-app", target: targetPath },
           cause,
         );
         toastManager.add(
@@ -268,6 +308,9 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
         [
           ...(onOpenMedia ? ([{ id: "preview-media", label: gt("Preview media") }] as const) : []),
           ...(onOpen ? ([{ id: "open", label: openInEditorMenuLabel }] as const) : []),
+          ...(onOpenWithDefaultApp
+            ? ([{ id: "open-default", label: gt("Open with default app") }] as const)
+            : []),
           ...(onOpenInBrowser
             ? ([{ id: "open-in-browser", label: gt("Open in integrated browser") }] as const)
             : []),
@@ -284,6 +327,10 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
       }
       if (clicked === "open") {
         handleOpenInEditor();
+        return;
+      }
+      if (clicked === "open-default") {
+        handleOpenWithDefaultApp();
         return;
       }
       if (clicked === "open-in-browser") {
@@ -433,6 +480,7 @@ function areMarkdownFileLinkPropsEqual(
     previous.isAppBundle === next.isAppBundle &&
     previous.opensInFileWindow === next.opensInFileWindow &&
     previous.onOpen === next.onOpen &&
+    previous.onOpenWithDefaultApp === next.onOpenWithDefaultApp &&
     previous.onOpenInPanel === next.onOpenInPanel &&
     previous.openInEditorMenuLabel === next.openInEditorMenuLabel &&
     previous.onOpenInBrowser === next.onOpenInBrowser &&

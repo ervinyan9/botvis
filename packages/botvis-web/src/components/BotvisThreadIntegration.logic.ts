@@ -21,7 +21,9 @@ import type {
 
 import type { BotRosterItem } from "../api.ts";
 import type { BotvisLocale } from "../i18n.ts";
+import { extractConversationIdFromHostThreadId } from "../scheduledTasksAdapter.ts";
 import { extractMessageProjectAction } from "./BotProjectActionDialog.tsx";
+import { extractTaskSessionTarget } from "./BotTaskStatusBar.logic.ts";
 import {
   loadMentionUsage,
   rankBotCandidates,
@@ -214,6 +216,162 @@ export interface LinkedEnrichmentTaskItem {
   readonly targetLabel: string;
 }
 
+export interface TaskNavigationOriginContext {
+  readonly isBotMode?: boolean | undefined;
+  readonly botId?: string | null | undefined;
+  readonly conversationId?: string | null | undefined;
+  readonly threadId?: string | null | undefined;
+}
+
+export type ResolvedTaskNavigationTarget =
+  | {
+      readonly kind: "bot";
+      readonly botId: string;
+      readonly conversationId: string | null;
+    }
+  | {
+      readonly kind: "thread";
+      readonly threadId: string;
+    }
+  | {
+      readonly kind: "drawer";
+      readonly taskId: string;
+    };
+
+export function resolveTaskTargetBotId(task: Task): string | null {
+  const metaTargetBotId =
+    typeof task.metadata?.targetBotId === "string" && task.metadata.targetBotId.trim().length > 0
+      ? task.metadata.targetBotId.trim()
+      : null;
+  if (metaTargetBotId) return metaTargetBotId;
+  return typeof task.assignedBotId === "string" && task.assignedBotId.trim().length > 0
+    ? task.assignedBotId.trim()
+    : null;
+}
+
+export function resolveTaskTargetDisplay(input: {
+  readonly task: Task;
+  readonly childTasks?: ReadonlyArray<Task> | undefined;
+  readonly botsById: ReadonlyMap<string, Pick<BotProfile, "id" | "name">>;
+  readonly projectsById: ReadonlyMap<string, Pick<ProjectInstance, "id" | "name">>;
+}): { readonly targetKind: "bot" | "project"; readonly targetLabel: string } {
+  const { task, botsById, projectsById } = input;
+  const childTasks = input.childTasks ?? [];
+  const targetBotId = resolveTaskTargetBotId(task);
+  const bot = targetBotId ? botsById.get(targetBotId) : undefined;
+  const primaryProject = task.primaryProjectId
+    ? projectsById.get(task.primaryProjectId)
+    : undefined;
+  const sessionTarget = extractTaskSessionTarget(toInboxTask(task));
+
+  const targetsBotSession =
+    sessionTarget?.kind === "conversation" ||
+    (sessionTarget?.kind === "thread" &&
+      extractConversationIdFromHostThreadId(sessionTarget.threadId) !== null) ||
+    (typeof task.metadata?.targetBotId === "string" && task.metadata.targetBotId.trim().length > 0);
+
+  if (targetsBotSession && bot) {
+    return { targetKind: "bot", targetLabel: bot.name };
+  }
+
+  const targetsProjectSession =
+    (sessionTarget?.kind === "thread" &&
+      extractConversationIdFromHostThreadId(sessionTarget.threadId) === null) ||
+    (task.scope === "project" && primaryProject !== undefined);
+
+  if (targetsProjectSession) {
+    return {
+      targetKind: "project",
+      targetLabel:
+        primaryProject?.name ??
+        (childTasks.length > 0 ? `${childTasks.length} projects` : task.scope),
+    };
+  }
+
+  if (task.scope === "portfolio" && childTasks.length > 0) {
+    return {
+      targetKind: "project",
+      targetLabel: `${childTasks.length} projects`,
+    };
+  }
+
+  if (bot) {
+    return { targetKind: "bot", targetLabel: bot.name };
+  }
+
+  return {
+    targetKind: "project",
+    targetLabel:
+      primaryProject?.name ??
+      (childTasks.length > 0 ? `${childTasks.length} projects` : task.scope),
+  };
+}
+
+export function resolveTaskNavigationTarget(
+  task: Task,
+  current?: TaskNavigationOriginContext,
+): ResolvedTaskNavigationTarget {
+  const sessionTarget = extractTaskSessionTarget(toInboxTask(task));
+  const targetBotId = resolveTaskTargetBotId(task);
+  const isSameBotConversation = (botId: string, conversationId: string | null) =>
+    Boolean(
+      current?.isBotMode &&
+      current.botId === botId &&
+      (conversationId === null || current.conversationId === conversationId),
+    );
+
+  if (sessionTarget?.kind === "conversation") {
+    if (targetBotId) {
+      if (isSameBotConversation(targetBotId, sessionTarget.conversationId)) {
+        return { kind: "drawer", taskId: task.id };
+      }
+      return {
+        kind: "bot",
+        botId: targetBotId,
+        conversationId: sessionTarget.conversationId,
+      };
+    }
+    return { kind: "drawer", taskId: task.id };
+  }
+
+  if (sessionTarget?.kind === "thread") {
+    const convIdFromThread = extractConversationIdFromHostThreadId(sessionTarget.threadId);
+    if (convIdFromThread && targetBotId) {
+      if (isSameBotConversation(targetBotId, convIdFromThread)) {
+        return { kind: "drawer", taskId: task.id };
+      }
+      return {
+        kind: "bot",
+        botId: targetBotId,
+        conversationId: convIdFromThread,
+      };
+    }
+    if (!current?.isBotMode && current?.threadId === sessionTarget.threadId) {
+      return { kind: "drawer", taskId: task.id };
+    }
+    return {
+      kind: "thread",
+      threadId: sessionTarget.threadId,
+    };
+  }
+
+  if (task.scope === "bot" && targetBotId) {
+    const fallbackConvId =
+      typeof task.sourceConversationId === "string" && task.sourceConversationId.trim().length > 0
+        ? task.sourceConversationId.trim()
+        : null;
+    if (!isSameBotConversation(targetBotId, fallbackConvId)) {
+      return {
+        kind: "bot",
+        botId: targetBotId,
+        conversationId: fallbackConvId,
+      };
+    }
+  }
+
+  return { kind: "drawer", taskId: task.id };
+}
+
 export function resolveLinkedTasksForEnrichment(input: {
   readonly enrichment: ThreadTurnEnrichment | null;
   readonly tasks: ReadonlyArray<Task>;
@@ -237,16 +395,12 @@ export function resolveLinkedTasksForEnrichment(input: {
     seen.add(taskId);
 
     const childTasks = input.tasks.filter((candidate) => candidate.parentTaskId === task.id);
-    const bot = task.assignedBotId ? input.botsById.get(task.assignedBotId) : undefined;
-    const primaryProject = task.primaryProjectId
-      ? input.projectsById.get(task.primaryProjectId)
-      : undefined;
-
-    const targetKind: "bot" | "project" = bot ? "bot" : "project";
-    const targetLabel =
-      bot?.name ??
-      primaryProject?.name ??
-      (childTasks.length > 0 ? `${childTasks.length} projects` : task.scope);
+    const { targetKind, targetLabel } = resolveTaskTargetDisplay({
+      task,
+      childTasks,
+      botsById: input.botsById,
+      projectsById: input.projectsById,
+    });
 
     resolved.push({
       task,

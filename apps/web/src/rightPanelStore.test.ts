@@ -1019,7 +1019,7 @@ describe("rightPanelStore", () => {
     });
   });
 
-  it("keeps attachment previews when their workspace is unavailable", () => {
+  it("keeps attachment and host-path previews when their workspace is unavailable", () => {
     const attachment = {
       type: "file" as const,
       id: "thread-A-attachment-pdf",
@@ -1028,6 +1028,7 @@ describe("rightPanelStore", () => {
       sizeBytes: 42,
     };
     useRightPanelStore.getState().openFile(refA, "README.md");
+    useRightPanelStore.getState().openFile(refA, "/tmp/qa.txt");
     useRightPanelStore.getState().openAttachment(refA, attachment);
 
     useRightPanelStore.getState().reconcileFileSurfaces(refA, false);
@@ -1036,6 +1037,13 @@ describe("rightPanelStore", () => {
       isOpen: true,
       activeSurfaceId: "attachment:thread-A-attachment-pdf",
       surfaces: [
+        {
+          id: "file:/tmp/qa.txt",
+          kind: "file",
+          relativePath: "/tmp/qa.txt",
+          revealLine: null,
+          revealRequestId: 1,
+        },
         {
           id: "attachment:thread-A-attachment-pdf",
           kind: "file",

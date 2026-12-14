@@ -1,11 +1,20 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { DownloadIcon, CopyIcon, CheckIcon, Code2Icon, EyeIcon, Table2Icon } from "lucide-react";
+import {
+  DownloadIcon,
+  CopyIcon,
+  CheckIcon,
+  Code2Icon,
+  ExternalLinkIcon,
+  EyeIcon,
+  Table2Icon,
+} from "lucide-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { m, type MessageResolver } from "~/i18n/messages";
 import { namedClipboardTarget, useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { Spinner } from "~/components/ui/spinner";
 import {
   type AssetResource,
+  AuthOrchestrationOperateScope,
   AuthPreviewOperateScope,
   type EditorId,
   type EnvironmentId,
@@ -87,6 +96,7 @@ import { useEnvironmentHttpBaseUrl, usePrimaryEnvironmentId } from "~/state/envi
 import { hostEnvironmentIdAtom } from "~/state/primaryEnvironment";
 import { previewEnvironment } from "~/state/preview";
 import { serverEnvironment } from "~/state/server";
+import { shellEnvironment } from "~/state/shell";
 import { useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useAtomQueryRunner } from "~/state/use-atom-query-runner";
@@ -125,9 +135,11 @@ import { resolveCenteredFileLineScrollTop } from "./fileLineReveal";
 import { DiffCommentAnnotation } from "../diffs/DiffCommentAnnotation";
 import { projectFileCacheKey } from "./fileContentRevision";
 import {
+  HOST_FILE_FALLBACK_CWD,
   filePreviewReadErrorMessage,
   isMarkdownPreviewFile,
   resolveFilePreviewPath,
+  resolveProjectReadFileCwd,
   shouldShowFileExplorer,
   hostFileDownloadResource,
   workspaceAssetResource,
@@ -491,7 +503,7 @@ function WorkspaceDocumentPreview(props: {
     : props.draft || props.threadRef === undefined
       ? {
           _tag: "draft-workspace-file" as const,
-          cwd: props.workspaceRoot,
+          cwd: props.workspaceRoot.trim().length > 0 ? props.workspaceRoot : HOST_FILE_FALLBACK_CWD,
           path: props.absolutePath,
         }
       : {
@@ -1265,6 +1277,7 @@ export default function FilePreviewPanel({
   const defaultWordWrap = useClientSettings((settings) => settings.wordWrap);
   const [wordWrapOverride, setWordWrapOverride] = useState<boolean | null>(null);
   const wordWrap = wordWrapOverride ?? defaultWordWrap;
+  const canOperateHost = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const canOperatePreview = useEnvironmentScope(environmentId, AuthPreviewOperateScope);
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const hostEnvironmentId = useAtomValue(hostEnvironmentIdAtom);
@@ -1277,6 +1290,9 @@ export default function FilePreviewPanel({
     refresh: true,
   });
   const openPreview = useAtomCommand(previewEnvironment.open, {
+    reportFailure: false,
+  });
+  const openInEditor = useAtomCommand(shellEnvironment.openInEditor, {
     reportFailure: false,
   });
   const isVideo = relativePath !== null && isWorkspaceVideoPreviewPath(relativePath);
@@ -1472,17 +1488,19 @@ export default function FilePreviewPanel({
       : relativePath && attachment === undefined
         ? resolvePathLinkTarget(relativePath, cwd)
         : null;
+  const readCwd = resolveProjectReadFileCwd(cwd, relativePath);
   const onFilePostRender = useFileLineReveal(relativePath, revealLine, revealRequestId);
   // Mounting the file read under the workspace mutation id refetches it after each mutation.
   useAtomMount(
     canReadFiles &&
       attachment === undefined &&
       relativePath !== null &&
+      readCwd !== null &&
       // Skip mutation reads for media and documents; folders still detect conversion to files.
       (isFolder || (!isMedia && !isPdf && !isDocument)) &&
       !selectedFilePending
       ? revisionedQuery(
-          getProjectFileQueryAtom(environmentId, cwd, relativePath),
+          getProjectFileQueryAtom(environmentId, readCwd, relativePath),
           workspaceMutationId,
         )
       : NO_FILE_REVISION_ATOM,
@@ -1509,6 +1527,36 @@ export default function FilePreviewPanel({
       }
       return next;
     });
+  };
+
+  const canOpenWithDefaultApp =
+    !isFolder &&
+    attachment === undefined &&
+    absolutePath !== null &&
+    availableEditors.includes("file-manager") &&
+    remoteOpenState.mode === "local-exec" &&
+    canOperateHost &&
+    (environmentId === primaryEnvironmentId || environmentId === hostEnvironmentId);
+
+  const handleOpenWithDefaultApp = () => {
+    if (!canOpenWithDefaultApp || !absolutePath) return;
+    void (async () => {
+      const result = await openInEditor({
+        environmentId,
+        input: { cwd: absolutePath, editor: "file-manager" },
+      });
+      if (result._tag === "Success" || isAtomCommandInterrupted(result)) {
+        return;
+      }
+      const error = squashAtomCommandFailure(result);
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt("Unable to open file"),
+          description: errorToastDescription(error),
+        }),
+      );
+    })();
   };
 
   const handleOpenInBrowser = () => {
@@ -1598,6 +1646,14 @@ export default function FilePreviewPanel({
               compact
               revealFileManager={revealsInFileManager}
             />
+          ) : null}
+          {canOpenWithDefaultApp ? (
+            <FileSurfaceAction
+              label={gt("Open with default app")}
+              onPress={handleOpenWithDefaultApp}
+            >
+              <ExternalLinkIcon className="size-3.5" />
+            </FileSurfaceAction>
           ) : null}
           {canToggleRendered && renderedMode ? (
             <FileSurfaceAction

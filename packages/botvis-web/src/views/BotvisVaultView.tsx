@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import {
   CheckIcon,
   CopyIcon,
@@ -94,6 +94,7 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
   const [scopeFilter, setScopeFilter] = useState<SecretScope | "">("");
   const [logSecretFilter, setLogSecretFilter] = useState<string>("");
   const [copiedRef, setCopiedRef] = useState<string | null>(null);
+  const auditLogsSectionRef = useRef<HTMLElement | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -872,9 +873,16 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
                       <Button
                         size="xs"
                         variant="ghost"
-                        onClick={() =>
-                          setLogSecretFilter((prev) => (prev === secret.id ? "" : secret.id))
-                        }
+                        onClick={() => {
+                          const next = logSecretFilter === secret.id ? "" : secret.id;
+                          setLogSecretFilter(next);
+                          if (next) {
+                            auditLogsSectionRef.current?.scrollIntoView({
+                              behavior: "smooth",
+                              block: "start",
+                            });
+                          }
+                        }}
                       >
                         {logSecretFilter === secret.id
                           ? t("Show All Logs", "查看全部日志")
@@ -902,7 +910,10 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
         </section>
 
         {/* Secret Access Audit Logs */}
-        <section className="space-y-3 rounded-xl border border-border bg-card p-4">
+        <section
+          ref={auditLogsSectionRef}
+          className="space-y-3 rounded-xl border border-border bg-card p-4"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-foreground">
               {t(
@@ -1784,7 +1795,10 @@ export default function BotvisVaultView() {
 
 export function BotvisVaultSettingsPage() {
   return (
-    <div className="p-4 sm:p-6">
+    <div
+      className="topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto p-4 pb-8 sm:p-6 sm:pb-10"
+      data-settings-page-scroll
+    >
       <BotvisVaultContent embedded />
     </div>
   );

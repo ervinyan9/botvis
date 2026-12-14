@@ -3,10 +3,13 @@ import { useNavigate } from "@tanstack/react-router";
 import {
   ArrowUpRightIcon,
   CheckCheckIcon,
+  CheckIcon,
   InboxIcon,
+  LightbulbIcon,
   RefreshCwIcon,
   ShieldCheckIcon,
   SlidersHorizontalIcon,
+  SparklesIcon,
 } from "lucide-react";
 import type { ApprovalRequest, InboxTask, RiskLevel } from "@botvis/contracts";
 
@@ -19,6 +22,8 @@ import {
   SheetPopup,
   SheetTitle,
 } from "~/components/ui/sheet";
+
+import { isPendingInboxProposal, readInboxProposal } from "../contracts.ts";
 
 import {
   bumpBotvisEventVersion,
@@ -138,6 +143,20 @@ export function BotvisAttentionDrawer() {
       await loadAttention();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Failed to abandon task", "放弃任务失败"));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleAcknowledgeFinding = async (task: InboxTask) => {
+    setBusyId(task.id);
+    setError(null);
+    try {
+      await api.resolveInboxProposal(task.id, { decision: "acknowledge" });
+      bumpBotvisEventVersion();
+      await loadAttention();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("Failed to resolve finding", "处理洞察失败"));
     } finally {
       setBusyId(null);
     }
@@ -299,7 +318,9 @@ export function BotvisAttentionDrawer() {
                 ) : null}
                 <div className="divide-y divide-border rounded-xl border border-border bg-background">
                   {actionTasks.map((task) => {
-                    const abandonable = canAbandonTask(task);
+                    const proposal = readInboxProposal(task);
+                    const pendingProposal = isPendingInboxProposal(task);
+                    const abandonable = !pendingProposal && canAbandonTask(task);
                     const isBusy = busyId === task.id;
                     return (
                       <div
@@ -317,20 +338,60 @@ export function BotvisAttentionDrawer() {
                           <span className="truncate text-[13px] font-medium text-foreground">
                             {task.title}
                           </span>
-                          <TaskStatusBadge status={task.status} />
+                          {proposal ? (
+                            <span
+                              className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                proposal.kind === "finding"
+                                  ? "bg-sky-500/14 text-sky-700 dark:text-sky-300"
+                                  : "bg-amber-500/14 text-amber-700 dark:text-amber-300"
+                              }`}
+                            >
+                              {proposal.kind === "finding" ? (
+                                <LightbulbIcon className="size-3" />
+                              ) : (
+                                <SparklesIcon className="size-3" />
+                              )}
+                              {proposal.kind === "finding"
+                                ? t("Finding", "洞察")
+                                : t("Proposed Task", "任务提案")}
+                            </span>
+                          ) : (
+                            <TaskStatusBadge status={task.status} />
+                          )}
                         </button>
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex min-w-0 items-center gap-2 font-mono text-[11px] text-muted-foreground">
                             <span className="truncate">{task.id}</span>
                             <span className="shrink-0">· {formatRelativeTime(task.updatedAt)}</span>
-                            {!task.isRead ? (
+                            {!task.isRead && !pendingProposal ? (
                               <span className="shrink-0 font-sans text-primary">
                                 {t("Unread", "未读")}
                               </span>
                             ) : null}
                           </div>
                           <div className="flex shrink-0 items-center gap-1.5">
-                            {abandonable ? (
+                            {pendingProposal && proposal?.kind === "finding" ? (
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                disabled={isBusy}
+                                onClick={() => void handleAcknowledgeFinding(task)}
+                              >
+                                <CheckIcon className="size-3" />
+                                {t("Got it", "知道了")}
+                              </Button>
+                            ) : pendingProposal ? (
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                onClick={() => {
+                                  closeBotvisAttentionDrawer();
+                                  openBotvisTaskDrawer(task.id);
+                                }}
+                              >
+                                {t("Review", "去确认")}
+                              </Button>
+                            ) : abandonable ? (
                               <Button
                                 size="xs"
                                 variant="destructive-outline"

@@ -2207,7 +2207,10 @@ export function BotvisOntologyView() {
 
 export function BotvisOntologySettingsPage() {
   return (
-    <div className="p-4 sm:p-6">
+    <div
+      className="topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto p-4 pb-8 sm:p-6 sm:pb-10"
+      data-settings-page-scroll
+    >
       <BotvisOntologyContent embedded />
     </div>
   );
