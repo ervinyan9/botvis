@@ -965,6 +965,30 @@ type VaultImportResult struct {
 	Warnings    []string                 `json:"warnings"`
 }
 
+// KeychainSecretCandidate describes metadata for one macOS Keychain generic-password candidate.
+type KeychainSecretCandidate struct {
+	ID               string  `json:"id"`
+	Service          string  `json:"service"`
+	Account          string  `json:"account"`
+	Label            string  `json:"label"`
+	Description      *string `json:"description"`
+	SuggestedKey     string  `json:"suggestedKey"`
+	SuggestedKind    string  `json:"suggestedKind"`
+	AlreadyExists    bool    `json:"alreadyExists"`
+	ExistingSecretID *string `json:"existingSecretId"`
+	IsSystemItem     bool    `json:"isSystemItem"`
+}
+
+// KeychainDiscoverResult summarizes macOS Keychain metadata discovery (never includes secret values).
+type KeychainDiscoverResult struct {
+	Supported           bool                      `json:"supported"`
+	Platform            string                    `json:"platform"`
+	Candidates          []KeychainSecretCandidate `json:"candidates"`
+	TotalScanned        int                       `json:"totalScanned"`
+	FilteredSystemCount int                       `json:"filteredSystemCount"`
+	Warnings            []string                  `json:"warnings"`
+}
+
 // VaultKDFParams holds scrypt key derivation parameters for .botvis-vault.enc envelopes.
 type VaultKDFParams struct {
 	N      int `json:"N"`

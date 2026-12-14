@@ -451,7 +451,51 @@ function buildProjectViewBasePrompt(input: {
     "- `botvis_list_quick_commands` / `botvis_propose_quick_commands`: inspect existing Quick Commands or propose new reusable commands.",
     "- `botvis_submit_inbox_item`: submit a proactive Finding (cross-source insight) or Proposed Task (awaiting one-click Accept) to the Botvis Decision Inbox.",
     "- `botvis_list_ssh_hosts` / `botvis_ssh_exec` / `botvis_ssh_read_file` / `botvis_ssh_write_file`: inspect and operate on saved lightweight (no-install) SSH servers.",
+    "- `botvis_list_secrets` / `botvis_save_secret` / `botvis_resolve_secret`: manage Botvis's encrypted Secret Vault. ALWAYS save newly created or reusable API keys, tokens, passwords, and credentials via `botvis_save_secret` (NEVER store them in macOS Keychain). Retrieve secrets strictly via `botvis_resolve_secret` as 0600 ephemeral files/env files for commands and scripts, and never print secret values in chat.",
   ].join("\n");
+}
+
+function buildBotVaultGuidance(): string {
+  return [
+    "[Botvis Secret Vault]",
+    "For any API keys, tokens, passwords, or reusable credentials, ALWAYS encrypt and save them into Botvis Secret Vault via `botvis_save_secret` (NEVER store them in macOS Keychain or ad-hoc plaintext files).",
+    "To inspect or reuse stored credentials, call `botvis_list_secrets` (metadata only) and `botvis_resolve_secret` (strict mode: materializes a 0600 ephemeral file or POSIX env file for commands/scripts). Never print plaintext secret values into chat.",
+  ].join("\n");
+}
+
+const MAX_INLINE_VAULT_SECRETS = 25;
+const TRUNCATED_VAULT_SECRETS_PREVIEW = 20;
+
+function formatVaultSecretsContextSection(
+  cp: BotvisControlPlane,
+  scope: { readonly botId: string | null; readonly projectId: string | null },
+): string {
+  const accessible = cp.vault.listAccessibleSecrets({
+    botId: scope.botId,
+    projectId: scope.projectId,
+  });
+  if (accessible.length === 0) return "";
+
+  const previewCount =
+    accessible.length <= MAX_INLINE_VAULT_SECRETS
+      ? accessible.length
+      : TRUNCATED_VAULT_SECRETS_PREVIEW;
+  const lines = [
+    "[Botvis Secret Vault Index (metadata only, no plaintext)]",
+    "Accessible credentials already stored in Botvis Secret Vault (call `botvis_resolve_secret` to materialize as a 0600 ephemeral file or env file; do not ask the user again or look in macOS Keychain):",
+  ];
+  for (const item of accessible.slice(0, previewCount)) {
+    const scopeNote = item.scope === "global" ? "" : `, scope: ${item.scope}`;
+    const approvalNote = item.requireApproval ? ", approval required" : "";
+    const labelPart = item.label && item.label !== item.key ? `: ${item.label}` : "";
+    lines.push(`- ${item.secretRef}${labelPart} (${item.kind}${scopeNote}${approvalNote})`);
+  }
+  if (accessible.length > previewCount) {
+    lines.push(
+      `... and ${accessible.length - previewCount} more secret(s); call \`botvis_list_secrets\` with a \`query\` to search.`,
+    );
+  }
+  return lines.join("\n");
 }
 
 function makeSyntheticProjectThreadBot(): BotProfile {
@@ -752,11 +796,20 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
     const baseGuidance = buildBotProjectActionGuidance(managedProjects);
     if (baseGuidance) {
       stableSections.push(baseGuidance);
+    } else {
+      stableSections.push(buildBotVaultGuidance());
     }
 
     if (rendered.stableText) stableSections.push(rendered.stableText);
     const dynamicSections: string[] = [];
     if (rendered.dynamicText) dynamicSections.push(rendered.dynamicText);
+    const vaultIndexSection = formatVaultSecretsContextSection(cp, {
+      botId: target.bot?.id ?? null,
+      projectId: activeProjectId,
+    });
+    if (vaultIndexSection) {
+      dynamicSections.push(vaultIndexSection);
+    }
     const activeHints = hintProjects.filter((p) => p.status === "active").slice(0, 5);
     if (activeHints.length > 0) {
       const names = activeHints.map((p) => `${p.name} (${p.id}, path: ${p.realPath})`).join(", ");
@@ -825,6 +878,13 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
   const stableText = [baseText, rendered.stableText].filter(Boolean).join("\n\n");
   const dynamicSections: string[] = [];
   if (rendered.dynamicText) dynamicSections.push(rendered.dynamicText);
+  const projectVaultIndexSection = formatVaultSecretsContextSection(cp, {
+    botId: null,
+    projectId: activeProjectId,
+  });
+  if (projectVaultIndexSection) {
+    dynamicSections.push(projectVaultIndexSection);
+  }
   const activeHints = hintProjects.slice(0, 5);
   if (activeHints.length > 0) {
     const names = activeHints.map((p) => `${p.name} (${p.id}, path: ${p.realPath})`).join(", ");

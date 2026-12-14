@@ -59,6 +59,8 @@ func (s *Server) registerV02Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+botvisBasePath+"/secrets/export", s.handleExportVault)
 	mux.HandleFunc("POST "+botvisBasePath+"/secrets/import/preview", s.handlePreviewImportVault)
 	mux.HandleFunc("POST "+botvisBasePath+"/secrets/import", s.handleImportVault)
+	mux.HandleFunc("GET "+botvisBasePath+"/secrets/keychain/discover", s.handleDiscoverKeychainSecrets)
+	mux.HandleFunc("POST "+botvisBasePath+"/secrets/keychain/import", s.handleImportKeychainSecrets)
 
 	// External Data Directory & Cross-Device Asset Migration.
 	mux.HandleFunc("GET "+botvisBasePath+"/system/data-dir", s.handleGetExternalDataDir)
@@ -619,8 +621,8 @@ func (s *Server) handlePreviewImportVault(w http.ResponseWriter, r *http.Request
 	if !decodeJSONObject(w, r, &input) {
 		return
 	}
-	if input.Format != "botvis_vault" && input.Format != "dotenv" {
-		writeDomainError(w, domain.NewValidationError("Fields 'format' ('botvis_vault' | 'dotenv') and 'payload' are required"))
+	if input.Format != "botvis_vault" && input.Format != "dotenv" && input.Format != "json" {
+		writeDomainError(w, domain.NewValidationError("Fields 'format' ('botvis_vault' | 'dotenv' | 'json') and 'payload' are required"))
 		return
 	}
 	preview, err := s.cp.PreviewImportVault(r.Context(), input)
@@ -643,8 +645,8 @@ func (s *Server) handleImportVault(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONObject(w, r, &input) {
 		return
 	}
-	if input.Format != "botvis_vault" && input.Format != "dotenv" {
-		writeDomainError(w, domain.NewValidationError("Fields 'format' ('botvis_vault' | 'dotenv') and 'payload' are required"))
+	if input.Format != "botvis_vault" && input.Format != "dotenv" && input.Format != "json" {
+		writeDomainError(w, domain.NewValidationError("Fields 'format' ('botvis_vault' | 'dotenv' | 'json') and 'payload' are required"))
 		return
 	}
 	if input.Strategy != "overwrite" && input.Strategy != "rename" {
@@ -661,6 +663,57 @@ func (s *Server) handleImportVault(w http.ResponseWriter, r *http.Request) {
 			Status:       http.StatusOK,
 			Body:         map[string]any{"result": res},
 			ResourceType: "vault_import",
+		}, nil
+	})
+}
+
+func (s *Server) handleDiscoverKeychainSecrets(w http.ResponseWriter, r *http.Request) {
+	if !s.requireControlPlane(w) {
+		return
+	}
+	q := r.URL.Query()
+	includeSystem := q.Get("includeSystem") == "true" || q.Get("includeSystem") == "1"
+	discovery, err := s.cp.DiscoverKeychainSecrets(r.Context(), domain.KeychainDiscoverFilter{
+		IncludeSystem: includeSystem,
+		Query:         q.Get("query"),
+	})
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	discovery.Candidates = nonNilSlice(discovery.Candidates)
+	discovery.Warnings = nonNilSlice(discovery.Warnings)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"discovery": discovery,
+	})
+}
+
+func (s *Server) handleImportKeychainSecrets(w http.ResponseWriter, r *http.Request) {
+	if !s.requireControlPlane(w) {
+		return
+	}
+	var input domain.KeychainImportInput
+	if !decodeJSONObject(w, r, &input) {
+		return
+	}
+	if len(input.Items) == 0 {
+		writeDomainError(w, domain.NewValidationError("Field 'items' (non-empty array) is required"))
+		return
+	}
+	if input.Strategy != "overwrite" && input.Strategy != "rename" {
+		input.Strategy = "skip"
+	}
+	s.runWithIdempotency(w, r, "vault.keychain.import", func(ctx context.Context) (idempotentResult, error) {
+		res, err := s.cp.ImportKeychainSecrets(ctx, input)
+		if err != nil {
+			return idempotentResult{}, err
+		}
+		res.Items = nonNilSlice(res.Items)
+		res.Warnings = nonNilSlice(res.Warnings)
+		return idempotentResult{
+			Status:       http.StatusOK,
+			Body:         map[string]any{"result": res},
+			ResourceType: "vault_keychain_import",
 		}, nil
 	})
 }

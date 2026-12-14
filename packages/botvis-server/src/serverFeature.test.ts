@@ -684,6 +684,30 @@ describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
     expect(applyImportRes.status).toBe(200);
     expect((applyImportRes.json.result as { imported: number }).imported).toBe(1);
 
+    const previewJsonRes = await api(BOTVIS_HTTP_ROUTES.secretsImportPreview, {
+      method: "POST",
+      body: {
+        format: "json",
+        payload: JSON.stringify({ cdn: { enabled: true, secretKey: "json_secret_xyz" } }),
+        strategy: "skip",
+      },
+    });
+    expect(previewJsonRes.status).toBe(200);
+    expect(previewJsonRes.text).not.toContain("json_secret_xyz");
+    expect((previewJsonRes.json.preview as { total: number }).total).toBe(1);
+
+    const applyJsonRes = await api(BOTVIS_HTTP_ROUTES.secretsImport, {
+      method: "POST",
+      body: {
+        format: "json",
+        payload: JSON.stringify({ cdn: { enabled: true, secretKey: "json_secret_xyz" } }),
+        strategy: "skip",
+      },
+    });
+    expect(applyJsonRes.status).toBe(200);
+    expect(applyJsonRes.text).not.toContain("json_secret_xyz");
+    expect((applyJsonRes.json.result as { imported: number }).imported).toBe(1);
+
     const logsRes = await api(`${BOTVIS_HTTP_BASE_PATH}/secrets/${secretId}/access-logs`);
     expect(logsRes.status).toBe(200);
     expect((logsRes.json.logs as unknown[]).length).toBeGreaterThanOrEqual(1);

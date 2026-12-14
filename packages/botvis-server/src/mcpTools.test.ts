@@ -32,12 +32,15 @@ import {
   dispatchBotvisBotTask,
   dispatchBotvisProjectTask,
   listBotvisQuickCommands,
+  listBotvisSecrets,
   proposeBotvisQuickCommands,
+  resolveBotvisSecret,
   submitBotvisInboxItem,
   queryBotvisBots,
   queryBotvisProjects,
   queryBotvisSchedules,
   resolveCallerContext,
+  saveBotvisSecret,
   updateBotvisSchedule,
 } from "./mcpTools.ts";
 import { BotvisControlPlane, BotvisControlPlaneService } from "./runtime.ts";
@@ -73,6 +76,9 @@ describe("botvis MCP tools & clean prompt builders", () => {
           "botvis_read_memory",
           "botvis_related_memories",
           "botvis_search_memories",
+          "botvis_list_secrets",
+          "botvis_save_secret",
+          "botvis_resolve_secret",
         ]),
       );
     }).pipe(
@@ -984,6 +990,97 @@ describe("botvis MCP tools & clean prompt builders", () => {
           expect(events.some((e) => e.type === "task.updated")).toBe(true);
         } finally {
           unsubscribe();
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.effect(
+    "saves, lists, and strictly resolves Botvis Vault secrets without leaking plaintext",
+    () =>
+      Effect.sync(() => {
+        const { tmpDir, cp, alpha } = setupControlPlaneWithProjects();
+        try {
+          const callerBotA = {
+            threadId: "botvis:conv:conv-a",
+            botId: "bot-domain",
+            conversationId: "conv-a",
+            parentTaskId: null,
+            projectId: alpha.id,
+            workspaceRoot: alpha.realPath,
+            isProjectThread: false,
+          };
+          const callerBotB = {
+            threadId: "botvis:conv:conv-b",
+            botId: "bot-other",
+            conversationId: "conv-b",
+            parentTaskId: null,
+            projectId: null,
+            workspaceRoot: null,
+            isProjectThread: false,
+          };
+
+          // Save direct global secret
+          const savedGlobal = saveBotvisSecret(cp, callerBotA, {
+            key: "tencent/edgeone-secret-id",
+            label: "Tencent EdgeOne SecretId",
+            value: "AKID_SUPER_SECRET_VALUE",
+          });
+          expect(savedGlobal.created).toBe(true);
+          expect(savedGlobal.secret.secretRef).toBe("secret://tencent/edgeone-secret-id");
+          expect(savedGlobal.secret.kind).toBe("api_key");
+          expect(savedGlobal.secret.scope).toBe("global");
+          expect(JSON.stringify(savedGlobal)).not.toContain("AKID_SUPER_SECRET_VALUE");
+
+          // Save via fromFile (0600 file) scoped to bot-domain
+          const tmpSecretFile = NodePath.join(tmpDir, "incoming.secret");
+          NodeFS.writeFileSync(tmpSecretFile, "SK_FROM_FILE_999\n", { mode: 0o600 });
+          const savedPrivate = saveBotvisSecret(cp, callerBotA, {
+            key: "bot-domain/private-key",
+            fromFile: tmpSecretFile,
+            scope: "bot",
+          });
+          expect(savedPrivate.created).toBe(true);
+          expect(savedPrivate.secret.botId).toBe("bot-domain");
+          expect(JSON.stringify(savedPrivate)).not.toContain("SK_FROM_FILE_999");
+
+          // Bot A sees both; Bot B sees only global
+          expect(listBotvisSecrets(cp, callerBotA).secrets.map((s) => s.key)).toEqual([
+            "bot-domain/private-key",
+            "tencent/edgeone-secret-id",
+          ]);
+          expect(listBotvisSecrets(cp, callerBotB).secrets.map((s) => s.key)).toEqual([
+            "tencent/edgeone-secret-id",
+          ]);
+
+          // Strict-mode resolution returns ephemeral 0600 file path, never plaintext
+          const resolvedEnv = resolveBotvisSecret(cp, callerBotA, {
+            secretRefs: [
+              { secretRef: "secret://tencent/edgeone-secret-id", envName: "EDGEONE_ID" },
+              "secret://bot-domain/private-key",
+            ],
+          });
+          expect(resolvedEnv.format).toBe("env");
+          expect(JSON.stringify(resolvedEnv)).not.toContain("AKID_SUPER_SECRET_VALUE");
+          expect(JSON.stringify(resolvedEnv)).not.toContain("SK_FROM_FILE_999");
+          const envContents = NodeFS.readFileSync(resolvedEnv.file, "utf8");
+          expect(envContents).toContain("export EDGEONE_ID='AKID_SUPER_SECRET_VALUE'");
+          expect(envContents).toContain("export BOT_DOMAIN_PRIVATE_KEY='SK_FROM_FILE_999'");
+          expect(NodeFS.statSync(resolvedEnv.file).mode & 0o777).toBe(0o600);
+
+          // Unauthorized Bot B cannot resolve Bot A's private secret
+          expect(() =>
+            resolveBotvisSecret(cp, callerBotB, {
+              secretRef: "secret://bot-domain/private-key",
+            }),
+          ).toThrow(/restricted to bot/i);
+
+          // Audit logs recorded resolve + deny
+          const logs = cp.vault.listAccessLogs(undefined, 20);
+          expect(logs.some((l) => l.action === "resolve" && l.allowed)).toBe(true);
+          expect(logs.some((l) => l.action === "deny" && !l.allowed)).toBe(true);
+        } finally {
           cp.close();
           NodeFS.rmSync(tmpDir, { recursive: true, force: true });
         }

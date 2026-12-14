@@ -11,7 +11,10 @@ import {
   PlaintextSecretError,
   SecretAccessDeniedError,
   SecretVaultService,
+  discoverMacOsKeychainSecrets,
   ensureExternalDataDirLayout,
+  importMacOsKeychainSecrets,
+  parseMacOsKeychainDump,
   resolveExternalDataDir,
 } from "./index.ts";
 
@@ -998,6 +1001,129 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
     });
     expect(dotenvRes2.renamed).toBe(1);
     expect(dotenvRes2.items[0]?.resolvedKey).toBe("db_password-imported-2");
+
+    // Nested JSON config import skips non-secret config fields and extracts credentials only
+    const jsonPayload = JSON.stringify({
+      cdn: {
+        enabled: true,
+        zoneId: "zone-3jz3ye0e57re",
+        secretId: "AKID_TEST_EDGEONE_123",
+        secretKey: "SK_TEST_EDGEONE_456",
+      },
+    });
+    const jsonPreview = vault2.previewImport({
+      format: "json",
+      payload: jsonPayload,
+      strategy: "skip",
+    });
+    expect(jsonPreview.total).toBe(2);
+    expect(jsonPreview.items.map((i) => i.key)).toEqual(["cdn/secret_id", "cdn/secret_key"]);
+    expect(jsonPreview.warnings.some((w) => w.includes("skipped 1 non-secret"))).toBe(true);
+
+    const jsonApplied = vault2.applyImport({
+      format: "json",
+      payload: jsonPayload,
+      strategy: "skip",
+    });
+    expect(jsonApplied.imported).toBe(2);
+
+    // Strict-mode ephemeral file & multi-key POSIX env file materialization
+    const rawMat = vault2.materializeSecretsToEphemeralFile({
+      entries: [{ secretRef: "secret://cdn/secret_id" }],
+      format: "raw",
+      actor: "bot:bot_domain",
+    });
+    expect(rawMat.format).toBe("raw");
+    expect(JSON.stringify(rawMat)).not.toContain("AKID_TEST_EDGEONE_123");
+    expect(NodeFS.readFileSync(rawMat.file, "utf8")).toBe("AKID_TEST_EDGEONE_123");
+    expect(NodeFS.statSync(rawMat.file).mode & 0o777).toBe(0o600);
+
+    vault2.createSecret({
+      key: "special/quoted_token",
+      value: "abc'def$123",
+      scope: "global",
+    });
+    const envMat = vault2.materializeSecretsToEphemeralFile({
+      entries: [
+        { secretRef: "secret://cdn/secret_id", envName: "TENCENT_EDGEONE_SECRET_ID" },
+        { secretRef: "secret://special/quoted_token" },
+      ],
+      format: "env",
+      actor: "bot:bot_domain",
+    });
+    expect(envMat.format).toBe("env");
+    expect(JSON.stringify(envMat)).not.toContain("AKID_TEST_EDGEONE_123");
+    expect(JSON.stringify(envMat)).not.toContain("abc'def$123");
+    const envFileText = NodeFS.readFileSync(envMat.file, "utf8");
+    expect(envFileText).toContain("export TENCENT_EDGEONE_SECRET_ID='AKID_TEST_EDGEONE_123'");
+    expect(envFileText).toContain("export SPECIAL_QUOTED_TOKEN='abc'\\''def$123'");
+    expect(NodeFS.statSync(envMat.file).mode & 0o777).toBe(0o600);
+
+    // macOS Keychain dump parser, system filtering, discovery, and mock import
+    const sampleDump = [
+      'keychain: "/Users/test/Library/Keychains/login.keychain-db"',
+      'class: "genp"',
+      "attributes:",
+      '    0x00000007 <blob>="com.apple.network"',
+      '    "acct"<blob>="user"',
+      '    "svce"<blob>="com.apple.network.internal"',
+      'keychain: "/Users/test/Library/Keychains/login.keychain-db"',
+      'class: "genp"',
+      "attributes:",
+      '    0x00000007 <blob>="Chrome Safe Storage"',
+      '    "acct"<blob>="Chrome"',
+      '    "svce"<blob>="Chrome Safe Storage"',
+      'keychain: "/Users/test/Library/Keychains/login.keychain-db"',
+      'class: "genp"',
+      "attributes:",
+      '    0x00000007 <blob>="mirasim-tencent-100030430473-edgeone"',
+      '    "acct"<blob>="TENCENT_EDGEONE_SECRET_ID"',
+      '    "svce"<blob>="mirasim-tencent-100030430473-edgeone"',
+      'keychain: "/Users/test/Library/Keychains/login.keychain-db"',
+      'class: "genp"',
+      "attributes:",
+      '    0x00000007 <blob>="mirasim-tencent-100030430473-edgeone"',
+      '    "acct"<blob>="TENCENT_EDGEONE_SECRET_KEY"',
+      '    "svce"<blob>="mirasim-tencent-100030430473-edgeone"',
+    ].join("\n");
+
+    expect(parseMacOsKeychainDump(sampleDump)).toHaveLength(4);
+    const discovered = discoverMacOsKeychainSecrets(vault2, {
+      runner: { platform: "darwin", dumpKeychain: () => sampleDump },
+    });
+    expect(discovered.supported).toBe(true);
+    expect(discovered.totalScanned).toBe(4);
+    expect(discovered.filteredSystemCount).toBe(2);
+    expect(discovered.candidates.map((c) => c.suggestedKey)).toEqual([
+      "mirasim-tencent-100030430473-edgeone/tencent_edgeone_secret_id",
+      "mirasim-tencent-100030430473-edgeone/tencent_edgeone_secret_key",
+    ]);
+
+    const kcImport = importMacOsKeychainSecrets(
+      vault2,
+      {
+        strategy: "skip",
+        items: discovered.candidates.map((c) => ({
+          service: c.service,
+          account: c.account,
+          key: c.suggestedKey,
+          label: c.label,
+        })),
+      },
+      {
+        runner: {
+          platform: "darwin",
+          readGenericPassword: (_service, account) => `val_for_${account}`,
+        },
+      },
+    );
+    expect(kcImport.imported).toBe(2);
+    expect(JSON.stringify(kcImport)).not.toContain("val_for_TENCENT_EDGEONE_SECRET_ID");
+    expect(
+      vault2.resolveSecretForRuntime({
+        secretRef: "secret://mirasim-tencent-100030430473-edgeone/tencent_edgeone_secret_id",
+      }).value,
+    ).toBe("val_for_TENCENT_EDGEONE_SECRET_ID");
 
     store.close();
     store2.close();

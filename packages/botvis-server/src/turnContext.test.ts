@@ -658,6 +658,41 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
           expect(withScheduleMention.text).toContain("./check_certificates.py");
           expect(withScheduleMention.text).toContain("botvis_update_schedule");
 
+          // Botvis Secret Vault guidance & accessible metadata index (zero plaintext, scope-isolated)
+          cp.vault.createSecret({
+            key: "tencent/edgeone-secret-id",
+            label: "Tencent EdgeOne SecretId",
+            value: "SUPER_SECRET_EDGEONE_VALUE_123",
+            kind: "api_key",
+            scope: "global",
+          });
+          cp.vault.createSecret({
+            key: "other-bot/private-token",
+            label: "Other Bot Private Token",
+            value: "OTHER_BOT_SECRET_VALUE_456",
+            kind: "token",
+            scope: "bot",
+            botId: "bot-completely-different",
+          });
+          const withVaultContext = yield* resolveBotvisTurnContext(
+            cp,
+            makeTurnInput({
+              threadId: ThreadId.make(`botvis:conv:${botConv.id}`),
+              projectId: ProjectId.make("botvis-chat-project"),
+              messageId: MessageId.make("bot-msg-vault-1"),
+              text: "检查一下 EdgeOne 站点配置",
+            }),
+            projectStoreOpt,
+            threadsOpt,
+          );
+          expect(withVaultContext.text).toContain("botvis_save_secret");
+          expect(withVaultContext.text).toContain("botvis_resolve_secret");
+          expect(withVaultContext.text).toContain("[Botvis Secret Vault Index");
+          expect(withVaultContext.text).toContain("secret://tencent/edgeone-secret-id");
+          expect(withVaultContext.text).not.toContain("SUPER_SECRET_EDGEONE_VALUE_123");
+          expect(withVaultContext.text).not.toContain("secret://other-bot/private-token");
+          expect(withVaultContext.text).not.toContain("OTHER_BOT_SECRET_VALUE_456");
+
           // Synthetic bot host project without matching bot/conversation returns empty
           const orphanHost = yield* resolveBotvisTurnContext(
             cp,

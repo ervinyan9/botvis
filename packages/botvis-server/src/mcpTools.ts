@@ -1,5 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import {
   botConversationThreadId,
   readInboxProposal,
@@ -19,12 +21,19 @@ import {
   type ScheduleConcurrencyPolicy,
   type ScheduleMisfirePolicy,
   type ScheduleProjectScopeMode,
+  type SecretKind,
+  type SecretMetadata,
+  type SecretScope,
   type Task,
   type ThreadTurnEnrichmentPayload,
 } from "@botvis/contracts";
 import {
+  SecretAccessDeniedError,
+  inferSecretKind,
   normalizeWorkspacePath,
   resolveSafeCommandCwd,
+  type EphemeralSecretFileResult,
+  type MaterializeSecretEntryInput,
   type MemoryLookup,
 } from "@botvis/execution";
 import { manageBotWebhook } from "./botWebhooks.ts";
@@ -3077,6 +3086,377 @@ const BotvisSshWriteFileTool = Tool.dynamic("botvis_ssh_write_file", {
   .addDependency(McpInvocationContext)
   .addDependency(BotvisControlPlaneService);
 
+const VALID_SECRET_KINDS = new Set<string>([
+  "api_key",
+  "password",
+  "token",
+  "ssh_key",
+  "env_bundle",
+  "other",
+]);
+
+const VALID_SECRET_SCOPES = new Set<string>(["global", "bot", "project"]);
+
+export interface BotvisListSecretsArgs {
+  readonly query?: string | undefined;
+  readonly scope?: SecretScope | undefined;
+  readonly kind?: SecretKind | undefined;
+  readonly limit?: number | undefined;
+}
+
+export interface BotvisSaveSecretArgs {
+  readonly key: string;
+  readonly value?: string | undefined;
+  readonly fromFile?: string | undefined;
+  readonly label?: string | undefined;
+  readonly kind?: SecretKind | undefined;
+  readonly scope?: SecretScope | undefined;
+  readonly botId?: string | null | undefined;
+  readonly projectId?: string | null | undefined;
+  readonly allowedBotIds?: ReadonlyArray<string> | undefined;
+  readonly allowedSkillIds?: ReadonlyArray<string> | undefined;
+  readonly requireApproval?: boolean | undefined;
+  readonly overwrite?: boolean | undefined;
+}
+
+export interface BotvisResolveSecretArgs {
+  readonly secretRef?: string | undefined;
+  readonly secretRefs?: ReadonlyArray<string | MaterializeSecretEntryInput> | undefined;
+  readonly format?: "raw" | "env" | undefined;
+}
+
+function formatVaultCallerActor(caller: BotvisCallerContext): string {
+  if (caller.botId) return `bot:${caller.botId}`;
+  if (caller.threadId) return `agent:${caller.threadId}`;
+  return "mcp-agent";
+}
+
+function sanitizeSecretMetadataForMcp(meta: SecretMetadata) {
+  return {
+    id: meta.id,
+    key: meta.key,
+    secretRef: meta.secretRef,
+    label: meta.label,
+    kind: meta.kind,
+    scope: meta.scope,
+    botId: meta.botId,
+    projectId: meta.projectId,
+    allowedBotIds: meta.allowedBotIds,
+    requireApproval: meta.requireApproval,
+    updatedAt: meta.updatedAt,
+    lastUsedAt: meta.lastUsedAt,
+  };
+}
+
+export function listBotvisSecrets(
+  cp: BotvisControlPlane,
+  caller: BotvisCallerContext,
+  args: BotvisListSecretsArgs = {},
+) {
+  const scope = args.scope && VALID_SECRET_SCOPES.has(args.scope) ? args.scope : undefined;
+  const kind = args.kind && VALID_SECRET_KINDS.has(args.kind) ? args.kind : undefined;
+  const accessible = cp.vault.listAccessibleSecrets({
+    botId: caller.botId,
+    projectId: caller.projectId,
+    scope,
+    kind,
+    query: args.query,
+  });
+  const limit = Math.min(200, Math.max(1, Math.trunc(args.limit ?? 50)));
+  const sliced = accessible.slice(0, limit);
+  return {
+    totalMatched: accessible.length,
+    returned: sliced.length,
+    secrets: sliced.map(sanitizeSecretMetadataForMcp),
+  };
+}
+
+export function saveBotvisSecret(
+  cp: BotvisControlPlane,
+  caller: BotvisCallerContext,
+  args: BotvisSaveSecretArgs,
+) {
+  const key = args.key?.trim() ?? "";
+  if (!key) {
+    throw new Error("Field 'key' is required (e.g. 'tencent/edgeone-secret-id').");
+  }
+  const hasValue = typeof args.value === "string" && args.value.length > 0;
+  const hasFromFile = typeof args.fromFile === "string" && args.fromFile.trim().length > 0;
+  if (hasValue && hasFromFile) {
+    throw new Error("Provide either 'value' or 'fromFile', not both.");
+  }
+  if (!hasValue && !hasFromFile) {
+    throw new Error("Provide non-empty 'value' or a local file path via 'fromFile'.");
+  }
+
+  let secretValue = args.value ?? "";
+  if (hasFromFile) {
+    const filePath = args.fromFile!.trim();
+    if (!NodePath.isAbsolute(filePath)) {
+      throw new Error("'fromFile' must be an absolute file path.");
+    }
+    if (!NodeFS.existsSync(filePath)) {
+      throw new Error(`Source file does not exist: ${filePath}`);
+    }
+    const stat = NodeFS.statSync(filePath);
+    if (!stat.isFile()) {
+      throw new Error(`Source path is not a regular file: ${filePath}`);
+    }
+    if (stat.size > 1024 * 1024) {
+      throw new Error("Source file exceeds 1 MiB limit for a single secret.");
+    }
+    secretValue = NodeFS.readFileSync(filePath, "utf8").replace(/\r?\n$/, "");
+    if (!secretValue) {
+      throw new Error(`Source file is empty: ${filePath}`);
+    }
+  }
+
+  const scope: SecretScope =
+    args.scope && VALID_SECRET_SCOPES.has(args.scope) ? args.scope : "global";
+  const resolvedBotId =
+    scope === "bot" ? args.botId?.trim() || caller.botId || null : args.botId?.trim() || null;
+  const resolvedProjectId =
+    scope === "project"
+      ? args.projectId?.trim() || caller.projectId || null
+      : args.projectId?.trim() || null;
+  const label = args.label?.trim() || undefined;
+  const kind: SecretKind =
+    args.kind && VALID_SECRET_KINDS.has(args.kind) ? args.kind : inferSecretKind(key, label);
+
+  const result = cp.vault.upsertSecret({
+    key,
+    label,
+    value: secretValue,
+    kind,
+    scope,
+    botId: resolvedBotId,
+    projectId: resolvedProjectId,
+    allowedBotIds: args.allowedBotIds ? [...args.allowedBotIds] : undefined,
+    allowedSkillIds: args.allowedSkillIds ? [...args.allowedSkillIds] : undefined,
+    requireApproval: args.requireApproval,
+    overwrite: args.overwrite ?? true,
+    actor: formatVaultCallerActor(caller),
+  });
+
+  return {
+    created: result.created,
+    updated: result.updated,
+    secret: sanitizeSecretMetadataForMcp(result.secret),
+    note: `Encrypted and saved to Botvis Secret Vault as ${result.secret.secretRef}. Reference it via secretRef and retrieve at runtime with botvis_resolve_secret (never print plaintext in chat or store in macOS Keychain).`,
+  };
+}
+
+export function resolveBotvisSecret(
+  cp: BotvisControlPlane,
+  caller: BotvisCallerContext,
+  args: BotvisResolveSecretArgs,
+): EphemeralSecretFileResult & { readonly usageHint: string } {
+  const entries: MaterializeSecretEntryInput[] = [];
+  if (typeof args.secretRef === "string" && args.secretRef.trim()) {
+    entries.push({ secretRef: args.secretRef.trim() });
+  }
+  if (Array.isArray(args.secretRefs)) {
+    for (const item of args.secretRefs) {
+      if (typeof item === "string" && item.trim()) {
+        entries.push({ secretRef: item.trim() });
+      } else if (
+        item &&
+        typeof item === "object" &&
+        typeof item.secretRef === "string" &&
+        item.secretRef.trim()
+      ) {
+        entries.push({
+          secretRef: item.secretRef.trim(),
+          envName: typeof item.envName === "string" ? item.envName.trim() : undefined,
+        });
+      }
+    }
+  }
+  if (entries.length === 0) {
+    throw new Error("Provide 'secretRef' or a non-empty 'secretRefs' array.");
+  }
+
+  const materialized = cp.vault.materializeSecretsToEphemeralFile({
+    entries,
+    format: args.format,
+    botId: caller.botId,
+    projectId: caller.projectId,
+    taskId: caller.parentTaskId,
+    actor: formatVaultCallerActor(caller),
+  });
+
+  const usageHint =
+    materialized.format === "raw"
+      ? `Read directly in your shell command without printing to stdout, e.g. SECRET="$(cat '${materialized.file}')" && rm -f '${materialized.file}'. Never echo or paste the secret value into chat.`
+      : `Source inside a command subshell without printing values, e.g. (set -a; source '${materialized.file}'; set +a; rm -f '${materialized.file}'; <your-command>). Exposed env vars: ${materialized.items.map((i) => i.envName).join(", ")}. Never echo or paste secret values into chat.`;
+
+  return {
+    ...materialized,
+    usageHint,
+  };
+}
+
+const LIST_SECRETS_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    query: {
+      type: "string",
+      description:
+        "Optional case-insensitive keyword filter matching key, secretRef, label, or kind.",
+    },
+    scope: {
+      type: "string",
+      enum: ["global", "bot", "project"],
+      description: "Optional scope filter.",
+    },
+    kind: {
+      type: "string",
+      enum: ["api_key", "password", "token", "ssh_key", "env_bundle", "other"],
+      description: "Optional secret kind filter.",
+    },
+    limit: {
+      type: "integer",
+      minimum: 1,
+      maximum: 200,
+      description: "Maximum number of metadata records to return (default 50).",
+    },
+  },
+};
+
+const SAVE_SECRET_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["key"],
+  properties: {
+    key: {
+      type: "string",
+      description:
+        "Stable vault key name (e.g. 'tencent/edgeone-secret-id' or 'openai/api_key'). Leading 'secret://' is stripped automatically.",
+    },
+    value: {
+      type: "string",
+      description:
+        "Secret value to encrypt and store. Prefer 'fromFile' when the secret is already in a local 0600 file so plaintext avoids chat arguments.",
+    },
+    fromFile: {
+      type: "string",
+      description:
+        "Absolute path to a local file whose UTF-8 content (trailing newline stripped) will be encrypted into Botvis Secret Vault. Mutually exclusive with 'value'.",
+    },
+    label: {
+      type: "string",
+      description: "Human-readable label describing what this credential is for.",
+    },
+    kind: {
+      type: "string",
+      enum: ["api_key", "password", "token", "ssh_key", "env_bundle", "other"],
+      description: "Secret category (inferred automatically from key/label if omitted).",
+    },
+    scope: {
+      type: "string",
+      enum: ["global", "bot", "project"],
+      description:
+        "Access scope. Defaults to 'global' so other Bots and threads can reuse it; use 'bot' or 'project' to restrict access.",
+    },
+    botId: {
+      type: "string",
+      description: "Owning Bot ID when scope is 'bot' (defaults to the current Bot if omitted).",
+    },
+    projectId: {
+      type: "string",
+      description:
+        "Owning Project ID when scope is 'project' (defaults to the current Project if omitted).",
+    },
+    allowedBotIds: {
+      type: "array",
+      items: { type: "string" },
+      description: "Optional explicit allowlist of Bot IDs permitted to resolve this secret.",
+    },
+    requireApproval: {
+      type: "boolean",
+      description: "Whether runtime resolution requires explicit user approval (default false).",
+    },
+    overwrite: {
+      type: "boolean",
+      description: "Update the secret if the key already exists (default true).",
+    },
+  },
+};
+
+const RESOLVE_SECRET_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    secretRef: {
+      type: "string",
+      description:
+        "Single secret key or 'secret://...' reference from botvis_list_secrets (e.g. 'secret://tencent/edgeone-secret-id').",
+    },
+    secretRefs: {
+      type: "array",
+      description:
+        "One or more secret refs to materialize together into a single 0600 POSIX env file. Each entry can be a string ref or { secretRef, envName }.",
+      items: {
+        anyOf: [
+          { type: "string" },
+          {
+            type: "object",
+            additionalProperties: false,
+            required: ["secretRef"],
+            properties: {
+              secretRef: { type: "string" },
+              envName: {
+                type: "string",
+                description: "Optional POSIX environment variable name in the generated env file.",
+              },
+            },
+          },
+        ],
+      },
+    },
+    format: {
+      type: "string",
+      enum: ["raw", "env"],
+      description:
+        "Output format of the ephemeral 0600 file: 'raw' (single secret raw value) or 'env' (POSIX 'export NAME=...' lines). Defaults to 'raw' for one secretRef and 'env' for multiple.",
+    },
+  },
+};
+
+const BotvisListSecretsTool = Tool.dynamic("botvis_list_secrets", {
+  description:
+    "List accessible encrypted secrets in Botvis Secret Vault (metadata only: key, secretRef, label, kind, scope; never returns plaintext values).",
+  parameters: LIST_SECRETS_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, true)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisSaveSecretTool = Tool.dynamic("botvis_save_secret", {
+  description:
+    "Encrypt and save (or update) an API key, token, password, or credential into Botvis Secret Vault instead of macOS Keychain or plaintext files. Never returns plaintext.",
+  parameters: SAVE_SECRET_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisResolveSecretTool = Tool.dynamic("botvis_resolve_secret", {
+  description:
+    "Strict-mode runtime secret delivery: validates access, writes audit logs, and materializes one or more Botvis Vault secrets to an owner-only (0600) ephemeral file or POSIX env file so your command/script can read them without exposing plaintext to chat context.",
+  parameters: RESOLVE_SECRET_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, true)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
 export const BotvisMcpToolkit = Toolkit.make(
   listTopics,
   getTopic,
@@ -3099,6 +3479,9 @@ export const BotvisMcpToolkit = Toolkit.make(
   BotvisSshExecTool,
   BotvisSshReadFileTool,
   BotvisSshWriteFileTool,
+  BotvisListSecretsTool,
+  BotvisSaveSecretTool,
+  BotvisResolveSecretTool,
 );
 
 const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
@@ -3743,6 +4126,97 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
                 }),
             }),
           );
+        }),
+      ),
+      botvis_list_secrets: McpToolAccess.reads((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const invocation = yield* McpInvocationContext;
+          const caller = yield* resolveCallerContext(cp, invocation.thread?.threadId);
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const result = listBotvisSecrets(cp, caller, {
+            query: typeof raw.query === "string" ? raw.query : undefined,
+            scope: typeof raw.scope === "string" ? (raw.scope as SecretScope) : undefined,
+            kind: typeof raw.kind === "string" ? (raw.kind as SecretKind) : undefined,
+            limit: typeof raw.limit === "number" ? raw.limit : undefined,
+          });
+          return new McpSchema.CallToolResult({
+            isError: false,
+            content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+          });
+        }),
+      ),
+      botvis_save_secret: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const invocation = yield* McpInvocationContext;
+          const caller = yield* resolveCallerContext(cp, invocation.thread?.threadId);
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const tried = trySyncValue(() =>
+            saveBotvisSecret(cp, caller, {
+              key: typeof raw.key === "string" ? raw.key : "",
+              value: typeof raw.value === "string" ? raw.value : undefined,
+              fromFile: typeof raw.fromFile === "string" ? raw.fromFile : undefined,
+              label: typeof raw.label === "string" ? raw.label : undefined,
+              kind: typeof raw.kind === "string" ? (raw.kind as SecretKind) : undefined,
+              scope: typeof raw.scope === "string" ? (raw.scope as SecretScope) : undefined,
+              botId: typeof raw.botId === "string" ? raw.botId : undefined,
+              projectId: typeof raw.projectId === "string" ? raw.projectId : undefined,
+              allowedBotIds: Array.isArray(raw.allowedBotIds)
+                ? raw.allowedBotIds.map(String)
+                : undefined,
+              requireApproval:
+                typeof raw.requireApproval === "boolean" ? raw.requireApproval : undefined,
+              overwrite: typeof raw.overwrite === "boolean" ? raw.overwrite : undefined,
+            }),
+          );
+          if (!tried.ok) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [{ type: "text", text: tried.error.message }],
+            });
+          }
+          return new McpSchema.CallToolResult({
+            isError: false,
+            content: [{ type: "text", text: JSON.stringify(tried.value, null, 2) }],
+          });
+        }),
+      ),
+      botvis_resolve_secret: McpToolAccess.reads((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const invocation = yield* McpInvocationContext;
+          const caller = yield* resolveCallerContext(cp, invocation.thread?.threadId);
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const tried = trySyncValue(() =>
+            resolveBotvisSecret(cp, caller, {
+              secretRef: typeof raw.secretRef === "string" ? raw.secretRef : undefined,
+              secretRefs: Array.isArray(raw.secretRefs)
+                ? (raw.secretRefs as ReadonlyArray<string | MaterializeSecretEntryInput>)
+                : undefined,
+              format: raw.format === "raw" || raw.format === "env" ? raw.format : undefined,
+            }),
+          );
+          if (!tried.ok) {
+            const msg =
+              tried.error instanceof SecretAccessDeniedError
+                ? `${tried.error.message} (code: ${tried.error.code})`
+                : tried.error.message;
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [{ type: "text", text: msg }],
+            });
+          }
+          return new McpSchema.CallToolResult({
+            isError: false,
+            content: [{ type: "text", text: JSON.stringify(tried.value, null, 2) }],
+          });
         }),
       ),
     } as McpToolAccess.Handlers<typeof BotvisMcpToolkit.tools>;

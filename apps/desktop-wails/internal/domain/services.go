@@ -706,6 +706,30 @@ type ImportVaultInput struct {
 	Strategy   string `json:"strategy,omitempty"`
 }
 
+type KeychainDiscoverFilter struct {
+	IncludeSystem bool   `json:"includeSystem,omitempty"`
+	Query         string `json:"query,omitempty"`
+}
+
+type KeychainImportItem struct {
+	Service   string  `json:"service"`
+	Account   string  `json:"account"`
+	Key       string  `json:"key,omitempty"`
+	Label     string  `json:"label,omitempty"`
+	Kind      string  `json:"kind,omitempty"`
+	Scope     string  `json:"scope,omitempty"`
+	BotID     *string `json:"botId,omitempty"`
+	ProjectID *string `json:"projectId,omitempty"`
+}
+
+type KeychainImportInput struct {
+	Items            []KeychainImportItem `json:"items"`
+	Strategy         string               `json:"strategy,omitempty"`
+	DefaultScope     string               `json:"defaultScope,omitempty"`
+	DefaultBotID     *string              `json:"defaultBotId,omitempty"`
+	DefaultProjectID *string              `json:"defaultProjectId,omitempty"`
+}
+
 type ExportMigrationResult struct {
 	Filename string               `json:"filename"`
 	Bundle   MigrationAssetBundle `json:"bundle"`
@@ -885,6 +909,8 @@ type VaultService interface {
 	ExportVault(ctx context.Context, passphrase string) (ExportVaultResult, error)
 	PreviewImportVault(ctx context.Context, input ImportVaultInput) (VaultImportPreview, error)
 	ImportVault(ctx context.Context, input ImportVaultInput) (VaultImportResult, error)
+	DiscoverKeychainSecrets(ctx context.Context, filter KeychainDiscoverFilter) (KeychainDiscoverResult, error)
+	ImportKeychainSecrets(ctx context.Context, input KeychainImportInput) (VaultImportResult, error)
 }
 
 // ControlPlane composes all Botvis core services behind a single contract for HTTP/RPC/Wails gateways.

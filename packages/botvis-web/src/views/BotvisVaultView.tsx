@@ -17,6 +17,8 @@ import {
 } from "lucide-react";
 import type {
   ExternalDataDirStatus,
+  KeychainDiscoverResult,
+  KeychainSecretCandidate,
   MigrationAssetBundle,
   MigrationImportReport,
   ProjectInstance,
@@ -119,12 +121,22 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
 
   // Vault Import dialog state
   const [importModalOpen, setImportModalOpen] = useState(false);
-  const [importFormat, setImportFormat] = useState<VaultImportFormat>("botvis_vault");
+  const [importFormat, setImportFormat] = useState<VaultImportFormat>("keychain");
   const [importPayload, setImportPayload] = useState("");
   const [importPassphrase, setImportPassphrase] = useState("");
   const [importStrategy, setImportStrategy] = useState<VaultImportStrategy>("skip");
   const [importPreview, setImportPreview] = useState<VaultImportPreview | null>(null);
   const [importResult, setImportResult] = useState<VaultImportResult | null>(null);
+
+  // Keychain discovery/import state
+  const [keychainDiscovery, setKeychainDiscovery] = useState<KeychainDiscoverResult | null>(null);
+  const [keychainQuery, setKeychainQuery] = useState("");
+  const [keychainIncludeSystem, setKeychainIncludeSystem] = useState(false);
+  const [selectedKeychainIds, setSelectedKeychainIds] = useState<string[]>([]);
+  const [keychainKeyOverrides, setKeychainKeyOverrides] = useState<Record<string, string>>({});
+  const [keychainDefaultScope, setKeychainDefaultScope] = useState<SecretScope>("global");
+  const [keychainDefaultBotId, setKeychainDefaultBotId] = useState("");
+  const [keychainDefaultProjectId, setKeychainDefaultProjectId] = useState("");
 
   // Asset Migration import state
   const [showMigrationImport, setShowMigrationImport] = useState(false);
@@ -297,6 +309,109 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
     }
   };
 
+  const handleDiscoverKeychain = useCallback(
+    async (opts?: { includeSystem?: boolean; query?: string }) => {
+      const nextIncludeSystem = opts?.includeSystem ?? keychainIncludeSystem;
+      const nextQuery = opts?.query ?? keychainQuery;
+      setBusyKey("discover-keychain");
+      setError(null);
+      try {
+        const discovery = await api.discoverKeychainSecrets({
+          includeSystem: nextIncludeSystem,
+          query: nextQuery,
+        });
+        setKeychainDiscovery(discovery);
+        setSelectedKeychainIds((prev) => {
+          const available = new Set(discovery.candidates.map((c) => c.id));
+          return prev.filter((id) => available.has(id));
+        });
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : t("Failed to scan macOS Keychain", "扫描 macOS 钥匙串失败"),
+        );
+      } finally {
+        setBusyKey(null);
+      }
+    },
+    [api, keychainIncludeSystem, keychainQuery, t],
+  );
+
+  const openImportModal = (initialFormat: VaultImportFormat) => {
+    setImportFormat(initialFormat);
+    setImportPreview(null);
+    setImportResult(null);
+    setImportModalOpen(true);
+    if (initialFormat === "keychain") {
+      void handleDiscoverKeychain();
+    }
+  };
+
+  const toggleKeychainCandidate = (candidateId: string) => {
+    setSelectedKeychainIds((prev) =>
+      prev.includes(candidateId) ? prev.filter((id) => id !== candidateId) : [...prev, candidateId],
+    );
+  };
+
+  const selectKeychainCandidates = (
+    candidates: ReadonlyArray<KeychainSecretCandidate>,
+    mode: "all" | "new" | "none",
+  ) => {
+    if (mode === "none") {
+      setSelectedKeychainIds([]);
+      return;
+    }
+    if (mode === "new") {
+      setSelectedKeychainIds(candidates.filter((c) => !c.alreadyExists).map((c) => c.id));
+      return;
+    }
+    setSelectedKeychainIds(candidates.map((c) => c.id));
+  };
+
+  const handleImportKeychain = async () => {
+    if (!keychainDiscovery || selectedKeychainIds.length === 0) return;
+    const selectedSet = new Set(selectedKeychainIds);
+    const items = keychainDiscovery.candidates
+      .filter((c) => selectedSet.has(c.id))
+      .map((c) => ({
+        service: c.service,
+        account: c.account,
+        key: (keychainKeyOverrides[c.id] ?? c.suggestedKey).trim() || c.suggestedKey,
+        label: c.label,
+        kind: c.suggestedKind,
+        scope: keychainDefaultScope,
+        botId: keychainDefaultScope === "bot" ? keychainDefaultBotId || null : null,
+        projectId: keychainDefaultScope === "project" ? keychainDefaultProjectId || null : null,
+      }));
+    if (items.length === 0) return;
+
+    setBusyKey("apply-keychain-import");
+    setError(null);
+    try {
+      const result = await api.importKeychainSecrets({
+        items,
+        strategy: importStrategy,
+        defaultScope: keychainDefaultScope,
+        defaultBotId: keychainDefaultScope === "bot" ? keychainDefaultBotId || null : null,
+        defaultProjectId:
+          keychainDefaultScope === "project" ? keychainDefaultProjectId || null : null,
+      });
+      setImportResult(result);
+      setSelectedKeychainIds([]);
+      bumpBotvisEventVersion();
+      await Promise.all([loadAll(), handleDiscoverKeychain()]);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : t("Failed to import Keychain secrets", "从钥匙串导入密钥失败"),
+      );
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const handlePreviewVaultImport = async () => {
     if (!importPayload.trim()) return;
     setBusyKey("preview-import");
@@ -406,15 +521,11 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
         <DownloadIcon className="size-3.5" />
         {t("Export .enc", "加密导出")}
       </Button>
-      <Button
-        size="xs"
-        variant="outline"
-        onClick={() => {
-          setImportPreview(null);
-          setImportResult(null);
-          setImportModalOpen(true);
-        }}
-      >
+      <Button size="xs" variant="outline" onClick={() => openImportModal("keychain")}>
+        <KeyRoundIcon className="size-3.5" />
+        {t("Import Keychain", "从钥匙串导入")}
+      </Button>
+      <Button size="xs" variant="outline" onClick={() => openImportModal("dotenv")}>
         <UploadIcon className="size-3.5" />
         {t("Import Secrets", "导入密钥")}
       </Button>
@@ -1129,32 +1240,36 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
         </DialogPopup>
       </Dialog>
 
-      {/* Vault Import Modal (.botvis-vault.enc or .env) */}
+      {/* Vault Import Modal (macOS Keychain, .env, JSON, or .botvis-vault.enc) */}
       <Dialog open={importModalOpen} onOpenChange={setImportModalOpen}>
         <DialogPopup className="max-w-2xl">
           <DialogHeader>
             <DialogTitle>{t("Import Secrets into Vault", "导入密钥至密钥库")}</DialogTitle>
             <DialogDescription>
               {t(
-                "Import an encrypted .botvis-vault.enc package or one-way import a .env file. Preview conflicts before applying.",
-                "支持导入加密的 .botvis-vault.enc 文件或单向导入 .env 文件。执行前可先预览冲突差异。",
+                "Import existing credentials from macOS Keychain, .env files, private JSON configs, or encrypted .botvis-vault.enc archives.",
+                "支持从 macOS 钥匙串、.env 文件、私有 JSON 配置或加密的 .botvis-vault.enc 包导入凭据到 Botvis 密钥库。",
               )}
             </DialogDescription>
           </DialogHeader>
 
           <DialogPanel className="max-h-[70vh] space-y-3 overflow-y-auto text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <Button
                   type="button"
                   size="xs"
-                  variant={importFormat === "botvis_vault" ? "default" : "outline"}
+                  variant={importFormat === "keychain" ? "default" : "outline"}
                   onClick={() => {
-                    setImportFormat("botvis_vault");
+                    setImportFormat("keychain");
                     setImportPreview(null);
+                    setImportResult(null);
+                    if (!keychainDiscovery) {
+                      void handleDiscoverKeychain();
+                    }
                   }}
                 >
-                  .botvis-vault.enc
+                  {t("macOS Keychain", "macOS 钥匙串")}
                 </Button>
                 <Button
                   type="button"
@@ -1163,9 +1278,34 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
                   onClick={() => {
                     setImportFormat("dotenv");
                     setImportPreview(null);
+                    setImportResult(null);
                   }}
                 >
                   .env
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={importFormat === "json" ? "default" : "outline"}
+                  onClick={() => {
+                    setImportFormat("json");
+                    setImportPreview(null);
+                    setImportResult(null);
+                  }}
+                >
+                  JSON
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={importFormat === "botvis_vault" ? "default" : "outline"}
+                  onClick={() => {
+                    setImportFormat("botvis_vault");
+                    setImportPreview(null);
+                    setImportResult(null);
+                  }}
+                >
+                  .botvis-vault.enc
                 </Button>
               </div>
 
@@ -1185,112 +1325,384 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
               </label>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-muted-foreground">
-                {importFormat === "botvis_vault"
-                  ? t(
-                      "Upload .botvis-vault.enc or paste its JSON content:",
-                      "上传 .botvis-vault.enc 文件或粘贴内容:",
-                    )
-                  : t(
-                      "Upload .env or paste KEY=VALUE lines (delete plaintext source after import):",
-                      "上传 .env 或粘贴 KEY=VALUE（导入后请及时清理原始明文文件）:",
-                    )}
-              </span>
-              <input
-                type="file"
-                accept={importFormat === "botvis_vault" ? ".enc,.json" : ".env,.txt"}
-                onChange={(e) => readFileIntoSetter(e, setImportPayload)}
-                className="text-xs text-muted-foreground"
-              />
-            </div>
-
-            <Textarea
-              rows={4}
-              value={importPayload}
-              onChange={(e) => setImportPayload(e.target.value)}
-              placeholder={
-                importFormat === "botvis_vault"
-                  ? '{"format": "botvis-vault-enc-v1", ...}'
-                  : "CLOUDFLARE_API_TOKEN=...\nDATABASE_URL=..."
-              }
-            />
-
-            {importFormat === "botvis_vault" ? (
-              <label className="block space-y-1">
-                <span className="font-medium text-foreground">
-                  {t("Migration Passphrase", "解密口令")}
-                </span>
-                <Input
-                  size="sm"
-                  type="password"
-                  value={importPassphrase}
-                  onChange={(e) => setImportPassphrase(e.target.value)}
-                  placeholder={t("Enter export passphrase", "输入导出时设置的口令")}
-                />
-              </label>
-            ) : null}
-
-            {importPreview ? (
-              <div className="space-y-2 rounded-lg border border-border bg-background p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-semibold text-foreground">
-                    {t(
-                      `Preview: ${importPreview.total} total (${importPreview.newCount} new, ${importPreview.conflictCount} conflicts)`,
-                      `差异预览：共 ${importPreview.total} 条（新增 ${importPreview.newCount}，冲突 ${importPreview.conflictCount}）`,
-                    )}
-                  </span>
+            {importFormat === "keychain" ? (
+              <div className="space-y-3">
+                <div className="rounded-lg border border-border bg-background/60 p-2.5 text-muted-foreground">
+                  {t(
+                    "Scanning only reads service and account metadata without decrypting passwords. macOS may prompt for Keychain permission only for the specific items you choose to import.",
+                    "扫描仅读取服务名和账户名等元数据，不会触发系统密码弹窗；仅在你勾选并点击导入时才会读取对应条目并加密写入 Botvis 密钥库。",
+                  )}
                 </div>
-                {importPreview.warnings.length > 0 ? (
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <Input
+                    size="sm"
+                    className="min-w-44 flex-1"
+                    value={keychainQuery}
+                    onChange={(e) => setKeychainQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void handleDiscoverKeychain({ query: keychainQuery });
+                      }
+                    }}
+                    placeholder={t(
+                      "Filter by service, account, or keyword (e.g. mirasim, tencent)...",
+                      "按服务名、账户名或关键词过滤（如 mirasim、tencent）...",
+                    )}
+                  />
+                  <label className="flex items-center gap-1.5 text-muted-foreground">
+                    <Switch
+                      checked={keychainIncludeSystem}
+                      onCheckedChange={(checked) => {
+                        setKeychainIncludeSystem(checked);
+                        void handleDiscoverKeychain({ includeSystem: checked });
+                      }}
+                    />
+                    <span>{t("Show system items", "显示系统条目")}</span>
+                  </label>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={busyKey === "discover-keychain"}
+                    onClick={() => void handleDiscoverKeychain()}
+                  >
+                    <RefreshCwIcon className="size-3" />
+                    {busyKey === "discover-keychain"
+                      ? t("Scanning...", "扫描中...")
+                      : t("Scan Keychain", "重新扫描")}
+                  </Button>
+                </div>
+
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <label className="flex items-center gap-2">
+                    <span className="shrink-0 font-medium text-foreground">
+                      {t("Target Scope:", "导入作用域:")}
+                    </span>
+                    <select
+                      className="h-7 flex-1 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+                      value={keychainDefaultScope}
+                      onChange={(e) => setKeychainDefaultScope(e.target.value as SecretScope)}
+                    >
+                      <option value="global">
+                        {t("global (Shared across Bots)", "global（跨 Bot 共享）")}
+                      </option>
+                      <option value="bot">{t("bot (Single Bot)", "bot（仅限单个 Bot）")}</option>
+                      <option value="project">
+                        {t("project (Single Project)", "project（仅限单个项目）")}
+                      </option>
+                    </select>
+                  </label>
+
+                  {keychainDefaultScope === "bot" ? (
+                    <select
+                      className="h-7 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+                      value={keychainDefaultBotId}
+                      onChange={(e) => setKeychainDefaultBotId(e.target.value)}
+                    >
+                      <option value="">{t("Select Bot...", "选择所属 Bot...")}</option>
+                      {bots.map((bot) => (
+                        <option key={bot.id} value={bot.id}>
+                          {bot.name}
+                        </option>
+                      ))}
+                    </select>
+                  ) : keychainDefaultScope === "project" ? (
+                    <select
+                      className="h-7 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+                      value={keychainDefaultProjectId}
+                      onChange={(e) => setKeychainDefaultProjectId(e.target.value)}
+                    >
+                      <option value="">{t("Select Project...", "选择所属项目...")}</option>
+                      {projects.map((proj) => (
+                        <option key={proj.id} value={proj.id}>
+                          {proj.name}
+                        </option>
+                      ))}
+                    </select>
+                  ) : null}
+                </div>
+
+                {keychainDiscovery ? (
+                  !keychainDiscovery.supported ? (
+                    <div className="rounded-lg border border-border bg-background p-3 text-muted-foreground">
+                      {t(
+                        `macOS Keychain discovery is not available on ${keychainDiscovery.platform}. Use .env, JSON, or .botvis-vault.enc tabs instead.`,
+                        `当前平台（${keychainDiscovery.platform}）不支持 macOS 钥匙串扫描，请使用 .env、JSON 或 .botvis-vault.enc 导入。`,
+                      )}
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                        <span>
+                          {t(
+                            `Found ${keychainDiscovery.candidates.length} candidate(s) (${keychainDiscovery.totalScanned} scanned, ${keychainDiscovery.filteredSystemCount} system hidden). Selected: ${selectedKeychainIds.length}.`,
+                            `共发现 ${keychainDiscovery.candidates.length} 条可导入条目（总计 ${keychainDiscovery.totalScanned} 条，已过滤系统项 ${keychainDiscovery.filteredSystemCount} 条）。已勾选：${selectedKeychainIds.length}。`,
+                          )}
+                        </span>
+                        <div className="flex items-center gap-1">
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            onClick={() =>
+                              selectKeychainCandidates(keychainDiscovery.candidates, "new")
+                            }
+                          >
+                            {t("Select New", "勾选新增")}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            onClick={() =>
+                              selectKeychainCandidates(keychainDiscovery.candidates, "all")
+                            }
+                          >
+                            {t("Select All", "全选")}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            onClick={() =>
+                              selectKeychainCandidates(keychainDiscovery.candidates, "none")
+                            }
+                          >
+                            {t("Clear", "清空")}
+                          </Button>
+                        </div>
+                      </div>
+
+                      {keychainDiscovery.warnings.length > 0 ? (
+                        <ul className="list-disc pl-4 text-warning-foreground">
+                          {keychainDiscovery.warnings.map((w) => (
+                            <li key={w}>{w}</li>
+                          ))}
+                        </ul>
+                      ) : null}
+
+                      {keychainDiscovery.candidates.length === 0 ? (
+                        <div className="rounded-lg border border-dashed border-border p-4 text-center text-muted-foreground">
+                          {t(
+                            "No matching Keychain items found. Try clearing the search filter or enabling 'Show system items'.",
+                            "未找到匹配的钥匙串条目，可清空关键词或开启“显示系统条目”重试。",
+                          )}
+                        </div>
+                      ) : (
+                        <div className="max-h-64 space-y-1.5 overflow-y-auto pr-1">
+                          {keychainDiscovery.candidates.map((cand) => {
+                            const checked = selectedKeychainIds.includes(cand.id);
+                            const editedKey = keychainKeyOverrides[cand.id] ?? cand.suggestedKey;
+                            return (
+                              <div
+                                key={cand.id}
+                                className="space-y-1.5 rounded-lg border border-border bg-card p-2.5"
+                              >
+                                <div className="flex flex-wrap items-start justify-between gap-2">
+                                  <label className="flex cursor-pointer items-start gap-2">
+                                    <input
+                                      type="checkbox"
+                                      className="mt-0.5 size-3.5 accent-primary"
+                                      checked={checked}
+                                      onChange={() => toggleKeychainCandidate(cand.id)}
+                                    />
+                                    <div className="min-w-0">
+                                      <div className="break-all font-medium text-foreground">
+                                        {cand.service}
+                                      </div>
+                                      {cand.account ? (
+                                        <div className="break-all font-mono text-[11px] text-muted-foreground">
+                                          {t("Account:", "账户:")} {cand.account}
+                                        </div>
+                                      ) : null}
+                                    </div>
+                                  </label>
+                                  <div className="flex shrink-0 flex-wrap items-center gap-1">
+                                    <Badge size="sm" variant="outline">
+                                      {cand.suggestedKind}
+                                    </Badge>
+                                    {cand.isSystemItem ? (
+                                      <Badge size="sm" variant="outline">
+                                        {t("system", "系统")}
+                                      </Badge>
+                                    ) : null}
+                                    {cand.alreadyExists ? (
+                                      <Badge size="sm" variant="warning">
+                                        {t("in vault", "已存在")}
+                                      </Badge>
+                                    ) : null}
+                                  </div>
+                                </div>
+                                {checked ? (
+                                  <div className="flex items-center gap-2 pl-5">
+                                    <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
+                                      secret://
+                                    </span>
+                                    <Input
+                                      size="sm"
+                                      className="h-7 font-mono text-[11px]"
+                                      value={editedKey}
+                                      onChange={(e) =>
+                                        setKeychainKeyOverrides((prev) => ({
+                                          ...prev,
+                                          [cand.id]: e.target.value,
+                                        }))
+                                      }
+                                    />
+                                  </div>
+                                ) : null}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )
+                ) : (
+                  <div className="rounded-lg border border-dashed border-border p-4 text-center text-muted-foreground">
+                    {busyKey === "discover-keychain"
+                      ? t("Scanning macOS Keychain metadata...", "正在扫描 macOS 钥匙串元数据...")
+                      : t(
+                          "Click 'Scan Keychain' to discover items.",
+                          "点击“重新扫描”发现钥匙串条目。",
+                        )}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-muted-foreground">
+                    {importFormat === "botvis_vault"
+                      ? t(
+                          "Upload .botvis-vault.enc or paste its JSON content:",
+                          "上传 .botvis-vault.enc 文件或粘贴内容:",
+                        )
+                      : importFormat === "json"
+                        ? t(
+                            "Upload a private JSON config (e.g. *.private.json) or paste JSON (nested configs auto-extract credential fields):",
+                            "上传私有 JSON 配置（如 *.private.json）或粘贴 JSON（嵌套配置会自动提取敏感凭据字段）:",
+                          )
+                        : t(
+                            "Upload .env or paste KEY=VALUE lines (delete plaintext source after import):",
+                            "上传 .env 或粘贴 KEY=VALUE（导入后请及时清理原始明文文件）:",
+                          )}
+                  </span>
+                  <input
+                    type="file"
+                    accept={
+                      importFormat === "botvis_vault"
+                        ? ".enc,.json"
+                        : importFormat === "json"
+                          ? ".json"
+                          : ".env,.txt"
+                    }
+                    onChange={(e) => readFileIntoSetter(e, setImportPayload)}
+                    className="text-xs text-muted-foreground"
+                  />
+                </div>
+
+                <Textarea
+                  rows={4}
+                  value={importPayload}
+                  onChange={(e) => setImportPayload(e.target.value)}
+                  placeholder={
+                    importFormat === "botvis_vault"
+                      ? '{"format": "botvis-vault-enc-v1", ...}'
+                      : importFormat === "json"
+                        ? '{\n  "cdn": {\n    "secretId": "...",\n    "secretKey": "..."\n  }\n}'
+                        : "CLOUDFLARE_API_TOKEN=...\nDATABASE_URL=..."
+                  }
+                />
+
+                {importFormat === "botvis_vault" ? (
+                  <label className="block space-y-1">
+                    <span className="font-medium text-foreground">
+                      {t("Migration Passphrase", "解密口令")}
+                    </span>
+                    <Input
+                      size="sm"
+                      type="password"
+                      value={importPassphrase}
+                      onChange={(e) => setImportPassphrase(e.target.value)}
+                      placeholder={t("Enter export passphrase", "输入导出时设置的口令")}
+                    />
+                  </label>
+                ) : null}
+
+                {importPreview ? (
+                  <div className="space-y-2 rounded-lg border border-border bg-background p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-foreground">
+                        {t(
+                          `Preview: ${importPreview.total} total (${importPreview.newCount} new, ${importPreview.conflictCount} conflicts)`,
+                          `差异预览：共 ${importPreview.total} 条（新增 ${importPreview.newCount}，冲突 ${importPreview.conflictCount}）`,
+                        )}
+                      </span>
+                    </div>
+                    {importPreview.warnings.length > 0 ? (
+                      <ul className="list-disc pl-4 text-warning-foreground">
+                        {importPreview.warnings.map((w) => (
+                          <li key={w}>{w}</li>
+                        ))}
+                      </ul>
+                    ) : null}
+                    <div className="max-h-40 space-y-1 overflow-y-auto">
+                      {importPreview.items.map((item) => (
+                        <div
+                          key={`${item.key}:${item.resolvedKey}`}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-card px-2.5 py-1.5"
+                        >
+                          <div className="flex items-center gap-1.5 font-mono text-[11px]">
+                            <span>{item.key}</span>
+                            {item.resolvedKey !== item.key ? (
+                              <span className="text-muted-foreground">→ {item.resolvedKey}</span>
+                            ) : null}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            {item.conflict ? (
+                              <Badge size="sm" variant="warning">
+                                {t("conflict", "冲突")}
+                              </Badge>
+                            ) : null}
+                            <Badge
+                              size="sm"
+                              variant={
+                                item.action === "skip"
+                                  ? "outline"
+                                  : item.action === "overwrite"
+                                    ? "error"
+                                    : "success"
+                              }
+                            >
+                              {item.action}
+                            </Badge>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+              </>
+            )}
+
+            {importResult ? (
+              <div className="space-y-1 rounded-lg border border-success/30 bg-success/8 p-3 text-foreground">
+                <div>
+                  {t(
+                    `Import finished: ${importResult.imported} imported, ${importResult.overwritten} overwritten, ${importResult.renamed} renamed, ${importResult.skipped} skipped.`,
+                    `导入完成：新增 ${importResult.imported}，覆盖 ${importResult.overwritten}，重命名 ${importResult.renamed}，跳过 ${importResult.skipped}。`,
+                  )}
+                </div>
+                {importResult.warnings.length > 0 ? (
                   <ul className="list-disc pl-4 text-warning-foreground">
-                    {importPreview.warnings.map((w) => (
+                    {importResult.warnings.map((w) => (
                       <li key={w}>{w}</li>
                     ))}
                   </ul>
                 ) : null}
-                <div className="max-h-40 space-y-1 overflow-y-auto">
-                  {importPreview.items.map((item) => (
-                    <div
-                      key={`${item.key}:${item.resolvedKey}`}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-card px-2.5 py-1.5"
-                    >
-                      <div className="flex items-center gap-1.5 font-mono text-[11px]">
-                        <span>{item.key}</span>
-                        {item.resolvedKey !== item.key ? (
-                          <span className="text-muted-foreground">→ {item.resolvedKey}</span>
-                        ) : null}
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        {item.conflict ? (
-                          <Badge size="sm" variant="warning">
-                            {t("conflict", "冲突")}
-                          </Badge>
-                        ) : null}
-                        <Badge
-                          size="sm"
-                          variant={
-                            item.action === "skip"
-                              ? "outline"
-                              : item.action === "overwrite"
-                                ? "error"
-                                : "success"
-                          }
-                        >
-                          {item.action}
-                        </Badge>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-
-            {importResult ? (
-              <div className="rounded-lg border border-success/30 bg-success/8 p-3 text-foreground">
-                {t(
-                  `Import finished: ${importResult.imported} imported, ${importResult.overwritten} overwritten, ${importResult.renamed} renamed, ${importResult.skipped} skipped.`,
-                  `导入完成：新增 ${importResult.imported}，覆盖 ${importResult.overwritten}，重命名 ${importResult.renamed}，跳过 ${importResult.skipped}。`,
-                )}
               </div>
             ) : null}
           </DialogPanel>
@@ -1304,27 +1716,49 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
             >
               {t("Close", "关闭")}
             </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              disabled={busyKey !== null || !importPayload.trim()}
-              onClick={() => void handlePreviewVaultImport()}
-            >
-              {busyKey === "preview-import"
-                ? t("Previewing...", "正在预览...")
-                : t("Preview Diff", "预览差异")}
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              disabled={busyKey !== null || !importPayload.trim()}
-              onClick={() => void handleApplyVaultImport()}
-            >
-              {busyKey === "apply-import"
-                ? t("Importing...", "导入中...")
-                : t("Apply Import", "确认导入")}
-            </Button>
+            {importFormat === "keychain" ? (
+              <Button
+                type="button"
+                size="sm"
+                disabled={
+                  busyKey !== null ||
+                  !keychainDiscovery?.supported ||
+                  selectedKeychainIds.length === 0
+                }
+                onClick={() => void handleImportKeychain()}
+              >
+                {busyKey === "apply-keychain-import"
+                  ? t("Importing...", "导入中...")
+                  : t(
+                      `Import Selected (${selectedKeychainIds.length})`,
+                      `导入选中项 (${selectedKeychainIds.length})`,
+                    )}
+              </Button>
+            ) : (
+              <>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  disabled={busyKey !== null || !importPayload.trim()}
+                  onClick={() => void handlePreviewVaultImport()}
+                >
+                  {busyKey === "preview-import"
+                    ? t("Previewing...", "正在预览...")
+                    : t("Preview Diff", "预览差异")}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={busyKey !== null || !importPayload.trim()}
+                  onClick={() => void handleApplyVaultImport()}
+                >
+                  {busyKey === "apply-import"
+                    ? t("Importing...", "导入中...")
+                    : t("Apply Import", "确认导入")}
+                </Button>
+              </>
+            )}
           </DialogFooter>
         </DialogPopup>
       </Dialog>

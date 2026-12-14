@@ -119,6 +119,8 @@ export const BOTVIS_HTTP_ROUTES = {
   secretsExport: `${BOTVIS_HTTP_BASE_PATH}/secrets/export`,
   secretsImportPreview: `${BOTVIS_HTTP_BASE_PATH}/secrets/import/preview`,
   secretsImport: `${BOTVIS_HTTP_BASE_PATH}/secrets/import`,
+  secretsKeychainDiscover: `${BOTVIS_HTTP_BASE_PATH}/secrets/keychain/discover`,
+  secretsKeychainImport: `${BOTVIS_HTTP_BASE_PATH}/secrets/keychain/import`,
   systemDataDir: `${BOTVIS_HTTP_BASE_PATH}/system/data-dir`,
   migrationExport: `${BOTVIS_HTTP_BASE_PATH}/migration/export`,
   migrationImport: `${BOTVIS_HTTP_BASE_PATH}/migration/import`,

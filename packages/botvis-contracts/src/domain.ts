@@ -1229,7 +1229,48 @@ export interface SecretAccessLog {
 }
 
 export type VaultImportStrategy = "skip" | "overwrite" | "rename";
-export type VaultImportFormat = "botvis_vault" | "dotenv";
+export type VaultImportFormat = "botvis_vault" | "dotenv" | "json" | "keychain";
+
+export interface KeychainSecretCandidate {
+  id: string;
+  service: string;
+  account: string;
+  label: string;
+  description: string | null;
+  suggestedKey: string;
+  suggestedKind: SecretKind;
+  alreadyExists: boolean;
+  existingSecretId: string | null;
+  isSystemItem: boolean;
+}
+
+export interface KeychainDiscoverResult {
+  supported: boolean;
+  platform: string;
+  candidates: KeychainSecretCandidate[];
+  totalScanned: number;
+  filteredSystemCount: number;
+  warnings: string[];
+}
+
+export interface KeychainImportItem {
+  service: string;
+  account: string;
+  key?: string | undefined;
+  label?: string | undefined;
+  kind?: SecretKind | undefined;
+  scope?: SecretScope | undefined;
+  botId?: string | null | undefined;
+  projectId?: string | null | undefined;
+}
+
+export interface KeychainImportInput {
+  items: KeychainImportItem[];
+  strategy: VaultImportStrategy;
+  defaultScope?: SecretScope | undefined;
+  defaultBotId?: string | null | undefined;
+  defaultProjectId?: string | null | undefined;
+}
 
 export interface VaultImportPreviewItem {
   key: string;

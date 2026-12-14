@@ -113,17 +113,97 @@ export interface EphemeralSecretResolution {
   readonly redact: (text: string) => string;
 }
 
-const SCRYPT_PARAMS = { N: 16384, r: 8, p: 1, keyLen: 32 } as const;
+export interface MaterializeSecretEntryInput {
+  readonly secretRef: string;
+  readonly envName?: string | undefined;
+}
 
-function normalizeSecretKey(raw: string): string {
+export interface MaterializeSecretsInput {
+  readonly entries: ReadonlyArray<MaterializeSecretEntryInput>;
+  readonly format?: "raw" | "env" | undefined;
+  readonly botId?: string | null | undefined;
+  readonly skillId?: string | null | undefined;
+  readonly projectId?: string | null | undefined;
+  readonly taskId?: string | null | undefined;
+  readonly runId?: string | null | undefined;
+  readonly actor?: string | undefined;
+  readonly approved?: boolean | undefined;
+  readonly ttlMs?: number | undefined;
+}
+
+export interface MaterializedSecretItem {
+  readonly secretId: string;
+  readonly secretKey: string;
+  readonly secretRef: string;
+  readonly envName: string;
+}
+
+export interface EphemeralSecretFileResult {
+  readonly file: string;
+  readonly format: "raw" | "env";
+  readonly expiresAt: string;
+  readonly items: ReadonlyArray<MaterializedSecretItem>;
+}
+
+export interface UpsertSecretResult {
+  readonly secret: SecretMetadata;
+  readonly created: boolean;
+  readonly updated: boolean;
+}
+
+export interface SecretImportEntryInput {
+  readonly key: string;
+  readonly label?: string | undefined;
+  readonly value: string;
+  readonly kind?: SecretKind | undefined;
+  readonly scope?: SecretScope | undefined;
+  readonly botId?: string | null | undefined;
+  readonly projectId?: string | null | undefined;
+  readonly allowedBotIds?: string[] | undefined;
+  readonly allowedSkillIds?: string[] | undefined;
+  readonly requireApproval?: boolean | undefined;
+}
+
+const SCRYPT_PARAMS = { N: 16384, r: 8, p: 1, keyLen: 32 } as const;
+const DEFAULT_EPHEMERAL_TTL_MS = 15 * 60 * 1000;
+
+export function normalizeSecretKey(raw: string): string {
   return raw
     .trim()
     .replace(/^secret:\/\//i, "")
     .replace(/^\/+|\/+$/g, "");
 }
 
-function toSecretRef(key: string): string {
+export function toSecretRef(key: string): string {
   return `secret://${normalizeSecretKey(key)}`;
+}
+
+export function inferSecretKind(rawKey: string, label?: string): SecretKind {
+  const sample = `${rawKey} ${label ?? ""}`;
+  if (/ssh|private[_-]?key|pem\b/i.test(sample)) return "ssh_key";
+  if (/pass(?:word)?|pwd|passwd/i.test(sample)) return "password";
+  if (/token|jwt|bearer|\bpat\b|oauth/i.test(sample)) return "token";
+  if (
+    /api[_-]?key|secret[_-]?(?:id|key)|access[_-]?key|app[_-]?secret|client[_-]?secret|\bkey\b/i.test(
+      sample,
+    )
+  ) {
+    return "api_key";
+  }
+  return "other";
+}
+
+export function toVaultEnvVarName(rawKey: string): string {
+  const cleaned = normalizeSecretKey(rawKey)
+    .replace(/[^A-Za-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .toUpperCase();
+  if (!cleaned) return "BOTVIS_SECRET";
+  return /^[A-Z_]/.test(cleaned) ? cleaned : `SECRET_${cleaned}`;
+}
+
+function shellSingleQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
 function escapeRegExp(value: string): string {
@@ -221,15 +301,7 @@ function parseDotenvPayload(payload: string): ExportedSecretEntry[] {
     }
     if (!rawKey) continue;
     const key = rawKey.toLowerCase().replace(/[^a-z0-9/_-]+/g, "_");
-    const kind: SecretKind = /pass|pwd/i.test(rawKey)
-      ? "password"
-      : /token/i.test(rawKey)
-        ? "token"
-        : /ssh|private_key/i.test(rawKey)
-          ? "ssh_key"
-          : /key/i.test(rawKey)
-            ? "api_key"
-            : "other";
+    const kind = inferSecretKind(rawKey);
     entries.push({
       key,
       label: rawKey,
@@ -244,6 +316,154 @@ function parseDotenvPayload(payload: string): ExportedSecretEntry[] {
     });
   }
   return entries;
+}
+
+const JSON_SECRET_FIELD_RE =
+  /secret|token|api[_-]?key|access[_-]?key|private[_-]?key|pass(?:word)?|pwd|auth|cred|cookie|cert|signature|webhook|dsn|connection[_-]?string|key$/i;
+
+function normalizeJsonPathSegment(segment: string): string {
+  return segment
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+}
+
+function normalizeJsonScope(raw: unknown): SecretScope {
+  return raw === "bot" || raw === "project" ? raw : "global";
+}
+
+function normalizeJsonKind(raw: unknown, fallbackKey: string, label?: string): SecretKind {
+  if (
+    raw === "api_key" ||
+    raw === "password" ||
+    raw === "token" ||
+    raw === "ssh_key" ||
+    raw === "env_bundle" ||
+    raw === "other"
+  ) {
+    return raw;
+  }
+  return inferSecretKind(fallbackKey, label);
+}
+
+function parseJsonSecretPayload(payload: string): {
+  entries: ExportedSecretEntry[];
+  warnings: string[];
+} {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(payload);
+  } catch {
+    throw new Error("Invalid JSON payload");
+  }
+
+  const warnings = [
+    "Plaintext JSON credentials will be encrypted into the local vault; review keys before importing.",
+  ];
+
+  // Case 1: Array of explicit { key, value, label?, kind?, scope? } objects
+  if (Array.isArray(parsed)) {
+    const entries: ExportedSecretEntry[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const rec = item as Record<string, unknown>;
+      const rawKey = typeof rec.key === "string" ? normalizeSecretKey(rec.key) : "";
+      const rawVal = typeof rec.value === "string" ? rec.value : "";
+      if (!rawKey || !rawVal) continue;
+      const label = typeof rec.label === "string" && rec.label.trim() ? rec.label.trim() : rawKey;
+      entries.push({
+        key: rawKey,
+        label,
+        value: rawVal,
+        kind: normalizeJsonKind(rec.kind, rawKey, label),
+        scope: normalizeJsonScope(rec.scope),
+        botId: typeof rec.botId === "string" && rec.botId.trim() ? rec.botId.trim() : null,
+        projectId:
+          typeof rec.projectId === "string" && rec.projectId.trim() ? rec.projectId.trim() : null,
+        allowedBotIds: Array.isArray(rec.allowedBotIds) ? rec.allowedBotIds.map(String) : [],
+        allowedSkillIds: Array.isArray(rec.allowedSkillIds) ? rec.allowedSkillIds.map(String) : [],
+        requireApproval: Boolean(rec.requireApproval),
+      });
+    }
+    return { entries, warnings };
+  }
+
+  if (!parsed || typeof parsed !== "object") {
+    throw new Error("JSON payload must be an object or an array of { key, value } entries");
+  }
+
+  // Case 2: Object (flat or nested config such as *.private.json)
+  interface LeafCandidate {
+    pathSegments: string[];
+    value: string;
+    isSecretLike: boolean;
+  }
+  const leaves: LeafCandidate[] = [];
+  let maxDepth = 0;
+
+  const walk = (node: Record<string, unknown>, prefix: string[]) => {
+    for (const [k, v] of Object.entries(node)) {
+      if (!k.trim()) continue;
+      const nextPath = [...prefix, k.trim()];
+      if (typeof v === "string") {
+        const trimmed = v.trim();
+        if (!trimmed) continue;
+        maxDepth = Math.max(maxDepth, nextPath.length);
+        const joined = nextPath.join(".");
+        leaves.push({
+          pathSegments: nextPath,
+          value: v,
+          isSecretLike:
+            JSON_SECRET_FIELD_RE.test(k) ||
+            JSON_SECRET_FIELD_RE.test(joined) ||
+            /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(v),
+        });
+      } else if (v && typeof v === "object" && !Array.isArray(v)) {
+        walk(v as Record<string, unknown>, nextPath);
+      }
+    }
+  };
+  walk(parsed as Record<string, unknown>, []);
+
+  const secretLeaves = leaves.filter((leaf) => leaf.isSecretLike);
+  const useOnlySecretLeaves =
+    maxDepth > 1 && secretLeaves.length > 0 && secretLeaves.length < leaves.length;
+  const selectedLeaves = useOnlySecretLeaves ? secretLeaves : leaves;
+
+  if (useOnlySecretLeaves) {
+    const skippedCount = leaves.length - secretLeaves.length;
+    warnings.push(
+      `Detected nested JSON config: extracted ${secretLeaves.length} credential field(s) and skipped ${skippedCount} non-secret config field(s).`,
+    );
+  }
+
+  const entries: ExportedSecretEntry[] = [];
+  const seenKeys = new Set<string>();
+  for (const leaf of selectedLeaves) {
+    const normalizedSegments = leaf.pathSegments
+      .map(normalizeJsonPathSegment)
+      .filter((seg) => seg.length > 0);
+    if (normalizedSegments.length === 0) continue;
+    const key = normalizedSegments.join("/");
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    const label = leaf.pathSegments.join(".");
+    entries.push({
+      key,
+      label,
+      value: leaf.value,
+      kind: inferSecretKind(key, label),
+      scope: "global",
+      botId: null,
+      projectId: null,
+      allowedBotIds: [],
+      allowedSkillIds: [],
+      requireApproval: false,
+    });
+  }
+
+  return { entries, warnings };
 }
 
 /**
@@ -411,6 +631,77 @@ export class SecretVaultService {
       .prepare(`SELECT * FROM secret_metadata ${where} ORDER BY key ASC`)
       .all(...params) as Array<Record<string, unknown>>;
     return rows.map(rowToSecretMetadata);
+  }
+
+  /**
+   * Lists metadata for secrets accessible to a given caller context (botId / projectId).
+   * Never returns secret plaintext values.
+   */
+  listAccessibleSecrets(
+    filter: {
+      botId?: string | null | undefined;
+      projectId?: string | null | undefined;
+      scope?: SecretScope | undefined;
+      kind?: SecretKind | undefined;
+      query?: string | undefined;
+    } = {},
+  ): SecretMetadata[] {
+    const all = this.listSecrets({ scope: filter.scope });
+    const q = filter.query?.trim().toLowerCase() ?? "";
+    return all.filter((meta) => {
+      if (meta.scope === "bot" && meta.botId && filter.botId !== meta.botId) {
+        return false;
+      }
+      if (meta.scope === "project" && meta.projectId && filter.projectId !== meta.projectId) {
+        return false;
+      }
+      if (
+        meta.allowedBotIds.length > 0 &&
+        (!filter.botId || !meta.allowedBotIds.includes(filter.botId))
+      ) {
+        return false;
+      }
+      if (filter.kind && meta.kind !== filter.kind) {
+        return false;
+      }
+      if (q) {
+        const haystack = `${meta.key} ${meta.secretRef} ${meta.label} ${meta.kind}`.toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  upsertSecret(
+    input: CreateSecretInput & { readonly overwrite?: boolean | undefined },
+  ): UpsertSecretResult {
+    const key = normalizeSecretKey(input.key);
+    if (!key) throw new Error("Secret key is required");
+    if (typeof input.value !== "string" || input.value.length === 0) {
+      throw new Error("Secret value is required");
+    }
+    const existing = this.getSecretMetadata(key);
+    if (!existing) {
+      const secret = this.createSecret({ ...input, key });
+      return { secret, created: true, updated: false };
+    }
+    if (input.overwrite === false) {
+      throw new Error(`Secret "${key}" already exists`);
+    }
+    const secret = this.updateSecret(existing.id, {
+      label: input.label !== undefined ? input.label : existing.label,
+      value: input.value,
+      kind: input.kind ?? existing.kind,
+      scope: input.scope ?? existing.scope,
+      botId: input.botId !== undefined ? input.botId : existing.botId,
+      projectId: input.projectId !== undefined ? input.projectId : existing.projectId,
+      allowedBotIds: input.allowedBotIds ?? existing.allowedBotIds,
+      allowedSkillIds: input.allowedSkillIds ?? existing.allowedSkillIds,
+      requireApproval:
+        input.requireApproval !== undefined ? input.requireApproval : existing.requireApproval,
+      actor: input.actor,
+    });
+    return { secret, created: false, updated: true };
   }
 
   getSecretMetadata(idOrKey: string): SecretMetadata | null {
@@ -656,6 +947,132 @@ export class SecretVaultService {
     };
   }
 
+  /**
+   * Strict-mode secret delivery: validates access and audit-logs every requested secret,
+   * then materializes the decrypted value(s) to an owner-only (0600) ephemeral file inside
+   * `<vaultDir>/ephemeral/` so plaintext never enters model conversation context.
+   */
+  materializeSecretsToEphemeralFile(input: MaterializeSecretsInput): EphemeralSecretFileResult {
+    if (!input.entries || input.entries.length === 0) {
+      throw new Error("At least one secretRef is required");
+    }
+    const format: "raw" | "env" =
+      input.format === "raw"
+        ? input.entries.length === 1
+          ? "raw"
+          : (() => {
+              throw new Error(
+                'format "raw" supports only a single secretRef; use "env" for multiple secrets',
+              );
+            })()
+        : input.format === "env"
+          ? "env"
+          : input.entries.length > 1
+            ? "env"
+            : "raw";
+
+    const ttlMs = Math.max(
+      60_000,
+      Math.min(24 * 60 * 60 * 1000, input.ttlMs ?? DEFAULT_EPHEMERAL_TTL_MS),
+    );
+    const nowDate = this.now();
+    const expiresAt = new Date(nowDate.getTime() + ttlMs).toISOString();
+
+    const ephemeralDir = NodePath.join(NodePath.dirname(this.vaultFilePath), "ephemeral");
+    NodeFS.mkdirSync(ephemeralDir, { recursive: true, mode: 0o700 });
+    try {
+      NodeFS.chmodSync(ephemeralDir, 0o700);
+    } catch {
+      // Ignore on non-POSIX FS.
+    }
+    this.sweepExpiredEphemeralFiles(ephemeralDir, nowDate.getTime(), ttlMs);
+
+    const resolvedList: Array<{
+      readonly resolution: EphemeralSecretResolution;
+      readonly envName: string;
+    }> = [];
+    const usedEnvNames = new Set<string>();
+
+    for (const entry of input.entries) {
+      const resolution = this.resolveSecretForRuntime({
+        secretRef: entry.secretRef,
+        botId: input.botId,
+        skillId: input.skillId,
+        projectId: input.projectId,
+        taskId: input.taskId,
+        runId: input.runId,
+        actor: input.actor ?? "mcp-agent",
+        approved: input.approved,
+      });
+
+      const baseEnvName = entry.envName?.trim()
+        ? entry.envName
+            .trim()
+            .replace(/[^A-Za-z0-9_]+/g, "_")
+            .replace(/^([^A-Za-z_])/, "_$1")
+        : toVaultEnvVarName(resolution.secretKey);
+      let envName = baseEnvName || "BOTVIS_SECRET";
+      let suffix = 2;
+      while (usedEnvNames.has(envName)) {
+        envName = `${baseEnvName}_${suffix}`;
+        suffix += 1;
+      }
+      usedEnvNames.add(envName);
+      resolvedList.push({ resolution, envName });
+    }
+
+    const token = NodeCrypto.randomBytes(16).toString("hex");
+    const ext = format === "env" ? "env" : "secret";
+    const filePath = NodePath.join(ephemeralDir, `botvis-secret-${token}.${ext}`);
+    const content =
+      format === "raw"
+        ? resolvedList[0]!.resolution.value
+        : resolvedList
+            .map(
+              ({ envName, resolution }) =>
+                `export ${envName}=${shellSingleQuote(resolution.value)}`,
+            )
+            .join("\n") + "\n";
+
+    NodeFS.writeFileSync(filePath, content, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    try {
+      NodeFS.chmodSync(filePath, 0o600);
+    } catch {
+      // Ignore on non-POSIX FS.
+    }
+
+    return {
+      file: filePath,
+      format,
+      expiresAt,
+      items: resolvedList.map(({ resolution, envName }) => ({
+        secretId: resolution.secretId,
+        secretKey: resolution.secretKey,
+        secretRef: resolution.secretRef,
+        envName,
+      })),
+    };
+  }
+
+  private sweepExpiredEphemeralFiles(ephemeralDir: string, nowMs: number, ttlMs: number): void {
+    try {
+      for (const name of NodeFS.readdirSync(ephemeralDir)) {
+        if (!name.startsWith("botvis-secret-")) continue;
+        const fullPath = NodePath.join(ephemeralDir, name);
+        try {
+          const stat = NodeFS.statSync(fullPath);
+          if (stat.isFile() && nowMs - stat.mtimeMs > ttlMs) {
+            NodeFS.unlinkSync(fullPath);
+          }
+        } catch {
+          // Ignore race conditions on cleanup.
+        }
+      }
+    } catch {
+      // Ignore unreadable dir on cleanup.
+    }
+  }
+
   listAccessLogs(secretId?: string, limit = 100): SecretAccessLog[] {
     const safeLimit = Math.max(1, Math.min(1000, Math.floor(limit)));
     const rows = (
@@ -738,6 +1155,12 @@ export class SecretVaultService {
           "Plaintext .env data will be encrypted into the local vault; remove the source file after import.",
         ],
       };
+    }
+    if (format === "json") {
+      return parseJsonSecretPayload(payload);
+    }
+    if (format === "keychain") {
+      throw new Error('Use the keychain import endpoint for format "keychain"');
     }
     if (!passphrase) {
       throw new Error("Passphrase is required to decrypt a .botvis-vault.enc archive");
@@ -846,12 +1269,29 @@ export class SecretVaultService {
     strategy: VaultImportStrategy;
     actor?: string | undefined;
   }): VaultImportResult {
-    const actor = input.actor ?? "local-user";
     const { entries, warnings } = this.decodeImportEntries(
       input.format,
       input.payload,
       input.passphrase,
     );
+    return this.importEntries({
+      format: input.format,
+      entries,
+      warnings,
+      strategy: input.strategy,
+      actor: input.actor,
+    });
+  }
+
+  importEntries(input: {
+    format: VaultImportFormat;
+    entries: ReadonlyArray<SecretImportEntryInput>;
+    strategy: VaultImportStrategy;
+    warnings?: ReadonlyArray<string> | undefined;
+    actor?: string | undefined;
+  }): VaultImportResult {
+    const actor = input.actor ?? "local-user";
+    const warnings = [...(input.warnings ?? [])];
     const existingByKey = new Map(this.listSecrets().map((s) => [s.key, s]));
     const occupied = new Set(existingByKey.keys());
 
@@ -861,22 +1301,28 @@ export class SecretVaultService {
     let skipped = 0;
     const items: VaultImportPreviewItem[] = [];
 
-    for (const entry of entries) {
-      const normalizedKey = normalizeSecretKey(entry.key);
+    for (const rawEntry of input.entries) {
+      const normalizedKey = normalizeSecretKey(rawEntry.key);
+      if (!normalizedKey || typeof rawEntry.value !== "string" || rawEntry.value.length === 0) {
+        continue;
+      }
+      const entryLabel = rawEntry.label?.trim() || normalizedKey;
+      const entryKind = rawEntry.kind ?? inferSecretKind(normalizedKey, entryLabel);
+      const entryScope: SecretScope = rawEntry.scope ?? "global";
       const existing = existingByKey.get(normalizedKey) ?? null;
 
       if (!existing) {
         const created = this.createSecret({
           key: normalizedKey,
-          label: entry.label || normalizedKey,
-          value: entry.value,
-          kind: entry.kind,
-          scope: entry.scope,
-          botId: entry.botId,
-          projectId: entry.projectId,
-          allowedBotIds: entry.allowedBotIds,
-          allowedSkillIds: entry.allowedSkillIds,
-          requireApproval: entry.requireApproval,
+          label: entryLabel,
+          value: rawEntry.value,
+          kind: entryKind,
+          scope: entryScope,
+          botId: rawEntry.botId ?? null,
+          projectId: rawEntry.projectId ?? null,
+          allowedBotIds: rawEntry.allowedBotIds ?? [],
+          allowedSkillIds: rawEntry.allowedSkillIds ?? [],
+          requireApproval: Boolean(rawEntry.requireApproval),
           actor,
         });
         existingByKey.set(created.key, created);
@@ -899,9 +1345,9 @@ export class SecretVaultService {
         skipped += 1;
         items.push({
           key: normalizedKey,
-          label: entry.label || normalizedKey,
-          kind: entry.kind,
-          scope: entry.scope,
+          label: entryLabel,
+          kind: entryKind,
+          scope: entryScope,
           conflict: true,
           existingSecretId: existing.id,
           resolvedKey: normalizedKey,
@@ -909,23 +1355,26 @@ export class SecretVaultService {
         });
       } else if (input.strategy === "overwrite") {
         this.updateSecret(existing.id, {
-          label: entry.label || existing.label,
-          value: entry.value,
-          kind: entry.kind,
-          scope: entry.scope,
-          botId: entry.botId,
-          projectId: entry.projectId,
-          allowedBotIds: entry.allowedBotIds,
-          allowedSkillIds: entry.allowedSkillIds,
-          requireApproval: entry.requireApproval,
+          label: entryLabel || existing.label,
+          value: rawEntry.value,
+          kind: entryKind,
+          scope: entryScope,
+          botId: rawEntry.botId !== undefined ? rawEntry.botId : existing.botId,
+          projectId: rawEntry.projectId !== undefined ? rawEntry.projectId : existing.projectId,
+          allowedBotIds: rawEntry.allowedBotIds ?? existing.allowedBotIds,
+          allowedSkillIds: rawEntry.allowedSkillIds ?? existing.allowedSkillIds,
+          requireApproval:
+            rawEntry.requireApproval !== undefined
+              ? rawEntry.requireApproval
+              : existing.requireApproval,
           actor,
         });
         overwritten += 1;
         items.push({
           key: normalizedKey,
-          label: entry.label || normalizedKey,
-          kind: entry.kind,
-          scope: entry.scope,
+          label: entryLabel,
+          kind: entryKind,
+          scope: entryScope,
           conflict: true,
           existingSecretId: existing.id,
           resolvedKey: normalizedKey,
@@ -935,15 +1384,15 @@ export class SecretVaultService {
         const newKey = this.resolveRenamedKey(normalizedKey, occupied);
         const created = this.createSecret({
           key: newKey,
-          label: `${entry.label || normalizedKey} (imported)`,
-          value: entry.value,
-          kind: entry.kind,
-          scope: entry.scope,
-          botId: entry.botId,
-          projectId: entry.projectId,
-          allowedBotIds: entry.allowedBotIds,
-          allowedSkillIds: entry.allowedSkillIds,
-          requireApproval: entry.requireApproval,
+          label: `${entryLabel} (imported)`,
+          value: rawEntry.value,
+          kind: entryKind,
+          scope: entryScope,
+          botId: rawEntry.botId ?? null,
+          projectId: rawEntry.projectId ?? null,
+          allowedBotIds: rawEntry.allowedBotIds ?? [],
+          allowedSkillIds: rawEntry.allowedSkillIds ?? [],
+          requireApproval: Boolean(rawEntry.requireApproval),
           actor,
         });
         existingByKey.set(created.key, created);
@@ -967,7 +1416,7 @@ export class SecretVaultService {
       action: "import",
       actor,
       allowed: true,
-      reason: `Imported=${imported}, overwritten=${overwritten}, renamed=${renamed}, skipped=${skipped}`,
+      reason: `Format=${input.format}: imported=${imported}, overwritten=${overwritten}, renamed=${renamed}, skipped=${skipped}`,
     });
 
     return {

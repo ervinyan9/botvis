@@ -1,6 +1,7 @@
 export * from "./id.ts";
 export * from "./types.ts";
 export * from "./keychain.ts";
+export * from "./keychain-import.ts";
 export * from "./data-dir.ts";
 export * from "./secret-vault.ts";
 export * from "./ontology-store.ts";

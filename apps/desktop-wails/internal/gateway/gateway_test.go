@@ -683,6 +683,14 @@ func (m *mockControlPlane) ImportVault(ctx context.Context, input domain.ImportV
 	return domain.VaultImportResult{Format: input.Format, Strategy: input.Strategy, Items: []domain.VaultImportPreviewItem{}, Warnings: []string{}}, nil
 }
 
+func (m *mockControlPlane) DiscoverKeychainSecrets(ctx context.Context, filter domain.KeychainDiscoverFilter) (domain.KeychainDiscoverResult, error) {
+	return domain.KeychainDiscoverResult{Supported: true, Platform: "darwin", Candidates: []domain.KeychainSecretCandidate{}, Warnings: []string{}}, nil
+}
+
+func (m *mockControlPlane) ImportKeychainSecrets(ctx context.Context, input domain.KeychainImportInput) (domain.VaultImportResult, error) {
+	return domain.VaultImportResult{Format: "keychain", Strategy: input.Strategy, Imported: len(input.Items), Items: []domain.VaultImportPreviewItem{}, Warnings: []string{}}, nil
+}
+
 func (m *mockControlPlane) ListEvents(ctx context.Context, filter domain.EventFilter) ([]domain.DomainEvent, error) {
 	return m.st.Events().List(ctx, filter)
 }

@@ -1,11 +1,13 @@
 import {
   BOTVIS_HTTP_ROUTES,
+  type KeychainImportInput,
   type MigrationAssetBundle,
   type SecretKind,
   type SecretScope,
   type VaultImportFormat,
   type VaultImportStrategy,
 } from "@botvis/contracts";
+import { discoverMacOsKeychainSecrets, importMacOsKeychainSecrets } from "@botvis/execution";
 import type { HttpRouteContribution } from "../../../apps/server/src/extensionApi.ts";
 import { NotFoundError, ValidationError } from "./errors.ts";
 import {
@@ -164,11 +166,11 @@ export const BOTVIS_VAULT_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         strategy?: VaultImportStrategy;
       }>();
       if (
-        (body.format !== "botvis_vault" && body.format !== "dotenv") ||
+        (body.format !== "botvis_vault" && body.format !== "dotenv" && body.format !== "json") ||
         typeof body.payload !== "string"
       ) {
         throw new ValidationError(
-          "Fields 'format' ('botvis_vault' | 'dotenv') and 'payload' are required",
+          "Fields 'format' ('botvis_vault' | 'dotenv' | 'json') and 'payload' are required",
         );
       }
       const preview = cp.vault.previewImport({
@@ -193,11 +195,11 @@ export const BOTVIS_VAULT_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         strategy?: VaultImportStrategy;
       }>();
       if (
-        (body.format !== "botvis_vault" && body.format !== "dotenv") ||
+        (body.format !== "botvis_vault" && body.format !== "dotenv" && body.format !== "json") ||
         typeof body.payload !== "string"
       ) {
         throw new ValidationError(
-          "Fields 'format' ('botvis_vault' | 'dotenv') and 'payload' are required",
+          "Fields 'format' ('botvis_vault' | 'dotenv' | 'json') and 'payload' are required",
         );
       }
       const format = body.format;
@@ -212,6 +214,47 @@ export const BOTVIS_VAULT_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           strategy,
         });
         return { body: { result }, status: 200, resourceType: "vault_import" };
+      });
+    },
+  ),
+
+  defineBotvisRoute(
+    "vault.secrets.keychain-discover",
+    "GET",
+    BOTVIS_HTTP_ROUTES.secretsKeychainDiscover,
+    ({ cp, query }) => {
+      const includeSystem =
+        query.get("includeSystem") === "true" || query.get("includeSystem") === "1";
+      const q = query.get("query") || undefined;
+      const discovery = discoverMacOsKeychainSecrets(cp.vault, {
+        includeSystem,
+        query: q,
+      });
+      return jsonResponse({ discovery });
+    },
+  ),
+
+  defineBotvisRoute(
+    "vault.secrets.keychain-import",
+    "POST",
+    BOTVIS_HTTP_ROUTES.secretsKeychainImport,
+    async (ctx) => {
+      const body = ctx.readBody<Partial<KeychainImportInput>>();
+      if (!Array.isArray(body.items) || body.items.length === 0) {
+        throw new ValidationError("Field 'items' (non-empty array) is required");
+      }
+      const strategy: VaultImportStrategy =
+        body.strategy === "overwrite" || body.strategy === "rename" ? body.strategy : "skip";
+      const items = body.items;
+      return runWithIdempotency(ctx, "vault.keychain.import", async () => {
+        const result = importMacOsKeychainSecrets(ctx.cp.vault, {
+          items,
+          strategy,
+          defaultScope: body.defaultScope,
+          defaultBotId: body.defaultBotId ?? null,
+          defaultProjectId: body.defaultProjectId ?? null,
+        });
+        return { body: { result }, status: 200, resourceType: "vault_keychain_import" };
       });
     },
   ),

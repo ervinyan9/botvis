@@ -72,6 +72,8 @@ import type {
   RestoreReport,
   RoutePlan,
   Run,
+  KeychainDiscoverResult,
+  KeychainImportInput,
   ScanCheckpoint,
   Schedule,
   ScheduleConcurrencyPolicy,
@@ -3118,6 +3120,32 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
       idempotencyKey?: string,
     ): Promise<VaultImportResult> {
       const raw = await request<Record<string, unknown>>(BOTVIS_HTTP_ROUTES.secretsImport, {
+        method: "POST",
+        body: input,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+      });
+      return (raw.result ?? raw) as VaultImportResult;
+    },
+
+    async discoverKeychainSecrets(options?: {
+      readonly includeSystem?: boolean | undefined;
+      readonly query?: string | undefined;
+    }): Promise<KeychainDiscoverResult> {
+      const qs = toQueryString({
+        includeSystem: options?.includeSystem ? "true" : undefined,
+        query: options?.query?.trim() || undefined,
+      });
+      const raw = await request<Record<string, unknown>>(
+        `${BOTVIS_HTTP_ROUTES.secretsKeychainDiscover}${qs}`,
+      );
+      return (raw.discovery ?? raw) as KeychainDiscoverResult;
+    },
+
+    async importKeychainSecrets(
+      input: KeychainImportInput,
+      idempotencyKey?: string,
+    ): Promise<VaultImportResult> {
+      const raw = await request<Record<string, unknown>>(BOTVIS_HTTP_ROUTES.secretsKeychainImport, {
         method: "POST",
         body: input,
         ...(idempotencyKey ? { idempotencyKey } : {}),

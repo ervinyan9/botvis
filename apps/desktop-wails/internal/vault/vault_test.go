@@ -242,4 +242,46 @@ func TestVaultEncryptedExportImportAndDotEnvStrategies(t *testing.T) {
 	if err != nil || overSec.Value != "final-pass" {
 		t.Fatalf("expected overwritten secret value 'final-pass', got %q err=%v", overSec.Value, err)
 	}
+
+	// JSON nested config import extracts credentials and skips non-secret config fields
+	jsonPayload := `{"cdn":{"enabled":true,"zoneId":"zone-123","secretId":"AKID_GO_1","secretKey":"SK_GO_2"}}`
+	prevJSON, err := dstVault.PreviewImportVault(ctx, domain.ImportVaultInput{
+		Format:   "json",
+		Payload:  jsonPayload,
+		Strategy: "skip",
+	})
+	if err != nil || prevJSON.Total != 2 {
+		t.Fatalf("json preview failed: prev=%+v err=%v", prevJSON, err)
+	}
+	resJSON, err := dstVault.ImportVault(ctx, domain.ImportVaultInput{
+		Format:   "json",
+		Payload:  jsonPayload,
+		Strategy: "skip",
+	})
+	if err != nil || resJSON.Imported != 2 {
+		t.Fatalf("json import failed: res=%+v err=%v", resJSON, err)
+	}
+	resolvedJSON, err := dstVault.ResolveSecret(ctx, domain.ResolveSecretInput{SecretRef: "secret://cdn/secret_id"})
+	if err != nil || resolvedJSON.Value != "AKID_GO_1" {
+		t.Fatalf("expected JSON imported secret AKID_GO_1, got %q err=%v", resolvedJSON.Value, err)
+	}
+
+	// macOS Keychain dump parser & system filter
+	dump := "keychain: \"/Users/test/Library/Keychains/login.keychain-db\"\n" +
+		"class: \"genp\"\n" +
+		"attributes:\n" +
+		"    \"svce\"<blob>=\"com.apple.network\"\n" +
+		"    \"acct\"<blob>=\"user\"\n" +
+		"keychain: \"/Users/test/Library/Keychains/login.keychain-db\"\n" +
+		"class: \"genp\"\n" +
+		"attributes:\n" +
+		"    \"svce\"<blob>=\"mirasim-tencent-100030430473-edgeone\"\n" +
+		"    \"acct\"<blob>=\"TENCENT_EDGEONE_SECRET_ID\"\n"
+	parsedKC := parseMacOsKeychainDump(dump)
+	if len(parsedKC) != 2 {
+		t.Fatalf("expected 2 parsed keychain items, got %d", len(parsedKC))
+	}
+	if !isSystemKeychainItem(parsedKC[0].Service) || isSystemKeychainItem(parsedKC[1].Service) {
+		t.Fatalf("unexpected system classification: %+v", parsedKC)
+	}
 }

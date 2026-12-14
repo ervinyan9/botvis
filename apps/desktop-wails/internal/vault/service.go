@@ -716,7 +716,17 @@ func (s *Service) ImportVault(ctx context.Context, input domain.ImportVaultInput
 	if err != nil {
 		return domain.VaultImportResult{}, err
 	}
-	strategy := normalizeStrategy(input.Strategy)
+	return s.importEntries(ctx, format, entries, warnings, input.Strategy)
+}
+
+func (s *Service) importEntries(
+	ctx context.Context,
+	format string,
+	entries []exportEntryPayload,
+	warnings []string,
+	rawStrategy string,
+) (domain.VaultImportResult, error) {
+	strategy := normalizeStrategy(rawStrategy)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1184,6 +1194,14 @@ func parseImportEntries(input domain.ImportVaultInput) ([]exportEntryPayload, st
 			}
 		}
 		warnings = append(warnings, "Plaintext .env imported into encrypted Secret Vault. Delete the original .env file when no longer needed.")
+		return entries, format, warnings, nil
+
+	case "json":
+		entries, jsonWarnings, err := parseJSONImportEntries(payload)
+		if err != nil {
+			return nil, format, warnings, err
+		}
+		warnings = append(warnings, jsonWarnings...)
 		return entries, format, warnings, nil
 
 	default:
