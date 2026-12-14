@@ -95,7 +95,12 @@ Section "${PRODUCT_NAME}" SecMain
   CreateDirectory "$SMPROGRAMS\${PRODUCT_NAME}"
   CreateShortcut "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME}.lnk" "$INSTDIR\botvis-desktop.exe" "" "$INSTDIR\icon.ico" 0
   CreateShortcut "$SMPROGRAMS\${PRODUCT_NAME}\Uninstall ${PRODUCT_NAME}.lnk" "$INSTDIR\Uninstall.exe" "" "$INSTDIR\icon.ico" 0
-  CreateShortcut "$DESKTOP\${PRODUCT_NAME}.lnk" "$INSTDIR\botvis-desktop.exe" "" "$INSTDIR\icon.ico" 0
+  ; On silent auto-update upgrades, do not recreate a desktop shortcut the user may have removed.
+  IfSilent 0 create_desktop_shortcut
+  IfFileExists "$INSTDIR\Uninstall.exe" skip_desktop_shortcut 0
+  create_desktop_shortcut:
+    CreateShortcut "$DESKTOP\${PRODUCT_NAME}.lnk" "$INSTDIR\botvis-desktop.exe" "" "$INSTDIR\icon.ico" 0
+  skip_desktop_shortcut:
 
   ; Uninstaller & Add/Remove Programs metadata (per-user HKCU)
   WriteUninstaller "$INSTDIR\Uninstall.exe"

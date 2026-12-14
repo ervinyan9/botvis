@@ -212,9 +212,17 @@ func TestScheduleDedupeConcurrencyAndParentChildLinks(t *testing.T) {
 		t.Fatalf("expected a2 running under allow policy, got %+v err=%v", a2, err)
 	}
 
-	// Mark first occurrence completed, then test misfire policies.
-	if _, err := svc.UpdateOccurrenceStatus(ctx, first.Occurrence.ID, "completed", nil); err != nil {
+	// Mark first occurrence failed with an error, then completed -> error must be cleared.
+	failErr := "HTTP 403"
+	if _, err := svc.UpdateOccurrenceStatus(ctx, first.Occurrence.ID, "failed", &failErr); err != nil {
 		t.Fatal(err)
+	}
+	completedFirst, err := svc.UpdateOccurrenceStatus(ctx, first.Occurrence.ID, "completed", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if completedFirst.Status != "completed" || completedFirst.Error != nil {
+		t.Fatalf("expected completed occurrence with nil error, got %+v", completedFirst)
 	}
 	occs, err := svc.ListScheduleOccurrences(ctx, sched.ID, 50)
 	if err != nil || len(occs) != 2 {

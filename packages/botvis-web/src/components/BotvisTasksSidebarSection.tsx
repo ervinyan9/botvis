@@ -69,7 +69,11 @@ import {
 import { localizeBotvisError, useBotvisLocale, useBotvisText } from "../i18n.ts";
 import { formatRelativeTime, formatShortTimestamp } from "../sorting.ts";
 import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
-import { extractTaskSessionTarget } from "./BotTaskStatusBar.logic.ts";
+import {
+  dismissScheduleAlertKeys,
+  extractTaskSessionTarget,
+  getBotvisScheduleAlertKey,
+} from "./BotTaskStatusBar.logic.ts";
 import {
   buildSidebarTasksModel,
   buildTaskRunContextMenuItems,
@@ -97,6 +101,7 @@ import {
   removeBotvisScheduleOccurrence,
   setBotvisSchedulesSnapshot,
   setTaskRunReadOverride,
+  upsertBotvisScheduleOccurrence,
   useBotvisSchedulesSnapshot,
   useTaskRunReadState,
 } from "./taskRunReadStateStore.ts";
@@ -575,6 +580,34 @@ export function BotvisTasksSidebarSection() {
     [t],
   );
 
+  const updateRunStatus = useCallback(
+    async (run: SidebarTaskRunItem, status: "completed" | "failed") => {
+      if (run.source !== "botvis" || !run.occurrenceId) return;
+      try {
+        const updated = await api.updateScheduleOccurrence(run.occurrenceId, { status });
+        upsertBotvisScheduleOccurrence(updated);
+        if (status === "completed") {
+          dismissScheduleAlertKeys([getBotvisScheduleAlertKey(run.scheduleId, updated.id)]);
+        }
+        bumpBotvisEventVersion();
+        toastManager.add({
+          type: "success",
+          title:
+            status === "completed"
+              ? t("Marked as completed", "已标记为已完成")
+              : t("Marked as failed", "已标记为失败"),
+        });
+      } catch (err) {
+        toastManager.add({
+          type: "error",
+          title: t("Failed to update execution status", "更新执行状态失败"),
+          description: err instanceof Error ? err.message : undefined,
+        });
+      }
+    },
+    [api, t],
+  );
+
   const deleteRunRecord = useCallback(
     async (run: SidebarTaskRunItem) => {
       const localApi = readLocalApi();
@@ -760,6 +793,12 @@ export function BotvisTasksSidebarSection() {
         case "open-session":
           void openRunSession(run);
           break;
+        case "mark-completed":
+          void updateRunStatus(run, "completed");
+          break;
+        case "mark-failed":
+          void updateRunStatus(run, "failed");
+          break;
         case "mark-read":
           markRunRead(run);
           break;
@@ -819,6 +858,7 @@ export function BotvisTasksSidebarSection() {
       openRunSession,
       openScheduleDetail,
       t,
+      updateRunStatus,
     ],
   );
 

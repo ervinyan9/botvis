@@ -55,6 +55,7 @@ import { defaultProjectFallbackReadyAtom } from "../state/projects";
 import { useThreadRouteTarget } from "./useThreadRouteTarget";
 import { readUnloadedThreadCount } from "../state/olderSettledShelf";
 import {
+  getDefaultProviderInstanceModel,
   isProviderInstanceIdRunnableForProject,
   resolveProjectDefaultProviderModelSelection,
 } from "../providerInstances";
@@ -210,19 +211,28 @@ export function createNewThreadHandler(router: AnyRouter) {
       allowActiveProvider(rawConfiguredDefaultModelSelection.instanceId)
         ? rawConfiguredDefaultModelSelection
         : null;
-    const stickyActiveProvider = useComposerDraftStore.getState().stickyActiveProvider;
+    const draftStoreState = useComposerDraftStore.getState();
+    const stickyActiveProvider = draftStoreState.stickyActiveProvider ?? null;
     const hasRunnableStickyProvider =
       stickyActiveProvider !== null && allowActiveProvider(stickyActiveProvider);
+    const stickyModelSelection =
+      hasRunnableStickyProvider && stickyActiveProvider !== null
+        ? (draftStoreState.stickyModelSelectionByProvider?.[stickyActiveProvider] ??
+          (() => {
+            const model = getDefaultProviderInstanceModel(targetProviders, stickyActiveProvider);
+            return model ? { instanceId: stickyActiveProvider, model } : null;
+          })())
+        : null;
     const fallbackResolution = resolveNewThreadModelSelectionWithAutoSwitch({
       defaultSelection:
         configuredDefaultModelSelection ??
-        (runnableCarryModelSelection || hasRunnableStickyProvider
-          ? null
-          : resolveProjectDefaultProviderModelSelection(
-              targetProviders,
-              targetServerSettings,
-              projectRef.projectId,
-            )),
+        runnableCarryModelSelection ??
+        stickyModelSelection ??
+        resolveProjectDefaultProviderModelSelection(
+          targetProviders,
+          targetServerSettings,
+          projectRef.projectId,
+        ),
       fallbackSelection: targetServerSettings.fallbackModelSelection ?? null,
       providers: targetProviders,
       settings: targetServerSettings,

@@ -9,6 +9,7 @@ import type { BotRosterItem } from "../api.ts";
 import {
   extractLiveTurnProgressPreview,
   mergeBotsWithLiveThreads,
+  resolveActiveConversationForBot,
   resolveConversationTabStatusMap,
 } from "./botLiveStatus.logic.ts";
 
@@ -383,5 +384,87 @@ describe("botLiveStatus.logic", () => {
     expect(statusMap.get("conv-active-completed")).toBeUndefined();
     expect(statusMap.get("conv-cancelled")).toBeUndefined();
     expect(statusMap.get("conv-archived")).toBeUndefined();
+  });
+
+  it("resolves the highest-priority active conversation for a Bot while keeping an already active selection", () => {
+    const baseRuntime = {
+      activeRunId: "run-1" as NonNullable<EnvironmentThreadShell["runtime"]>["activeRunId"],
+      activityStartedAt: "2026-12-08T02:00:00.000Z",
+      providerInstanceId: "provider-1" as EnvironmentThreadShell["providerInstanceId"],
+      providerName: "Antigravity",
+      lastError: null,
+      lastErrorClass: null,
+      updatedAt: "2026-12-08T02:00:10.000Z",
+    };
+    const conversations = [
+      { id: "conv-main", botId: "bot-1" },
+      { id: "conv_sched_task-1", botId: "bot-1" },
+      { id: "conv-secondary", botId: "bot-1" },
+      { id: "conv-other", botId: "bot-2" },
+    ];
+    const runningSched = makeBotThread({
+      id: "botvis:conv:conv_sched_task-1",
+      title: "Scheduled run",
+      updatedAt: "2026-12-08T02:00:00.000Z",
+      runtime: { ...baseRuntime, status: "running" },
+    });
+    const runningSecondary = makeBotThread({
+      id: "botvis:conv:conv-secondary",
+      title: "Secondary tab",
+      updatedAt: "2026-12-08T01:00:00.000Z",
+      runtime: { ...baseRuntime, status: "running" },
+    });
+    const attentionSecondary = makeBotThread({
+      id: "botvis:conv:conv-secondary",
+      title: "Secondary tab",
+      updatedAt: "2026-12-08T01:00:00.000Z",
+      hasPendingApprovals: true,
+    });
+    const otherBotRunning = makeBotThread({
+      id: "botvis:conv:conv-other",
+      title: "Other bot tab",
+      updatedAt: "2026-12-08T03:00:00.000Z",
+      runtime: { ...baseRuntime, status: "running" },
+    });
+
+    // When currently viewing idle main tab, jumps straight to the running schedule child session.
+    expect(
+      resolveActiveConversationForBot({
+        botId: "bot-1",
+        conversations,
+        threads: [runningSched, runningSecondary, otherBotRunning],
+        currentConversationId: "conv-main",
+      }),
+    ).toBe("conv_sched_task-1");
+
+    // When already watching one of multiple running tabs, keeps the current tab instead of jumping.
+    expect(
+      resolveActiveConversationForBot({
+        botId: "bot-1",
+        conversations,
+        threads: [runningSched, runningSecondary],
+        currentConversationId: "conv-secondary",
+      }),
+    ).toBe("conv-secondary");
+
+    // Attention takes precedence over running even when already on a running tab.
+    expect(
+      resolveActiveConversationForBot({
+        botId: "bot-1",
+        conversations,
+        threads: [runningSched, attentionSecondary],
+        currentConversationId: "conv_sched_task-1",
+      }),
+    ).toBe("conv-secondary");
+
+    // Returns null when the bot has no active threads.
+    expect(
+      resolveActiveConversationForBot({
+        botId: "bot-1",
+        conversations,
+        threads: [otherBotRunning],
+        currentConversationId: "conv-main",
+      }),
+    ).toBeNull();
   });
 });

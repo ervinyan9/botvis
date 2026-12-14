@@ -6171,4 +6171,181 @@ describe("orchestration v2 provider switching", () => {
         );
       }),
   );
+
+  it.live.each([
+    ["inline", false],
+    ["native-inject", true],
+  ] as const)(
+    "carries failed-turn attachments across provider/account handoffs (%s) and across chained failures",
+    ([mode, nativeInject]) =>
+      Effect.gen(function* () {
+        const cwd = yield* checkpointWorkspace(`handoff-attachments-${mode}`);
+        const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const injectedHistory = yield* Ref.make<ReadonlyArray<unknown>>([]);
+        const thirdSelection: ModelSelection = {
+          instanceId: ProviderInstanceId.make("claudeAgent-account-c"),
+          model: CLAUDE_MODEL_SELECTION.model,
+        };
+        const screenshot: ChatAttachment = {
+          type: "image",
+          id: "handoff-screenshot-1",
+          name: "image.png",
+          mimeType: "image/png",
+          sizeBytes: 64_000,
+        };
+        const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+          makeTestAdapter({
+            instanceId: CODEX_MODEL_SELECTION.instanceId,
+            driver: CODEX_DRIVER,
+            capabilities: CodexProviderCapabilitiesV2,
+            modelSelection: CODEX_MODEL_SELECTION,
+            responseByRunOrdinal: {},
+            failedRunOrdinals: new Set([1]),
+            capturedTurns,
+          }),
+          makeTestAdapter({
+            instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+            driver: CLAUDE_DRIVER,
+            capabilities: ClaudeProviderCapabilitiesV2,
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            responseByRunOrdinal: {},
+            failedRunOrdinals: new Set([2]),
+            capturedTurns,
+            ...(nativeInject ? { injectedHistory } : {}),
+          }),
+          makeTestAdapter({
+            instanceId: thirdSelection.instanceId,
+            driver: CLAUDE_DRIVER,
+            capabilities: ClaudeProviderCapabilitiesV2,
+            modelSelection: thirdSelection,
+            responseByRunOrdinal: {},
+            capturedTurns,
+            ...(nativeInject ? { injectedHistory } : {}),
+          }),
+        ]);
+
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const waitRun = (ordinal: number) =>
+            orchestrator.streamStoredEvents.pipe(
+              Stream.filter(
+                ({ event }) =>
+                  event.type === "run.updated" &&
+                  event.threadId === threadId &&
+                  event.payload.ordinal === ordinal &&
+                  (event.payload.status === "completed" || event.payload.status === "failed"),
+              ),
+              Stream.runHead,
+              Effect.andThen(worker.drain()),
+            );
+
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("attach-handoff:create"),
+            threadId,
+            projectId,
+            createdBy: "user",
+            creationSource: "web",
+            title: "Attachment handoff",
+            modelSelection: CODEX_MODEL_SELECTION,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+          });
+
+          // Run 1: user sends an image + question, fails (e.g. quota limit).
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("attach-handoff:1"),
+            threadId,
+            messageId: MessageId.make("attach-handoff:1"),
+            createdBy: "user",
+            creationSource: "web",
+            text: "这个是什么软件？",
+            attachments: [screenshot],
+            modelSelection: CODEX_MODEL_SELECTION,
+            dispatchMode: { type: "start_immediately" },
+          });
+          yield* waitRun(1);
+
+          // Run 2: switched to Account/Provider B with text-only continuation, also fails.
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("attach-handoff:2"),
+            threadId,
+            messageId: MessageId.make("attach-handoff:2"),
+            createdBy: "user",
+            creationSource: "web",
+            text: "继续",
+            attachments: [],
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            dispatchMode: { type: "start_immediately" },
+          });
+          yield* waitRun(2);
+
+          // Run 3: switched to Account/Provider C, succeeds.
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("attach-handoff:3"),
+            threadId,
+            messageId: MessageId.make("attach-handoff:3"),
+            createdBy: "user",
+            creationSource: "web",
+            text: "继续",
+            attachments: [],
+            modelSelection: thirdSelection,
+            dispatchMode: { type: "start_immediately" },
+          });
+          yield* waitRun(3);
+
+          // Run 4: normal follow-up on Account/Provider C should NOT re-send the handed-off image.
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("attach-handoff:4"),
+            threadId,
+            messageId: MessageId.make("attach-handoff:4"),
+            createdBy: "user",
+            creationSource: "web",
+            text: "谢谢",
+            attachments: [],
+            modelSelection: thirdSelection,
+            dispatchMode: { type: "start_immediately" },
+          });
+          yield* waitRun(4);
+
+          const turns = yield* Ref.get(capturedTurns);
+          assert.equal(turns.length, 4);
+          assert.deepEqual(turns[0]?.attachments, [screenshot]);
+          assert.deepEqual(turns[1]?.attachments, [screenshot]);
+          assert.deepEqual(turns[2]?.attachments, [screenshot]);
+          assert.deepEqual(turns[3]?.attachments, []);
+
+          const deliveredText = nativeInject
+            ? JSON.stringify(yield* Ref.get(injectedHistory))
+            : `${turns[1]?.text}\n${turns[2]?.text}`;
+          assert.include(deliveredText, "这个是什么软件？");
+          assert.include(deliveredText, "image.png");
+          assert.notInclude(
+            deliveredText,
+            "Attached files and native tool/reasoning state are not replayed",
+          );
+        }).pipe(
+          Effect.provide(
+            ProviderReplayHarness.layerWithRegistry(
+              {
+                name: `handoff-attachments-${mode}`,
+                runtimePolicyOverride: {
+                  cwd,
+                  approvalPolicy: "never",
+                  sandboxPolicy: { type: "readOnly" },
+                },
+              },
+              layerRegistry,
+            ),
+          ),
+        );
+      }),
+  );
 });

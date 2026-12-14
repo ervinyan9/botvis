@@ -17,12 +17,12 @@ type CreateRootGroupInput struct {
 }
 
 type ScanResult struct {
-	RootGroup            ProjectRootGroup  `json:"rootGroup"`
-	Checkpoint           ScanCheckpoint    `json:"checkpoint"`
+	RootGroup            ProjectRootGroup   `json:"rootGroup"`
+	Checkpoint           ScanCheckpoint     `json:"checkpoint"`
 	Candidates           []ProjectCandidate `json:"candidates"`
-	PromotedProjects     []ProjectInstance `json:"promotedProjects"`
-	MissingProjectIDs    []string          `json:"missingProjectIds"`
-	ProcessedDirectories int               `json:"processedDirectories"`
+	PromotedProjects     []ProjectInstance  `json:"promotedProjects"`
+	MissingProjectIDs    []string           `json:"missingProjectIds"`
+	ProcessedDirectories int                `json:"processedDirectories"`
 }
 
 type CancelScanResult struct {
@@ -97,12 +97,12 @@ type CheckProjectHealthResult struct {
 }
 
 type RouteInput struct {
-	Text              string                        `json:"text"`
-	CurrentProjectID  *string                       `json:"currentProjectId,omitempty"`
-	CurrentBotID      *string                       `json:"currentBotId,omitempty"`
-	ConversationScope string                        `json:"conversationScope,omitempty"`
-	RecentProjectIDs  []string                      `json:"recentProjectIds,omitempty"`
-	ConfirmThreshold  float64                       `json:"confirmThreshold,omitempty"`
+	Text              string   `json:"text"`
+	CurrentProjectID  *string  `json:"currentProjectId,omitempty"`
+	CurrentBotID      *string  `json:"currentBotId,omitempty"`
+	ConversationScope string   `json:"conversationScope,omitempty"`
+	RecentProjectIDs  []string `json:"recentProjectIds,omitempty"`
+	ConfirmThreshold  float64  `json:"confirmThreshold,omitempty"`
 }
 
 type RouteTaskInput struct {
@@ -117,58 +117,58 @@ type RouteTaskResult struct {
 }
 
 type CreateBotInput struct {
-	ID                  string           `json:"id,omitempty"`
-	Name                string           `json:"name"`
-	Enabled             *bool            `json:"enabled,omitempty"`
-	Avatar              *string          `json:"avatar,omitempty"`
+	ID                  string             `json:"id,omitempty"`
+	Name                string             `json:"name"`
+	Enabled             *bool              `json:"enabled,omitempty"`
+	Avatar              *string            `json:"avatar,omitempty"`
 	Description         string             `json:"description,omitempty"`
 	Instructions        string             `json:"instructions,omitempty"`
 	ChatIntro           *string            `json:"chatIntro,omitempty"`
 	StarterPrompts      []BotStarterPrompt `json:"starterPrompts,omitempty"`
 	CustomRoleLabel     *string            `json:"customRoleLabel,omitempty"`
-	Role                string           `json:"role,omitempty"`
-	ProjectScope        *BotProjectScope `json:"projectScope,omitempty"`
-	SkillIDs            []string         `json:"skillIds,omitempty"`
+	Role                string             `json:"role,omitempty"`
+	ProjectScope        *BotProjectScope   `json:"projectScope,omitempty"`
+	SkillIDs            []string           `json:"skillIds,omitempty"`
 	MemoryPolicy        *BotMemoryPolicy   `json:"memoryPolicy,omitempty"`
 	DefaultInstanceID   *string            `json:"defaultInstanceId,omitempty"`
 	DefaultProvider     string             `json:"defaultProvider,omitempty"`
 	DefaultModel        string             `json:"defaultModel,omitempty"`
 	DefaultModelOptions []BotModelOption   `json:"defaultModelOptions,omitempty"`
 	Provider            string             `json:"provider,omitempty"`
-	Model               string           `json:"model,omitempty"`
-	PermissionMode      string           `json:"permissionMode,omitempty"`
-	ToolWhitelist       []string         `json:"toolWhitelist,omitempty"`
-	Tags                []string         `json:"tags,omitempty"`
-	Capabilities        []string         `json:"capabilities,omitempty"`
-	AllowedRootGroupIDs []string         `json:"allowedRootGroupIds,omitempty"`
-	AllowedTags         []string         `json:"allowedTags,omitempty"`
+	Model               string             `json:"model,omitempty"`
+	PermissionMode      string             `json:"permissionMode,omitempty"`
+	ToolWhitelist       []string           `json:"toolWhitelist,omitempty"`
+	Tags                []string           `json:"tags,omitempty"`
+	Capabilities        []string           `json:"capabilities,omitempty"`
+	AllowedRootGroupIDs []string           `json:"allowedRootGroupIds,omitempty"`
+	AllowedTags         []string           `json:"allowedTags,omitempty"`
 }
 
 type UpdateBotInput struct {
-	Name                *string          `json:"name,omitempty"`
-	Enabled             *bool            `json:"enabled,omitempty"`
-	Avatar              *string          `json:"avatar,omitempty"`
+	Name                *string            `json:"name,omitempty"`
+	Enabled             *bool              `json:"enabled,omitempty"`
+	Avatar              *string            `json:"avatar,omitempty"`
 	Description         *string            `json:"description,omitempty"`
 	Instructions        *string            `json:"instructions,omitempty"`
 	ChatIntro           *string            `json:"chatIntro,omitempty"`
 	StarterPrompts      []BotStarterPrompt `json:"starterPrompts,omitempty"`
 	CustomRoleLabel     *string            `json:"customRoleLabel,omitempty"`
-	Role                *string          `json:"role,omitempty"`
-	ProjectScope        *BotProjectScope `json:"projectScope,omitempty"`
-	SkillIDs            []string         `json:"skillIds,omitempty"`
+	Role                *string            `json:"role,omitempty"`
+	ProjectScope        *BotProjectScope   `json:"projectScope,omitempty"`
+	SkillIDs            []string           `json:"skillIds,omitempty"`
 	MemoryPolicy        *BotMemoryPolicy   `json:"memoryPolicy,omitempty"`
 	DefaultInstanceID   *string            `json:"defaultInstanceId,omitempty"`
 	DefaultProvider     *string            `json:"defaultProvider,omitempty"`
 	DefaultModel        *string            `json:"defaultModel,omitempty"`
 	DefaultModelOptions []BotModelOption   `json:"defaultModelOptions,omitempty"`
 	Provider            *string            `json:"provider,omitempty"`
-	Model               *string          `json:"model,omitempty"`
-	PermissionMode      *string          `json:"permissionMode,omitempty"`
-	ToolWhitelist       []string         `json:"toolWhitelist,omitempty"`
-	Tags                []string         `json:"tags,omitempty"`
-	Capabilities        []string         `json:"capabilities,omitempty"`
-	AllowedRootGroupIDs []string         `json:"allowedRootGroupIds,omitempty"`
-	AllowedTags         []string         `json:"allowedTags,omitempty"`
+	Model               *string            `json:"model,omitempty"`
+	PermissionMode      *string            `json:"permissionMode,omitempty"`
+	ToolWhitelist       []string           `json:"toolWhitelist,omitempty"`
+	Tags                []string           `json:"tags,omitempty"`
+	Capabilities        []string           `json:"capabilities,omitempty"`
+	AllowedRootGroupIDs []string           `json:"allowedRootGroupIds,omitempty"`
+	AllowedTags         []string           `json:"allowedTags,omitempty"`
 }
 
 type BotManagedProjectsResult struct {
@@ -317,24 +317,24 @@ type CreateScheduleInput struct {
 }
 
 type UpdateScheduleInput struct {
-	Name                 *string              `json:"name,omitempty"`
-	PromptTemplate       *string              `json:"promptTemplate,omitempty"`
-	Cron                 *string              `json:"cron,omitempty"`
-	Timezone             *string              `json:"timezone,omitempty"`
-	Enabled              *bool                `json:"enabled,omitempty"`
-	TargetScope          *string              `json:"targetScope,omitempty"`
-	ProjectScopeMode     *string              `json:"projectScopeMode,omitempty"`
-	FilterTags           []string             `json:"filterTags,omitempty"`
-	TargetProjectIDs     []string             `json:"targetProjectIds,omitempty"`
-	BotID                *string              `json:"botId,omitempty"`
-	InheritBotMemory     *bool                `json:"inheritBotMemory,omitempty"`
-	InheritBotSkills     *bool                `json:"inheritBotSkills,omitempty"`
-	ExecutorOverride     *DynamicExecutorSpec `json:"executorOverride,omitempty"`
-	ClearExecutorOverride bool                `json:"-"`
-	ReportConversationID *string              `json:"reportConversationId,omitempty"`
-	ConcurrencyPolicy    *string              `json:"concurrencyPolicy,omitempty"`
-	MisfirePolicy        *string              `json:"misfirePolicy,omitempty"`
-	MaxActiveOccurrences *int                 `json:"maxActiveOccurrences,omitempty"`
+	Name                  *string              `json:"name,omitempty"`
+	PromptTemplate        *string              `json:"promptTemplate,omitempty"`
+	Cron                  *string              `json:"cron,omitempty"`
+	Timezone              *string              `json:"timezone,omitempty"`
+	Enabled               *bool                `json:"enabled,omitempty"`
+	TargetScope           *string              `json:"targetScope,omitempty"`
+	ProjectScopeMode      *string              `json:"projectScopeMode,omitempty"`
+	FilterTags            []string             `json:"filterTags,omitempty"`
+	TargetProjectIDs      []string             `json:"targetProjectIds,omitempty"`
+	BotID                 *string              `json:"botId,omitempty"`
+	InheritBotMemory      *bool                `json:"inheritBotMemory,omitempty"`
+	InheritBotSkills      *bool                `json:"inheritBotSkills,omitempty"`
+	ExecutorOverride      *DynamicExecutorSpec `json:"executorOverride,omitempty"`
+	ClearExecutorOverride bool                 `json:"-"`
+	ReportConversationID  *string              `json:"reportConversationId,omitempty"`
+	ConcurrencyPolicy     *string              `json:"concurrencyPolicy,omitempty"`
+	MisfirePolicy         *string              `json:"misfirePolicy,omitempty"`
+	MaxActiveOccurrences  *int                 `json:"maxActiveOccurrences,omitempty"`
 }
 
 func (u *UpdateScheduleInput) UnmarshalJSON(data []byte) error {
@@ -447,16 +447,16 @@ type ReserveLeaseInput struct {
 }
 
 type StartRunInput struct {
-	RequestID          string   `json:"requestId,omitempty"`
-	TaskID             string   `json:"taskId"`
-	ConversationID     *string  `json:"conversationId,omitempty"`
-	ProjectID          *string  `json:"projectId,omitempty"`
-	WorktreeID         *string  `json:"worktreeId,omitempty"`
-	WorkspacePath      *string  `json:"workspacePath,omitempty"`
-	Provider           string   `json:"provider,omitempty"`
-	PreferredAccountID string   `json:"preferredAccountId,omitempty"`
-	ExcludeAccountIDs  []string `json:"excludeAccountIds,omitempty"`
-	Model              string   `json:"model,omitempty"`
+	RequestID          string               `json:"requestId,omitempty"`
+	TaskID             string               `json:"taskId"`
+	ConversationID     *string              `json:"conversationId,omitempty"`
+	ProjectID          *string              `json:"projectId,omitempty"`
+	WorktreeID         *string              `json:"worktreeId,omitempty"`
+	WorkspacePath      *string              `json:"workspacePath,omitempty"`
+	Provider           string               `json:"provider,omitempty"`
+	PreferredAccountID string               `json:"preferredAccountId,omitempty"`
+	ExcludeAccountIDs  []string             `json:"excludeAccountIds,omitempty"`
+	Model              string               `json:"model,omitempty"`
 	Goal               string               `json:"goal,omitempty"`
 	ExecutionMode      string               `json:"executionMode,omitempty"`
 	AutoComplete       *bool                `json:"autoComplete,omitempty"`
@@ -464,14 +464,14 @@ type StartRunInput struct {
 }
 
 type StartRunResult struct {
-	Run              Run            `json:"run"`
-	AccountLease     AccountLease   `json:"accountLease"`
-	WorktreeLease    *WorktreeLease `json:"worktreeLease"`
-	Events           []RunEvent     `json:"events"`
-	BudgetWarnings   []string       `json:"budgetWarnings"`
-	RequiresApproval bool           `json:"requiresApproval"`
-	FailoverAttempted bool          `json:"failoverAttempted"`
-	IdempotentHit    bool           `json:"idempotentHit"`
+	Run               Run            `json:"run"`
+	AccountLease      AccountLease   `json:"accountLease"`
+	WorktreeLease     *WorktreeLease `json:"worktreeLease"`
+	Events            []RunEvent     `json:"events"`
+	BudgetWarnings    []string       `json:"budgetWarnings"`
+	RequiresApproval  bool           `json:"requiresApproval"`
+	FailoverAttempted bool           `json:"failoverAttempted"`
+	IdempotentHit     bool           `json:"idempotentHit"`
 }
 
 type CreateHandoffInput struct {
@@ -818,6 +818,7 @@ type SchedulerService interface {
 	DeleteSchedule(ctx context.Context, scheduleID string) error
 	TriggerSchedule(ctx context.Context, scheduleID string, input TriggerScheduleInput) (TriggerScheduleResult, error)
 	ListScheduleOccurrences(ctx context.Context, scheduleID string, limit int) ([]ScheduleOccurrence, error)
+	UpdateOccurrenceStatus(ctx context.Context, occurrenceID string, status string, errMsg *string) (ScheduleOccurrence, error)
 	DeleteScheduleOccurrence(ctx context.Context, occurrenceID string) error
 }
 

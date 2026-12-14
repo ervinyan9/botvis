@@ -157,24 +157,25 @@ type subscriber struct {
 
 // Manager handles update detection, automatic download, SHA-256 verification, in-place self-update, and idle auto-install.
 type Manager struct {
-	backendURL         string
-	stateDir           string
-	platform           string
-	arch               string
-	enabled            bool
-	httpClient         *http.Client
-	downloadClient     *http.Client
-	openInstaller      func(filePath string) error
-	openExternal       func(targetURL string) error
-	selfInstall        func(ctx context.Context, filePath string) error
-	requestQuit        func()
-	executablePath     func() (string, error)
-	initialDelay       time.Duration
-	checkInterval      time.Duration
-	idleThreshold      time.Duration
-	idleTickInterval   time.Duration
-	pendingIdleGrace   time.Duration
-	now                func() time.Time
+	backendURL       string
+	stateDir         string
+	platform         string
+	arch             string
+	enabled          bool
+	httpClient       *http.Client
+	downloadClient   *http.Client
+	openInstaller    func(filePath string) error
+	openExternal     func(targetURL string) error
+	selfInstall      func(ctx context.Context, filePath string) error
+	requestQuit      func()
+	executablePath   func() (string, error)
+	launchDetached   func(cmd *exec.Cmd) error
+	initialDelay     time.Duration
+	checkInterval    time.Duration
+	idleThreshold    time.Duration
+	idleTickInterval time.Duration
+	pendingIdleGrace time.Duration
+	now              func() time.Time
 
 	mu                        sync.RWMutex
 	state                     State
@@ -326,6 +327,7 @@ func NewManager(opts Options) *Manager {
 		openExternal:      openExternal,
 		requestQuit:       opts.RequestQuitFunc,
 		executablePath:    executablePath,
+		launchDetached:    defaultLaunchDetached,
 		initialDelay:      initialDelay,
 		checkInterval:     checkInterval,
 		idleThreshold:     idleThreshold,

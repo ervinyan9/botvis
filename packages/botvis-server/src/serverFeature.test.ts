@@ -866,6 +866,30 @@ describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
     expect(occTimelineRes.status).toBe(200);
     expect((occTimelineRes.json.messages as unknown[]).length).toBeGreaterThanOrEqual(2);
 
+    const markFailedRes = await api(
+      BOTVIS_HTTP_ROUTES.scheduleOccurrenceById.replace(":occurrenceId", matchedOcc!.id),
+      { method: "PATCH", body: { status: "failed", error: "HTTP 403" } },
+    );
+    expect(markFailedRes.status).toBe(200);
+    expect((markFailedRes.json.occurrence as { status: string; error: string | null }).status).toBe(
+      "failed",
+    );
+    expect((markFailedRes.json.occurrence as { status: string; error: string | null }).error).toBe(
+      "HTTP 403",
+    );
+
+    const markCompletedRes = await api(
+      BOTVIS_HTTP_ROUTES.scheduleOccurrenceById.replace(":occurrenceId", matchedOcc!.id),
+      { method: "PATCH", body: { status: "completed" } },
+    );
+    expect(markCompletedRes.status).toBe(200);
+    expect(
+      (markCompletedRes.json.occurrence as { status: string; error: string | null }).status,
+    ).toBe("completed");
+    expect(
+      (markCompletedRes.json.occurrence as { status: string; error: string | null }).error,
+    ).toBeNull();
+
     const deleteOccRes = await api(
       BOTVIS_HTTP_ROUTES.scheduleOccurrenceById.replace(":occurrenceId", matchedOcc!.id),
       { method: "DELETE" },

@@ -4,6 +4,7 @@ import { resolveNewThreadModelSelectionWithAutoSwitch } from "@t3tools/shared/pr
 
 import { type DraftId, useComposerDraftStore } from "../composerDraftStore";
 import {
+  getDefaultProviderInstanceModel,
   isProviderInstanceIdRunnableForProject,
   resolveProjectDefaultProviderModelSelection,
 } from "../providerInstances";
@@ -30,13 +31,23 @@ export function seedDraftModelSelection(draftId: DraftId, projectRef: ScopedProj
     rawDefaultSelection && allowActiveProvider(rawDefaultSelection.instanceId)
       ? rawDefaultSelection
       : null;
-  const stickyActiveProvider = useComposerDraftStore.getState().stickyActiveProvider;
+  const draftStoreState = useComposerDraftStore.getState();
+  const stickyActiveProvider = draftStoreState.stickyActiveProvider ?? null;
   const hasRunnableStickyProvider =
     stickyActiveProvider !== null && allowActiveProvider(stickyActiveProvider);
+  const stickyModelSelection =
+    hasRunnableStickyProvider && stickyActiveProvider !== null
+      ? (draftStoreState.stickyModelSelectionByProvider?.[stickyActiveProvider] ??
+        (() => {
+          const model = getDefaultProviderInstanceModel(providers, stickyActiveProvider);
+          return model ? { instanceId: stickyActiveProvider, model } : null;
+        })())
+      : null;
   const resolution = resolveNewThreadModelSelectionWithAutoSwitch({
     defaultSelection:
       defaultSelection ??
-      (hasRunnableStickyProvider || !settings
+      stickyModelSelection ??
+      (!settings
         ? null
         : resolveProjectDefaultProviderModelSelection(providers, settings, projectRef.projectId)),
     fallbackSelection: settings?.fallbackModelSelection ?? null,

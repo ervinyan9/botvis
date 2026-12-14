@@ -215,6 +215,56 @@ describe("groupModelPickerInstances", () => {
     ).toBe(ProviderInstanceId.make("codex_backup"));
   });
 
+  it("moves off a rateLimitedUntil account and prefers the sibling with the most remaining quota", () => {
+    const entries = deriveProviderInstanceEntries([
+      makeSnapshot({
+        instanceId: "codex",
+        displayName: "Codex",
+        rateLimitedUntil: "2026-12-04T16:00:00.000Z",
+      }),
+      makeSnapshot({
+        instanceId: "codex_low",
+        displayName: "Codex - low@example.com",
+        usageLimits: {
+          checkedAt: "2026-12-04T11:55:00.000Z",
+          windows: [
+            {
+              id: "primary",
+              kind: "session",
+              label: "5h",
+              usedPercent: 85,
+              resetsAt: "2026-12-04T15:00:00.000Z",
+            },
+          ],
+        },
+      }),
+      makeSnapshot({
+        instanceId: "codex_fresh",
+        displayName: "Codex - fresh@example.com",
+        usageLimits: {
+          checkedAt: "2026-12-04T11:55:00.000Z",
+          windows: [
+            {
+              id: "primary",
+              kind: "session",
+              label: "5h",
+              usedPercent: 5,
+              resetsAt: "2026-12-04T15:00:00.000Z",
+            },
+          ],
+        },
+      }),
+    ]);
+
+    const [group] = groupModelPickerInstances(entries);
+    expect(
+      resolveAutoSwitchAccountInstance(group!, {
+        currentInstanceId: ProviderInstanceId.make("codex"),
+        now: NOW,
+      }),
+    ).toBe(ProviderInstanceId.make("codex_fresh"));
+  });
+
   it("distinguishes auto-switch vs pinned account labels only for multi-account providers", () => {
     const entries = deriveProviderInstanceEntries([
       makeSnapshot({

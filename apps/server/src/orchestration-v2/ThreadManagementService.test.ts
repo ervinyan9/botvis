@@ -30,6 +30,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
@@ -1079,5 +1080,163 @@ it.effect(
         expect((yield* Fiber.join(f)).threadId).toBe("f");
         expect(yield* Queue.size(started)).toBe(0);
       }).pipe(Effect.provide(layerTest));
+    }),
+);
+
+it.effect(
+  "pre-dispatch auto-switch reroutes thread.create and message.dispatch off a rate-limited account",
+  () =>
+    Effect.gen(function* () {
+      const nowIso = "2026-12-04T12:00:00.000Z";
+      yield* TestClock.setTime(Date.parse(nowIso));
+      const projectId = ProjectId.make("project:pre-dispatch-auto-switch");
+      const threadId = ThreadId.make("thread:pre-dispatch-auto-switch");
+      const limitedId = ProviderInstanceId.make("antigravity_a");
+      const healthyId = ProviderInstanceId.make("antigravity_b");
+      const dispatched: Array<OrchestrationV2Command> = [];
+
+      const providers = [
+        {
+          instanceId: limitedId,
+          driver: ProviderDriverKind.make("antigravity"),
+          enabled: true,
+          installed: true,
+          version: null,
+          status: "ready" as const,
+          auth: { status: "authenticated" as const },
+          checkedAt: nowIso,
+          rateLimitedUntil: "2026-12-04T16:08:24.000Z",
+          models: [
+            {
+              slug: "gemini-4-neon",
+              name: "Gemini 4 Neon",
+              isCustom: false,
+              isDefault: true,
+              capabilities: {},
+            },
+          ],
+          slashCommands: [],
+          skills: [],
+        },
+        {
+          instanceId: healthyId,
+          driver: ProviderDriverKind.make("antigravity"),
+          enabled: true,
+          installed: true,
+          version: null,
+          status: "ready" as const,
+          auth: { status: "authenticated" as const },
+          checkedAt: nowIso,
+          models: [
+            {
+              slug: "gemini-4-neon",
+              name: "Gemini 4 Neon",
+              isCustom: false,
+              isDefault: true,
+              capabilities: {},
+            },
+          ],
+          slashCommands: [],
+          skills: [],
+        },
+      ];
+
+      const makeLayer = (autoSwitchProviderAccounts: boolean) =>
+        ThreadManagementService.layer.pipe(
+          Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+          Layer.provide(
+            Layer.mock(Orchestrator.OrchestratorV2)({
+              getThreadRecords: () =>
+                Effect.succeed({
+                  thread: {
+                    id: threadId,
+                    projectId,
+                    deletedAt: null,
+                    modelSelection: { instanceId: limitedId, model: "gemini-4-neon" },
+                  },
+                } as unknown as OrchestrationV2ThreadProjection),
+              dispatch: (command) =>
+                Effect.sync(() => {
+                  dispatched.push(command as OrchestrationV2Command);
+                  return { sequence: dispatched.length, storedEvents: [] } as never;
+                }),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ProviderRegistry.ProviderRegistry)({
+              getProviders: Effect.succeed(providers),
+            }),
+          ),
+          Layer.provide(
+            ServerSettings.layerTest({
+              autoSwitchProviderAccounts,
+              providerInstances: {
+                [limitedId]: { driver: "antigravity", enabled: true },
+                [healthyId]: { driver: "antigravity", enabled: true },
+              },
+            }),
+          ),
+          Layer.provide(layerReceiptsTest),
+        );
+
+      yield* Effect.gen(function* () {
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        yield* threads.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("cmd:pre-dispatch:create"),
+          threadId,
+          projectId,
+          title: "New thread",
+          modelSelection: { instanceId: limitedId, model: "gemini-4-neon" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* threads.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("cmd:pre-dispatch:send"),
+          threadId,
+          messageId: MessageId.make("msg:pre-dispatch:send"),
+          text: "hello",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+      }).pipe(Effect.provide(makeLayer(true)));
+
+      expect(dispatched).toHaveLength(2);
+      expect(
+        dispatched[0]?.type === "thread.create" && dispatched[0].modelSelection.instanceId,
+      ).toBe(healthyId);
+      expect(
+        dispatched[1]?.type === "message.dispatch" && dispatched[1].modelSelection?.instanceId,
+      ).toBe(healthyId);
+
+      // When auto-switch is disabled, the original instance stays untouched.
+      yield* Effect.gen(function* () {
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        yield* threads.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("cmd:pre-dispatch:create-off"),
+          threadId,
+          projectId,
+          title: "New thread off",
+          modelSelection: { instanceId: limitedId, model: "gemini-4-neon" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+      }).pipe(Effect.provide(makeLayer(false)));
+
+      expect(
+        dispatched[2]?.type === "thread.create" && dispatched[2].modelSelection.instanceId,
+      ).toBe(limitedId);
     }),
 );

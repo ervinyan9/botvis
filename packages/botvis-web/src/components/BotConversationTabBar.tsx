@@ -18,6 +18,7 @@ import { observeResize } from "~/lib/observeResize";
 import { isScheduleChildConversationId } from "../hubSelection.ts";
 import { useBotvisText } from "../i18n.ts";
 import type { BotSidebarStatusKind } from "./BotvisSidebarSection.logic.ts";
+import { isActiveConversationStatus } from "./botLiveStatus.logic.ts";
 import {
   computeTabStripOverflow,
   resolveHorizontalWheelDelta,
@@ -64,6 +65,7 @@ const INITIAL_OVERFLOW: TabStripOverflowState = {
 
 interface BotConversationTabBarProps {
   readonly conversations: ReadonlyArray<Conversation>;
+  readonly hiddenConversations?: ReadonlyArray<Conversation> | undefined;
   readonly selectedConversationId: string | null;
   readonly isDraftConversation: boolean;
   readonly conversationStatusById: ReadonlyMap<string, BotSidebarStatusKind>;
@@ -75,6 +77,7 @@ interface BotConversationTabBarProps {
 
 export function BotConversationTabBar({
   conversations,
+  hiddenConversations = [],
   selectedConversationId,
   isDraftConversation,
   conversationStatusById,
@@ -177,6 +180,7 @@ export function BotConversationTabBar({
     const status = conversationStatusById.get(conv.id) ?? "idle";
     const label = resolveStatusLabel(status);
     const Icon = child ? CalendarClockIcon : MessageSquareIcon;
+    const canClose = (index > 0 || child) && !isActiveConversationStatus(status);
     return {
       id: conv.id,
       title: conv.title,
@@ -189,7 +193,7 @@ export function BotConversationTabBar({
           <Icon className="size-3 shrink-0 opacity-70" />
         ),
       select: () => onSelectConversation(conv.id),
-      close: index > 0 || child ? () => onCloseConversation(conv.id) : undefined,
+      close: canClose ? () => onCloseConversation(conv.id) : undefined,
       closeLabel: gt("Close tab {title}", { title: conv.title }),
     };
   });
@@ -205,6 +209,29 @@ export function BotConversationTabBar({
       closeLabel: gt("Close new chat tab"),
     });
   }
+
+  const hiddenEntries = hiddenConversations.map((conv) => {
+    const child = isScheduleChildConversationId(conv.id);
+    const status = conversationStatusById.get(conv.id) ?? "idle";
+    const label = resolveStatusLabel(status);
+    const Icon = child ? CalendarClockIcon : MessageSquareIcon;
+    return {
+      id: conv.id,
+      title: conv.title,
+      status,
+      icon:
+        status !== "idle" && label ? (
+          <ConversationTabStatusDot status={status} label={label} />
+        ) : (
+          <Icon className="size-3 shrink-0 opacity-70" />
+        ),
+      select: () => onSelectConversation(conv.id),
+    };
+  });
+
+  const showConversationMenu = overflow.isOverflowing || hiddenEntries.length > 0;
+  const totalConversationCount = tabs.length + hiddenEntries.length;
+  const hasHiddenUnread = hiddenEntries.some((entry) => entry.status === "unread");
 
   return (
     <div className="flex min-w-0 flex-1 items-center gap-1">
@@ -273,7 +300,7 @@ export function BotConversationTabBar({
           ) : null}
         </div>
 
-        {overflow.isOverflowing ? (
+        {showConversationMenu ? (
           <Popover>
             <PopoverTrigger
               render={
@@ -284,7 +311,13 @@ export function BotConversationTabBar({
                   aria-label={t("All conversation tabs", "全部会话标签")}
                 >
                   <ChevronDownIcon className="size-3.5" />
-                  <span className="tabular-nums">{tabs.length}</span>
+                  <span className="tabular-nums">{totalConversationCount}</span>
+                  {hasHiddenUnread ? (
+                    <span
+                      aria-hidden="true"
+                      className="inline-flex size-1.5 shrink-0 rounded-full bg-emerald-500"
+                    />
+                  ) : null}
                 </Button>
               }
             />
@@ -322,6 +355,28 @@ export function BotConversationTabBar({
                     ) : null}
                   </div>
                 ))}
+                {hiddenEntries.length > 0 ? (
+                  <div className="mt-1 border-t border-border/60 pt-1">
+                    <div className="flex items-center justify-between px-2 py-1 text-[10.5px] font-medium text-muted-foreground">
+                      <span>{t("Hidden & schedule sessions", "已隐藏与定时会话")}</span>
+                      <span className="font-mono tabular-nums">{hiddenEntries.length}</span>
+                    </div>
+                    {hiddenEntries.map((entry) => (
+                      <PopoverClose
+                        key={entry.id}
+                        onClick={entry.select}
+                        className={`flex w-full items-center gap-2 rounded-md py-1.5 px-2 text-left text-xs transition-colors ${
+                          entry.status === "unread"
+                            ? "font-medium text-foreground/90 hover:bg-accent/60 hover:text-foreground"
+                            : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+                        }`}
+                      >
+                        {entry.icon}
+                        <span className="min-w-0 flex-1 truncate">{entry.title}</span>
+                      </PopoverClose>
+                    ))}
+                  </div>
+                ) : null}
               </div>
             </PopoverPopup>
           </Popover>

@@ -10,9 +10,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 )
+
+const utf8BOM = "\xef\xbb\xbf"
 
 // errFallbackToOpener signals that in-place self-update does not apply to the current
 // runtime/package (e.g. dev mode outside an app bundle), so InstallUpdate should fall back
@@ -151,8 +152,7 @@ func (m *Manager) selfInstallDarwin(ctx context.Context, filePath string) error 
 	}
 
 	cmd := exec.Command("/bin/sh", scriptPath)
-	detachCommand(cmd)
-	if err := cmd.Start(); err != nil {
+	if err := m.startDetached(cmd); err != nil {
 		_ = os.Remove(scriptPath)
 		return fmt.Errorf("launch apply script: %w", err)
 	}
@@ -211,26 +211,60 @@ rm -f "$SELF_SCRIPT"
 
 func (m *Manager) selfInstallWindows(ctx context.Context, filePath string) error {
 	execPath, err := m.executablePath()
+	if err != nil || strings.TrimSpace(execPath) == "" {
+		return errFallbackToOpener
+	}
+	absExecPath, err := filepath.Abs(execPath)
 	if err != nil {
 		return errFallbackToOpener
 	}
-	lower := strings.ToLower(filePath)
+	installDir := filepath.Dir(absExecPath)
+	if filepath.Dir(installDir) == installDir || isGoBuildTempDir(installDir) || !isDirWritable(installDir) {
+		return errFallbackToOpener
+	}
+
+	absFilePath, err := filepath.Abs(filePath)
+	if err != nil {
+		return errFallbackToOpener
+	}
+	lower := strings.ToLower(absFilePath)
+
+	updatesDir := m.updatesWorkDir()
 	if strings.HasSuffix(lower, ".exe") || strings.HasSuffix(lower, ".msi") {
-		if err := m.openInstaller(filePath); err != nil {
-			return err
+		if err := os.MkdirAll(updatesDir, 0o700); err != nil {
+			return fmt.Errorf("create updates work dir: %w", err)
+		}
+		pid := os.Getpid()
+		scriptPath := filepath.Join(updatesDir, fmt.Sprintf("apply-update-%d.ps1", pid))
+		logPath := filepath.Join(updatesDir, "apply-update.log")
+		var psScript string
+		if strings.HasSuffix(lower, ".exe") {
+			psScript = buildWindowsNsisApplyScript(pid, absFilePath, installDir, absExecPath, scriptPath, logPath)
+		} else {
+			psScript = buildWindowsMsiApplyScript(pid, absFilePath, installDir, absExecPath, scriptPath, logPath)
+		}
+		if err := writePowerShellScript(scriptPath, psScript); err != nil {
+			return fmt.Errorf("write windows silent installer script: %w", err)
+		}
+		cmd := exec.Command(
+			resolvePowerShellBinary(),
+			"-NoProfile",
+			"-NonInteractive",
+			"-ExecutionPolicy", "Bypass",
+			"-WindowStyle", "Hidden",
+			"-File", scriptPath,
+		)
+		if err := m.startDetached(cmd); err != nil {
+			_ = os.Remove(scriptPath)
+			return fmt.Errorf("launch windows silent installer script: %w", err)
 		}
 		return nil
 	}
+
 	if !strings.HasSuffix(lower, ".zip") {
 		return errFallbackToOpener
 	}
 
-	installDir := filepath.Dir(execPath)
-	if !isDirWritable(installDir) {
-		return errFallbackToOpener
-	}
-
-	updatesDir := m.updatesWorkDir()
 	if err := os.MkdirAll(updatesDir, 0o700); err != nil {
 		return fmt.Errorf("create updates work dir: %w", err)
 	}
@@ -245,24 +279,31 @@ func (m *Manager) selfInstallWindows(ctx context.Context, filePath string) error
 		}
 	}()
 
-	if err := extractZip(ctx, filePath, stageDir); err != nil {
+	if err := extractZip(ctx, absFilePath, stageDir); err != nil {
 		return fmt.Errorf("extract windows zip update: %w", err)
 	}
-	exeName := filepath.Base(execPath)
+	exeName := filepath.Base(absExecPath)
 	if !regularFileExists(filepath.Join(stageDir, exeName)) {
 		return errFallbackToOpener
 	}
 
 	pid := os.Getpid()
 	scriptPath := filepath.Join(updatesDir, fmt.Sprintf("apply-update-%d.ps1", pid))
-	psScript := buildWindowsApplyScript(pid, stageDir, installDir, execPath, scriptPath)
-	if err := os.WriteFile(scriptPath, []byte(psScript), 0o600); err != nil {
+	logPath := filepath.Join(updatesDir, "apply-update.log")
+	psScript := buildWindowsApplyScript(pid, stageDir, installDir, absExecPath, scriptPath, logPath)
+	if err := writePowerShellScript(scriptPath, psScript); err != nil {
 		return fmt.Errorf("write windows apply script: %w", err)
 	}
 
-	cmd := exec.Command("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", scriptPath)
-	detachCommand(cmd)
-	if err := cmd.Start(); err != nil {
+	cmd := exec.Command(
+		resolvePowerShellBinary(),
+		"-NoProfile",
+		"-NonInteractive",
+		"-ExecutionPolicy", "Bypass",
+		"-WindowStyle", "Hidden",
+		"-File", scriptPath,
+	)
+	if err := m.startDetached(cmd); err != nil {
 		_ = os.Remove(scriptPath)
 		return fmt.Errorf("launch windows apply script: %w", err)
 	}
@@ -270,30 +311,206 @@ func (m *Manager) selfInstallWindows(ctx context.Context, filePath string) error
 	return nil
 }
 
-func buildWindowsApplyScript(pid int, stageDir, installDir, execPath, scriptPath string) string {
-	return fmt.Sprintf(`$ErrorActionPreference = "Stop"
+const windowsApplyScriptHelpers = `function Write-UpdateLog([string]$msg) {
+  try {
+    $ts = (Get-Date).ToString('o')
+    Add-Content -Path $logPath -Value "$ts $msg" -Encoding UTF8 -ErrorAction SilentlyContinue
+  } catch {}
+}
+
+function Wait-TargetExit([int]$pidToWait) {
+  for ($i = 0; $i -lt 150; $i++) {
+    if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) { break }
+    Start-Sleep -Milliseconds 200
+  }
+}
+
+function Stop-LingeringInstallDirProcesses([string]$dir) {
+  try {
+    $prefix = $dir.TrimEnd('\', '/') + '\'
+    $procs = Get-Process -ErrorAction SilentlyContinue | Where-Object {
+      try {
+        $_.Id -ne $PID -and $_.Path -and $_.Path.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)
+      } catch {
+        $false
+      }
+    }
+    foreach ($p in $procs) {
+      try {
+        Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+      } catch {}
+    }
+  } catch {}
+}
+
+function Start-UpdatedApp([string]$preferredExe, [string]$dir) {
+  $launchTarget = $preferredExe
+  if (-not (Test-Path -LiteralPath $launchTarget)) {
+    $fallbackTarget = Join-Path $dir 'botvis-desktop.exe'
+    if (Test-Path -LiteralPath $fallbackTarget) {
+      $launchTarget = $fallbackTarget
+    }
+  }
+  if (Test-Path -LiteralPath $launchTarget) {
+    try {
+      Start-Process -FilePath $launchTarget -WorkingDirectory $dir
+    } catch {
+      Write-UpdateLog "Failed to relaunch ${launchTarget}: $($_.Exception.Message)"
+    }
+  }
+}
+`
+
+func buildWindowsNsisApplyScript(pid int, installerPath, installDir, execPath, scriptPath, logPath string) string {
+	return fmt.Sprintf(`$ErrorActionPreference = 'Stop'
+$targetPid = %d
+$installerPath = %s
+$installDir = %s
+$execPath = %s
+$selfScript = %s
+$logPath = %s
+
+%s
+try {
+  Wait-TargetExit $targetPid
+  Stop-LingeringInstallDirProcesses $installDir
+  Start-Sleep -Milliseconds 300
+
+  Unblock-File -Path $installerPath -ErrorAction SilentlyContinue
+  # NSIS requires /S (uppercase) and /D=<abs path> unquoted as the final argument.
+  $targetInstallDir = $installDir.TrimEnd('\', '/')
+  $argLine = "/S /D=$targetInstallDir"
+  $proc = Start-Process -FilePath $installerPath -ArgumentList $argLine -PassThru -Wait
+  if ($proc.ExitCode -ne 0) {
+    Write-UpdateLog "Silent NSIS installer exited with code $($proc.ExitCode)"
+  }
+} catch {
+  Write-UpdateLog "Silent NSIS update failed: $($_.Exception.Message)"
+} finally {
+  Start-UpdatedApp $execPath $installDir
+  Remove-Item -LiteralPath $selfScript -Force -ErrorAction SilentlyContinue
+}
+`,
+		pid,
+		psQuote(installerPath),
+		psQuote(installDir),
+		psQuote(execPath),
+		psQuote(scriptPath),
+		psQuote(logPath),
+		windowsApplyScriptHelpers,
+	)
+}
+
+func buildWindowsMsiApplyScript(pid int, installerPath, installDir, execPath, scriptPath, logPath string) string {
+	return fmt.Sprintf(`$ErrorActionPreference = 'Stop'
+$targetPid = %d
+$installerPath = %s
+$installDir = %s
+$execPath = %s
+$selfScript = %s
+$logPath = %s
+
+%s
+try {
+  Wait-TargetExit $targetPid
+  Stop-LingeringInstallDirProcesses $installDir
+  Start-Sleep -Milliseconds 300
+
+  Unblock-File -Path $installerPath -ErrorAction SilentlyContinue
+  $argLine = "/i `+"`"+`"$installerPath`+"`"+`" /qn /norestart"
+  $proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList $argLine -PassThru -Wait
+  if ($proc.ExitCode -ne 0) {
+    Write-UpdateLog "Silent MSI installer exited with code $($proc.ExitCode)"
+  }
+} catch {
+  Write-UpdateLog "Silent MSI update failed: $($_.Exception.Message)"
+} finally {
+  Start-UpdatedApp $execPath $installDir
+  Remove-Item -LiteralPath $selfScript -Force -ErrorAction SilentlyContinue
+}
+`,
+		pid,
+		psQuote(installerPath),
+		psQuote(installDir),
+		psQuote(execPath),
+		psQuote(scriptPath),
+		psQuote(logPath),
+		windowsApplyScriptHelpers,
+	)
+}
+
+func buildWindowsApplyScript(pid int, stageDir, installDir, execPath, scriptPath, logPath string) string {
+	return fmt.Sprintf(`$ErrorActionPreference = 'Stop'
 $targetPid = %d
 $stageDir = %s
 $installDir = %s
 $execPath = %s
 $selfScript = %s
+$logPath = %s
 
-for ($i = 0; $i -lt 150; $i++) {
-  if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }
-  Start-Sleep -Milliseconds 200
+%s
+try {
+  Wait-TargetExit $targetPid
+  Stop-LingeringInstallDirProcesses $installDir
+  Start-Sleep -Milliseconds 300
+
+  foreach ($managedDir in @('web', 'server')) {
+    $stagedTree = Join-Path $stageDir $managedDir
+    $installedTree = Join-Path $installDir $managedDir
+    if ((Test-Path -LiteralPath $stagedTree) -and (Test-Path -LiteralPath $installedTree)) {
+      Remove-Item -LiteralPath $installedTree -Recurse -Force -ErrorAction SilentlyContinue
+    }
+  }
+  Copy-Item -Path (Join-Path $stageDir '*') -Destination $installDir -Recurse -Force
+} catch {
+  Write-UpdateLog "Silent ZIP update failed: $($_.Exception.Message)"
+} finally {
+  Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
+  Start-UpdatedApp $execPath $installDir
+  Remove-Item -LiteralPath $selfScript -Force -ErrorAction SilentlyContinue
 }
-
-Copy-Item -Path (Join-Path $stageDir "*") -Destination $installDir -Recurse -Force
-Remove-Item -Path $stageDir -Recurse -Force -ErrorAction SilentlyContinue
-Start-Process -FilePath $execPath
-Remove-Item -Path $selfScript -Force -ErrorAction SilentlyContinue
 `,
 		pid,
 		psQuote(stageDir),
 		psQuote(installDir),
 		psQuote(execPath),
 		psQuote(scriptPath),
+		psQuote(logPath),
+		windowsApplyScriptHelpers,
 	)
+}
+
+func writePowerShellScript(scriptPath, content string) error {
+	normalized := strings.ReplaceAll(content, "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\n", "\r\n")
+	return os.WriteFile(scriptPath, []byte(utf8BOM+normalized), 0o600)
+}
+
+func resolvePowerShellBinary() string {
+	if sysRoot := strings.TrimSpace(os.Getenv("SystemRoot")); sysRoot != "" {
+		candidate := filepath.Join(sysRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+		if regularFileExists(candidate) {
+			return candidate
+		}
+	}
+	return "powershell.exe"
+}
+
+func isGoBuildTempDir(dir string) bool {
+	normalized := strings.ToLower(filepath.ToSlash(filepath.Clean(dir)))
+	return strings.Contains(normalized, "/go-build")
+}
+
+func defaultLaunchDetached(cmd *exec.Cmd) error {
+	detachCommand(cmd)
+	return cmd.Start()
+}
+
+func (m *Manager) startDetached(cmd *exec.Cmd) error {
+	if m.launchDetached != nil {
+		return m.launchDetached(cmd)
+	}
+	return defaultLaunchDetached(cmd)
 }
 
 func (m *Manager) selfInstallLinux(_ context.Context, filePath string) error {
@@ -335,8 +552,7 @@ rm -f "$SELF_SCRIPT"
 		return fmt.Errorf("write linux apply script: %w", err)
 	}
 	cmd := exec.Command("/bin/sh", scriptPath)
-	detachCommand(cmd)
-	if err := cmd.Start(); err != nil {
+	if err := m.startDetached(cmd); err != nil {
 		_ = os.Remove(scriptPath)
 		return fmt.Errorf("launch linux apply script: %w", err)
 	}
@@ -425,8 +641,4 @@ func shellQuote(s string) string {
 
 func psQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
-}
-
-func init() {
-	_ = strconv.Itoa
 }

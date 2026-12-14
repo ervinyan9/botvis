@@ -3,6 +3,8 @@ import { projectComposerContextForProvider } from "@t3tools/shared/composerConte
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import {
   CommandId,
+  type ChatAttachment,
+  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   latestProviderTurnForAttempt,
   withMessageSenderNote,
@@ -32,6 +34,7 @@ import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
+import { resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import {
   CLAUDE_PROVIDER,
@@ -52,12 +55,14 @@ import { contextBoundaryOrdinal, isScheduledFreshRun } from "./contextBoundary.t
 import {
   DEFAULT_HANDOFF_TOKEN_CAP,
   handoffTokenCapConfig,
+  handoffAttachmentHeadroom,
   handoffBudget,
   attachmentTokenAllowance,
   estimateTextTokens,
   contextUsageForHandoff,
   historicalMessage,
   latestNativeContextUsage,
+  selectHandoffAttachments,
 } from "@t3tools/provider-core/server/handoffBudget";
 import { deliverContextHandoffs, withInlineContext } from "./ContextHandoffDelivery.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -289,7 +294,13 @@ export const layer: Layer.Layer<
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    const serverConfig = yield* ServerConfig.ServerConfig;
     const projects = yield* ProjectService.ProjectService;
+    const resolveHandoffAttachmentPath = (attachment: ChatAttachment) =>
+      resolveAttachmentPath({
+        attachmentsDir: serverConfig.attachmentsDir,
+        attachment,
+      });
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
@@ -1312,6 +1323,18 @@ export const layer: Layer.Layer<
             !deliveredAttemptIds.has(source.activeAttemptId),
         );
         const missedRunIds = new Set(missedRuns.map((source) => source.id));
+        const computeHeadroom = Effect.gen(function* () {
+          return handoffAttachmentHeadroom({
+            modelContextWindow,
+            userText: budgetNote === "" ? userText : `${budgetNote}\n\n${userText}`,
+            attachments: providerMessage.attachments,
+            providerThread: budgetProviderThread,
+            nativeContextEstimate:
+              budgetProviderThread.contextUsage?.usedTokens === undefined
+                ? yield* nativeContextEstimate
+                : 0,
+          });
+        });
         return {
           sameNativeThread,
           handoffUsage,
@@ -1322,6 +1345,7 @@ export const layer: Layer.Layer<
           legacyInputRunIds,
           missedRuns,
           missedRunIds,
+          attachmentHeadroom: computeHeadroom,
           budget: Effect.gen(function* () {
             return handoffBudget({
               tokenCap,
@@ -1727,6 +1751,7 @@ export const layer: Layer.Layer<
             budget: context.budget,
             deferInline: isCompactionCommandMessage(providerMessage) || goalCommand,
             alreadyDeliveredItemIds: context.deliveredItemIds,
+            resolveAttachmentPath: resolveHandoffAttachmentPath,
             persist: () => Effect.void,
           }).pipe(
             Effect.as(true),
@@ -1741,6 +1766,7 @@ export const layer: Layer.Layer<
             providerThread: freshThread,
             budget: freshContext.budget,
             alreadyDeliveredItemIds: freshContext.deliveredItemIds,
+            resolveAttachmentPath: resolveHandoffAttachmentPath,
             persist: () => Effect.void,
           }).pipe(
             Effect.as(true),
@@ -1941,6 +1967,7 @@ export const layer: Layer.Layer<
         acceptedAttempts,
         nativeInputRunIds,
         legacyInputRunIds,
+        attachmentHeadroom,
         budget,
       } = handoffContext;
       if (manualResume && unsentResumeMessage === undefined && session.resumeTurn === undefined) {
@@ -2147,6 +2174,7 @@ export const layer: Layer.Layer<
             providerThread: runningProviderThread,
             budget,
             alreadyDeliveredItemIds: deliveredItemIds,
+            resolveAttachmentPath: resolveHandoffAttachmentPath,
             ...(session.injectHistory === undefined
               ? {}
               : {
@@ -2172,15 +2200,27 @@ export const layer: Layer.Layer<
           const startInput = noteContinuation ? promptedInput : turnInput;
           const { resume: _resume, ...contextInput } = startInput;
           const { message: resumeMessage, resume: _resumeIntent, ...resumeInput } = startInput;
-          const missedAttachments =
+          const hasHandoffAttachments =
+            !compact &&
+            !goalCommand &&
+            delivery.messages.some(
+              (candidate) => candidate.role === "user" && (candidate.attachments?.length ?? 0) > 0,
+            );
+          const remainingAttachmentHeadroom = hasHandoffAttachments
+            ? Math.max(0, (yield* attachmentHeadroom) - delivery.deliveredCost)
+            : 0;
+          const carriedAttachments =
             compact || goalCommand
               ? []
-              : retryHandoff.attachments.filter(
-                  (missed) =>
-                    !turnInput.message.attachments.some((current) => current.id === missed.id),
-                );
+              : selectHandoffAttachments({
+                  messages: delivery.messages,
+                  currentAttachments: turnInput.message.attachments,
+                  retryAttachments: retryHandoff.attachments,
+                  maxAttachments: PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+                  attachmentTokenHeadroom: remainingAttachmentHeadroom,
+                });
           // Like pending history, pending images need a prompt; native resume carries none.
-          const prompted = context !== "" || missedAttachments.length > 0;
+          const prompted = context !== "" || carriedAttachments.length > 0;
           // A resume that must be prompted still needs a request, or the agent has nothing to do.
           const requestText =
             turnInput.resume && prompted && userText === "" ? RESUME_PROMPT : userText;
@@ -2195,9 +2235,9 @@ export const layer: Layer.Layer<
                   message: {
                     ...turnInput.message,
                     text,
-                    ...(missedAttachments.length === 0
+                    ...(carriedAttachments.length === 0
                       ? {}
-                      : { attachments: [...missedAttachments, ...turnInput.message.attachments] }),
+                      : { attachments: [...carriedAttachments, ...turnInput.message.attachments] }),
                   },
                   ...(text === userText
                     ? {}

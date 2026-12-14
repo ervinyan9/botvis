@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts";
 import {
   isAutoSwitchableDriver,
+  isProviderRateLimited,
   summarizeProviderAccountQuotaWindows,
   type ProviderAccountQuotaSummary,
 } from "@t3tools/shared/providerAccountSwitch";
@@ -139,7 +140,9 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
     providerInstances[selectedEntry.instanceId],
   );
   const selectedQuotaWindows = summarizeProviderAccountQuotaWindows(selectedEntry.snapshot, now);
-  const selectedExhausted = selectedQuotaWindows.some((window) => window.exhausted);
+  const selectedExhausted =
+    selectedQuotaWindows.some((window) => window.exhausted) ||
+    isProviderRateLimited(selectedEntry.snapshot, now);
   const selectedReady = isProviderInstancePickerReady(selectedEntry);
 
   const toggleOpen = () => {
@@ -373,7 +376,9 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
                 const trailingQuotaWindows = weeklyQuotaWindow
                   ? quotaWindows.filter((window) => window !== weeklyQuotaWindow)
                   : quotaWindows;
-                const exhausted = quotaWindows.some((window) => window.exhausted);
+                const exhausted =
+                  quotaWindows.some((window) => window.exhausted) ||
+                  isProviderRateLimited(entry.snapshot, now);
                 const instanceConfig = providerInstances[entry.instanceId];
                 const planBadge = resolveProviderPlanBadge(entry.snapshot, instanceConfig);
                 const subscriptionExpiry = resolveProviderSubscriptionExpiry(

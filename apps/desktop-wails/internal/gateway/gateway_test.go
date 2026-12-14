@@ -449,6 +449,10 @@ func (m *mockControlPlane) ListScheduleOccurrences(ctx context.Context, schedule
 	return []domain.ScheduleOccurrence{{ID: "occ-1", ScheduleID: scheduleID, RootTaskID: "task-sched", Status: "completed"}}, nil
 }
 
+func (m *mockControlPlane) UpdateOccurrenceStatus(ctx context.Context, occurrenceID string, status string, errMsg *string) (domain.ScheduleOccurrence, error) {
+	return domain.ScheduleOccurrence{ID: occurrenceID, ScheduleID: "sched-1", RootTaskID: "task-sched", Status: status, Error: errMsg}, nil
+}
+
 func (m *mockControlPlane) DeleteScheduleOccurrence(ctx context.Context, occurrenceID string) error {
 	return nil
 }
@@ -888,6 +892,7 @@ func TestGatewayBotvisRoutesIdempotencyAndErrors(t *testing.T) {
 		{"POST", botvisBasePath + "/runs/run-1/cancel", map[string]any{"reason": "done"}, 200},
 		{"GET", botvisBasePath + "/schedules", nil, 200},
 		{"GET", botvisBasePath + "/schedules/occurrences", nil, 200},
+		{"PATCH", botvisBasePath + "/schedules/occurrences/occ-1", map[string]any{"status": "completed"}, 200},
 		{"POST", botvisBasePath + "/schedules", map[string]any{"name": "Daily", "promptTemplate": "Audit", "cron": "0 9 * * *", "botId": "bot-supervisor"}, 201},
 		{"PATCH", botvisBasePath + "/schedules/sched-1", map[string]any{"enabled": false}, 200},
 		{"POST", botvisBasePath + "/schedules/sched-1/trigger", map[string]any{}, 200},

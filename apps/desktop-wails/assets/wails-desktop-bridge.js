@@ -977,7 +977,9 @@
   // Native OS file-drop bridge for Wails v3: native drag overlays intercept external drags on
   // macOS/Linux, so we synthesize DOM drag/drop events with File objects (and .path for folders).
   const MAX_NATIVE_DROPPED_FILE_BYTES = 64 * 1024 * 1024;
+  let nativeDragActive = false;
   let activeNativeDropTarget = null;
+  let lastDroppedHoverTarget = null;
   let lastNativeDomFileDropAt = 0;
 
   async function ipcPostBinary(action, payload) {
@@ -1120,6 +1122,10 @@
       "handleDragEnter",
       (orig) =>
         function (...args) {
+          if (window._wails?.flags?.enableFileDrop !== false) {
+            nativeDragActive = true;
+            lastDroppedHoverTarget = null;
+          }
           return orig.apply(this, args);
         },
     );
@@ -1128,7 +1134,7 @@
       (orig) =>
         function (x, y, ...rest) {
           const result = orig.apply(this, [x, y, ...rest]);
-          if (window._wails?.flags?.enableFileDrop !== false) {
+          if (nativeDragActive && window._wails?.flags?.enableFileDrop !== false) {
             syncNativeDragHover(x, y);
           }
           return result;
@@ -1138,9 +1144,24 @@
       "handleDragLeave",
       (orig) =>
         function (...args) {
+          nativeDragActive = false;
+          lastDroppedHoverTarget = null;
           const result = orig.apply(this, args);
           clearNativeDragHover();
           return result;
+        },
+    );
+    // Wails's native macOS/Linux drag throttle schedules a trailing 50ms handleDragOver timer
+    // that can fire after performDragOperation. Mark the drag inactive and clear hover immediately
+    // on drop so trailing dragover updates never re-show the drop overlay.
+    wrapMethod(
+      "handlePlatformFileDrop",
+      (orig) =>
+        function (...args) {
+          nativeDragActive = false;
+          lastDroppedHoverTarget = activeNativeDropTarget;
+          clearNativeDragHover();
+          return orig.apply(this, args);
         },
     );
   }
@@ -1186,6 +1207,18 @@
         ) {
           event.preventDefault();
           event.stopImmediatePropagation();
+          const dropTarget =
+            typeof Element !== "undefined" && event.target instanceof Element
+              ? event.target.closest("[data-file-drop-target]")
+              : null;
+          if (dropTarget) {
+            dropTarget.dispatchEvent(
+              createSyntheticDragEvent("dragleave", {
+                relatedTarget: null,
+                dataTransfer: makeHoverDataTransfer(),
+              }),
+            );
+          }
           const x = typeof event.clientX === "number" ? Math.round(event.clientX) : 0;
           const y = typeof event.clientY === "number" ? Math.round(event.clientY) : 0;
           window.chrome.webview.postMessageWithAdditionalObjects(
@@ -1201,17 +1234,11 @@
   }
 
   async function handleNativeFileDrop(payload) {
-    const hoveredTarget = activeNativeDropTarget;
-    activeNativeDropTarget = null;
+    nativeDragActive = false;
+    const hoveredTarget = activeNativeDropTarget || lastDroppedHoverTarget;
+    lastDroppedHoverTarget = null;
+    clearNativeDragHover();
     if (Date.now() - lastNativeDomFileDropAt < 1500) {
-      if (hoveredTarget && hoveredTarget.isConnected) {
-        hoveredTarget.dispatchEvent(
-          createSyntheticDragEvent("dragleave", {
-            relatedTarget: null,
-            dataTransfer: makeHoverDataTransfer(),
-          }),
-        );
-      }
       return;
     }
     if (
@@ -1221,14 +1248,6 @@
       !Array.isArray(payload.entries) ||
       payload.entries.length === 0
     ) {
-      if (hoveredTarget && hoveredTarget.isConnected) {
-        hoveredTarget.dispatchEvent(
-          createSyntheticDragEvent("dragleave", {
-            relatedTarget: null,
-            dataTransfer: makeHoverDataTransfer(),
-          }),
-        );
-      }
       return;
     }
 
@@ -1242,23 +1261,7 @@
       dropTarget = document.querySelector('[data-chat-workspace-drop-target="true"]');
     }
     if (!dropTarget) {
-      if (hoveredTarget && hoveredTarget.isConnected) {
-        hoveredTarget.dispatchEvent(
-          createSyntheticDragEvent("dragleave", {
-            relatedTarget: null,
-            dataTransfer: makeHoverDataTransfer(),
-          }),
-        );
-      }
       return;
-    }
-    if (hoveredTarget && hoveredTarget !== dropTarget && hoveredTarget.isConnected) {
-      hoveredTarget.dispatchEvent(
-        createSyntheticDragEvent("dragleave", {
-          relatedTarget: dropTarget,
-          dataTransfer: makeHoverDataTransfer(),
-        }),
-      );
     }
 
     const files = [];

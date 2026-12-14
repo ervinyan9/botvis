@@ -13,9 +13,12 @@ import {
 
 import {
   exhaustedUsageWindow,
+  isProviderRateLimited,
   resolveNewThreadModelSelection,
   usageWindowAppliesToModel,
 } from "./usageLimits.ts";
+
+export { isProviderRateLimited } from "./usageLimits.ts";
 
 export interface ProviderAccountQuotaSummary {
   readonly exhausted: boolean;
@@ -155,9 +158,6 @@ export function summarizeProviderAccountQuota(
   now: number,
   model?: string,
 ): ProviderAccountQuotaSummary | null {
-  const limits = provider?.usageLimits;
-  if (!limits || limits.unavailable !== undefined || limits.windows.length === 0) return null;
-
   const exhausted = exhaustedUsageWindow(provider, now, model);
   if (exhausted !== undefined) {
     return {
@@ -172,6 +172,9 @@ export function summarizeProviderAccountQuota(
       ...(exhausted.resetsAt !== undefined ? { resetsAt: exhausted.resetsAt } : {}),
     };
   }
+
+  const limits = provider?.usageLimits;
+  if (!limits || limits.unavailable !== undefined || limits.windows.length === 0) return null;
 
   const activeWindows = limits.windows.filter((window) =>
     isWindowActiveForModel(provider, window, now, model),
@@ -216,6 +219,7 @@ function resolveCandidateModel(provider: ServerProvider, requestedModel: string)
 }
 
 function candidateRemainingScore(provider: ServerProvider, now: number, model: string): number {
+  if (isProviderRateLimited(provider, now)) return 0;
   const limits = provider.usageLimits;
   if (!limits || limits.unavailable !== undefined || limits.windows.length === 0) {
     // Unknown quota (e.g. API key or not yet probed): prefer clearly healthy known accounts, beat near-empty ones.

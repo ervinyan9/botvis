@@ -268,6 +268,24 @@ describe("@botvis/execution: Projections, Schedules, Governance, Backup/Restore"
     expect(retried.occurrence.status).toBe("running");
     expect(retried.occurrence.error).toBeNull();
     expect(store.schedules.listScheduleOccurrences(sched.id, 50)).toHaveLength(beforeCount);
+
+    // Transitioning a failed occurrence back to running clears its error, and reconciling
+    // promotes a failed occurrence to completed once its backing rootTask is done.
+    store.schedules.updateOccurrenceStatus(retried.occurrence.id, "failed", "HTTP 403");
+    const resumed = store.schedules.updateOccurrenceStatus(retried.occurrence.id, "running");
+    expect(resumed.status).toBe("running");
+    expect(resumed.error).toBeNull();
+    store.schedules.updateOccurrenceStatus(retried.occurrence.id, "failed", "HTTP 403");
+    store.inbox.updateTaskStatus(retried.rootTask!.id, "in_progress");
+    store.inbox.updateTaskStatus(retried.rootTask!.id, "to_verify");
+    store.inbox.updateTaskStatus(retried.rootTask!.id, "done");
+    const recovered = store.schedules.reconcileActiveOccurrences(sched.id);
+    expect(
+      recovered.some((occ) => occ.id === retried.occurrence.id && occ.status === "completed"),
+    ).toBe(true);
+    const afterRecover = store.schedules.getScheduleOccurrence(retried.occurrence.id);
+    expect(afterRecover?.status).toBe("completed");
+    expect(afterRecover?.error).toBeNull();
     store.close();
   });
 

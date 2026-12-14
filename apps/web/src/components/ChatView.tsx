@@ -413,6 +413,7 @@ import {
   startNewThreadForProject,
   codexArtifactTemplatePromptToAppend,
   shouldRefocusComposerOnWindowFocus,
+  shouldShowModelFallbackBanner,
   hasCompactableConversation,
 } from "./ChatView.logic";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
@@ -821,12 +822,18 @@ export default function ChatView(props: ChatViewProps) {
     setIsWorkspaceFileDragActive(false);
   }
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window dragend listener that clears the workspace file drag state
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window dragend/drop/blur listeners that clear the workspace file drag state
   useEffect(() => {
     if (!isWorkspaceFileDragActive) return;
     const clearWorkspaceFileDrag = () => setIsWorkspaceFileDragActive(false);
     window.addEventListener("dragend", clearWorkspaceFileDrag);
-    return () => window.removeEventListener("dragend", clearWorkspaceFileDrag);
+    window.addEventListener("drop", clearWorkspaceFileDrag, { capture: true });
+    window.addEventListener("blur", clearWorkspaceFileDrag);
+    return () => {
+      window.removeEventListener("dragend", clearWorkspaceFileDrag);
+      window.removeEventListener("drop", clearWorkspaceFileDrag, { capture: true });
+      window.removeEventListener("blur", clearWorkspaceFileDrag);
+    };
   }, [isWorkspaceFileDragActive]);
   const prefersPlanSidebarSheet = useMediaQuery(RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY);
   const isMobileViewport = useMediaQuery("max-sm");
@@ -1480,6 +1487,8 @@ export default function ChatView(props: ChatViewProps) {
     activeProject?.id ?? null,
   );
   const activeThreadModelInstanceId = activeThread?.modelSelection.instanceId;
+  const preferUnstartedAutoSwitch =
+    !threadHasStarted(activeThread) && !composerModelSelectionExplicit;
   const { selectedProviderEntry, requestedDriverKind } = resolveComposerProviderSelection({
     entries: providerInstanceEntries,
     candidateInstanceIds: [
@@ -1490,7 +1499,21 @@ export default function ChatView(props: ChatViewProps) {
     ],
     lockedProvider,
     lockedInstanceId: activeRuntime?.providerInstanceId ?? activeThreadModelInstanceId,
-    preferRunnableCandidate: !threadHasStarted(activeThread) && !composerModelSelectionExplicit,
+    preferRunnableCandidate: preferUnstartedAutoSwitch,
+    ...(preferUnstartedAutoSwitch && settings.autoSwitchProviderAccounts
+      ? {
+          autoSwitch: {
+            providers: providerStatuses,
+            settings,
+            projectId: activeProject?.id ?? null,
+            model:
+              composerSelectedModelSelection?.model ??
+              activeThread?.modelSelection.model ??
+              activeProjectDefaultModelSelection?.model,
+            now: Date.parse(`${nowMinute}:00Z`),
+          },
+        }
+      : {}),
   });
   const selectedProvider = selectedProviderEntry?.driverKind ?? requestedDriverKind;
   const activeProviderInstanceId = selectedProviderEntry?.instanceId ?? null;
@@ -2878,6 +2901,12 @@ export default function ChatView(props: ChatViewProps) {
       fallback &&
       fallbackSelection &&
       defaultSelection &&
+      shouldShowModelFallbackBanner({
+        fallbackProvider: fallback.provider,
+        defaultSelection,
+        fallbackSelection,
+        providers: providerStatuses,
+      }) &&
       fallbackWindow !== dismissedFallbackWindow
         ? [
             modelFallbackBannerItem(

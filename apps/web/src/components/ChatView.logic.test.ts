@@ -63,6 +63,7 @@ import {
   getAntigravitySendBlockReason,
   resolveComposerProviderSelection,
   resolveWorktreeSetupProgress,
+  shouldShowModelFallbackBanner,
   peekRememberedThreadTimeline,
   rememberReadyThreadTimeline,
   resetHeldThreadTimeline,
@@ -819,6 +820,126 @@ describe("resolveComposerProviderSelection", () => {
     });
 
     expect(selection.selectedProviderEntry).toBeUndefined();
+  });
+
+  it("auto-switches an unstarted non-explicit draft off a rate-limited candidate to a healthy sibling", () => {
+    const now = Date.parse("2026-12-04T12:00:00.000Z");
+    const limitedEntry = entry("antigravity", "antigravity_limited", {
+      rateLimitedUntil: "2026-12-04T16:08:24.000Z",
+      models: [
+        {
+          slug: "gemini-4-neon",
+          name: "Gemini 4 Neon",
+          isCustom: false,
+          isDefault: true,
+          capabilities: {},
+        },
+      ],
+    });
+    const healthyEntry = entry("antigravity", "antigravity_healthy", {
+      models: [
+        {
+          slug: "gemini-4-neon",
+          name: "Gemini 4 Neon",
+          isCustom: false,
+          isDefault: true,
+          capabilities: {},
+        },
+      ],
+    });
+    const providers = [limitedEntry.snapshot, healthyEntry.snapshot];
+    const autoSwitchSettings = {
+      autoSwitchProviderAccounts: true,
+      providerInstances: {
+        [limitedEntry.instanceId]: {
+          driver: ProviderDriverKind.make("antigravity"),
+          enabled: true,
+        },
+        [healthyEntry.instanceId]: {
+          driver: ProviderDriverKind.make("antigravity"),
+          enabled: true,
+        },
+      },
+      projectSettingsOverrides: {},
+    };
+
+    const switched = resolveComposerProviderSelection({
+      entries: [limitedEntry, healthyEntry],
+      candidateInstanceIds: [limitedEntry.instanceId],
+      lockedProvider: null,
+      lockedInstanceId: null,
+      preferRunnableCandidate: true,
+      autoSwitch: {
+        providers,
+        settings: autoSwitchSettings,
+        projectId: null,
+        model: "gemini-4-neon",
+        now,
+      },
+    });
+    expect(switched.selectedProviderEntry?.instanceId).toBe(healthyEntry.instanceId);
+
+    const pinned = resolveComposerProviderSelection({
+      entries: [limitedEntry, healthyEntry],
+      candidateInstanceIds: [limitedEntry.instanceId],
+      lockedProvider: null,
+      lockedInstanceId: null,
+      preferRunnableCandidate: true,
+      autoSwitch: {
+        providers,
+        settings: { ...autoSwitchSettings, autoSwitchProviderAccounts: false },
+        projectId: null,
+        model: "gemini-4-neon",
+        now,
+      },
+    });
+    expect(pinned.selectedProviderEntry?.instanceId).toBe(limitedEntry.instanceId);
+  });
+});
+
+describe("shouldShowModelFallbackBanner", () => {
+  const antigravityPrimary = {
+    instanceId: ProviderInstanceId.make("antigravity_primary"),
+    driver: ProviderDriverKind.make("antigravity"),
+  };
+  const antigravitySibling = {
+    instanceId: ProviderInstanceId.make("antigravity_sibling"),
+    driver: ProviderDriverKind.make("antigravity"),
+  };
+  const claude = {
+    instanceId: ProviderInstanceId.make("claudeAgent"),
+    driver: ProviderDriverKind.make("claudeAgent"),
+  };
+  const providers = [antigravityPrimary, antigravitySibling, claude];
+
+  it("hides the banner when auto-switching to a sibling account with the same model", () => {
+    expect(
+      shouldShowModelFallbackBanner({
+        fallbackProvider: antigravityPrimary,
+        defaultSelection: { instanceId: antigravityPrimary.instanceId, model: "gemini-4-neon" },
+        fallbackSelection: { instanceId: antigravitySibling.instanceId, model: "gemini-4-neon" },
+        providers,
+      }),
+    ).toBe(false);
+  });
+
+  it("shows the banner when fallback switches to a different model or provider driver", () => {
+    expect(
+      shouldShowModelFallbackBanner({
+        fallbackProvider: antigravityPrimary,
+        defaultSelection: { instanceId: antigravityPrimary.instanceId, model: "gemini-4-neon" },
+        fallbackSelection: { instanceId: antigravitySibling.instanceId, model: "gemini-3-flash" },
+        providers,
+      }),
+    ).toBe(true);
+    expect(
+      shouldShowModelFallbackBanner({
+        fallbackProvider: antigravityPrimary,
+        defaultSelection: { instanceId: antigravityPrimary.instanceId, model: "gemini-4-neon" },
+        fallbackSelection: { instanceId: claude.instanceId, model: "claude-opus-4-6" },
+        providers,
+      }),
+    ).toBe(true);
   });
 });
 

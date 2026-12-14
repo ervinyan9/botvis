@@ -469,3 +469,95 @@ export function resolveConversationTabStatusMap(
 
   return statusByConversationId;
 }
+
+export function isActiveConversationStatus(
+  status: BotSidebarStatusKind | null | undefined,
+): boolean {
+  return status === "attention" || status === "running" || status === "waiting";
+}
+
+/**
+ * Resolves the highest-priority actively running, waiting, or attention-needing
+ * conversation for a Bot so clicking an active Bot in the sidebar lands directly
+ * on its live session (even if that session is a schedule child or closed tab).
+ */
+export function resolveActiveConversationForBot(input: {
+  readonly botId: string;
+  readonly conversations: ReadonlyArray<Pick<Conversation, "id" | "botId">>;
+  readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly currentConversationId?: string | null | undefined;
+}): string | null {
+  const { botId, conversations, threads, currentConversationId } = input;
+  if (threads.length === 0) return null;
+
+  const botConvIds = new Set<string>();
+  for (const conv of conversations) {
+    if (conv.botId === botId) {
+      botConvIds.add(conv.id);
+    }
+  }
+  if (botConvIds.size === 0) return null;
+
+  const bestByConvId = new Map<string, { priority: number; sortMs: number }>();
+  for (const thread of threads) {
+    if (!isListedBotHostThread(thread)) continue;
+    const convId = conversationIdForHostThread(thread);
+    if (!convId || !botConvIds.has(convId)) continue;
+
+    const runtimeStatus = thread.runtime?.status ?? null;
+    let status: BotSidebarStatusKind = "idle";
+    if (
+      thread.hasPendingApprovals ||
+      thread.hasPendingUserInput ||
+      thread.pendingSubagentRequest != null
+    ) {
+      status = "attention";
+    } else if (isThreadStatusRunning(runtimeStatus) && thread.blockedOnThreadWait !== true) {
+      status = "running";
+    } else if (
+      isThreadStatusWaiting(runtimeStatus) ||
+      (runtimeStatus === "running" && thread.blockedOnThreadWait === true)
+    ) {
+      status = "waiting";
+    }
+
+    if (!isActiveConversationStatus(status)) continue;
+
+    const priority = CONVERSATION_STATUS_PRIORITY[status];
+    const updatedMs = parseTimestampMs(thread.updatedAt);
+    const sortMs = Number.isNaN(updatedMs) ? 0 : updatedMs;
+    const existing = bestByConvId.get(convId);
+    if (
+      !existing ||
+      priority > existing.priority ||
+      (priority === existing.priority && sortMs > existing.sortMs)
+    ) {
+      bestByConvId.set(convId, { priority, sortMs });
+    }
+  }
+
+  if (bestByConvId.size === 0) return null;
+
+  let bestConvId: string | null = null;
+  let bestPriority = -1;
+  let bestSortMs = -Infinity;
+  for (const [convId, entry] of bestByConvId) {
+    if (
+      entry.priority > bestPriority ||
+      (entry.priority === bestPriority && entry.sortMs > bestSortMs)
+    ) {
+      bestConvId = convId;
+      bestPriority = entry.priority;
+      bestSortMs = entry.sortMs;
+    }
+  }
+
+  if (currentConversationId) {
+    const currentEntry = bestByConvId.get(currentConversationId);
+    if (currentEntry && currentEntry.priority >= bestPriority) {
+      return currentConversationId;
+    }
+  }
+
+  return bestConvId;
+}

@@ -34,6 +34,14 @@ func TestBridgeScriptStubPayloadsMatchContracts(t *testing.T) {
 			name: "cancelProviderAuthCallback uses desktop IPC",
 			want: `ipcPost("cancelProviderAuthCallback"`,
 		},
+		{
+			name: "handlePlatformFileDrop clears native drag hover state",
+			want: `"handlePlatformFileDrop"`,
+		},
+		{
+			name: "handleDragOver ignores trailing events once native drag ends",
+			want: `if (nativeDragActive && window._wails?.flags?.enableFileDrop !== false)`,
+		},
 	}
 
 	for _, tc := range checks {

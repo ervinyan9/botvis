@@ -2,6 +2,7 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import { assert, describe, it } from "@effect/vitest";
 import {
   ContextHandoffId,
+  MessageId,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -10,6 +11,7 @@ import {
   ThreadId,
   TurnItemId,
   OrchestrationV2ContextHandoff,
+  type ChatAttachment,
   type OrchestrationV2HistoricalMessage,
   type OrchestrationV2ProviderThread,
 } from "@t3tools/contracts";
@@ -22,6 +24,8 @@ import {
   handoffCoverage,
   historyCost,
   historyResponseItems,
+  renderHistory,
+  selectHandoffAttachments,
   selectHistory,
   historicalMessage,
 } from "@t3tools/provider-core/server/handoffBudget";
@@ -685,5 +689,174 @@ describe("handoff delivery", () => {
       assert.equal(result._tag, "Failure");
       assert.equal(calls, 0);
     }),
+  );
+
+  it("preserves user attachments in historicalMessage, renders saved paths, and budgets them", () => {
+    const attachment: ChatAttachment = {
+      type: "image",
+      id: "att-shot-1",
+      name: "mastercam.png",
+      mimeType: "image/png",
+      sizeBytes: 42_000,
+    };
+    const item = historicalMessage({
+      id: TurnItemId.make("item:user-img"),
+      threadId,
+      runId: RunId.make("run:1"),
+      nodeId: null,
+      providerThreadId: providerThread.id,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "completed",
+      title: null,
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+      type: "user_message",
+      createdBy: "user",
+      creationSource: "web",
+      messageId: MessageId.make("msg:1"),
+      inputIntent: "turn_start",
+      text: "这个是什么软件？",
+      attachments: [attachment],
+    });
+    assert.deepEqual(item?.attachments, [attachment]);
+
+    const resolvePath = (candidate: ChatAttachment) => `/tmp/attachments/${candidate.id}.png`;
+    const rendered = renderHistory([item!], "Context", resolvePath);
+    assert.include(
+      rendered,
+      '[Attached image "mastercam.png" is saved at: /tmp/attachments/att-shot-1.png]',
+    );
+    assert.include(
+      renderHistory([item!], "Context"),
+      '[Attached image "mastercam.png" (id: att-shot-1)]',
+    );
+
+    const responseItems = historyResponseItems([item!], "Context", resolvePath);
+    assert.include(
+      responseItems[1]?.content[0]?.text,
+      '[Attached image "mastercam.png" is saved at: /tmp/attachments/att-shot-1.png]',
+    );
+
+    const selected = selectHistory({
+      messages: [item!],
+      coverage: "Context",
+      budget: 2_000,
+      resolveAttachmentPath: resolvePath,
+    });
+    assert.isAtMost(historyCost(selected.messages, selected.context, resolvePath), 2_000);
+    assert.notInclude(
+      selected.context,
+      "Attached files and native tool/reasoning state are not replayed",
+    );
+  });
+
+  it("selects handoff attachments prioritizing uncompleted runs and bounding completed runs", () => {
+    const img = (id: string): ChatAttachment => ({
+      type: "image",
+      id,
+      name: `${id}.png`,
+      mimeType: "image/png",
+      sizeBytes: 50_000,
+    });
+    const completedOld: OrchestrationV2HistoricalMessage = {
+      ...message("item:1", "user", "First screenshot"),
+      runStatus: "completed",
+      attachments: [img("old-1"), img("old-2")],
+    };
+    const completedRecent: OrchestrationV2HistoricalMessage = {
+      ...message("item:2", "user", "Second screenshot"),
+      runStatus: "completed",
+      attachments: [img("recent-1")],
+    };
+    const failedLatest: OrchestrationV2HistoricalMessage = {
+      ...message("item:3", "user", "Quota failed screenshot"),
+      runStatus: "failed",
+      attachments: [img("failed-1"), img("current-dup")],
+    };
+
+    // Room for 1 image (8,192 tokens) after failed-1: failed-1 carries unconditionally,
+    // current-dup is deduped against currentAttachments, and completed recent-1 fits only if headroom allows.
+    const tight = selectHandoffAttachments({
+      messages: [completedOld, completedRecent, failedLatest],
+      currentAttachments: [img("current-dup")],
+      retryAttachments: [img("failed-1")],
+      maxAttachments: 10,
+      attachmentTokenHeadroom: 16_384,
+    });
+    assert.deepEqual(
+      tight.map((candidate) => candidate.id),
+      ["recent-1", "failed-1"],
+    );
+
+    // Zero headroom still carries uncompleted-run attachments, but skips completed-run attachments.
+    const uncompletedOnly = selectHandoffAttachments({
+      messages: [completedOld, completedRecent, failedLatest],
+      currentAttachments: [],
+      maxAttachments: 10,
+      attachmentTokenHeadroom: 0,
+    });
+    assert.deepEqual(
+      uncompletedOnly.map((candidate) => candidate.id),
+      ["failed-1", "current-dup"],
+    );
+  });
+
+  it.effect(
+    "returns undelivered attachment messages on both inline and native inject delivery",
+    () =>
+      Effect.gen(function* () {
+        const attachment: ChatAttachment = {
+          type: "image",
+          id: "att-handoff",
+          name: "screen.png",
+          mimeType: "image/png",
+          sizeBytes: 12_000,
+        };
+        const withAttachment: OrchestrationV2ContextHandoff = {
+          ...handoff,
+          history: {
+            ...handoff.history!,
+            messages: [{ ...messages[0]!, runStatus: "failed", attachments: [attachment] }],
+          },
+        };
+        const inlineResult = yield* deliverContextHandoffs({
+          handoffs: [withAttachment],
+          providerThread,
+          budget: 4_000,
+          alreadyDeliveredItemIds: new Set(),
+          resolveAttachmentPath: (candidate) => `/saved/${candidate.id}.png`,
+          persist: () => Effect.void,
+        });
+        assert.include(
+          inlineResult.context,
+          '[Attached image "screen.png" is saved at: /saved/att-handoff.png]',
+        );
+        assert.deepEqual(inlineResult.messages[0]?.attachments, [attachment]);
+
+        const injectedResult = yield* deliverContextHandoffs({
+          handoffs: [withAttachment],
+          providerThread,
+          budget: 4_000,
+          alreadyDeliveredItemIds: new Set(),
+          inject: () => Effect.succeed(true),
+          persist: () => Effect.void,
+        });
+        assert.equal(injectedResult.context, "");
+        assert.deepEqual(injectedResult.messages[0]?.attachments, [attachment]);
+
+        const deferredResult = yield* deliverContextHandoffs({
+          handoffs: [withAttachment],
+          providerThread,
+          budget: 4_000,
+          deferInline: true,
+          alreadyDeliveredItemIds: new Set(),
+          persist: () => Effect.void,
+        });
+        assert.deepEqual(deferredResult.messages, []);
+      }),
   );
 });

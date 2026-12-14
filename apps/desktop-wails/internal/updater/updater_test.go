@@ -1,6 +1,7 @@
 package updater
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -808,4 +810,235 @@ func TestResolveDarwinAppBundle(t *testing.T) {
 	if _, ok := resolveDarwinAppBundle("/tmp/botvis-desktop"); ok {
 		t.Fatal("expected dev binary outside .app to return ok=false")
 	}
+}
+
+func TestSelfInstallWindowsSilentInstaller(t *testing.T) {
+	t.Run("runs NSIS exe silently with UTF-8 BOM and auto-relaunch", func(t *testing.T) {
+		root := t.TempDir()
+		installDir := filepath.Join(root, "O'Brien 张三", "Programs", "Botvis")
+		if err := os.MkdirAll(installDir, 0o755); err != nil {
+			t.Fatalf("mkdir installDir: %v", err)
+		}
+		execPath := filepath.Join(installDir, "botvis-desktop.exe")
+		if err := os.WriteFile(execPath, []byte("exe"), 0o755); err != nil {
+			t.Fatalf("write execPath: %v", err)
+		}
+		stateDir := filepath.Join(root, "state")
+		installerPath := filepath.Join(root, "Botvis-0.5.0-win32-x64-setup.exe")
+		if err := os.WriteFile(installerPath, []byte("nsis-setup"), 0o644); err != nil {
+			t.Fatalf("write installerPath: %v", err)
+		}
+
+		var launched *exec.Cmd
+		var opened bool
+		mgr := NewManager(Options{
+			BackendURL:     "https://botvis.dev",
+			CurrentVersion: "0.4.0",
+			StateDir:       stateDir,
+			Platform:       "win32",
+			Arch:           "x64",
+			ExecutablePathFunc: func() (string, error) {
+				return execPath, nil
+			},
+			OpenInstallerFunc: func(string) error {
+				opened = true
+				return nil
+			},
+		})
+		mgr.launchDetached = func(cmd *exec.Cmd) error {
+			launched = cmd
+			return nil
+		}
+
+		if err := mgr.selfInstallWindows(context.Background(), installerPath); err != nil {
+			t.Fatalf("selfInstallWindows(.exe) unexpected error: %v", err)
+		}
+		if opened {
+			t.Fatal("expected silent installer path, not interactive openInstaller")
+		}
+		if launched == nil {
+			t.Fatal("expected detached PowerShell command to be launched")
+		}
+		joinedArgs := strings.Join(launched.Args, " ")
+		for _, wantArg := range []string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy Bypass", "-WindowStyle Hidden", "-File"} {
+			if !strings.Contains(joinedArgs, wantArg) {
+				t.Fatalf("expected PowerShell args to contain %q, got %v", wantArg, launched.Args)
+			}
+		}
+		scriptPath := launched.Args[len(launched.Args)-1]
+		rawScript, err := os.ReadFile(scriptPath)
+		if err != nil {
+			t.Fatalf("read generated ps1 script: %v", err)
+		}
+		if !bytes.HasPrefix(rawScript, []byte(utf8BOM)) {
+			t.Fatal("expected generated .ps1 script to start with UTF-8 BOM for PowerShell 5.1 compatibility")
+		}
+		scriptText := string(bytes.TrimPrefix(rawScript, []byte(utf8BOM)))
+		if !strings.Contains(scriptText, "\r\n") {
+			t.Fatal("expected CRLF line endings in .ps1 script")
+		}
+		for _, wantSnippet := range []string{
+			`O''Brien 张三`,
+			`$argLine = "/S /D=$targetInstallDir"`,
+			`Start-Process -FilePath $installerPath -ArgumentList $argLine -PassThru -Wait`,
+			`Wait-TargetExit $targetPid`,
+			`Stop-LingeringInstallDirProcesses $installDir`,
+			`Start-UpdatedApp $execPath $installDir`,
+			`Unblock-File -Path $installerPath`,
+		} {
+			if !strings.Contains(scriptText, wantSnippet) {
+				t.Fatalf("expected .ps1 script to contain %q, got:\n%s", wantSnippet, scriptText)
+			}
+		}
+	})
+
+	t.Run("runs MSI installer silently via msiexec", func(t *testing.T) {
+		root := t.TempDir()
+		installDir := filepath.Join(root, "Botvis")
+		if err := os.MkdirAll(installDir, 0o755); err != nil {
+			t.Fatalf("mkdir installDir: %v", err)
+		}
+		execPath := filepath.Join(installDir, "botvis-desktop.exe")
+		if err := os.WriteFile(execPath, []byte("exe"), 0o755); err != nil {
+			t.Fatalf("write execPath: %v", err)
+		}
+		msiPath := filepath.Join(root, "Botvis-0.5.0-win32-x64.msi")
+		if err := os.WriteFile(msiPath, []byte("msi"), 0o644); err != nil {
+			t.Fatalf("write msiPath: %v", err)
+		}
+
+		var launched *exec.Cmd
+		mgr := NewManager(Options{
+			BackendURL:     "https://botvis.dev",
+			CurrentVersion: "0.4.0",
+			StateDir:       filepath.Join(root, "state"),
+			Platform:       "win32",
+			Arch:           "x64",
+			ExecutablePathFunc: func() (string, error) {
+				return execPath, nil
+			},
+		})
+		mgr.launchDetached = func(cmd *exec.Cmd) error {
+			launched = cmd
+			return nil
+		}
+
+		if err := mgr.selfInstallWindows(context.Background(), msiPath); err != nil {
+			t.Fatalf("selfInstallWindows(.msi) unexpected error: %v", err)
+		}
+		if launched == nil {
+			t.Fatal("expected detached PowerShell command to be launched")
+		}
+		scriptBytes, err := os.ReadFile(launched.Args[len(launched.Args)-1])
+		if err != nil {
+			t.Fatalf("read msi ps1 script: %v", err)
+		}
+		scriptText := string(bytes.TrimPrefix(scriptBytes, []byte(utf8BOM)))
+		if !strings.Contains(scriptText, "msiexec.exe") || !strings.Contains(scriptText, "/qn /norestart") {
+			t.Fatalf("expected silent msiexec invocation, got:\n%s", scriptText)
+		}
+	})
+
+	t.Run("extracts ZIP and launches BOM-encoded replace script", func(t *testing.T) {
+		root := t.TempDir()
+		installDir := filepath.Join(root, "Botvis")
+		if err := os.MkdirAll(installDir, 0o755); err != nil {
+			t.Fatalf("mkdir installDir: %v", err)
+		}
+		execPath := filepath.Join(installDir, "botvis-desktop.exe")
+		if err := os.WriteFile(execPath, []byte("old-exe"), 0o755); err != nil {
+			t.Fatalf("write execPath: %v", err)
+		}
+
+		zipPath := filepath.Join(root, "Botvis-0.5.0-win32-x64.zip")
+		zf, err := os.Create(zipPath)
+		if err != nil {
+			t.Fatalf("create zip: %v", err)
+		}
+		zw := zip.NewWriter(zf)
+		w, err := zw.Create("botvis-desktop.exe")
+		if err != nil {
+			t.Fatalf("zip entry: %v", err)
+		}
+		_, _ = w.Write([]byte("new-exe"))
+		if err := zw.Close(); err != nil {
+			t.Fatalf("close zip writer: %v", err)
+		}
+		if err := zf.Close(); err != nil {
+			t.Fatalf("close zip file: %v", err)
+		}
+
+		var launched *exec.Cmd
+		mgr := NewManager(Options{
+			BackendURL:     "https://botvis.dev",
+			CurrentVersion: "0.4.0",
+			StateDir:       filepath.Join(root, "state"),
+			Platform:       "win32",
+			Arch:           "x64",
+			ExecutablePathFunc: func() (string, error) {
+				return execPath, nil
+			},
+		})
+		mgr.launchDetached = func(cmd *exec.Cmd) error {
+			launched = cmd
+			return nil
+		}
+
+		if err := mgr.selfInstallWindows(context.Background(), zipPath); err != nil {
+			t.Fatalf("selfInstallWindows(.zip) unexpected error: %v", err)
+		}
+		if launched == nil {
+			t.Fatal("expected detached PowerShell command to be launched")
+		}
+		scriptBytes, err := os.ReadFile(launched.Args[len(launched.Args)-1])
+		if err != nil {
+			t.Fatalf("read zip ps1 script: %v", err)
+		}
+		if !bytes.HasPrefix(scriptBytes, []byte(utf8BOM)) {
+			t.Fatal("expected UTF-8 BOM on zip apply script")
+		}
+		scriptText := string(bytes.TrimPrefix(scriptBytes, []byte(utf8BOM)))
+		if !strings.Contains(scriptText, "Copy-Item") || !strings.Contains(scriptText, "Start-UpdatedApp $execPath $installDir") {
+			t.Fatalf("unexpected zip apply script:\n%s", scriptText)
+		}
+	})
+
+	t.Run("falls back to OS opener without quitting when install dir is non-writable or go-build", func(t *testing.T) {
+		root := t.TempDir()
+		installerPath := filepath.Join(root, "Botvis-0.5.0-win32-x64-setup.exe")
+		if err := os.WriteFile(installerPath, []byte("nsis-setup"), 0o644); err != nil {
+			t.Fatalf("write installerPath: %v", err)
+		}
+
+		cases := []struct {
+			name     string
+			execPath string
+		}{
+			{"non-writable missing dir", filepath.Join(root, "does-not-exist", "botvis-desktop.exe")},
+			{"go-build temp dir", filepath.Join(root, "go-build123456", "b001", "exe", "botvis-desktop.exe")},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if strings.Contains(tc.execPath, "go-build") {
+					if err := os.MkdirAll(filepath.Dir(tc.execPath), 0o755); err != nil {
+						t.Fatalf("mkdir go-build dir: %v", err)
+					}
+				}
+				mgr := NewManager(Options{
+					BackendURL:     "https://botvis.dev",
+					CurrentVersion: "0.4.0",
+					StateDir:       filepath.Join(root, "state"),
+					Platform:       "win32",
+					Arch:           "x64",
+					ExecutablePathFunc: func() (string, error) {
+						return tc.execPath, nil
+					},
+				})
+				err := mgr.selfInstallWindows(context.Background(), installerPath)
+				if !errors.Is(err, errFallbackToOpener) {
+					t.Fatalf("expected errFallbackToOpener, got %v", err)
+				}
+			})
+		}
+	})
 }

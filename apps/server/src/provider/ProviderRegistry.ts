@@ -1,5 +1,6 @@
 import {
   defaultInstanceIdForDriver,
+  type IsoDateTime,
   isProviderWorkspaceSnapshotCurrent,
   isProviderWorkspaceSnapshotPending,
   ProviderDriverKind,
@@ -122,6 +123,11 @@ export class ProviderRegistry extends Context.Service<
       readonly action: ProviderMaintenanceActionKind;
       readonly state: ServerProviderUpdateState | null;
       readonly targetVersion?: string | undefined;
+    }) => Effect.Effect<ReadonlyArray<ServerProvider>>;
+
+    readonly setProviderRateLimitedUntil?: (input: {
+      readonly instanceId: ProviderInstanceId;
+      readonly rateLimitedUntil: IsoDateTime | null;
     }) => Effect.Effect<ReadonlyArray<ServerProvider>>;
 
     readonly streamChanges: Stream.Stream<ReadonlyArray<ServerProvider>>;
@@ -552,6 +558,18 @@ export const layer = Layer.effect(
         { readonly update?: ServerProviderUpdateState; readonly targetVersion?: string | undefined }
       >
     >(new Map());
+    const bootNowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const rateLimitedUntilByInstanceRef = yield* Ref.make<ReadonlyMap<ProviderInstanceId, number>>(
+      new Map(
+        bootProviders.flatMap((provider) => {
+          if (!provider.rateLimitedUntil) return [];
+          const untilMs = Date.parse(provider.rateLimitedUntil);
+          return Number.isFinite(untilMs) && untilMs > bootNowMs
+            ? [[provider.instanceId, untilMs] as const]
+            : [];
+        }),
+      ),
+    );
 
     const liveSubsRef = yield* Ref.make<ReadonlyMap<ProviderInstanceId, ProviderInstance>>(
       new Map(),
@@ -584,13 +602,40 @@ export const layer = Layer.effect(
     ) {
       const maintenanceActionStates = yield* Ref.get(maintenanceActionStatesRef);
       const updateState = maintenanceActionStates.get(provider.instanceId)?.update;
-      if (!updateState) {
-        const { updateState: _updateState, ...providerWithoutUpdateState } = provider;
-        return providerWithoutUpdateState;
+      const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+      const rateLimitedUntilMap = yield* Ref.get(rateLimitedUntilByInstanceRef);
+      const trackedUntilMs = rateLimitedUntilMap.get(provider.instanceId);
+      let activeRateLimitedUntil: IsoDateTime | undefined;
+      if (provider.auth.status === "unauthenticated") {
+        if (trackedUntilMs !== undefined) {
+          yield* Ref.update(rateLimitedUntilByInstanceRef, (previous) => {
+            if (!previous.has(provider.instanceId)) return previous;
+            const next = new Map(previous);
+            next.delete(provider.instanceId);
+            return next;
+          });
+        }
+      } else if (trackedUntilMs !== undefined && trackedUntilMs > nowMs) {
+        activeRateLimitedUntil = DateTime.formatIso(DateTime.makeUnsafe(trackedUntilMs));
+      } else if (trackedUntilMs !== undefined) {
+        yield* Ref.update(rateLimitedUntilByInstanceRef, (previous) => {
+          if (previous.get(provider.instanceId) !== trackedUntilMs) return previous;
+          const next = new Map(previous);
+          next.delete(provider.instanceId);
+          return next;
+        });
       }
+      const {
+        updateState: _updateState,
+        rateLimitedUntil: _rateLimitedUntil,
+        ...baseProvider
+      } = provider;
       return {
-        ...provider,
-        updateState,
+        ...baseProvider,
+        ...(updateState ? { updateState } : {}),
+        ...(activeRateLimitedUntil !== undefined
+          ? { rateLimitedUntil: activeRateLimitedUntil }
+          : {}),
       };
     });
 
@@ -725,6 +770,42 @@ export const layer = Layer.effect(
         });
       },
     );
+
+    const setProviderRateLimitedUntil = Effect.fn("setProviderRateLimitedUntil")(function* (input: {
+      readonly instanceId: ProviderInstanceId;
+      readonly rateLimitedUntil: IsoDateTime | null;
+    }) {
+      const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+      yield* Ref.update(rateLimitedUntilByInstanceRef, (previous) => {
+        const next = new Map<ProviderInstanceId, number>();
+        for (const [instanceId, untilMs] of previous) {
+          if (untilMs > nowMs && instanceId !== input.instanceId) {
+            next.set(instanceId, untilMs);
+          }
+        }
+        if (input.rateLimitedUntil !== null) {
+          const parsedMs = Date.parse(input.rateLimitedUntil);
+          if (Number.isFinite(parsedMs) && parsedMs > nowMs) {
+            const existingMs = previous.get(input.instanceId) ?? 0;
+            next.set(input.instanceId, Math.max(parsedMs, existingMs));
+          }
+        }
+        return next;
+      });
+
+      const existingProviders = yield* Ref.get(providersRef);
+      const matchingProvider = existingProviders.find(
+        (candidate) => candidate.instanceId === input.instanceId,
+      );
+      if (!matchingProvider) {
+        return existingProviders;
+      }
+
+      const nextProvider = yield* applyProviderUpdateState(matchingProvider);
+      return yield* upsertProviders([nextProvider], {
+        persist: true,
+      });
+    });
 
     const isCurrentInstance = (instance: ProviderInstance) =>
       instanceRegistry
@@ -1348,6 +1429,7 @@ export const layer = Layer.effect(
       ),
       getProviderMaintenanceCapabilitiesForInstance,
       setProviderMaintenanceActionState,
+      setProviderRateLimitedUntil,
       get streamChanges() {
         return Stream.fromPubSub(changesPubSub);
       },

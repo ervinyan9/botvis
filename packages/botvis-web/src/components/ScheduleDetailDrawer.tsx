@@ -3,6 +3,7 @@ import { useNavigate } from "@tanstack/react-router";
 import {
   ArrowUpRightIcon,
   CalendarClockIcon,
+  CheckCircle2Icon,
   ExternalLinkIcon,
   MessageSquareIcon,
   PauseIcon,
@@ -66,6 +67,9 @@ import {
 import { formatRelativeTime, formatShortTimestamp, parseCsvTokens } from "../sorting.ts";
 import { BotvisProjectPicker } from "./BotvisProjectPicker.tsx";
 import { OccurrenceStatusBadge } from "./StatusBadges.tsx";
+import { dismissScheduleAlertKeys, getBotvisScheduleAlertKey } from "./BotTaskStatusBar.logic.ts";
+import { upsertBotvisScheduleOccurrence } from "./taskRunReadStateStore.ts";
+import { SchedulePromptPreview } from "./SchedulePromptPreview.tsx";
 import {
   ScheduleExecutorBadge,
   ScheduleExecutorPicker,
@@ -446,6 +450,7 @@ export function ScheduleDetailDrawer() {
   const [projects, setProjects] = useState<ProjectInstance[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [updatingOccurrenceId, setUpdatingOccurrenceId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editOverride, setEditOverride] = useState<{
     readonly target: BotvisScheduleDrawerTarget;
@@ -593,6 +598,27 @@ export function ScheduleDetailDrawer() {
     }
   };
 
+  const handleMarkOccurrenceCompleted = async (occ: ScheduleOccurrence) => {
+    if (updatingOccurrenceId) return;
+    setUpdatingOccurrenceId(occ.id);
+    setError(null);
+    try {
+      const updated = await api.updateScheduleOccurrence(occ.id, { status: "completed" });
+      setOccurrences((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      upsertBotvisScheduleOccurrence(updated);
+      dismissScheduleAlertKeys([getBotvisScheduleAlertKey(updated.scheduleId, updated.id)]);
+      bumpBotvisEventVersion();
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? (localizeBotvisError(err.message, locale) ?? err.message)
+          : t("Failed to update execution status", "更新执行状态失败"),
+      );
+    } finally {
+      setUpdatingOccurrenceId(null);
+    }
+  };
+
   const handleDelete = async () => {
     if (hostTarget && hostTask) {
       setBusyAction("delete");
@@ -689,7 +715,7 @@ export function ScheduleDetailDrawer() {
       }}
     >
       <SheetPopup side="right" className="w-full max-w-2xl">
-        <SheetHeader className="border-b border-border pb-4">
+        <SheetHeader className="shrink-0 border-b border-border pb-4">
           <div className="flex flex-wrap items-center gap-2 pr-8">
             <CalendarClockIcon className="size-4 shrink-0 text-muted-foreground" />
             <SheetTitle>
@@ -826,7 +852,7 @@ export function ScheduleDetailDrawer() {
           ]}
           compact
         >
-          <div className="flex-1 overflow-y-auto px-6 py-4 text-sm">
+          <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4 text-sm">
             {error || hostTasksQuery.error ? (
               <div className="mb-4 rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs text-destructive-foreground">
                 {error ?? hostTasksQuery.error}
@@ -847,13 +873,12 @@ export function ScheduleDetailDrawer() {
 
             {isHost && hostTask ? (
               <div className="divide-y divide-border">
-                <section className="space-y-2 py-4 first:pt-1">
-                  <h3 className="text-xs font-semibold text-foreground">
-                    {t("Prompt", "定时指令内容")}
-                  </h3>
-                  <p className="whitespace-pre-wrap rounded-lg border border-border bg-card px-3.5 py-2.5 text-xs leading-relaxed text-foreground">
-                    {hostTask.prompt}
-                  </p>
+                <section className="py-4 first:pt-1">
+                  <SchedulePromptPreview
+                    key={hostTask.id}
+                    label={t("Prompt", "定时指令内容")}
+                    prompt={hostTask.prompt}
+                  />
                 </section>
 
                 <section className="space-y-2.5 py-4">
@@ -996,13 +1021,12 @@ export function ScheduleDetailDrawer() {
             {!isHost && schedule && !editing ? (
               <div className="divide-y divide-border">
                 {/* Prompt Template */}
-                <section className="space-y-2 py-4 first:pt-1">
-                  <h3 className="text-xs font-semibold text-foreground">
-                    {t("Prompt Template", "定时指令模板")}
-                  </h3>
-                  <p className="whitespace-pre-wrap rounded-lg border border-border bg-card px-3.5 py-2.5 text-xs leading-relaxed text-foreground">
-                    {schedule.promptTemplate}
-                  </p>
+                <section className="py-4 first:pt-1">
+                  <SchedulePromptPreview
+                    key={schedule.id}
+                    label={t("Prompt Template", "定时指令模板")}
+                    prompt={schedule.promptTemplate}
+                  />
                 </section>
 
                 {/* Schedule Policy & Scope */}
@@ -1174,6 +1198,17 @@ export function ScheduleDetailDrawer() {
                           </div>
 
                           <div className="flex shrink-0 items-center gap-1">
+                            {occ.status === "failed" ? (
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                disabled={updatingOccurrenceId === occ.id}
+                                onClick={() => void handleMarkOccurrenceCompleted(occ)}
+                              >
+                                <CheckCircle2Icon className="size-3" />
+                                <span>{t("Mark Done", "标记完成")}</span>
+                              </Button>
+                            ) : null}
                             <Button
                               size="xs"
                               variant="outline"

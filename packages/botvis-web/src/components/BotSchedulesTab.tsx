@@ -483,7 +483,9 @@ export function BotSchedulesTab({
                   </div>
                 </div>
 
-                <p className="text-muted-foreground">{schedule.promptTemplate}</p>
+                <p className="line-clamp-3 whitespace-pre-wrap break-words text-muted-foreground">
+                  {schedule.promptTemplate}
+                </p>
 
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Badge size="sm" variant="info">

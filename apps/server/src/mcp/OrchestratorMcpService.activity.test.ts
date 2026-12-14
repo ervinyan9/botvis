@@ -1,5 +1,6 @@
 import {
   EnvironmentId,
+  MessageId,
   NodeId,
   type OrchestratorMcpThreadReadResult,
   type OrchestrationV2ThreadProjection,
@@ -27,6 +28,7 @@ import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterReg
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
@@ -1290,4 +1292,127 @@ it("requestSecret cancels its card when a steering restart supersedes the reques
     expect(records.map((command) => command.secretStatus)).toEqual(["pending", "cancelled"]);
     expect(records.every((command) => command.nodeId === originalRoot)).toBe(true);
   }).pipe(Effect.provide(layer), Effect.runPromise);
+});
+
+it("readThread includes attachment paths on user_message items", async () => {
+  const itemId = TurnItemId.make("turn-item-mcp-user-attachment");
+  const attachment = {
+    type: "image" as const,
+    id: "thread-mcp-att-1",
+    name: "software.png",
+    mimeType: "image/png",
+    sizeBytes: 12_345,
+  };
+  const projection = {
+    thread: baseThread({
+      threadId: parentThreadId,
+      title: "Attachment thread",
+      instanceId: parentInstanceId,
+      model: "gpt-5.4",
+    }),
+    runs: [makeRun({ id: activeRunId, ordinal: 1, status: "failed" })],
+    attempts: [],
+    nodes: [],
+    subagents: [],
+    providerThreads: [],
+    providerTurns: [],
+    messages: [],
+    turnItems: [],
+    visibleTurnItems: [],
+    runtimeRequests: [],
+  } as unknown as OrchestrationV2ThreadProjection;
+
+  const baseLayer = Layer.mergeAll(
+    Layer.mock(ThreadManagementService.ThreadManagementService)({
+      getThreadShell: (threadId) =>
+        Effect.succeed(
+          threadId === parentThreadId
+            ? ({
+                ...projection.thread,
+                pendingBackgroundTasks: [],
+              } as unknown as OrchestrationV2ThreadShell)
+            : null,
+        ),
+      getProjectThreadRecords: (input) =>
+        input.threadId === parentThreadId
+          ? Effect.succeed(projection)
+          : Effect.die(`unexpected thread ${input.threadId}`),
+      getThreadRecords: (threadId) =>
+        threadId === parentThreadId
+          ? Effect.succeed(projection)
+          : Effect.die(`unexpected thread ${threadId}`),
+      getTimelinePage: () =>
+        Effect.succeed({
+          totalItems: 1,
+          hasEarlier: false,
+          hasMore: false,
+          items: [
+            {
+              position: 0,
+              visibility: "local" as const,
+              sourceThreadId: parentThreadId,
+              sourceItemId: itemId,
+              item: {
+                id: itemId,
+                threadId: parentThreadId,
+                runId: activeRunId,
+                nodeId: null,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                status: "completed" as const,
+                title: null,
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                type: "user_message" as const,
+                createdBy: "user" as const,
+                creationSource: "web" as const,
+                messageId: MessageId.make("msg-att-1"),
+                inputIntent: "turn_start" as const,
+                text: "这个是什么软件？",
+                attachments: [attachment],
+              },
+            },
+          ],
+        }),
+      getRunCount: () => Effect.succeed(1),
+    } satisfies Partial<ThreadManagementService.ThreadManagementService["Service"]>),
+    ServerSettings.layerTest(),
+    Layer.mock(ProviderRegistry.ProviderRegistry)({
+      getProviders: Effect.succeed([]),
+    } satisfies Partial<ProviderRegistry.ProviderRegistry["Service"]>),
+    Layer.mock(ProjectService.ProjectService)({}),
+    Layer.mock(SecretRequests.SecretRequests)({}),
+    Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+    Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+    Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
+    NodeCrypto.layer,
+  );
+
+  const withConfig = layerOrchestratorService.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        baseLayer,
+        Layer.succeed(ServerConfig.ServerConfig, {
+          attachmentsDir: "/tmp/botvis-test-state/userdata/attachments",
+        } as ServerConfig.ServerConfig["Service"]),
+      ),
+    ),
+  );
+
+  await Effect.gen(function* () {
+    const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+    const result = yield* service.readThread(makeScope(), {
+      threadId: parentThreadId,
+      view: "activity",
+    });
+    expect(result.items).toHaveLength(1);
+    expect(result.items[0]?.text).toContain("这个是什么软件？");
+    expect(result.items[0]?.text).toContain(
+      '[Attached image "software.png" is saved at: /tmp/botvis-test-state/userdata/attachments/thread-mcp-att-1.png]',
+    );
+  }).pipe(Effect.provide(withConfig), Effect.runPromise);
 });

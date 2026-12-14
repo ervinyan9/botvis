@@ -17,8 +17,10 @@ import {
 import {
   ensureScheduleOccurrenceSession,
   launchBotvisScheduleOccurrence,
+  patchTaskMetadata,
   reconcileScheduleOccurrencesForHost,
   refineScheduleWithAi,
+  safeTransitionTaskStatus,
   stopAllActiveBotvisScheduleRuns,
 } from "./chatBridge.ts";
 import { mapErrorToHttp, NotFoundError, ValidationError } from "./errors.ts";
@@ -470,6 +472,56 @@ export const BOTVIS_RUN_SCHEDULE_ROUTES: ReadonlyArray<HttpRouteContribution> = 
       const all = cp.store.schedules.listScheduleOccurrences(scheduleId, limit);
       const occurrences = botId ? all.filter((occ) => occ.botId === botId) : all;
       return jsonResponse({ occurrences });
+    },
+  ),
+
+  defineBotvisRoute(
+    "schedules.occurrence.update",
+    "PATCH",
+    BOTVIS_HTTP_ROUTES.scheduleOccurrenceById,
+    ({ cp, params, readBody }) => {
+      const occurrenceId = requireParam(params, "occurrenceId");
+      const existing = cp.store.schedules.getScheduleOccurrence(occurrenceId);
+      if (!existing) {
+        throw new NotFoundError(`Schedule occurrence "${occurrenceId}" not found`);
+      }
+      const body = readBody();
+      const rawStatus = typeof body.status === "string" ? body.status.trim() : "";
+      if (rawStatus !== "completed" && rawStatus !== "failed" && rawStatus !== "skipped") {
+        throw new ValidationError(
+          `Field 'status' must be one of "completed", "failed", or "skipped"`,
+        );
+      }
+      const rawError =
+        typeof body.error === "string" && body.error.trim().length > 0 ? body.error.trim() : null;
+      const nextError =
+        rawStatus === "completed"
+          ? null
+          : (rawError ?? (rawStatus === "failed" ? (existing.error ?? "Marked as failed") : null));
+
+      const updated = cp.store.schedules.updateOccurrenceStatus(occurrenceId, rawStatus, nextError);
+      if (existing.rootTaskId) {
+        const rootTask = cp.store.inbox.getTask(existing.rootTaskId);
+        if (rootTask) {
+          patchTaskMetadata(cp, rootTask.id, {
+            error: rawStatus === "completed" ? null : nextError,
+          });
+          safeTransitionTaskStatus(
+            cp,
+            rootTask.id,
+            rawStatus === "completed" ? "done" : rawStatus === "failed" ? "failed" : "cancelled",
+            rawStatus === "completed"
+              ? "Marked as completed by user"
+              : rawStatus === "failed"
+                ? (nextError ?? "Marked as failed by user")
+                : "Marked as skipped by user",
+          );
+        }
+      }
+      cp.publishDomainEvent("schedule", updated.scheduleId, "schedule.occurrence_updated", {
+        occurrence: updated,
+      });
+      return jsonResponse({ occurrence: updated });
     },
   ),
 

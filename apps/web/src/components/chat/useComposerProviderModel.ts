@@ -20,6 +20,7 @@ import {
 } from "../../providerInstances";
 import { type UnifiedSettings } from "@t3tools/contracts/settings";
 import { productSurface } from "../../product/productFlags";
+import { useNowMinute } from "../../hooks/useNowMinute";
 import { getComposerPromptInjectionState, getComposerProviderState } from "./composerProviderState";
 import { resolveComposerProviderSelection } from "../ChatView.logic";
 
@@ -60,11 +61,17 @@ export function useComposerProviderModel(
   } = input;
   const draftModelState = useComposerDraftModelState(threadRef);
   const draftKey = useComposerDraftReleaseKey(threadRef);
+  const nowMinute = useNowMinute();
   const providerInstanceEntries: ReadonlyArray<ProviderInstanceEntry> = providerInstanceEntriesFor(
     providerStatuses,
     settings,
     activeProjectId,
   );
+  const draftActiveModel =
+    draftModelState.activeProvider !== null
+      ? draftModelState.modelSelectionByProvider[draftModelState.activeProvider]?.model
+      : undefined;
+  const preferUnstartedAutoSwitch = !threadStarted && !draftModelState.modelSelectionExplicit;
   const selection = resolveComposerProviderSelection({
     entries: providerInstanceEntries,
     candidateInstanceIds: [
@@ -75,7 +82,18 @@ export function useComposerProviderModel(
     ],
     lockedProvider,
     lockedInstanceId,
-    preferRunnableCandidate: !threadStarted && !draftModelState.modelSelectionExplicit,
+    preferRunnableCandidate: preferUnstartedAutoSwitch,
+    ...(preferUnstartedAutoSwitch && settings.autoSwitchProviderAccounts
+      ? {
+          autoSwitch: {
+            providers: providerStatuses,
+            settings,
+            projectId: activeProjectId,
+            model: draftActiveModel ?? threadModelSelection?.model ?? projectModelSelection?.model,
+            now: Date.parse(`${nowMinute}:00Z`),
+          },
+        }
+      : {}),
   });
   const selectedInstanceId =
     selection.selectedProviderEntry?.instanceId ?? NO_PROVIDER_MODEL_SELECTION.instanceId;

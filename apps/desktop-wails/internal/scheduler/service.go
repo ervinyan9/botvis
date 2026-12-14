@@ -894,15 +894,19 @@ func (s *Service) triggerScheduleAt(
 			 END,
 			 completed_at = COALESCE(completed_at, ?),
 			 error = CASE
-				WHEN EXISTS (SELECT 1 FROM tasks WHERE tasks.id = schedule_occurrences.root_task_id AND tasks.status = 'done') THEN error
+				WHEN EXISTS (SELECT 1 FROM tasks WHERE tasks.id = schedule_occurrences.root_task_id AND tasks.status = 'done') THEN NULL
 				ELSE COALESCE(error, 'Backing task ended or no longer exists')
 			 END
 			 WHERE schedule_id = ?
-			   AND status IN ('pending', 'running')
 			   AND (
-				 root_task_id = ''
-				 OR NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.id = schedule_occurrences.root_task_id)
-				 OR EXISTS (SELECT 1 FROM tasks WHERE tasks.id = schedule_occurrences.root_task_id AND tasks.status IN ('done', 'failed', 'cancelled'))
+				 (status IN ('pending', 'running')
+				  AND (
+					root_task_id = ''
+					OR NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.id = schedule_occurrences.root_task_id)
+					OR EXISTS (SELECT 1 FROM tasks WHERE tasks.id = schedule_occurrences.root_task_id AND tasks.status IN ('done', 'failed', 'cancelled'))
+				  ))
+				 OR (status = 'failed'
+				  AND EXISTS (SELECT 1 FROM tasks WHERE tasks.id = schedule_occurrences.root_task_id AND tasks.status = 'done'))
 			   )`,
 			nowISO,
 			scheduleID,
@@ -1402,7 +1406,9 @@ func (s *Service) UpdateOccurrenceStatus(
 		} else {
 			updated.CompletedAt = nil
 		}
-		if errMsg != nil {
+		if status == "completed" || status == "running" || status == "pending" {
+			updated.Error = nil
+		} else if errMsg != nil {
 			v := *errMsg
 			updated.Error = &v
 		}

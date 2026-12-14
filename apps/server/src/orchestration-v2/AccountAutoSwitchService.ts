@@ -153,10 +153,39 @@ export const make = Effect.gen(function* () {
     yield* probe.value.register(hasEligibleSiblingAccount);
   }
 
+  const recordProviderRateLimit = (instanceId: ProviderInstanceId, untilMs: number | null) =>
+    Effect.suspend(() => {
+      const setter = providerRegistry.setProviderRateLimitedUntil;
+      if (typeof setter !== "function") return Effect.void;
+      return setter({
+        instanceId,
+        rateLimitedUntil:
+          untilMs === null ? null : DateTime.formatIso(DateTime.makeUnsafe(untilMs)),
+      }).pipe(Effect.asVoid);
+    }).pipe(Effect.ignoreCause);
+
+  const handleCompletedRun = Effect.fn("AccountAutoSwitchService.handleCompletedRun")(function* (
+    providerInstanceId: ProviderInstanceId,
+  ) {
+    const hadCooldown = yield* Ref.modify(cooldownRef, (previous) => {
+      if (!previous.has(providerInstanceId)) return [false, previous] as const;
+      const next = new Map(previous);
+      next.delete(providerInstanceId);
+      return [true, next] as const;
+    });
+    const providers = yield* providerRegistry.getProviders;
+    const hasTrackedRateLimit = providers.some(
+      (provider) =>
+        provider.instanceId === providerInstanceId && provider.rateLimitedUntil !== undefined,
+    );
+    if (hadCooldown || hasTrackedRateLimit) {
+      yield* recordProviderRateLimit(providerInstanceId, null);
+    }
+  });
+
   const handleFailedRun = Effect.fn("AccountAutoSwitchService.handleFailedRun")(
     function* (threadId: ThreadId, failedRunId: RunId) {
       const currentSettings = yield* settings.getSettings;
-      if (!currentSettings.autoSwitchProviderAccounts) return;
 
       const records = yield* projections.getThreadRecords(
         threadId,
@@ -167,15 +196,6 @@ export const make = Effect.gen(function* () {
         },
       );
       const { thread, runs, turnItems, runtimeRequests } = records;
-      if (
-        thread.archivedAt !== null ||
-        thread.deletedAt !== null ||
-        thread.settledOverride === "settled" ||
-        runtimeRequests.length > 0
-      ) {
-        return;
-      }
-
       const latestRun = runs
         .filter((candidate) => candidate.status !== "rolled_back")
         .reduce<OrchestrationV2Run | undefined>(
@@ -210,6 +230,25 @@ export const make = Effect.gen(function* () {
         return next;
       });
 
+      // Publish the runtime rate-limit cooldown on the provider snapshot so clients and
+      // pre-dispatch routing immediately avoid this account even before CLI quota polling completes.
+      yield* recordProviderRateLimit(latestRun.providerInstanceId, cooldownUntil);
+
+      // Refresh the exhausted instance in the background so UI quota bars stay current.
+      yield* providerRegistry
+        .refreshInstance(latestRun.providerInstanceId)
+        .pipe(Effect.ignore, Effect.forkDetach);
+
+      if (!currentSettings.autoSwitchProviderAccounts) return;
+      if (
+        thread.archivedAt !== null ||
+        thread.deletedAt !== null ||
+        thread.settledOverride === "settled" ||
+        runtimeRequests.length > 0
+      ) {
+        return;
+      }
+
       const excludedInstanceIds = collectTriedInstancesInChain(latestRun, runs);
       const providers = yield* providerRegistry.getProviders;
       const match = selectAutoSwitchSiblingAccount({
@@ -222,11 +261,6 @@ export const make = Effect.gen(function* () {
         excludedInstanceIds,
         cooldownUntilByInstance,
       });
-
-      // Refresh the exhausted instance in the background so UI quota bars stay current.
-      yield* providerRegistry
-        .refreshInstance(latestRun.providerInstanceId)
-        .pipe(Effect.ignore, Effect.forkDetach);
 
       if (match === null) {
         yield* Effect.logDebug("account auto-switch found no eligible sibling", {
@@ -279,17 +313,22 @@ export const make = Effect.gen(function* () {
   const start = Effect.fn("AccountAutoSwitchService.start")(function* () {
     const handlers = yield* FiberMap.make<ThreadId>();
     yield* forkParked(
-      Stream.runForEach(orchestrator.streamDomainEvents, (event) =>
-        event.type === "run.updated" && event.payload.status === "failed"
-          ? FiberMap.run(
-              handlers,
-              event.threadId,
-              handleFailedRun(event.threadId, event.payload.id),
-            )
-          : Effect.void,
-      ),
+      Stream.runForEach(orchestrator.streamDomainEvents, (event) => {
+        if (event.type !== "run.updated") return Effect.void;
+        if (event.payload.status === "failed") {
+          return FiberMap.run(
+            handlers,
+            event.threadId,
+            handleFailedRun(event.threadId, event.payload.id),
+          );
+        }
+        if (event.payload.status === "completed") {
+          return handleCompletedRun(event.payload.providerInstanceId).pipe(Effect.ignoreCause);
+        }
+        return Effect.void;
+      }),
     );
   });
 
-  return { start, handleFailedRun, hasEligibleSiblingAccount };
+  return { start, handleFailedRun, handleCompletedRun, hasEligibleSiblingAccount };
 });

@@ -127,15 +127,29 @@ export function resolveGroupSelectedInstance(
   }
 
   const now = input.now ?? Date.now();
-  const readyNonExhausted = group.entries.filter(
-    (entry) =>
-      canPick(entry) &&
-      isProviderInstancePickerReady(entry) &&
-      summarizeProviderAccountQuota(entry.snapshot, now)?.exhausted !== true,
-  );
-  const defaultReady = readyNonExhausted.find((entry) => entry.isDefault);
-  if (defaultReady) return defaultReady.instanceId;
-  if (readyNonExhausted[0]) return readyNonExhausted[0].instanceId;
+  const readyNonExhausted = group.entries
+    .map((entry, order) => {
+      const quota = summarizeProviderAccountQuota(entry.snapshot, now);
+      return {
+        entry,
+        order,
+        exhausted: quota?.exhausted === true,
+        remainingScore: quota ? quota.remainingPercent : 50,
+      };
+    })
+    .filter(
+      (candidate) =>
+        canPick(candidate.entry) &&
+        isProviderInstancePickerReady(candidate.entry) &&
+        !candidate.exhausted,
+    )
+    .toSorted(
+      (left, right) =>
+        right.remainingScore - left.remainingScore ||
+        Number(right.entry.isDefault) - Number(left.entry.isDefault) ||
+        left.order - right.order,
+    );
+  if (readyNonExhausted[0]) return readyNonExhausted[0].entry.instanceId;
 
   const anyReady = group.entries.find(
     (entry) => canPick(entry) && isProviderInstancePickerReady(entry),

@@ -34,10 +34,12 @@ import {
 import { hasBotChatProfile, hasBotResponsibilityPatchChanged } from "./botChatProfile.ts";
 import { buildBotOnboardingAiPrompt, buildBotOnboardingPrompt } from "./botOnboarding.ts";
 import {
+  beginConversationTaskSync,
   cancelBotvisChatTurn,
   cancelBotvisTaskSession,
   ensureBotChatProfile,
   ensureBotvisConversationThread,
+  finishConversationTaskSync,
   hasHostChatRuntime,
   launchBotvisChatTurn,
   launchBotvisTaskSession,
@@ -577,7 +579,8 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
               : responseBody.routePlan.project
                 ? [responseBody.routePlan.project]
                 : undefined;
-          yield* launchBotvisChatTurn({
+          const syncState = beginConversationTaskSync(cp, conversationId);
+          const launched = yield* launchBotvisChatTurn({
             cp,
             conversationId,
             replyMessageId: responseBody.reply.id,
@@ -593,7 +596,17 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
               ...body.executorSpec,
             },
             assembledContext: responseBody.assembledContext,
+            onComplete: (outcome) => {
+              finishConversationTaskSync(cp, conversationId, syncState.taskId, outcome);
+            },
           });
+          if (!launched) {
+            finishConversationTaskSync(cp, conversationId, syncState.taskId, {
+              status: "failed",
+              text: "",
+              error: "no_host_runtime",
+            });
+          }
           const refreshedReply =
             cp.store.inbox.getConversationMessage(responseBody.reply.id) ?? responseBody.reply;
           const refreshedTimeline = cp.store.inbox.listConversationMessages(conversationId, 500);

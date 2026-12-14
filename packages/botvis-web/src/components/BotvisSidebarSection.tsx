@@ -104,6 +104,7 @@ import {
 } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
 import { conversationIdForHostThread } from "../scheduledTasksAdapter.ts";
+import { resolveActiveConversationForBot } from "./botLiveStatus.logic.ts";
 import { useLiveBotRoster } from "./useLiveBotRoster.ts";
 
 const DEFAULT_BOT_ID = "bot-default";
@@ -206,7 +207,13 @@ function BotvisBotsSidebarSection() {
   const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
   const compact = useSidebarCompact();
-  const { eventVersion, localBotReadState, selectedBotId, workspaceMode } = useBotvisStore();
+  const {
+    eventVersion,
+    localBotReadState,
+    selectedBotId,
+    selectedConversationByBot,
+    workspaceMode,
+  } = useBotvisStore();
   const { bots, conversations, threads } = useLiveBotRoster();
   const gt = useGT();
   const t = useBotvisText();
@@ -398,6 +405,16 @@ function BotvisBotsSidebarSection() {
     const clickedBot = bots.find((entry) => entry.id === botId);
     markReadNow(clickedBot);
     clearSessionNavStack();
+    const activeConvId = resolveActiveConversationForBot({
+      botId,
+      conversations,
+      threads,
+      currentConversationId: selectedConversationByBot[botId] ?? null,
+    });
+    if (activeConvId) {
+      setBotvisDraftConversation(botId, false);
+      selectBotvisConversation(botId, activeConvId);
+    }
     selectBotvisBot(botId);
     if (pathname !== "/botvis") {
       void navigate({ to: "/$", params: { _splat: "botvis" } });

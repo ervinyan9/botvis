@@ -7,6 +7,7 @@ import {
   buildConversationActivityMap,
   DEFAULT_BOT_ID,
   DEFAULT_CONVERSATION_ID,
+  getHiddenBotConversations,
   getVisibleBotConversations,
   isScheduleChildConversationId,
   pickConversationForBot,
@@ -206,6 +207,57 @@ describe("resolveHubSelection", () => {
         openedChildConversationIds: opened,
       }),
     ).toBe("conv_sched_task-1");
+
+    // Actively running schedule child and closed secondary conversations are always forced visible.
+    const withClosed = [
+      ...convs,
+      makeConv(
+        "conv-closed-active",
+        "bot-ops",
+        "Closed Active",
+        "2026-12-05T10:00:00Z",
+        "2026-12-07T20:00:00Z",
+      ),
+      makeConv(
+        "conv-closed-idle",
+        "bot-ops",
+        "Closed Idle",
+        "2026-12-06T10:00:00Z",
+        "2026-12-07T21:00:00Z",
+      ),
+    ];
+    const sortedWithClosed = sortBotConversations(withClosed, "bot-ops", "reddit养号");
+    const closedIds = new Set(["conv-closed-active", "conv-closed-idle"]);
+    const activeIds = new Set(["conv_sched_task-1", "conv-closed-active"]);
+    const visibleWithActive = getVisibleBotConversations(
+      sortedWithClosed,
+      closedIds,
+      new Set(),
+      activeIds,
+    );
+    expect(visibleWithActive.map((c) => c.id)).toEqual([
+      "conv-main",
+      "conv-closed-active",
+      "conv_sched_task-1",
+    ]);
+    expect(
+      pickConversationForBot(withClosed, "bot-ops", "conv_sched_task-1", {
+        botName: "reddit养号",
+        closedConversationIds: closedIds,
+        activeConversationIds: activeIds,
+      }),
+    ).toBe("conv_sched_task-1");
+
+    // Hidden conversations are ordered by latest activity descending for the tab bar dropdown.
+    const visibleIdle = getVisibleBotConversations(sortedWithClosed, closedIds);
+    const hidden = getHiddenBotConversations(sortedWithClosed, visibleIdle, {
+      "conv-closed-active": "2026-12-08T01:00:00Z",
+    });
+    expect(hidden.map((c) => c.id)).toEqual([
+      "conv-closed-active",
+      "conv_sched_task-1",
+      "conv-closed-idle",
+    ]);
   });
 
   it("updates BotEditorForm sync key when persisted Bot fields change or manual refresh increments, while ignoring unrelated runtime counters", () => {

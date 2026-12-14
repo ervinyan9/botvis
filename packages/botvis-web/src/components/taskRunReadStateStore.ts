@@ -184,6 +184,19 @@ export function setBotvisSchedulesSnapshot(next: {
   emitSchedules();
 }
 
+export function upsertBotvisScheduleOccurrence(occurrence: ScheduleOccurrence): void {
+  const idx = currentSchedulesSnapshot.occurrences.findIndex((occ) => occ.id === occurrence.id);
+  const nextOccurrences =
+    idx >= 0
+      ? currentSchedulesSnapshot.occurrences.map((occ, i) => (i === idx ? occurrence : occ))
+      : [occurrence, ...currentSchedulesSnapshot.occurrences];
+  currentSchedulesSnapshot = {
+    ...currentSchedulesSnapshot,
+    occurrences: nextOccurrences,
+  };
+  emitSchedules();
+}
+
 export function removeBotvisScheduleOccurrence(occurrenceId: string): void {
   const nextOccurrences = currentSchedulesSnapshot.occurrences.filter(
     (occ) => occ.id !== occurrenceId,

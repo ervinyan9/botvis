@@ -585,4 +585,76 @@ describe("AccountAutoSwitchService", () => {
         );
       }),
   );
+
+  it.effect(
+    "publishes rateLimitedUntil on ProviderRegistry after usage_limit and clears it on completed run",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW_ISO));
+        const rateLimitUpdates: Array<{
+          readonly instanceId: ProviderInstanceId;
+          readonly rateLimitedUntil: string | null;
+        }> = [];
+        const run1 = makeFailedRun({ id: "run:1", ordinal: 1, instanceId: "codex" });
+        const providers = [
+          makeProvider({ instanceId: "codex" }),
+          makeProvider({ instanceId: "codex_b" }),
+        ];
+
+        const layer = Layer.mergeAll(
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            streamDomainEvents: Stream.empty,
+            dispatch: () => Effect.succeed({} as never),
+          }),
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getThreadRecords: () =>
+              Effect.succeed({
+                thread: {
+                  id: THREAD_ID,
+                  projectId: PROJECT_ID,
+                  archivedAt: null,
+                  deletedAt: null,
+                  settledOverride: null,
+                  modelSelection: run1.modelSelection,
+                },
+                runs: [run1],
+                turnItems: [makeErrorItem(run1.id, "usage_limit")],
+                runtimeRequests: [],
+              } as never),
+          }),
+          Layer.mock(ServerSettings.ServerSettingsService)({
+            getSettings: Effect.succeed({
+              ...DEFAULT_SERVER_SETTINGS,
+              autoSwitchProviderAccounts: false,
+            }),
+            streamChanges: Stream.never,
+          }),
+          Layer.mock(ProviderRegistry.ProviderRegistry)({
+            getProviders: Effect.succeed(providers),
+            refreshInstance: () => Effect.succeed(providers),
+            setProviderRateLimitedUntil: (input) => {
+              rateLimitUpdates.push(input);
+              return Effect.succeed(providers);
+            },
+          }),
+        );
+
+        yield* Effect.gen(function* () {
+          const service = yield* AccountAutoSwitchService.make;
+          yield* service.handleFailedRun(THREAD_ID, run1.id);
+          yield* service.handleCompletedRun(ProviderInstanceId.make("codex"));
+        }).pipe(Effect.provide(layer));
+
+        assert.deepEqual(rateLimitUpdates, [
+          {
+            instanceId: ProviderInstanceId.make("codex"),
+            rateLimitedUntil: "2026-12-04T15:00:00.000Z",
+          },
+          {
+            instanceId: ProviderInstanceId.make("codex"),
+            rateLimitedUntil: null,
+          },
+        ]);
+      }),
+  );
 });

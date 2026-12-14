@@ -3,6 +3,7 @@ import type { Schedule, ScheduleOccurrence } from "@botvis/contracts";
 import {
   AlertCircleIcon,
   CalendarClockIcon,
+  CheckCircle2Icon,
   FileTextIcon,
   Loader2Icon,
   PlayIcon,
@@ -25,7 +26,9 @@ import {
   extractRootTaskIdFromScheduleConversationId,
   formatRunDuration,
 } from "./BotvisTasksSidebarSection.logic.ts";
+import { dismissScheduleAlertKeys, getBotvisScheduleAlertKey } from "./BotTaskStatusBar.logic.ts";
 import { OccurrenceStatusBadge } from "./StatusBadges.tsx";
+import { upsertBotvisScheduleOccurrence } from "./taskRunReadStateStore.ts";
 
 export interface ScheduleRunContextBannerProps {
   readonly conversationId: string;
@@ -47,6 +50,7 @@ export function ScheduleRunContextBanner({
   const [schedule, setSchedule] = useState<Schedule | null>(null);
   const [occurrence, setOccurrence] = useState<ScheduleOccurrence | null>(null);
   const [triggering, setTriggering] = useState(false);
+  const [markingCompleted, setMarkingCompleted] = useState(false);
 
   const loadRunContext = useCallback(async () => {
     if (!rootTaskId && !occurrenceIdFromConv) {
@@ -114,9 +118,13 @@ export function ScheduleRunContextBanner({
             : "running");
 
   const rawErrorMessage =
-    occurrence?.error?.trim() ||
-    (typeof detail?.task.metadata?.error === "string" ? detail.task.metadata.error.trim() : "") ||
-    null;
+    effectiveStatus === "completed"
+      ? null
+      : occurrence?.error?.trim() ||
+        (typeof detail?.task.metadata?.error === "string"
+          ? detail.task.metadata.error.trim()
+          : "") ||
+        null;
   const errorMessage = localizeBotvisError(rawErrorMessage, locale);
 
   const scheduleName =
@@ -131,6 +139,28 @@ export function ScheduleRunContextBanner({
         ? detail?.task.updatedAt
         : null),
   );
+
+  const targetOccurrenceId = occurrence?.id ?? occurrenceIdFromConv ?? null;
+
+  const handleMarkCompleted = async () => {
+    if (!targetOccurrenceId || markingCompleted) return;
+    setMarkingCompleted(true);
+    try {
+      const updated = await api.updateScheduleOccurrence(targetOccurrenceId, {
+        status: "completed",
+      });
+      setOccurrence(updated);
+      upsertBotvisScheduleOccurrence(updated);
+      const alertScheduleId = schedule?.id ?? updated.scheduleId;
+      if (alertScheduleId) {
+        dismissScheduleAlertKeys([getBotvisScheduleAlertKey(alertScheduleId, updated.id)]);
+      }
+      await loadRunContext();
+      bumpBotvisEventVersion();
+    } finally {
+      setMarkingCompleted(false);
+    }
+  };
 
   const handleTriggerAgain = async () => {
     if (!schedule || triggering) return;
@@ -179,6 +209,22 @@ export function ScheduleRunContextBanner({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          {effectiveStatus === "failed" && targetOccurrenceId ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={markingCompleted || triggering}
+              onClick={() => void handleMarkCompleted()}
+            >
+              {markingCompleted ? (
+                <Loader2Icon className="size-3 animate-spin" />
+              ) : (
+                <CheckCircle2Icon className="size-3" />
+              )}
+              <span>{t("Mark Done", "标记完成")}</span>
+            </Button>
+          ) : null}
           {schedule ? (
             <>
               <Button

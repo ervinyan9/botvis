@@ -708,6 +708,32 @@ export class ScheduleStore {
       }
     }
 
+    // Also promote any failed occurrence whose backing root task has since completed
+    // (for example, after a user continued and finished the run inside its conversation).
+    const recoveredRows = (
+      scheduleId
+        ? this.db
+            .prepare(
+              `SELECT so.*
+               FROM schedule_occurrences so
+               JOIN tasks t ON t.id = so.root_task_id
+               WHERE so.schedule_id = ? AND so.status = 'failed' AND t.status = 'done'`,
+            )
+            .all(scheduleId)
+        : this.db
+            .prepare(
+              `SELECT so.*
+               FROM schedule_occurrences so
+               JOIN tasks t ON t.id = so.root_task_id
+               WHERE so.status = 'failed' AND t.status = 'done'`,
+            )
+            .all()
+    ) as Array<Record<string, unknown>>;
+    for (const row of recoveredRows) {
+      const occ = rowToOccurrence(row);
+      reconciled.push(this.updateOccurrenceStatus(occ.id, "completed"));
+    }
+
     return reconciled;
   }
 
@@ -1113,7 +1139,12 @@ export class ScheduleStore {
       startedAt: current.startedAt ?? (status === "running" ? nowIso : null),
       completedAt:
         status === "completed" || status === "failed" || status === "skipped" ? nowIso : null,
-      error: status === "completed" ? null : (error ?? current.error ?? null),
+      error:
+        status === "completed" || status === "running" || status === "pending"
+          ? null
+          : error !== undefined
+            ? error
+            : (current.error ?? null),
     };
     this.upsertOccurrenceRow(updated);
     this.events.append(

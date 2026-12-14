@@ -27,6 +27,7 @@ import {
   useBotvisStore,
 } from "../context/BotvisContext.tsx";
 import { useBotvisLocale, useBotvisText } from "../i18n.ts";
+import { resolveActiveConversationForBot } from "./botLiveStatus.logic.ts";
 import { isBotCompletionUnread, resolveMarkReadTimestamp } from "./BotvisSidebarSection.logic.ts";
 import {
   buildSidebarTasksModel,
@@ -275,9 +276,16 @@ function BotvisTrayUnreadCoordinatorActive() {
         }
         setSidebarViewMode("bots");
         selectBotvisBot(item.botId);
-        if (item.conversationId) {
+        const targetConversationId =
+          item.conversationId ??
+          resolveActiveConversationForBot({
+            botId: item.botId,
+            conversations,
+            threads,
+          });
+        if (targetConversationId) {
           setBotvisDraftConversation(item.botId, false);
-          selectBotvisConversation(item.botId, item.conversationId);
+          selectBotvisConversation(item.botId, targetConversationId);
         }
         if (pathname !== "/botvis") {
           void navigate({ to: "/$", params: { _splat: "botvis" } });
@@ -299,7 +307,7 @@ function BotvisTrayUnreadCoordinatorActive() {
         });
       }
     });
-  }, [api, bots, localBotReadState, navigate, pathname, projects, threads]);
+  }, [api, bots, conversations, localBotReadState, navigate, pathname, projects, threads]);
 
   return null;
 }

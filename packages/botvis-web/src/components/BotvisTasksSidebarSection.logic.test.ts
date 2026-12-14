@@ -466,6 +466,7 @@ describe("BotvisTasksSidebarSection.logic", () => {
     const unreadItems = buildTaskRunContextMenuItems({ run, isUnread: true, t });
     expect(unreadItems.map((i) => i.id)).toEqual([
       "open-session",
+      "mark-completed",
       "mark-read",
       "task-details",
       "view-schedule",
@@ -484,6 +485,14 @@ describe("BotvisTasksSidebarSection.logic", () => {
     expect(readItems.map((i) => i.id)).toContain("mark-unread");
     expect(readItems.find((i) => i.id === "delete-record")?.destructive).toBe(true);
     expect(readItems.find((i) => i.id === "delete-record")?.disabled).toBe(false);
+
+    const completedItems = buildTaskRunContextMenuItems({
+      run: { ...run, status: "completed", error: null },
+      isUnread: false,
+      t,
+    });
+    expect(completedItems.map((i) => i.id)).toContain("mark-failed");
+    expect(completedItems.map((i) => i.id)).not.toContain("mark-completed");
   });
 
   it("collects clearable unread task runs, builds deduplicated clear batches, and supports undo", () => {

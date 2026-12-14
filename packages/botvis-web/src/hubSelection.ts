@@ -99,22 +99,71 @@ export function sortBotConversations(
     .map((entry) => entry.conv);
 }
 
+function lookupActivityTimestamp(
+  map: ReadonlyMap<string, string> | Readonly<Record<string, string>> | undefined,
+  convId: string,
+): string | null {
+  if (!map) return null;
+  if (typeof (map as ReadonlyMap<string, string>).get === "function") {
+    return (map as ReadonlyMap<string, string>).get(convId) ?? null;
+  }
+  return (map as Readonly<Record<string, string>>)[convId] ?? null;
+}
+
 /**
- * Filters out closed secondary conversation tabs while always keeping the main
- * conversation tab (index 0) visible and unclosable. Schedule child conversations
- * stay hidden by default until explicitly opened by the user.
+ * Keeps the main tab (index 0) and any actively running/waiting/attention tab visible.
+ * Closed secondary tabs and idle schedule child tabs stay hidden until reopened.
  */
 export function getVisibleBotConversations(
   sortedConversations: ReadonlyArray<Conversation>,
   closedConversationIds: ReadonlySet<string>,
   openedChildConversationIds?: ReadonlySet<string>,
+  activeConversationIds?: ReadonlySet<string>,
 ): Conversation[] {
   return sortedConversations.filter((conv, index) => {
+    if (activeConversationIds?.has(conv.id)) {
+      return true;
+    }
     if (isScheduleChildConversationId(conv.id)) {
       return Boolean(openedChildConversationIds?.has(conv.id));
     }
     return index === 0 || !closedConversationIds.has(conv.id);
   });
+}
+
+/**
+ * Returns conversations belonging to the bot that are currently hidden from the
+ * top tab bar (e.g., closed secondary tabs or idle schedule child conversations),
+ * ordered from most recently active to oldest.
+ */
+export function getHiddenBotConversations(
+  sortedConversations: ReadonlyArray<Conversation>,
+  visibleConversations: ReadonlyArray<Conversation>,
+  latestActivityAtByConversationId?:
+    | ReadonlyMap<string, string>
+    | Readonly<Record<string, string>>
+    | undefined,
+): Conversation[] {
+  const visibleIds = new Set(visibleConversations.map((conv) => conv.id));
+  return sortedConversations
+    .filter((conv) => !visibleIds.has(conv.id))
+    .map((conv, index) => ({
+      conv,
+      index,
+      activityMs: parseTimestampMs(
+        pickLaterTimestamp(
+          lookupActivityTimestamp(latestActivityAtByConversationId, conv.id),
+          pickLaterTimestamp(conv.updatedAt, conv.createdAt),
+        ),
+      ),
+      createdMs: parseTimestampMs(conv.createdAt),
+    }))
+    .sort((a, b) => {
+      if (a.activityMs !== b.activityMs) return b.activityMs - a.activityMs;
+      if (a.createdMs !== b.createdMs) return b.createdMs - a.createdMs;
+      return a.index - b.index;
+    })
+    .map((entry) => entry.conv);
 }
 
 export function pickConversationForBot(
@@ -125,6 +174,7 @@ export function pickConversationForBot(
     readonly botName?: string | null | undefined;
     readonly closedConversationIds?: ReadonlySet<string> | undefined;
     readonly openedChildConversationIds?: ReadonlySet<string> | undefined;
+    readonly activeConversationIds?: ReadonlySet<string> | undefined;
     readonly latestActivityAtByConversationId?:
       | ReadonlyMap<string, string>
       | Readonly<Record<string, string>>
@@ -133,11 +183,14 @@ export function pickConversationForBot(
 ): string | null {
   const sorted = sortBotConversations(conversations, botId, options?.botName);
   const visible =
-    options?.closedConversationIds || options?.openedChildConversationIds
+    options?.closedConversationIds ||
+    options?.openedChildConversationIds ||
+    options?.activeConversationIds
       ? getVisibleBotConversations(
           sorted,
           options.closedConversationIds ?? new Set<string>(),
           options.openedChildConversationIds,
+          options.activeConversationIds,
         )
       : getVisibleBotConversations(sorted, new Set<string>());
   if (preferredConversationId && visible.some((c) => c.id === preferredConversationId)) {
@@ -145,19 +198,10 @@ export function pickConversationForBot(
   }
   if (visible.length === 0) return null;
 
-  const lookupActivityAt = (convId: string): string | null => {
-    const map = options?.latestActivityAtByConversationId;
-    if (!map) return null;
-    if (typeof (map as ReadonlyMap<string, string>).get === "function") {
-      return (map as ReadonlyMap<string, string>).get(convId) ?? null;
-    }
-    return (map as Readonly<Record<string, string>>)[convId] ?? null;
-  };
-
   let best = visible[0]!;
   let bestActivityMs = parseTimestampMs(
     pickLaterTimestamp(
-      lookupActivityAt(best.id),
+      lookupActivityTimestamp(options?.latestActivityAtByConversationId, best.id),
       pickLaterTimestamp(best.updatedAt, best.createdAt),
     ),
   );
@@ -167,7 +211,7 @@ export function pickConversationForBot(
     const candidate = visible[i]!;
     const candidateActivityMs = parseTimestampMs(
       pickLaterTimestamp(
-        lookupActivityAt(candidate.id),
+        lookupActivityTimestamp(options?.latestActivityAtByConversationId, candidate.id),
         pickLaterTimestamp(candidate.updatedAt, candidate.createdAt),
       ),
     );

@@ -119,6 +119,12 @@ import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import {
+  formatTextWithHistoricalAttachments,
+  type HandoffAttachmentPathResolver,
+} from "@t3tools/provider-core/server/handoffBudget";
+import { resolveAttachmentPath } from "../attachmentStore.ts";
+import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   clientModeCeiling,
@@ -1125,11 +1131,19 @@ function jsonText(value: unknown): string {
   }
 }
 
-function turnItemText(item: OrchestrationV2TurnItem): string | null {
+function turnItemText(
+  item: OrchestrationV2TurnItem,
+  resolveAttachmentPath?: HandoffAttachmentPathResolver,
+): string | null {
   switch (item.type) {
     case "notification":
       return [item.summary, item.detail].filter((part) => part !== undefined).join("\n");
     case "user_message":
+      return formatTextWithHistoricalAttachments(
+        item.text,
+        item.attachments,
+        resolveAttachmentPath,
+      );
     case "assistant_message":
     case "reasoning":
       return item.text;
@@ -1206,8 +1220,9 @@ function timelineItem(input: {
   readonly maxChars: number;
   readonly textOffset?: number;
   readonly messagesByThreadId: ReadonlyMap<ThreadId, OrchestrationV2ThreadProjection["messages"]>;
+  readonly resolveAttachmentPath?: HandoffAttachmentPathResolver;
 }): OrchestratorMcpThreadTimelineItem {
-  const text = turnItemText(input.row.item);
+  const text = turnItemText(input.row.item, input.resolveAttachmentPath);
   const offset = input.textOffset ?? 0;
   const end = textPageEnd(text, offset, input.maxChars);
   const textTruncated = text !== null && text.length > end;
@@ -1323,8 +1338,18 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
+  const serverConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const resolveReadAttachmentPath: HandoffAttachmentPathResolver | undefined = Option.isSome(
+    serverConfig,
+  )
+    ? (attachment) =>
+        resolveAttachmentPath({
+          attachmentsDir: serverConfig.value.attachmentsDir,
+          attachment,
+        })
+    : undefined;
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -3621,6 +3646,9 @@ const make = Effect.gen(function* () {
           row,
           maxChars,
           messagesByThreadId,
+          ...(resolveReadAttachmentPath === undefined
+            ? {}
+            : { resolveAttachmentPath: resolveReadAttachmentPath }),
           ...(input.itemId === undefined ? {} : { textOffset: input.textOffset ?? 0 }),
         })),
         newestFirst,

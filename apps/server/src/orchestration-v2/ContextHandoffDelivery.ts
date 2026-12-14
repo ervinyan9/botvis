@@ -7,6 +7,7 @@ import { ContextHandoffBudgetError } from "@t3tools/provider-core/server/failure
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import {
+  type HandoffAttachmentPathResolver,
   historyCost,
   renderHistory,
   selectHistory,
@@ -24,6 +25,7 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
     readonly budget: number | Effect.Effect<number, BudgetError>;
     readonly deferInline?: boolean;
     readonly alreadyDeliveredItemIds: ReadonlySet<string>;
+    readonly resolveAttachmentPath?: HandoffAttachmentPathResolver;
     readonly inject?: (
       history: ProviderAdapter.ProviderAdapterV2HistoricalContext,
     ) => Effect.Effect<boolean, InjectError>;
@@ -37,7 +39,13 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
         handoff.delivery.status === "pending",
     );
     if (pending.length === 0 || (input.deferInline && input.inject === undefined))
-      return { context: "", delivered: Effect.void, unsent: Effect.void };
+      return {
+        context: "",
+        messages: [],
+        deliveredCost: 0,
+        delivered: Effect.void,
+        unsent: Effect.void,
+      };
     const budget = typeof input.budget === "number" ? input.budget : yield* input.budget;
     let coverage = pending
       .map(
@@ -74,9 +82,24 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
       omittedItems: pending.reduce((sum, handoff) => sum + (handoff.history?.omittedItems ?? 0), 0),
       omittedItemIds: pending.flatMap((handoff) => handoff.history?.omittedItemIds ?? []),
       budget,
+      ...(input.resolveAttachmentPath === undefined
+        ? {}
+        : { resolveAttachmentPath: input.resolveAttachmentPath }),
     });
-    if (historyCost(selected.messages, selected.context) > budget) {
-      if (input.deferInline) return { context: "", delivered: Effect.void, unsent: Effect.void };
+    const deliveredCost = historyCost(
+      selected.messages,
+      selected.context,
+      input.resolveAttachmentPath,
+    );
+    if (deliveredCost > budget) {
+      if (input.deferInline)
+        return {
+          context: "",
+          messages: [],
+          deliveredCost: 0,
+          delivered: Effect.void,
+          unsent: Effect.void,
+        };
       return yield* new ContextHandoffBudgetError();
     }
     const omittedItemIds = new Set(selected.omittedItemIds);
@@ -127,7 +150,13 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
       });
       if (injected) {
         yield* persist("injected");
-        return { context: "", delivered: Effect.void, unsent: Effect.void };
+        return {
+          context: "",
+          messages,
+          deliveredCost,
+          delivered: Effect.void,
+          unsent: Effect.void,
+        };
       }
     } else {
       yield* persist("pending");
@@ -135,10 +164,18 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
     if (input.deferInline) {
       // Compaction cannot carry inline transcripts; retain for the next turn if native injection is unsupported.
       yield* Effect.forEach(pending, input.persist, { discard: true });
-      return { context: "", delivered: Effect.void, unsent: Effect.void };
+      return {
+        context: "",
+        messages: [],
+        deliveredCost: 0,
+        delivered: Effect.void,
+        unsent: Effect.void,
+      };
     }
     return {
-      context: renderHistory(selected.messages, selected.context),
+      context: renderHistory(selected.messages, selected.context, input.resolveAttachmentPath),
+      messages,
+      deliveredCost,
       delivered: persist("inline"),
       unsent: Effect.forEach(pending, input.persist, { discard: true }),
     };

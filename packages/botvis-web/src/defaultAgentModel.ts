@@ -1,4 +1,5 @@
 import { useMemo, useSyncExternalStore } from "react";
+import { isProviderRateLimited } from "@t3tools/shared/providerAccountSwitch";
 
 import { useEnvironmentSettings } from "~/hooks/useSettings";
 import {
@@ -136,6 +137,9 @@ function getModelQuotaStatus(
   modelSlug: string,
   now: number,
 ): QuotaStatus {
+  if (isProviderRateLimited(entry.snapshot, now)) {
+    return "exhausted";
+  }
   const limits = entry.snapshot?.usageLimits;
   if (!limits || limits.unavailable !== undefined || limits.windows.length === 0) {
     return "unknown";

@@ -8534,7 +8534,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               return yield* client
                 .request("thread/inject_items", {
                   threadId,
-                  items: historyResponseItems(input.messages, input.context),
+                  items: historyResponseItems(input.messages, input.context, (attachment) =>
+                    resolveAttachmentPath({
+                      attachmentsDir: serverConfig.attachmentsDir,
+                      attachment,
+                    }),
+                  ),
                 })
                 .pipe(
                   Effect.as(true),

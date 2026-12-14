@@ -74,6 +74,7 @@ import type { BotRosterItem, ScheduleAiRefinePatch } from "../api.ts";
 import { BotvisProjectPicker } from "../components/BotvisProjectPicker.tsx";
 import { BotvisShell } from "../components/BotvisShell.tsx";
 import { ScheduleAiRefinePanel } from "../components/ScheduleAiRefinePanel.tsx";
+import { SchedulePromptPreview } from "../components/SchedulePromptPreview.tsx";
 import {
   ScheduleExecutorBadge,
   ScheduleExecutorPicker,
@@ -2259,9 +2260,11 @@ export function BotvisSchedulesContent({
                     </div>
                   </form>
                 ) : (
-                  <div className="whitespace-pre-wrap rounded-md border border-border bg-card px-3 py-2 text-xs leading-relaxed text-foreground/90">
-                    {selectedHostTask.prompt}
-                  </div>
+                  <SchedulePromptPreview
+                    key={selectedHostTask.id}
+                    prompt={selectedHostTask.prompt}
+                    boxClassName="rounded-md px-3 py-2 text-foreground/90"
+                  />
                 )}
 
                 {aiPanelKey === `host:${selectedHostTask.id}` ? (
@@ -2915,9 +2918,11 @@ export function BotvisSchedulesContent({
                     </div>
                   </form>
                 ) : (
-                  <div className="whitespace-pre-wrap rounded-md border border-border bg-card px-3 py-2 text-xs leading-relaxed text-foreground/90">
-                    {selectedSchedule.promptTemplate}
-                  </div>
+                  <SchedulePromptPreview
+                    key={selectedSchedule.id}
+                    prompt={selectedSchedule.promptTemplate}
+                    boxClassName="rounded-md px-3 py-2 text-foreground/90"
+                  />
                 )}
 
                 {aiPanelKey === `botvis:${selectedSchedule.id}` ? (

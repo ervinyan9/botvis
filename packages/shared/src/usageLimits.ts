@@ -144,6 +144,12 @@ export function usageWindowAppliesToModel(
   }
 }
 
+export function isProviderRateLimited(provider: ServerProvider | undefined, now: number): boolean {
+  if (provider?.rateLimitedUntil === undefined) return false;
+  const untilMs = Date.parse(provider.rateLimitedUntil);
+  return Number.isFinite(untilMs) && untilMs > now;
+}
+
 export function exhaustedUsageWindow(
   provider: ServerProvider | undefined,
   now: number,
@@ -162,9 +168,21 @@ export function exhaustedUsageWindow(
   if (resolvedModel !== undefined && provider?.driver === "cursor") {
     const api = exhausted.find((window) => window.id === "apiPercentUsed");
     const auto = exhausted.find((window) => window.id === "autoPercentUsed");
-    return /^(auto|default|grok|composer)/.test(resolvedModel) ? auto && api : api;
+    const cursorExhausted = /^(auto|default|grok|composer)/.test(resolvedModel) ? auto && api : api;
+    if (cursorExhausted !== undefined) return cursorExhausted;
+  } else if (exhausted[0] !== undefined) {
+    return exhausted[0];
   }
-  return exhausted[0];
+  if (isProviderRateLimited(provider, now)) {
+    return {
+      id: "rate_limit",
+      kind: "session",
+      label: "Rate limit",
+      usedPercent: 100,
+      resetsAt: provider!.rateLimitedUntil!,
+    } satisfies ServerProviderUsageWindow;
+  }
+  return undefined;
 }
 
 export function resolveNewThreadModelSelection(input: {

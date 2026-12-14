@@ -18,6 +18,7 @@ func (s *Server) registerExecutionRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("GET "+botvisBasePath+"/schedules", s.handleListSchedules)
 	mux.HandleFunc("GET "+botvisBasePath+"/schedules/occurrences", s.handleListAllScheduleOccurrences)
+	mux.HandleFunc("PATCH "+botvisBasePath+"/schedules/occurrences/{occurrenceId}", s.handleUpdateScheduleOccurrence)
 	mux.HandleFunc("DELETE "+botvisBasePath+"/schedules/occurrences/{occurrenceId}", s.handleDeleteScheduleOccurrence)
 	mux.HandleFunc("POST "+botvisBasePath+"/schedules/occurrences/{occurrenceId}/session", s.handleEnsureScheduleOccurrenceSession)
 	mux.HandleFunc("POST "+botvisBasePath+"/schedules", s.handleCreateSchedule)
@@ -462,6 +463,43 @@ func (s *Server) handleListAllScheduleOccurrences(w http.ResponseWriter, r *http
 	writeJSON(w, http.StatusOK, map[string]any{
 		"occurrences": nonNilSlice(occs),
 	})
+}
+
+func (s *Server) handleUpdateScheduleOccurrence(w http.ResponseWriter, r *http.Request) {
+	if s.proxyToUpstreamWithAuth(w, r) {
+		return
+	}
+	if !s.requireControlPlane(w) {
+		return
+	}
+	occurrenceID := strings.TrimSpace(r.PathValue("occurrenceId"))
+	if occurrenceID == "" {
+		writeDomainError(w, domain.NewValidationError("Missing route parameter ':occurrenceId'"))
+		return
+	}
+	var body struct {
+		Status string  `json:"status"`
+		Error  *string `json:"error"`
+	}
+	if !decodeJSONObject(w, r, &body) {
+		return
+	}
+	status := strings.TrimSpace(body.Status)
+	if status != "completed" && status != "failed" && status != "skipped" {
+		writeDomainError(w, domain.NewValidationError("Field 'status' must be one of \"completed\", \"failed\", or \"skipped\""))
+		return
+	}
+	var errMsg *string
+	if status != "completed" && body.Error != nil && strings.TrimSpace(*body.Error) != "" {
+		trimmed := strings.TrimSpace(*body.Error)
+		errMsg = &trimmed
+	}
+	occ, err := s.cp.UpdateOccurrenceStatus(r.Context(), occurrenceID, status, errMsg)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"occurrence": occ})
 }
 
 func (s *Server) handleDeleteScheduleOccurrence(w http.ResponseWriter, r *http.Request) {

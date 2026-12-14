@@ -2338,6 +2338,23 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
       }
     },
 
+    async updateScheduleOccurrence(
+      occurrenceId: string,
+      input: {
+        readonly status: "completed" | "failed" | "skipped";
+        readonly error?: string | null | undefined;
+      },
+    ): Promise<ScheduleOccurrence> {
+      const res = await request<{ readonly occurrence: ScheduleOccurrence }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.scheduleOccurrenceById, { occurrenceId }),
+        {
+          method: "PATCH",
+          body: input,
+        },
+      );
+      return res.occurrence;
+    },
+
     async deleteScheduleOccurrence(occurrenceId: string): Promise<{
       readonly deleted: boolean;
       readonly occurrenceId: string;

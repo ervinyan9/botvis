@@ -45,6 +45,7 @@ import {
   type ProviderInstanceId,
   type ProviderThreadId,
   type ServerProvider,
+  type ServerSettings,
   type ScopedProjectRef,
   type ScopedThreadRef,
   type ThreadContextRecord,
@@ -56,6 +57,8 @@ import {
   type WorktreeSetupSnapshot,
 } from "@t3tools/contracts";
 import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
+import { selectAutoSwitchSiblingAccount } from "@t3tools/shared/providerAccountSwitch";
+import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 import * as DateTime from "effect/DateTime";
 import { resolveAssetUrl } from "@t3tools/client-runtime/state/assets";
 import {
@@ -508,6 +511,19 @@ export function resolveComposerProviderSelection(input: {
   lockedInstanceId: ProviderInstanceId | null | undefined;
   /** True for unstarted drafts with no explicit user pick, so sticky/default candidates cannot pick an unrunnable provider over a ready one. */
   preferRunnableCandidate?: boolean;
+  /** When auto-switch is on for an unstarted non-explicit draft, move off exhausted or rate-limited accounts. */
+  autoSwitch?:
+    | {
+        readonly providers: ReadonlyArray<ServerProvider>;
+        readonly settings: Pick<
+          ServerSettings,
+          "autoSwitchProviderAccounts" | "providerInstances" | "projectSettingsOverrides"
+        >;
+        readonly projectId: ProjectId | null;
+        readonly model?: string | undefined;
+        readonly now: number;
+      }
+    | undefined;
 }) {
   const requestedInstanceId = input.candidateInstanceIds.find(
     (candidate) => candidate != null && candidate !== NO_PROVIDER_MODEL_SELECTION.instanceId,
@@ -552,9 +568,44 @@ export function resolveComposerProviderSelection(input: {
     compatibleEntries.find(isProviderInstanceHealthy) ??
     resolveSelectableProviderInstanceEntry(driverEntries, undefined) ??
     resolveSelectableProviderInstanceEntry(compatibleEntries, undefined);
-  const selectedProviderEntry = input.preferRunnableCandidate
+  let selectedProviderEntry = input.preferRunnableCandidate
     ? (findCandidate(true) ?? runnableFallback ?? findCandidate(false))
     : (findCandidate(false) ?? runnableFallback);
+  if (
+    selectedProviderEntry &&
+    input.autoSwitch &&
+    input.autoSwitch.settings.autoSwitchProviderAccounts &&
+    !input.lockedProvider
+  ) {
+    const model =
+      input.autoSwitch.model ??
+      selectedProviderEntry.models.find((candidate) => candidate.isDefault && !candidate.isCustom)
+        ?.slug ??
+      selectedProviderEntry.models.find((candidate) => !candidate.isCustom)?.slug ??
+      selectedProviderEntry.models[0]?.slug ??
+      "";
+    if (
+      exhaustedUsageWindow(selectedProviderEntry.snapshot, input.autoSwitch.now, model) !==
+      undefined
+    ) {
+      const sibling = selectAutoSwitchSiblingAccount({
+        currentInstanceId: selectedProviderEntry.instanceId,
+        model,
+        providers: input.autoSwitch.providers,
+        now: input.autoSwitch.now,
+        settings: input.autoSwitch.settings,
+        projectId: input.autoSwitch.projectId,
+      });
+      if (sibling) {
+        const siblingEntry = compatibleEntries.find(
+          (entry) => entry.instanceId === sibling.instanceId,
+        );
+        if (siblingEntry) {
+          selectedProviderEntry = siblingEntry;
+        }
+      }
+    }
+  }
   const unavailableProviderInstanceId = selectedProviderEntry
     ? undefined
     : input.lockedProvider
@@ -567,6 +618,26 @@ export function resolveComposerProviderSelection(input: {
     lockedContinuationGroupKey,
     unavailableProviderInstanceId,
   };
+}
+
+/**
+ * Suppresses the model-fallback banner when auto-switching stays on the same
+ * provider driver and model: sibling-account routing is already shown in the
+ * composer account switcher, and the banner only contrasts model names.
+ */
+export function shouldShowModelFallbackBanner(input: {
+  readonly fallbackProvider: Pick<ServerProvider, "driver" | "instanceId">;
+  readonly defaultSelection: Pick<ModelSelection, "instanceId" | "model">;
+  readonly fallbackSelection: Pick<ModelSelection, "instanceId" | "model">;
+  readonly providers: ReadonlyArray<Pick<ServerProvider, "driver" | "instanceId">>;
+}): boolean {
+  if (input.fallbackSelection.model !== input.defaultSelection.model) {
+    return true;
+  }
+  const targetProvider = input.providers.find(
+    (provider) => provider.instanceId === input.fallbackSelection.instanceId,
+  );
+  return targetProvider?.driver !== input.fallbackProvider.driver;
 }
 
 export function getAntigravitySendBlockReason(

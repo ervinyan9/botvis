@@ -44,6 +44,11 @@ import {
   type TurnItemId,
 } from "@t3tools/contracts";
 import { delegatedTaskProgress } from "@t3tools/provider-core/server/subagentProjection";
+import {
+  isAutoSwitchableDriver,
+  selectAutoSwitchSiblingAccount,
+} from "@t3tools/shared/providerAccountSwitch";
+import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 import { threadTranscriptHeader } from "@t3tools/shared/threadTranscript";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as Clock from "effect/Clock";
@@ -70,6 +75,7 @@ import { DispatchModeLimit, exceededDispatchModeLimit } from "./DispatchModeLimi
 import { projectTurnItemForDetail } from "./WireProjection.ts";
 import { cancelledBeforeStart } from "./RestartBackgroundNote.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 
@@ -615,6 +621,7 @@ const make = Effect.gen(function* () {
   const agentScope = yield* AgentScope;
   const legacyImporter = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const worktreeRestore = yield* ThreadWorktreeRestore;
 
@@ -811,10 +818,99 @@ const make = Effect.gen(function* () {
     }
   };
 
+  const resolveAutoSwitchedCommand = Effect.fn(
+    "orchestrationV2.threadManagement.resolveAutoSwitchedCommand",
+  )(function* (
+    command: OrchestrationV2ServerCommand,
+  ): Effect.fn.Return<OrchestrationV2ServerCommand> {
+    if (Option.isNone(providerRegistry)) return command;
+    if (command.type !== "thread.create" && command.type !== "message.dispatch") {
+      return command;
+    }
+    if (yield* hasReceipt(command.commandId)) return command;
+    const currentSettings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+    if (!currentSettings.autoSwitchProviderAccounts) return command;
+
+    const providers = yield* providerRegistry.value.getProviders.pipe(
+      Effect.orElseSucceed(() => []),
+    );
+    if (providers.length === 0) return command;
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+
+    const resolveReplacement = (
+      selection: ModelSelection,
+      projectId: ProjectId,
+    ): ModelSelection | null => {
+      const current = providers.find((entry) => entry.instanceId === selection.instanceId);
+      if (!current || !isAutoSwitchableDriver(current.driver)) return null;
+      if (exhaustedUsageWindow(current, nowMs, selection.model) === undefined) return null;
+      const sibling = selectAutoSwitchSiblingAccount({
+        currentInstanceId: selection.instanceId,
+        model: selection.model,
+        providers,
+        now: nowMs,
+        settings: currentSettings,
+        projectId,
+      });
+      if (sibling === null) return null;
+      return {
+        ...selection,
+        instanceId: sibling.instanceId,
+        model: sibling.model,
+      };
+    };
+
+    if (command.type === "thread.create") {
+      const switchedThreadModel = resolveReplacement(command.modelSelection, command.projectId);
+      if (switchedThreadModel !== null) {
+        yield* Effect.logInfo("pre-dispatch account auto-switch rerouted thread.create", {
+          threadId: command.threadId,
+          fromInstanceId: command.modelSelection.instanceId,
+          toInstanceId: switchedThreadModel.instanceId,
+          model: switchedThreadModel.model,
+        });
+        return {
+          ...command,
+          modelSelection: switchedThreadModel,
+        };
+      }
+      return command;
+    }
+
+    if (
+      command.manualContinuationOfRunId !== undefined ||
+      command.usageLimitContinuationOfRunId !== undefined ||
+      command.restartContinuationOfRunId !== undefined ||
+      command.steerFollowUpOfRunId !== undefined ||
+      command.dispatchMode.type === "steer_active" ||
+      command.dispatchMode.type === "restart_active"
+    ) {
+      return command;
+    }
+    const projection = yield* orchestrator
+      .getThreadRecords(command.threadId, [])
+      .pipe(Effect.orElseSucceed(() => null));
+    if (projection === null) return command;
+    const effectiveSelection = command.modelSelection ?? projection.thread.modelSelection;
+    const switched = resolveReplacement(effectiveSelection, projection.thread.projectId);
+    if (switched === null) return command;
+    yield* Effect.logInfo("pre-dispatch account auto-switch rerouted message.dispatch", {
+      threadId: command.threadId,
+      fromInstanceId: effectiveSelection.instanceId,
+      toInstanceId: switched.instanceId,
+      model: switched.model,
+    });
+    return {
+      ...command,
+      modelSelection: switched,
+    };
+  });
+
   const dispatch: ThreadManagementServiceShape["dispatch"] = (command) =>
     ensureCommandTranscripts(command).pipe(
-      Effect.andThen(assertDispatchTargetEnabled(command)),
-      Effect.andThen(orchestrator.dispatch(command)),
+      Effect.andThen(resolveAutoSwitchedCommand(command)),
+      Effect.tap(assertDispatchTargetEnabled),
+      Effect.flatMap(orchestrator.dispatch),
     );
 
   const getProjectThreadRecords: ThreadManagementServiceShape["getProjectThreadRecords"] = (

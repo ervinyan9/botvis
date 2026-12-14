@@ -27,6 +27,7 @@ import { ProjectService } from "../../../apps/server/src/project/ProjectService.
 import { ServerSettingsService } from "../../../apps/server/src/serverSettings.ts";
 import type { DomainEvent } from "@botvis/contracts";
 import {
+  beginConversationTaskSync,
   buildScheduleChildConversationId,
   cancelBotvisChatTurn,
   ensureBotvisConversationThread,
@@ -2107,10 +2108,30 @@ describe("Botvis chatBridge", () => {
           });
           expect(yield* reconcile).toEqual([]);
           cp.store.inbox.upsertTaskRow(staleTask);
-          activeThreadId = `botvis:conv:${buildScheduleChildConversationId(staleTask.id)}`;
+          const staleChildConvId = buildScheduleChildConversationId(staleTask.id);
+          cp.store.inbox.createConversation({
+            id: staleChildConvId,
+            title: "Stale schedule run",
+            scope: "bot",
+            botId: bot.id,
+          });
+          const staleStreamingMsg = cp.store.inbox.addConversationMessage({
+            conversationId: staleChildConvId,
+            senderType: "bot",
+            senderId: bot.id,
+            taskId: staleTask.id,
+            kind: "text",
+            content: "Checking active projects...",
+            metadata: { status: "streaming" },
+          });
+          activeThreadId = `botvis:conv:${staleChildConvId}`;
           expect(yield* reconcile).toEqual([]);
           activeThreadId = null;
           expect(yield* reconcile).toMatchObject([{ id: stale.occurrence.id, status: "failed" }]);
+          const reconciledMsg = cp.store.inbox
+            .listConversationMessages(staleChildConvId)
+            .find((m) => m.id === staleStreamingMsg.id);
+          expect(reconciledMsg?.metadata?.status).toBe("failed");
 
           safeTransitionTaskStatus(cp, staleTask.id, "done");
           expect(cp.store.schedules.getScheduleOccurrence(stale.occurrence.id)).toMatchObject({
@@ -3655,6 +3676,111 @@ describe("Botvis chatBridge", () => {
           expect(result.task?.status).toBe("done");
           expect(result.task?.metadata?.error).toBeNull();
           expect(result.task?.metadata?.resultSummary).toBe("Cache refresh succeeded on retry.");
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.effect(
+    "reconcileBotvisTaskStatus promotes a failed scheduled occurrence to completed after a follow-up chat turn finishes",
+    () =>
+      Effect.gen(function* () {
+        const tmpDir = NodeFS.mkdtempSync(
+          NodePath.join(NodeOS.tmpdir(), "botvis-reconcile-sched-followup-"),
+        );
+        const cp = new BotvisControlPlane({ dataDir: tmpDir });
+        try {
+          const bot = cp.store.saveBot({
+            id: "bot-social-warmup",
+            name: "社媒账号注册",
+            enabled: true,
+          });
+          const schedule = cp.store.schedules.createSchedule({
+            name: "每日全平台预热",
+            promptTemplate: "执行预热脚本",
+            cron: "41 16 * * *",
+            botId: bot.id,
+            targetScope: "global",
+          });
+          const triggered = cp.store.schedules.triggerSchedule(schedule.id, { manual: true });
+          const rootTask = triggered.rootTask!;
+          const occId = triggered.occurrence.id;
+          const childConvId = `conv_sched_${rootTask.id}`;
+          const threadId = ThreadId.make(`botvis:conv:${childConvId}`);
+          const failedRunId = RunId.make("run:sched-initial-fail");
+          const followUpRunId = RunId.make("run:sched-followup-ok");
+
+          cp.store.inbox.createConversation({
+            id: childConvId,
+            title: "每日全平台预热",
+            scope: "bot",
+            botId: bot.id,
+          });
+          cp.store.inbox.upsertTaskRow({
+            ...rootTask,
+            status: "failed",
+            metadata: {
+              ...rootTask.metadata,
+              targetConversationId: childConvId,
+              threadId: String(threadId),
+              runId: String(failedRunId),
+              error: "failed",
+            },
+          });
+          cp.store.schedules.updateOccurrenceStatus(occId, "failed", "failed");
+
+          // Follow-up conversation turn starts -> occurrence transitions from failed to running
+          const syncState = beginConversationTaskSync(cp, childConvId);
+          expect(syncState.taskId).toBe(rootTask.id);
+          const runningOcc = cp.store.schedules.getScheduleOccurrence(occId);
+          expect(runningOcc?.status).toBe("running");
+          expect(runningOcc?.error).toBeNull();
+
+          // Simulate that the occurrence fell back to failed before reconcile checks host runs
+          cp.store.inbox.upsertTaskRow({
+            ...cp.store.inbox.getTask(rootTask.id)!,
+            status: "failed",
+            metadata: {
+              targetConversationId: childConvId,
+              threadId: String(threadId),
+              runId: String(failedRunId),
+              error: "failed",
+            },
+          });
+          cp.store.schedules.updateOccurrenceStatus(occId, "failed", "failed");
+
+          const fakeThreads = Layer.mock(ThreadManagementService)({
+            getThreadRecords: () =>
+              Effect.succeed({
+                messages: [
+                  {
+                    id: MessageId.make("msg:sched-followup-ok"),
+                    role: "assistant",
+                    runId: followUpRunId,
+                    text: "已替换完成，实测验证通过。",
+                    streaming: false,
+                  },
+                ],
+                runs: [
+                  { id: failedRunId, status: "failed" },
+                  { id: followUpRunId, status: "completed" },
+                ],
+                turnItems: [],
+              } as never),
+          });
+
+          const reconciled = yield* reconcileBotvisTaskStatus(cp, rootTask.id).pipe(
+            Effect.provide(fakeThreads),
+          );
+          expect(reconciled.reconciled).toBe(true);
+          expect(reconciled.task?.status).toBe("done");
+          expect(reconciled.task?.metadata?.error).toBeNull();
+
+          const completedOcc = cp.store.schedules.getScheduleOccurrence(occId);
+          expect(completedOcc?.status).toBe("completed");
+          expect(completedOcc?.error).toBeNull();
         } finally {
           cp.close();
           NodeFS.rmSync(tmpDir, { recursive: true, force: true });

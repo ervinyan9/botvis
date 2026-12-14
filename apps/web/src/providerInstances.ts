@@ -17,6 +17,7 @@ import {
   resolveProviderInstanceDisplayName,
   shouldShowInstanceBadge,
 } from "@t3tools/client-runtime/state/provider-instance-display";
+import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 
 export { normalizeProviderAccentColor, shouldShowInstanceBadge };
 
@@ -310,14 +311,23 @@ export function resolveProjectDefaultProviderModelSelection(
   providers: ReadonlyArray<ServerProvider>,
   settings: ServerSettings,
   projectId: ProjectId | null,
+  now: number = Date.now(),
 ): ModelSelection | null {
   const entries = providerInstanceEntriesFor(providers, settings, projectId);
   const firstDriverEntries = entries.filter(
     (candidate) => candidate.driverKind === entries[0]?.driverKind,
   );
-  // Matches resolveComposerProviderSelection: healthy providers win before degraded fallbacks.
+  const isHealthyWithQuota = (candidate: ProviderInstanceEntry): boolean => {
+    if (!isProviderInstanceHealthy(candidate)) return false;
+    const candidateModel = getDefaultProviderInstanceModel(providers, candidate.instanceId);
+    return exhaustedUsageWindow(candidate.snapshot, now, candidateModel) === undefined;
+  };
+  // Matches resolveComposerProviderSelection: healthy providers win before degraded fallbacks,
+  // and non-exhausted accounts win before rate-limited/exhausted ones within the same driver.
   const entry =
+    firstDriverEntries.find(isHealthyWithQuota) ??
     firstDriverEntries.find(isProviderInstanceHealthy) ??
+    entries.find(isHealthyWithQuota) ??
     entries.find(isProviderInstanceHealthy) ??
     resolveSelectableProviderInstanceEntry(firstDriverEntries, undefined) ??
     resolveSelectableProviderInstanceEntry(entries, undefined);

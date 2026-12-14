@@ -1022,6 +1022,8 @@ export function buildMarkTaskRunsReadBatch(
 
 export type TaskRunContextMenuActionId =
   | "open-session"
+  | "mark-completed"
+  | "mark-failed"
   | "mark-read"
   | "mark-unread"
   | "task-details"
@@ -1089,6 +1091,26 @@ export function buildTaskRunContextMenuItems(input: {
     },
   ];
 
+  const canMarkCompleted =
+    run.source === "botvis" && Boolean(run.occurrenceId) && run.status === "failed";
+  const canMarkFailed =
+    run.source === "botvis" && Boolean(run.occurrenceId) && run.status === "completed";
+  if (canMarkCompleted) {
+    items.push({
+      id: "mark-completed",
+      label: t("Mark as completed", "标记为已完成"),
+      icon: "circle-check",
+      separatorBefore: true,
+    });
+  } else if (canMarkFailed) {
+    items.push({
+      id: "mark-failed",
+      label: t("Mark as failed", "标记为失败"),
+      icon: "refresh-cw",
+      separatorBefore: true,
+    });
+  }
+
   if (canToggleRead) {
     items.push(
       isUnread
@@ -1096,13 +1118,13 @@ export function buildTaskRunContextMenuItems(input: {
             id: "mark-read",
             label: t("Mark as read", "标记为已读"),
             icon: "mail-check",
-            separatorBefore: true,
+            separatorBefore: !canMarkCompleted && !canMarkFailed,
           }
         : {
             id: "mark-unread",
             label: t("Mark unread", "标记为未读"),
             icon: "mail-open",
-            separatorBefore: true,
+            separatorBefore: !canMarkCompleted && !canMarkFailed,
           },
     );
   }

@@ -517,4 +517,73 @@ describe("summarizeProviderAccountQuotaWindows", () => {
       },
     ]);
   });
+
+  it("treats server-reported rateLimitedUntil as exhausted even without exhausted usageLimits windows", () => {
+    const rateLimited = makeProvider({
+      instanceId: "antigravity_a",
+      driver: ProviderDriverKind.make("antigravity"),
+      rateLimitedUntil: "2026-12-04T16:08:24.000Z",
+      models: [
+        {
+          slug: "gemini-4-neon",
+          name: "Gemini 4 Neon",
+          isCustom: false,
+          isDefault: true,
+          capabilities: {},
+        },
+      ],
+    });
+    const healthy = makeProvider({
+      instanceId: "antigravity_b",
+      driver: ProviderDriverKind.make("antigravity"),
+      models: [
+        {
+          slug: "gemini-4-neon",
+          name: "Gemini 4 Neon",
+          isCustom: false,
+          isDefault: true,
+          capabilities: {},
+        },
+      ],
+    });
+
+    expect(summarizeProviderAccountQuota(rateLimited, NOW, "gemini-4-neon")).toMatchObject({
+      exhausted: true,
+      usedPercent: 100,
+      remainingPercent: 0,
+      resetsAt: "2026-12-04T16:08:24.000Z",
+    });
+
+    const resolved = resolveNewThreadModelSelectionWithAutoSwitch({
+      defaultSelection: { instanceId: rateLimited.instanceId, model: "gemini-4-neon" },
+      fallbackSelection: null,
+      providers: [rateLimited, healthy],
+      now: NOW,
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        autoSwitchProviderAccounts: true,
+        providerInstances: {
+          [rateLimited.instanceId]: {
+            driver: ProviderDriverKind.make("antigravity"),
+            enabled: true,
+          },
+          [healthy.instanceId]: { driver: ProviderDriverKind.make("antigravity"), enabled: true },
+        },
+      },
+    });
+    expect(resolved.selection).toEqual({
+      instanceId: healthy.instanceId,
+      model: "gemini-4-neon",
+    });
+    expect(resolved.fallback?.resetsAt).toBe("2026-12-04T16:08:24.000Z");
+
+    // Once the cooldown expires, the account is no longer treated as exhausted.
+    expect(
+      summarizeProviderAccountQuota(
+        rateLimited,
+        Date.parse("2026-12-04T16:09:00.000Z"),
+        "gemini-4-neon",
+      ),
+    ).toBeNull();
+  });
 });
