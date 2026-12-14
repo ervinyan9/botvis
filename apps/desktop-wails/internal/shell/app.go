@@ -582,10 +582,14 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 		mainWin.ExecJS(fmt.Sprintf("window.__BOTVIS_WAILS__?.handleNativeFileDrop(%s);", string(payload)))
 	})
 	if runtime.GOOS == "darwin" {
+		mainWin.OnWindowEvent(events.Common.WindowShow, func(_ *application.WindowEvent) {
+			enableMacOSWebViewPictureInPicture()
+		})
 		app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(_ *application.ApplicationEvent) {
 			showMainWindow()
 		})
 		app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(_ *application.ApplicationEvent) {
+			enableMacOSWebViewPictureInPicture()
 			trayMu.Lock()
 			currentTray := tray
 			currentStatus := lastTrayStatus

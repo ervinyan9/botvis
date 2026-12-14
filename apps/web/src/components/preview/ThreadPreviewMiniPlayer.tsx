@@ -29,8 +29,10 @@ import { rendersServerTabNatively } from "~/browser/previewRuntime";
 import { primaryEnvironmentIdAtom } from "~/state/primaryEnvironment";
 import { type ServerBrowserHandle, ServerBrowserSurface } from "~/browser/ServerBrowserSurface";
 import {
+  classifyServerPictureInPictureError,
   closeServerPictureInPicture,
   openServerPictureInPicture,
+  prepareServerPictureInPicture,
   serverPictureInPictureKey,
   supportsServerPictureInPicture,
   useServerPictureInPictureKey,
@@ -235,10 +237,35 @@ function BrowserMiniPlayer({ threadRef, tabId, miniPlayer }: Props & { readonly 
     threadRef,
     previewMiniPlayerSourceKey(browserMiniPlayerSource(tabId)),
   );
+  const pdfUrl =
+    snapshot?.navStatus._tag === "Success"
+      ? previewPdfAssetUrl(snapshot.navStatus.url, httpBaseUrl)
+      : null;
+  const shouldPrepareServerPiP =
+    snapshot !== null && serverTab && pdfUrl === null && supportsServerPictureInPicture();
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pre-warms a hidden video element so Picture-in-Picture can start synchronously during click activation
+  useEffect(() => {
+    if (!shouldPrepareServerPiP) return;
+    return prepareServerPictureInPicture();
+  }, [shouldPrepareServerPiP]);
 
   const openInPanel = () => {
     usePreviewMiniPlayerStore.getState().close(threadRef);
     useRightPanelStore.getState().openBrowser(threadRef, tabId);
+  };
+
+  const serverPictureInPictureErrorMessage = (error: unknown): string => {
+    switch (classifyServerPictureInPictureError(error)) {
+      case "not-supported":
+        return gt("Picture-in-Picture isn't supported in this browser or window.");
+      case "not-allowed":
+        return gt("The browser blocked popping out the preview. Click the button again to retry.");
+      case "not-ready":
+        return gt("The preview isn't ready to pop out yet. Wait a moment and try again.");
+      default:
+        return gt("Could not open a separate preview window. Try again.");
+    }
   };
 
   const toggleNativePictureInPicture = async () => {
@@ -263,16 +290,16 @@ function BrowserMiniPlayer({ threadRef, tabId, miniPlayer }: Props & { readonly 
         title: serverTab
           ? gt("Unable to pop out preview")
           : gt("Unable to update popped-out preview"),
-        description: errorToastDescription(error),
+        description: errorToastDescription(
+          error,
+          undefined,
+          serverTab ? serverPictureInPictureErrorMessage(error) : undefined,
+        ),
       });
     }
   };
 
   if (!snapshot) return null;
-  const pdfUrl =
-    snapshot.navStatus._tag === "Success"
-      ? previewPdfAssetUrl(snapshot.navStatus.url, httpBaseUrl)
-      : null;
   const loadFailed = snapshot.navStatus._tag === "LoadFailed" ? snapshot.navStatus : null;
   const poppedOut = serverTab ? serverPictureInPicture : Boolean(desktopOverlay?.pictureInPicture);
   const canPopOut = serverTab
