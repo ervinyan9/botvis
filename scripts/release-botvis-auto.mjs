@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Auto-detects OTA vs Shell changes since the latest vX.Y.Z tag, bumps/commits/pushes,
-// triggers release-botvis.yml, and runs iOS App Store build/upload/submit only when mobile native shell changed.
+// Auto-detects OTA vs Shell changes since the latest vX.Y.Z tag, commits pending workspace edits,
+// bumps/commits/pushes release metadata, triggers release-botvis.yml, and runs iOS App Store
+// build/upload/submit only when mobile native shell changed.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -20,25 +21,71 @@ const ASC_PRIVATE_KEY_PATH = NodePath.join(
   `.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8`,
 );
 const RELAY_URL = process.env.T3CODE_RELAY_URL || "https://botvis.youidian.com";
+const MAX_AUTO_STAGE_BYTES = 10 * 1024 * 1024; // 10 MiB
+const DISALLOWED_UNTRACKED_EXT_RE =
+  /\.(?:mp4|mov|mkv|avi|webm|dmg|pkg|exe|msi|apk|aab|ipa|zip|tar\.gz|tgz|7z|xcarchive)$/iu;
 
-function parseArgs(argv) {
+function printUsage() {
+  console.log(`Usage: node scripts/release-botvis-auto.mjs [options]
+
+Options:
+  --version <ver>        Explicit SemVer target (default: next patch above latest tag/package)
+  --mode <mode>          Force release mode: auto | ota | shell
+  --ios                  Force iOS App Store build, upload, and review submission
+  --no-ios               Skip iOS App Store build/upload even if mobile native files changed
+  --message, -m <text>   Commit message for auto-committing pending working-tree changes
+  --strict-clean         Fail if the working tree has uncommitted changes instead of auto-committing
+  --allow-dirty          Kept for backwards compatibility (auto-commit is now the default)
+  --skip-push            Skip git push to origin/main
+  --dry-run              Preview detected version, modes, and pending files without writing
+  -h, --help             Show this help message
+`);
+}
+
+export function parseArgs(argv) {
   const opts = {
     dryRun: false,
     version: "",
     forceMode: "", // "ota" | "shell" | "auto"
     forceIos: null, // true | false | null (auto)
     skipPush: false,
-    allowDirty: false,
+    strictClean: false,
+    allowDirty: true,
+    commitMessage: "",
+    help: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--dry-run") opts.dryRun = true;
-    else if (arg === "--version" && argv[i + 1]) opts.version = argv[++i];
+    else if (arg === "--version" && argv[i + 1]) opts.version = argv[++i].replace(/^[vV]/u, "");
+    else if (arg.startsWith("--version="))
+      opts.version = arg.slice("--version=".length).replace(/^[vV]/u, "");
     else if (arg === "--mode" && argv[i + 1]) opts.forceMode = argv[++i];
+    else if (arg.startsWith("--mode=")) opts.forceMode = arg.slice("--mode=".length);
     else if (arg === "--ios") opts.forceIos = true;
     else if (arg === "--no-ios") opts.forceIos = false;
     else if (arg === "--skip-push") opts.skipPush = true;
-    else if (arg === "--allow-dirty") opts.allowDirty = true;
+    else if (arg === "--allow-dirty") {
+      opts.allowDirty = true;
+      opts.strictClean = false;
+    } else if (arg === "--strict-clean" || arg === "--no-auto-commit") {
+      opts.strictClean = true;
+      opts.allowDirty = false;
+    } else if ((arg === "--message" || arg === "-m") && argv[i + 1]) {
+      opts.commitMessage = argv[++i];
+    } else if (arg.startsWith("--message=")) {
+      opts.commitMessage = arg.slice("--message=".length);
+    } else if (arg === "-h" || arg === "--help") {
+      opts.help = true;
+    } else {
+      throw new Error(`Unknown argument: ${arg}`);
+    }
+  }
+  if (opts.forceMode && !["auto", "ota", "shell"].includes(opts.forceMode)) {
+    throw new Error(`Invalid --mode "${opts.forceMode}". Expected auto, ota, or shell.`);
+  }
+  if (opts.version && !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(opts.version)) {
+    throw new Error(`Invalid --version "${opts.version}". Expected SemVer such as 1.1.17.`);
   }
   return opts;
 }
@@ -62,42 +109,188 @@ function capture(command, args, options = {}) {
   return (result.stdout || "").trim();
 }
 
-function getLatestReleaseTag() {
-  const tags = capture("git", ["tag", "--sort=-version:refname", "-l", "v[0-9]*.[0-9]*.[0-9]*"])
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((tag) => /^v\d+\.\d+\.\d+$/.test(tag));
-  return tags[0] ?? "v1.0.0";
+export function compareSemver(a, b) {
+  const parse = (raw) => {
+    const match = /^v?(\d+)\.(\d+)\.(\d+)$/u.exec(String(raw ?? "").trim());
+    if (!match) return null;
+    return [Number(match[1]), Number(match[2]), Number(match[3])];
+  };
+  const pa = parse(a);
+  const pb = parse(b);
+  if (!pa && !pb) return 0;
+  if (!pa) return -1;
+  if (!pb) return 1;
+  for (let i = 0; i < 3; i += 1) {
+    if (pa[i] !== pb[i]) return pa[i] - pb[i];
+  }
+  return 0;
 }
 
-function bumpPatchVersion(tag) {
-  const match = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(tag);
+export function bumpPatchVersion(tag) {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)$/u.exec(String(tag ?? "").trim());
   if (!match) throw new Error(`Invalid release tag: ${tag}`);
   return `${match[1]}.${match[2]}.${Number(match[3]) + 1}`;
 }
 
-function listAllChangedFilesSince(baseTag) {
-  const committed = capture("git", ["diff", "--name-only", `${baseTag}..HEAD`], { allowFail: true })
+export function resolveNextVersion({ explicitVersion = "", latestTag, currentPkgVersion = "" }) {
+  if (explicitVersion) return explicitVersion.replace(/^[vV]/u, "");
+  const latestTagVersion = String(latestTag ?? "v1.0.0").replace(/^[vV]/u, "");
+  const highest =
+    currentPkgVersion && compareSemver(currentPkgVersion, latestTagVersion) > 0
+      ? currentPkgVersion
+      : latestTagVersion;
+  return bumpPatchVersion(highest);
+}
+
+export function isDisallowedUntrackedFile(filePath, sizeBytes = 0) {
+  const normalized = String(filePath ?? "")
+    .trim()
+    .replace(/\\/gu, "/");
+  if (!normalized) return { disallowed: true, reason: "empty path" };
+  if (DISALLOWED_UNTRACKED_EXT_RE.test(normalized)) {
+    return { disallowed: true, reason: "media or build artifact extension" };
+  }
+  if (Number.isFinite(sizeBytes) && sizeBytes > MAX_AUTO_STAGE_BYTES) {
+    const sizeMiB = (sizeBytes / (1024 * 1024)).toFixed(1);
+    return { disallowed: true, reason: `exceeds 10 MiB (${sizeMiB} MiB)` };
+  }
+  return { disallowed: false, reason: "" };
+}
+
+export function partitionUntrackedFiles(files, getFileSizeBytes) {
+  const safe = [];
+  const skipped = [];
+  for (const rawFile of files) {
+    const file = String(rawFile ?? "").trim();
+    if (!file) continue;
+    let sizeBytes = 0;
+    try {
+      sizeBytes = getFileSizeBytes ? getFileSizeBytes(file) : 0;
+    } catch {
+      sizeBytes = 0;
+    }
+    const check = isDisallowedUntrackedFile(file, sizeBytes);
+    if (check.disallowed) {
+      skipped.push({ file, reason: check.reason });
+    } else {
+      safe.push(file);
+    }
+  }
+  return { safe, skipped };
+}
+
+function deriveScopeLabel(filePath) {
+  const normalized = filePath.replace(/\\/gu, "/");
+  const parts = normalized.split("/");
+  if (parts[0] === "apps" && parts[1]) {
+    if (parts[1] === "desktop-wails") return "desktop";
+    return parts[1];
+  }
+  if (parts[0] === "packages" && parts[1]) {
+    if (parts[1].startsWith("botvis-")) return "botvis";
+    if (parts[1].startsWith("tasks-")) return "tasks";
+    if (parts[1].startsWith("computer-use-")) return "computer-use";
+    return parts[1];
+  }
+  if (parts[0] === "scripts") return "scripts";
+  if (parts[0] === "docs") return "docs";
+  return "repo";
+}
+
+export function buildPendingChangesCommitMessage(files, nextVersion, customMessage = "") {
+  const trimmedCustom = String(customMessage ?? "").trim();
+  if (trimmedCustom.length > 0) {
+    return { subject: trimmedCustom, body: "" };
+  }
+
+  const areaCounts = new Map();
+  const scopeCounts = new Map();
+  for (const rawFile of files) {
+    const file = String(rawFile ?? "")
+      .trim()
+      .replace(/\\/gu, "/");
+    if (!file) continue;
+    const scope = deriveScopeLabel(file);
+    scopeCounts.set(scope, (scopeCounts.get(scope) ?? 0) + 1);
+    const parts = file.split("/");
+    const area = parts.length >= 2 ? `${parts[0]}/${parts[1]}` : parts[0];
+    areaCounts.set(area, (areaCounts.get(area) ?? 0) + 1);
+  }
+
+  const topScopes = [...scopeCounts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 3)
+    .map(([scope]) => scope);
+  const scopePart = topScopes.length > 0 ? topScopes.join(",") : "workspace";
+
+  const areaLines = [...areaCounts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 8)
+    .map(([area, count]) => `- ${area} (${count} ${count === 1 ? "file" : "files"})`);
+
+  return {
+    subject: `chore(${scopePart}): commit pending updates before v${nextVersion}`,
+    body: areaLines.join("\n"),
+  };
+}
+
+function getLatestReleaseTag() {
+  const tags = capture("git", ["tag", "--sort=-version:refname", "-l", "v[0-9]*.[0-9]*.[0-9]*"])
     .split("\n")
-    .filter(Boolean);
+    .map((line) => line.trim())
+    .filter((tag) => /^v\d+\.\d+\.\d+$/u.test(tag));
+  return tags[0] ?? "v1.0.0";
+}
+
+function readCurrentServerVersion() {
+  try {
+    const pkg = JSON.parse(
+      NodeFS.readFileSync(NodePath.join(REPO_ROOT, "apps/server/package.json"), "utf8"),
+    );
+    return typeof pkg?.version === "string" ? pkg.version.trim() : "";
+  } catch {
+    return "";
+  }
+}
+
+function inspectWorkingTree() {
   const unstaged = capture("git", ["diff", "--name-only"], { allowFail: true })
     .split("\n")
     .filter(Boolean);
   const staged = capture("git", ["diff", "--cached", "--name-only"], { allowFail: true })
     .split("\n")
     .filter(Boolean);
-  const untracked = capture("git", ["ls-files", "--others", "--exclude-standard"], {
+  const rawUntracked = capture("git", ["ls-files", "--others", "--exclude-standard"], {
     allowFail: true,
   })
     .split("\n")
     .filter(Boolean);
-  return [...new Set([...committed, ...unstaged, ...staged, ...untracked])];
+  const { safe: safeUntracked, skipped: skippedUntracked } = partitionUntrackedFiles(
+    rawUntracked,
+    (relPath) => NodeFS.statSync(NodePath.join(REPO_ROOT, relPath)).size,
+  );
+  const trackedChanges = [...new Set([...unstaged, ...staged])];
+  const pendingFiles = [...new Set([...trackedChanges, ...safeUntracked])];
+  return {
+    trackedChanges,
+    safeUntracked,
+    skippedUntracked,
+    pendingFiles,
+  };
+}
+
+function listAllChangedFilesSince(baseTag, workingTree) {
+  const committed = capture("git", ["diff", "--name-only", `${baseTag}..HEAD`], { allowFail: true })
+    .split("\n")
+    .filter(Boolean);
+  return [...new Set([...committed, ...workingTree.pendingFiles])];
 }
 
 function readCurrentIosBuildNumber() {
   const configPath = NodePath.join(REPO_ROOT, "apps/mobile/app.config.ts");
+  if (!NodeFS.existsSync(configPath)) return 1;
   const content = NodeFS.readFileSync(configPath, "utf8");
-  const match = /buildNumber:\s*"(\d+)"/.exec(content);
+  const match = /buildNumber:\s*"(\d+)"/u.exec(content);
   return match ? Number(match[1]) : 1;
 }
 
@@ -107,23 +300,27 @@ function bumpVersionFiles(nextVersion, nextIosBuild, includeMobile) {
     "apps/web/package.json",
     "packages/contracts/package.json",
   ];
-  const touchedFiles = [...jsonFiles];
+  const touchedFiles = [];
   for (const rel of jsonFiles) {
     const abs = NodePath.join(REPO_ROOT, rel);
+    if (!NodeFS.existsSync(abs)) continue;
     const raw = NodeFS.readFileSync(abs, "utf8");
-    const updated = raw.replace(/"version":\s*"[^"]+"/, `"version": "${nextVersion}"`);
+    const updated = raw.replace(/"version":\s*"[^"]+"/u, `"version": "${nextVersion}"`);
     NodeFS.writeFileSync(abs, updated, "utf8");
+    touchedFiles.push(rel);
   }
   if (includeMobile) {
     const configPath = NodePath.join(REPO_ROOT, "apps/mobile/app.config.ts");
-    let content = NodeFS.readFileSync(configPath, "utf8");
-    content = content.replace(
-      /(version:\s*repoEnv\.T3CODE_MOBILE_VERSION\s*\?\?\s*)"[^"]+"/,
-      `$1"${nextVersion}"`,
-    );
-    content = content.replace(/buildNumber:\s*"\d+"/, `buildNumber: "${nextIosBuild}"`);
-    NodeFS.writeFileSync(configPath, content, "utf8");
-    touchedFiles.push("apps/mobile/app.config.ts");
+    if (NodeFS.existsSync(configPath)) {
+      let content = NodeFS.readFileSync(configPath, "utf8");
+      content = content.replace(
+        /(version:\s*repoEnv\.T3CODE_MOBILE_VERSION\s*\?\?\s*)"[^"]+"/u,
+        `$1"${nextVersion}"`,
+      );
+      content = content.replace(/buildNumber:\s*"\d+"/u, `buildNumber: "${nextIosBuild}"`);
+      NodeFS.writeFileSync(configPath, content, "utf8");
+      touchedFiles.push("apps/mobile/app.config.ts");
+    }
   }
   return touchedFiles;
 }
@@ -350,13 +547,50 @@ print(f"[ASC] Submitted v{VERSION_STRING} (build {TARGET_BUILD}): {submitted['da
 
 function main() {
   const opts = parseArgs(process.argv.slice(2));
+  if (opts.help) {
+    printUsage();
+    return;
+  }
 
-  console.log("==> Fetching latest tags from origin...");
-  run("git", ["fetch", "origin", "--tags"]);
+  console.log("==> Fetching latest main & tags from origin...");
+  run("git", ["fetch", "origin", "main", "--tags"]);
+
+  if (!opts.skipPush && !opts.dryRun) {
+    const currentBranch = capture("git", ["rev-parse", "--abbrev-ref", "HEAD"]);
+    if (currentBranch !== "main") {
+      throw new Error(
+        `Current branch is "${currentBranch}". Switch to "main" before releasing, or pass --skip-push.`,
+      );
+    }
+    const behindCount = Number(capture("git", ["rev-list", "--count", "HEAD..origin/main"]) || "0");
+    if (behindCount > 0) {
+      throw new Error(
+        `Local main is behind origin/main by ${behindCount} commit(s). Run "git pull --rebase origin main" first.`,
+      );
+    }
+  }
 
   const baseTag = getLatestReleaseTag();
-  const nextVersion = opts.version || bumpPatchVersion(baseTag);
-  const changedFiles = listAllChangedFilesSince(baseTag);
+  const currentPkgVersion = readCurrentServerVersion();
+  const nextVersion = resolveNextVersion({
+    explicitVersion: opts.version,
+    latestTag: baseTag,
+    currentPkgVersion,
+  });
+  const workingTree = inspectWorkingTree();
+  const changedFiles = listAllChangedFilesSince(baseTag, workingTree);
+
+  if (workingTree.skippedUntracked.length > 0) {
+    console.warn(
+      `\n[warn] Skipping ${workingTree.skippedUntracked.length} untracked large/media file(s) from auto-release:`,
+    );
+    for (const item of workingTree.skippedUntracked.slice(0, 10)) {
+      console.warn(`  - ${item.file} (${item.reason})`);
+    }
+    if (workingTree.skippedUntracked.length > 10) {
+      console.warn(`  ... and ${workingTree.skippedUntracked.length - 10} more`);
+    }
+  }
 
   if (changedFiles.length === 0 && !opts.forceMode) {
     console.log(`No changes detected since ${baseTag}. Nothing to release.`);
@@ -378,6 +612,9 @@ function main() {
     `Next version:  ${nextVersion}${needsIosSubmit ? ` (iOS build ${nextIosBuild})` : ""}`,
   );
   console.log(`Changed files: ${changedFiles.length}`);
+  if (workingTree.pendingFiles.length > 0) {
+    console.log(`Pending edits: ${workingTree.pendingFiles.length} (will auto-commit before bump)`);
+  }
   console.log(`Desktop mode:  ${classified.desktopMode}`);
   console.log(`Mobile mode:   ${classified.mobileMode}`);
   console.log(`Release mode:  ${releaseMode}`);
@@ -390,33 +627,54 @@ function main() {
     return;
   }
 
-  const preBumpDirty = capture("git", ["status", "--porcelain"]);
-  if (preBumpDirty.length > 0 && !opts.allowDirty) {
-    throw new Error(
-      [
-        "Working tree has uncommitted changes. Commit your feature/fix changes with descriptive commit messages first so git history and release notes capture what actually changed.",
-        "If you intentionally want to bundle uncommitted edits into the release-prep commit, re-run with --allow-dirty.",
-      ].join("\n"),
+  if (workingTree.pendingFiles.length > 0) {
+    if (opts.strictClean) {
+      throw new Error(
+        [
+          "Working tree has uncommitted changes and --strict-clean was passed.",
+          "Commit your changes first, or re-run without --strict-clean to auto-commit them before the version bump.",
+        ].join("\n"),
+      );
+    }
+
+    const commitMsg = buildPendingChangesCommitMessage(
+      workingTree.pendingFiles,
+      nextVersion,
+      opts.commitMessage,
     );
+    console.log(
+      `\n==> Auto-committing ${workingTree.pendingFiles.length} pending working-tree file(s)...`,
+    );
+    if (workingTree.trackedChanges.length > 0) {
+      run("git", ["add", "-u"]);
+    }
+    if (workingTree.safeUntracked.length > 0) {
+      run("git", ["add", "--", ...workingTree.safeUntracked]);
+    }
+    const stagedPending = capture("git", ["diff", "--cached", "--name-only"]);
+    if (stagedPending.length > 0) {
+      const commitArgs = ["commit", "-m", commitMsg.subject];
+      if (commitMsg.body) {
+        commitArgs.push("-m", commitMsg.body);
+      }
+      run("git", commitArgs);
+    }
   }
 
   const bumpedFiles = bumpVersionFiles(nextVersion, nextIosBuild, needsIosSubmit);
-
-  const dirty = capture("git", ["status", "--porcelain"]);
-  if (dirty.length > 0) {
-    console.log(`\n==> Committing version bump for Botvis v${nextVersion}...`);
-    if (opts.allowDirty) {
-      run("git", ["add", "-A"]);
-    } else {
-      run("git", ["add", "--", ...bumpedFiles]);
+  if (bumpedFiles.length > 0) {
+    run("git", ["add", "--", ...bumpedFiles]);
+    const stagedBump = capture("git", ["diff", "--cached", "--name-only"]);
+    if (stagedBump.length > 0) {
+      console.log(`\n==> Committing version bump for Botvis v${nextVersion}...`);
+      run("git", [
+        "commit",
+        "-m",
+        `chore(release): prepare Botvis v${nextVersion}`,
+        "-m",
+        `- Release mode: ${releaseMode} (desktop=${classified.desktopMode}, mobile=${classified.mobileMode}, iosSubmit=${needsIosSubmit})`,
+      ]);
     }
-    run("git", [
-      "commit",
-      "-m",
-      `chore(release): prepare Botvis v${nextVersion}`,
-      "-m",
-      `- Release mode: ${releaseMode} (desktop=${classified.desktopMode}, mobile=${classified.mobileMode}, iosSubmit=${needsIosSubmit})`,
-    ]);
   }
 
   if (!opts.skipPush) {
@@ -451,6 +709,9 @@ function main() {
     "--limit",
     "3",
   ]);
+  console.log(
+    `Workflow URL: https://github.com/${GITHUB_REPO}/actions/workflows/release-botvis.yml`,
+  );
 
   if (needsIosSubmit) {
     buildUploadAndSubmitIos(nextVersion, nextIosBuild);
@@ -459,4 +720,8 @@ function main() {
   console.log(`\n✅ Botvis v${nextVersion} release pipeline triggered successfully!`);
 }
 
-main();
+const isEntrypoint =
+  process.argv[1] && NodePath.resolve(process.argv[1]) === NodeURL.fileURLToPath(import.meta.url);
+if (isEntrypoint) {
+  main();
+}
