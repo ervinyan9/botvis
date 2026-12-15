@@ -17,6 +17,7 @@ import {
   findMatchingExecutionThreads,
   formatMobileRunDuration,
   formatScheduleRuleLabel,
+  resolveMobileTaskRunRowPresentation,
   resolveUnifiedScheduleStatus,
   sortUnifiedSchedules,
   summarizeMobileScheduleRuns,
@@ -593,6 +594,143 @@ describe("mobile schedule runs helpers", () => {
       pendingApproval: 0,
       running: 1,
       unread: 2,
+    });
+  });
+
+  it("matches desktop task run presentation for unread, read, running, and attention states", () => {
+    const t = (_en: string, zh: string) => zh;
+
+    expect(
+      resolveMobileTaskRunRowPresentation({
+        status: "completed",
+        isUnread: true,
+        t,
+      }),
+    ).toMatchObject({
+      indicatorKind: "completed",
+      statusTone: {
+        label: "成功",
+        pillClassName: "bg-adaptive-emerald-500-a12-a16",
+        textClassName: "text-adaptive-emerald-700-300",
+        dotClassName: "bg-adaptive-emerald-600-400",
+      },
+      titleColorClassName: "text-foreground",
+      titleBold: true,
+      titlePulse: false,
+    });
+
+    // Read settled runs clear semantic green/red colors and indicators to match desktop.
+    expect(
+      resolveMobileTaskRunRowPresentation({
+        status: "completed",
+        isUnread: false,
+        t,
+      }),
+    ).toMatchObject({
+      indicatorKind: null,
+      statusTone: {
+        label: "成功",
+        pillClassName: "border border-border-subtle bg-grouped-card",
+        textClassName: "text-foreground-muted",
+        muted: true,
+      },
+      titleColorClassName: "text-foreground-muted",
+      titleBold: false,
+      titlePulse: false,
+      summaryColorClassName: "text-foreground-muted opacity-75",
+    });
+
+    expect(
+      resolveMobileTaskRunRowPresentation({
+        status: "failed",
+        isUnread: true,
+        t,
+      }),
+    ).toMatchObject({
+      indicatorKind: "failed",
+      statusTone: {
+        label: "失败",
+        pillClassName: "bg-danger",
+        textClassName: "text-danger-foreground",
+        dotClassName: "bg-danger-foreground",
+      },
+      titleColorClassName: "text-adaptive-red-700-300",
+      titleBold: true,
+      errorTextClassName: "text-danger-foreground",
+    });
+
+    expect(
+      resolveMobileTaskRunRowPresentation({
+        status: "failed",
+        isUnread: false,
+        t,
+      }),
+    ).toMatchObject({
+      indicatorKind: null,
+      statusTone: {
+        label: "失败",
+        pillClassName: "border border-border-subtle bg-grouped-card",
+        textClassName: "text-foreground-muted",
+        muted: true,
+      },
+      titleColorClassName: "text-foreground-muted",
+      titleBold: false,
+      errorBoxClassName: "border-border-subtle bg-grouped-card",
+      errorTextClassName: "text-foreground-muted",
+    });
+
+    expect(
+      resolveMobileTaskRunRowPresentation({
+        status: "running",
+        isUnread: false,
+        t,
+      }),
+    ).toMatchObject({
+      indicatorKind: "running",
+      statusTone: {
+        label: "运行中",
+        pillClassName: "bg-adaptive-sky-500-a12-a16",
+        textClassName: "text-adaptive-sky-700-300",
+      },
+      titleColorClassName: "text-foreground",
+      titleBold: true,
+      titlePulse: true,
+    });
+
+    expect(
+      resolveMobileTaskRunRowPresentation({
+        status: "running",
+        needsApproval: true,
+        isUnread: false,
+        t,
+      }),
+    ).toMatchObject({
+      indicatorKind: "approval",
+      statusTone: {
+        label: "等待我批准",
+        textClassName: "text-adaptive-amber-700-300",
+      },
+      titleColorClassName: "text-adaptive-amber-700-300",
+      titleBold: true,
+      titlePulse: false,
+    });
+
+    expect(
+      resolveMobileTaskRunRowPresentation({
+        status: "running",
+        needsInput: true,
+        isUnread: false,
+        t,
+      }),
+    ).toMatchObject({
+      indicatorKind: "input",
+      statusTone: {
+        label: "等待我回复",
+        textClassName: "text-adaptive-indigo-600-300",
+      },
+      titleColorClassName: "text-adaptive-indigo-600-300",
+      titleBold: true,
+      titlePulse: false,
     });
   });
 });

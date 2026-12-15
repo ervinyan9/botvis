@@ -12934,11 +12934,20 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             // request was dismissed and may be asked another way.
             return { action: "cancel" } satisfies ElicitationResult;
           }
+          const activePermissionMode = (yield* Ref.get(queryContext))?.permissionMode;
+          const allowsBuiltInMcpAutoApprove =
+            (context.input.runtimePolicy.runtimeMode === "full-access" &&
+              context.queryPolicy.permissionMode === "bypassPermissions" &&
+              activePermissionMode === "bypassPermissions") ||
+            ((context.input.runtimePolicy.runtimeMode === "auto-accept-edits" ||
+              context.input.runtimePolicy.runtimeMode === "auto") &&
+              (context.queryPolicy.permissionMode === "acceptEdits" ||
+                context.queryPolicy.permissionMode === "bypassPermissions") &&
+              (activePermissionMode === "acceptEdits" ||
+                activePermissionMode === "bypassPermissions"));
           if (
             request.serverName === CLAUDE_T3_MCP_SERVER &&
-            context.input.runtimePolicy.runtimeMode === "full-access" &&
-            context.queryPolicy.permissionMode === "bypassPermissions" &&
-            (yield* Ref.get(queryContext))?.permissionMode === "bypassPermissions" &&
+            allowsBuiltInMcpAutoApprove &&
             (yield* mcpSessions.read(context.input.threadId)) !== undefined
           ) {
             return acceptance;

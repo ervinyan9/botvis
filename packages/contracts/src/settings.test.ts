@@ -67,6 +67,9 @@ describe("storage cleanup settings", () => {
       worktreeKeepWhen: "uncommitted-changes",
       browserArtifactsAfterDays: null,
       logsAfterDays: null,
+      botScheduleAutoArchiveAfterDays: 7,
+      botConversationAutoArchiveAfterDays: null,
+      botConversationCompactAfterDays: 15,
     });
   });
 

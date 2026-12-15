@@ -581,6 +581,9 @@ export interface Conversation {
   title: string;
   scope: ConversationScope;
   projectId: string | null;
+  archivedAt?: string | null | undefined;
+  compactedAt?: string | null | undefined;
+  compactedSummary?: string | null | undefined;
   createdAt: string;
   updatedAt: string;
 }
@@ -1083,6 +1086,8 @@ export interface SecretMetadata {
   allowedBotIds: string[];
   allowedSkillIds: string[];
   requireApproval: boolean;
+  hasValue?: boolean;
+  expiresAt: string | null;
   createdAt: string;
   updatedAt: string;
   lastUsedAt: string | null;

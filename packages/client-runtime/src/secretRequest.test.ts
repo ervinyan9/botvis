@@ -8,6 +8,7 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  resolveSecretExpirationChoice,
   secretRequestAnswerInput,
   secretRequestDisplay,
   secretRequestFailureMessage,
@@ -24,6 +25,53 @@ describe("secretRequestDisplay", () => {
     });
     expect(secretRequestDisplay({ secretStatus: "saved" }, "inherited")).toMatchObject({
       outcome: "saved",
+    });
+    expect(
+      secretRequestDisplay(
+        { secretStatus: "saved", expiresAt: "2027-03-15T23:59:59.999Z" },
+        "local",
+      ),
+    ).toEqual({
+      kind: "answered",
+      outcome: "saved",
+      label: "Saved securely · expires 2027-03-15",
+    });
+  });
+});
+
+describe("resolveSecretExpirationChoice", () => {
+  const fixedNowMs = Date.parse("2026-12-15T00:00:00.000Z");
+
+  it("supports never, positive days, and specific YYYY-MM-DD dates", () => {
+    expect(
+      resolveSecretExpirationChoice({ mode: "never", days: "30", date: "2027-01-01" }, fixedNowMs),
+    ).toEqual({ ok: true, expiresAt: undefined });
+    expect(
+      resolveSecretExpirationChoice({ mode: "days", days: "30", date: "" }, fixedNowMs),
+    ).toEqual({ ok: true, expiresAt: "2027-01-14T00:00:00.000Z" });
+    expect(
+      resolveSecretExpirationChoice({ mode: "date", days: "", date: "2027-03-15" }, fixedNowMs),
+    ).toEqual({ ok: true, expiresAt: "2027-03-15T23:59:59.999Z" });
+    expect(
+      resolveSecretExpirationChoice({ mode: "days", days: "0", date: "" }, fixedNowMs),
+    ).toEqual({ ok: false, reason: "invalid_days" });
+    expect(
+      resolveSecretExpirationChoice({ mode: "date", days: "", date: "2027-02-30" }, fixedNowMs),
+    ).toEqual({ ok: false, reason: "invalid_date" });
+  });
+
+  it("forwards normalized expiresAt through secretRequestAnswerInput", () => {
+    const item = { id: TurnItemId.make("item-1"), threadId: ThreadId.make("thread-1") };
+    expect(
+      secretRequestAnswerInput(item, {
+        type: "save",
+        secret: "npm_secret",
+        expiresAt: "2027-03-15",
+      })?.answer,
+    ).toEqual({
+      type: "save",
+      secret: "npm_secret",
+      expiresAt: "2027-03-15T23:59:59.999Z",
     });
   });
 });

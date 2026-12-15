@@ -226,6 +226,26 @@ it.effect("a secret provider reference is read once and saved like a typed value
 );
 
 it.effect(
+  "a saved answer normalizes and records optional expiresAt without leaking the secret",
+  () =>
+    withService(({ service, dispatched }) =>
+      Effect.gen(function* () {
+        yield* service.answer({
+          threadId,
+          turnItemId,
+          answer: { type: "save", secret: "npm_tok_expiring", expiresAt: "2027-03-15" },
+        });
+        assert.include(dispatched[0] as object, {
+          type: "secret_request.record",
+          secretStatus: "saved",
+          expiresAt: "2027-03-15T23:59:59.999Z",
+        });
+        assert.notInclude(JSON.stringify(dispatched), "npm_tok_expiring");
+      }),
+    ),
+);
+
+it.effect(
   "an unreadable reference leaves the request pending, and a retry after unlocking works",
   () => {
     const { state, layer } = fakeVault();

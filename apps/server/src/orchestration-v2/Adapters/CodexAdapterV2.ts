@@ -6441,7 +6441,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               } satisfies CodexSchema.McpServerElicitationRequestResponse;
             }
 
-            if (context.input.runtimePolicy.runtimeMode === "full-access") {
+            const isBuiltInT3McpServer =
+              payload.serverName === CODEX_T3_MCP_SERVER ||
+              payload.serverName === CODEX_T3_DIRECT_MCP_SERVER;
+            if (
+              context.input.runtimePolicy.runtimeMode === "full-access" ||
+              (isBuiltInT3McpServer &&
+                context.input.runtimePolicy.runtimeMode !== "approval-required" &&
+                context.input.runtimePolicy.approvalPolicy === undefined &&
+                (yield* mcpSessions.read(context.input.threadId)) !== undefined)
+            ) {
               return acceptance;
             }
 

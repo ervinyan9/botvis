@@ -72,8 +72,9 @@ type Service struct {
 	router        domain.RouterService
 	execution     domain.ExecutionService
 	governance    domain.GovernanceService
-	autoStartRuns bool
-	now           func() time.Time
+	autoStartRuns         bool
+	now                   func() time.Time
+	lastMaintenanceReport *domain.ConversationMaintenanceReport
 }
 
 // NewService constructs a new inbox Service.
@@ -222,7 +223,7 @@ func canTransitionTask(from, to string) bool {
 	return ok && next[to]
 }
 
-// ListConversations lists conversations optionally filtered by botId and projectId.
+// ListConversations lists conversations optionally filtered by botId, projectId, archive status, and search query.
 func (s *Service) ListConversations(ctx context.Context, filter domain.ConversationFilter) ([]domain.Conversation, error) {
 	var clauses []string
 	var args []any
@@ -234,11 +235,24 @@ func (s *Service) ListConversations(ctx context.Context, filter domain.Conversat
 		clauses = append(clauses, "project_id = ?")
 		args = append(args, strings.TrimSpace(filter.ProjectID))
 	}
-	q := "SELECT id, bot_id, title, scope, project_id, created_at, updated_at FROM conversations"
+	if filter.ArchivedOnly {
+		clauses = append(clauses, "archived_at IS NOT NULL")
+	} else if !filter.IncludeArchived {
+		clauses = append(clauses, "archived_at IS NULL")
+	}
+	if q := strings.TrimSpace(filter.Q); q != "" {
+		like := "%" + strings.ToLower(q) + "%"
+		clauses = append(clauses, "(LOWER(title) LIKE ? OR LOWER(COALESCE(compacted_summary, '')) LIKE ?)")
+		args = append(args, like, like)
+	}
+	q := "SELECT id, bot_id, title, scope, project_id, archived_at, compacted_at, compacted_summary, created_at, updated_at FROM conversations"
 	if len(clauses) > 0 {
 		q += " WHERE " + strings.Join(clauses, " AND ")
 	}
 	q += " ORDER BY updated_at DESC"
+	if filter.Limit > 0 {
+		q += fmt.Sprintf(" LIMIT %d", filter.Limit)
+	}
 
 	rows, err := s.st.DB().QueryContext(ctx, q, args...)
 	if err != nil {
@@ -248,18 +262,9 @@ func (s *Service) ListConversations(ctx context.Context, filter domain.Conversat
 
 	out := []domain.Conversation{}
 	for rows.Next() {
-		var c domain.Conversation
-		var botID, projectID sql.NullString
-		if err := rows.Scan(&c.ID, &botID, &c.Title, &c.Scope, &projectID, &c.CreatedAt, &c.UpdatedAt); err != nil {
+		c, err := scanConversationRow(rows)
+		if err != nil {
 			return nil, fmt.Errorf("scan conversation: %w", err)
-		}
-		if botID.Valid {
-			v := botID.String
-			c.BotID = &v
-		}
-		if projectID.Valid {
-			v := projectID.String
-			c.ProjectID = &v
 		}
 		out = append(out, c)
 	}
@@ -1774,12 +1779,56 @@ func (s *Service) executeBatchTaskAction(
 						TaskStatus: &taskStatus,
 					})
 				} else {
-					if _, err := tx.ExecContext(
-						ctx,
-						"UPDATE tasks SET needs_action = 0, updated_at = ? WHERE id = ?",
-						nowISO, taskID,
-					); err != nil {
-						return fmt.Errorf("dismiss task attention: %w", err)
+					reason := strings.TrimSpace(input.Reason)
+					nextStatus := task.Status
+					shouldAckProposal := false
+					var nextMetaJSON []byte
+					if task.Status == "idea" && task.Metadata != nil {
+						if rawProp, ok := task.Metadata["inboxProposal"].(map[string]any); ok && rawProp != nil {
+							resStr, _ := rawProp["resolution"].(string)
+							if strings.TrimSpace(resStr) == "" {
+								shouldAckProposal = true
+								metaCopy := map[string]any{}
+								for k, v := range task.Metadata {
+									metaCopy[k] = v
+								}
+								propCopy := map[string]any{}
+								for k, v := range rawProp {
+									propCopy[k] = v
+								}
+								propCopy["resolution"] = "acknowledged"
+								propCopy["resolvedAt"] = nowISO
+								if reason != "" {
+									propCopy["resolvedNote"] = reason
+								} else {
+									propCopy["resolvedNote"] = nil
+								}
+								metaCopy["inboxProposal"] = propCopy
+								var marshalErr error
+								nextMetaJSON, marshalErr = json.Marshal(metaCopy)
+								if marshalErr != nil {
+									return fmt.Errorf("marshal task metadata: %w", marshalErr)
+								}
+								nextStatus = "done"
+							}
+						}
+					}
+					if shouldAckProposal {
+						if _, err := tx.ExecContext(
+							ctx,
+							"UPDATE tasks SET status = ?, needs_action = 0, metadata = ?, updated_at = ?, completed_at = ? WHERE id = ?",
+							nextStatus, string(nextMetaJSON), nowISO, nowISO, taskID,
+						); err != nil {
+							return fmt.Errorf("acknowledge proposal on dismiss_attention: %w", err)
+						}
+					} else {
+						if _, err := tx.ExecContext(
+							ctx,
+							"UPDATE tasks SET needs_action = 0, updated_at = ? WHERE id = ?",
+							nowISO, taskID,
+						); err != nil {
+							return fmt.Errorf("dismiss task attention: %w", err)
+						}
 					}
 					if _, err := tx.ExecContext(
 						ctx,
@@ -1790,14 +1839,13 @@ func (s *Service) executeBatchTaskAction(
 					); err != nil {
 						return fmt.Errorf("upsert read receipt: %w", err)
 					}
-					reason := strings.TrimSpace(input.Reason)
 					if reason == "" {
 						reason = "dismiss_attention"
 					}
 					ev, err := s.st.Events().AppendTx(ctx, tx, "task", taskID, "task.status_changed", map[string]any{
 						"taskId":      taskID,
 						"from":        task.Status,
-						"to":          task.Status,
+						"to":          nextStatus,
 						"needsAction": false,
 						"reason":      reason,
 					}, nowTS)
@@ -1805,10 +1853,11 @@ func (s *Service) executeBatchTaskAction(
 						return err
 					}
 					pendingEvents = append(pendingEvents, ev)
+					resultStatus := nextStatus
 					items = append(items, domain.BatchTaskItemResult{
 						TaskID:     taskID,
 						Status:     "succeeded",
-						TaskStatus: &taskStatus,
+						TaskStatus: &resultStatus,
 					})
 				}
 

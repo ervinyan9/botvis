@@ -44,16 +44,22 @@ interface ExportedSecretEntry {
   readonly allowedBotIds: string[];
   readonly allowedSkillIds: string[];
   readonly requireApproval: boolean;
+  readonly expiresAt?: string | null | undefined;
 }
 
+export type SecretAccessDeniedCode =
+  | "SECRET_ACCESS_DENIED"
+  | "SECRET_APPROVAL_REQUIRED"
+  | "SECRET_EXPIRED";
+
 export class SecretAccessDeniedError extends Error {
-  readonly code: "SECRET_ACCESS_DENIED" | "SECRET_APPROVAL_REQUIRED";
+  readonly code: SecretAccessDeniedCode;
   readonly secretKey: string;
 
   constructor(
     message: string,
     secretKey: string,
-    code: "SECRET_ACCESS_DENIED" | "SECRET_APPROVAL_REQUIRED" = "SECRET_ACCESS_DENIED",
+    code: SecretAccessDeniedCode = "SECRET_ACCESS_DENIED",
   ) {
     super(message);
     this.name = "SecretAccessDeniedError";
@@ -80,6 +86,8 @@ export interface CreateSecretInput {
   readonly allowedBotIds?: string[] | undefined;
   readonly allowedSkillIds?: string[] | undefined;
   readonly requireApproval?: boolean | undefined;
+  readonly expiresAt?: string | null | undefined;
+  readonly expiresInDays?: number | null | undefined;
   readonly actor?: string | undefined;
 }
 
@@ -93,6 +101,8 @@ export interface UpdateSecretInput {
   readonly allowedBotIds?: string[] | undefined;
   readonly allowedSkillIds?: string[] | undefined;
   readonly requireApproval?: boolean | undefined;
+  readonly expiresAt?: string | null | undefined;
+  readonly expiresInDays?: number | null | undefined;
   readonly actor?: string | undefined;
 }
 
@@ -111,6 +121,7 @@ export interface EphemeralSecretResolution {
   readonly secretId: string;
   readonly secretKey: string;
   readonly secretRef: string;
+  readonly expiresAt: string | null;
   readonly value: string;
   readonly redact: (text: string) => string;
 }
@@ -137,6 +148,7 @@ export interface MaterializedSecretItem {
   readonly secretId: string;
   readonly secretKey: string;
   readonly secretRef: string;
+  readonly expiresAt: string | null;
   readonly envName: string;
 }
 
@@ -164,10 +176,123 @@ export interface SecretImportEntryInput {
   readonly allowedBotIds?: string[] | undefined;
   readonly allowedSkillIds?: string[] | undefined;
   readonly requireApproval?: boolean | undefined;
+  readonly expiresAt?: string | null | undefined;
 }
 
 const SCRYPT_PARAMS = { N: 16384, r: 8, p: 1, keyLen: 32 } as const;
 const DEFAULT_EPHEMERAL_TTL_MS = 15 * 60 * 1000;
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+const MAX_EXPIRES_IN_DAYS = 36_500;
+const EXPIRING_SOON_DAYS = 7;
+const DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+export type SecretExpirationState = "never" | "active" | "expiring_soon" | "expired";
+
+export interface SecretExpirationInfo {
+  readonly status: SecretExpirationState;
+  readonly isExpired: boolean;
+  readonly expiresAt: string | null;
+  readonly daysRemaining: number | null;
+}
+
+export function normalizeSecretExpiresAt(raw: string): string {
+  const trimmed = raw.trim();
+  const dateOnly = DATE_ONLY_RE.exec(trimmed);
+  if (dateOnly) {
+    const year = Number(dateOnly[1]);
+    const month = Number(dateOnly[2]);
+    const day = Number(dateOnly[3]);
+    const utcEnd = new Date(Date.UTC(year, month - 1, day, 23, 59, 59, 999));
+    if (
+      utcEnd.getUTCFullYear() !== year ||
+      utcEnd.getUTCMonth() !== month - 1 ||
+      utcEnd.getUTCDate() !== day
+    ) {
+      throw new Error(`Invalid expiresAt date "${raw}"`);
+    }
+    return utcEnd.toISOString();
+  }
+  const parsedMs = Date.parse(trimmed);
+  if (!Number.isFinite(parsedMs)) {
+    throw new Error(
+      `Invalid expiresAt value "${raw}". Provide an ISO 8601 timestamp or YYYY-MM-DD date.`,
+    );
+  }
+  return new Date(parsedMs).toISOString();
+}
+
+export function resolveSecretExpiresAt(
+  input: {
+    readonly expiresAt?: string | null | undefined;
+    readonly expiresInDays?: number | null | undefined;
+  },
+  now: Date = new Date(),
+): { readonly specified: boolean; readonly value: string | null } {
+  const hasExplicitDate = typeof input.expiresAt === "string" && input.expiresAt.trim().length > 0;
+  const hasExplicitDays = input.expiresInDays !== undefined && input.expiresInDays !== null;
+  if (hasExplicitDate && hasExplicitDays) {
+    throw new Error("Provide either 'expiresAt' or 'expiresInDays', not both.");
+  }
+  if (hasExplicitDays) {
+    const days = input.expiresInDays;
+    if (
+      typeof days !== "number" ||
+      !Number.isFinite(days) ||
+      days <= 0 ||
+      days > MAX_EXPIRES_IN_DAYS
+    ) {
+      throw new Error(
+        `Invalid expiresInDays "${String(days)}". Expected a positive number up to ${MAX_EXPIRES_IN_DAYS}.`,
+      );
+    }
+    return {
+      specified: true,
+      value: new Date(now.getTime() + Math.round(days * MS_PER_DAY)).toISOString(),
+    };
+  }
+  if (hasExplicitDate) {
+    return { specified: true, value: normalizeSecretExpiresAt(input.expiresAt as string) };
+  }
+  if (
+    input.expiresInDays === null ||
+    input.expiresAt === null ||
+    (typeof input.expiresAt === "string" && input.expiresAt.trim() === "")
+  ) {
+    return { specified: true, value: null };
+  }
+  return { specified: false, value: null };
+}
+
+export function getSecretExpirationInfo(
+  expiresAt: string | null | undefined,
+  now: Date = new Date(),
+): SecretExpirationInfo {
+  if (!expiresAt) {
+    return { status: "never", isExpired: false, expiresAt: null, daysRemaining: null };
+  }
+  const ms = Date.parse(expiresAt);
+  if (!Number.isFinite(ms)) {
+    return { status: "never", isExpired: false, expiresAt: null, daysRemaining: null };
+  }
+  const diffMs = ms - now.getTime();
+  if (diffMs <= 0) {
+    return { status: "expired", isExpired: true, expiresAt, daysRemaining: 0 };
+  }
+  const daysRemaining = Math.ceil(diffMs / MS_PER_DAY);
+  return {
+    status: daysRemaining <= EXPIRING_SOON_DAYS ? "expiring_soon" : "active",
+    isExpired: false,
+    expiresAt,
+    daysRemaining,
+  };
+}
+
+export function isSecretExpired(
+  expiresAt: string | null | undefined,
+  now: Date = new Date(),
+): boolean {
+  return getSecretExpirationInfo(expiresAt, now).isExpired;
+}
 
 export function normalizeSecretKey(raw: string): string {
   return raw
@@ -227,6 +352,7 @@ function rowToSecretMetadata(row: Record<string, unknown>): SecretMetadata {
     allowedBotIds: parseJson<string[]>(row.allowed_bot_ids, []),
     allowedSkillIds: parseJson<string[]>(row.allowed_skill_ids, []),
     requireApproval: Boolean(row.require_approval),
+    expiresAt: row.expires_at ? String(row.expires_at) : null,
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
     lastUsedAt: row.last_used_at ? String(row.last_used_at) : null,
@@ -398,6 +524,10 @@ function parseJsonSecretPayload(payload: string): {
         allowedBotIds: Array.isArray(rec.allowedBotIds) ? rec.allowedBotIds.map(String) : [],
         allowedSkillIds: Array.isArray(rec.allowedSkillIds) ? rec.allowedSkillIds.map(String) : [],
         requireApproval: Boolean(rec.requireApproval),
+        expiresAt:
+          typeof rec.expiresAt === "string" && rec.expiresAt.trim()
+            ? normalizeSecretExpiresAt(rec.expiresAt)
+            : null,
       });
     }
     return { entries, warnings };
@@ -588,6 +718,28 @@ export class SecretVaultService {
     }
   }
 
+  private hasEncryptedRecord(
+    vault: EncryptedVaultFile,
+    meta: { readonly id: string; readonly key: string },
+  ): boolean {
+    const candidates = [
+      vault.entries[meta.key],
+      vault.records?.[meta.id],
+      vault.entries[meta.id],
+      vault.records?.[meta.key],
+    ];
+    return candidates.some(
+      (rec) =>
+        Boolean(rec) &&
+        typeof rec?.ivBase64 === "string" &&
+        rec.ivBase64.length > 0 &&
+        typeof rec.authTagBase64 === "string" &&
+        rec.authTagBase64.length > 0 &&
+        typeof rec.ciphertextBase64 === "string" &&
+        rec.ciphertextBase64.length > 0,
+    );
+  }
+
   private decryptSecretRecord(
     vault: EncryptedVaultFile,
     meta: { readonly id: string; readonly key: string },
@@ -699,7 +851,14 @@ export class SecretVaultService {
     const rows = this.db
       .prepare(`SELECT * FROM secret_metadata ${where} ORDER BY key ASC`)
       .all(...params) as Array<Record<string, unknown>>;
-    return rows.map(rowToSecretMetadata);
+    const vault = this.readVaultFile();
+    return rows.map((row) => {
+      const meta = rowToSecretMetadata(row);
+      return {
+        ...meta,
+        hasValue: this.hasEncryptedRecord(vault, meta),
+      };
+    });
   }
 
   /**
@@ -768,6 +927,8 @@ export class SecretVaultService {
       allowedSkillIds: input.allowedSkillIds ?? existing.allowedSkillIds,
       requireApproval:
         input.requireApproval !== undefined ? input.requireApproval : existing.requireApproval,
+      expiresAt: input.expiresAt,
+      expiresInDays: input.expiresInDays,
       actor: input.actor,
     });
     return { secret, created: false, updated: true };
@@ -778,7 +939,12 @@ export class SecretVaultService {
     const row = this.db
       .prepare("SELECT * FROM secret_metadata WHERE id = ? OR key = ?")
       .get(idOrKey, normalized) as Record<string, unknown> | undefined;
-    return row ? rowToSecretMetadata(row) : null;
+    if (!row) return null;
+    const meta = rowToSecretMetadata(row);
+    return {
+      ...meta,
+      hasValue: this.hasEncryptedRecord(this.readVaultFile(), meta),
+    };
   }
 
   createSecret(input: CreateSecretInput): SecretMetadata {
@@ -792,7 +958,9 @@ export class SecretVaultService {
       throw new Error(`Secret "${key}" already exists`);
     }
 
-    const nowIso = this.now().toISOString();
+    const nowDate = this.now();
+    const nowIso = nowDate.toISOString();
+    const resolvedExpiry = resolveSecretExpiresAt(input, nowDate);
     const meta: SecretMetadata = {
       id: id("sec"),
       key,
@@ -805,6 +973,8 @@ export class SecretVaultService {
       allowedBotIds: [...(input.allowedBotIds ?? [])],
       allowedSkillIds: [...(input.allowedSkillIds ?? [])],
       requireApproval: Boolean(input.requireApproval),
+      hasValue: true,
+      expiresAt: resolvedExpiry.specified ? resolvedExpiry.value : null,
       createdAt: nowIso,
       updatedAt: nowIso,
       lastUsedAt: null,
@@ -823,8 +993,8 @@ export class SecretVaultService {
       this.db
         .prepare(
           `INSERT INTO secret_metadata
-            (id, key, secret_ref, label, kind, scope, bot_id, project_id, allowed_bot_ids, allowed_skill_ids, require_approval, created_at, updated_at, last_used_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            (id, key, secret_ref, label, kind, scope, bot_id, project_id, allowed_bot_ids, allowed_skill_ids, require_approval, expires_at, created_at, updated_at, last_used_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           meta.id,
@@ -838,6 +1008,7 @@ export class SecretVaultService {
           JSON.stringify(meta.allowedBotIds),
           JSON.stringify(meta.allowedSkillIds),
           meta.requireApproval ? 1 : 0,
+          meta.expiresAt,
           meta.createdAt,
           meta.updatedAt,
           meta.lastUsedAt,
@@ -877,7 +1048,9 @@ export class SecretVaultService {
   updateSecret(secretId: string, patch: UpdateSecretInput): SecretMetadata {
     const current = this.getSecretMetadata(secretId);
     if (!current) throw new Error(`Secret "${secretId}" not found`);
-    const nowIso = this.now().toISOString();
+    const nowDate = this.now();
+    const nowIso = nowDate.toISOString();
+    const resolvedExpiry = resolveSecretExpiresAt(patch, nowDate);
     const updated: SecretMetadata = {
       ...current,
       label: patch.label !== undefined ? patch.label.trim() || current.key : current.label,
@@ -889,6 +1062,11 @@ export class SecretVaultService {
       allowedSkillIds: patch.allowedSkillIds ?? current.allowedSkillIds,
       requireApproval:
         patch.requireApproval !== undefined ? patch.requireApproval : current.requireApproval,
+      hasValue:
+        typeof patch.value === "string" && patch.value.length > 0
+          ? true
+          : (current.hasValue ?? false),
+      expiresAt: resolvedExpiry.specified ? resolvedExpiry.value : current.expiresAt,
       updatedAt: nowIso,
     };
 
@@ -911,7 +1089,7 @@ export class SecretVaultService {
         .prepare(
           `UPDATE secret_metadata
            SET secret_ref = ?, label = ?, kind = ?, scope = ?, bot_id = ?, project_id = ?,
-               allowed_bot_ids = ?, allowed_skill_ids = ?, require_approval = ?, updated_at = ?
+               allowed_bot_ids = ?, allowed_skill_ids = ?, require_approval = ?, expires_at = ?, updated_at = ?
            WHERE id = ?`,
         )
         .run(
@@ -924,6 +1102,7 @@ export class SecretVaultService {
           JSON.stringify(updated.allowedBotIds),
           JSON.stringify(updated.allowedSkillIds),
           updated.requireApproval ? 1 : 0,
+          updated.expiresAt,
           updated.updatedAt,
           updated.id,
         );
@@ -998,10 +1177,7 @@ export class SecretVaultService {
       throw new SecretAccessDeniedError(`Secret "${key}" not found in vault`, key);
     }
 
-    const deny = (
-      reason: string,
-      code: "SECRET_ACCESS_DENIED" | "SECRET_APPROVAL_REQUIRED" = "SECRET_ACCESS_DENIED",
-    ): never => {
+    const deny = (reason: string, code: SecretAccessDeniedCode = "SECRET_ACCESS_DENIED"): never => {
       this.recordAccessLog({
         secretId: meta.id,
         secretKey: meta.key,
@@ -1042,13 +1218,21 @@ export class SecretVaultService {
         "SECRET_APPROVAL_REQUIRED",
       );
     }
+    const nowDate = this.now();
+    if (isSecretExpired(meta.expiresAt, nowDate)) {
+      const expiredDate = meta.expiresAt!.slice(0, 10);
+      deny(
+        `Secret "${meta.key}" (${meta.secretRef}) expired on ${expiredDate} and needs to be renewed before use. Inform the user that this credential has expired and ask them to update it.`,
+        "SECRET_EXPIRED",
+      );
+    }
 
     const vault = this.readVaultFile();
     const value = this.decryptSecretRecord(vault, meta);
     if (value === null) {
       return deny(`Encrypted payload for secret "${meta.key}" is missing from vault file`);
     }
-    const nowIso = this.now().toISOString();
+    const nowIso = nowDate.toISOString();
     this.db
       .prepare("UPDATE secret_metadata SET last_used_at = ? WHERE id = ?")
       .run(nowIso, meta.id);
@@ -1072,6 +1256,7 @@ export class SecretVaultService {
       secretId: meta.id,
       secretKey: meta.key,
       secretRef: meta.secretRef,
+      expiresAt: meta.expiresAt,
       value,
       redact: (text: string) => (tokenPattern ? text.replace(tokenPattern, replacement) : text),
     };
@@ -1179,6 +1364,7 @@ export class SecretVaultService {
         secretId: resolution.secretId,
         secretKey: resolution.secretKey,
         secretRef: resolution.secretRef,
+        expiresAt: resolution.expiresAt,
         envName,
       })),
     };
@@ -1242,6 +1428,7 @@ export class SecretVaultService {
         allowedBotIds: meta.allowedBotIds,
         allowedSkillIds: meta.allowedSkillIds,
         requireApproval: meta.requireApproval,
+        expiresAt: meta.expiresAt,
       });
     }
 
@@ -1453,6 +1640,7 @@ export class SecretVaultService {
           allowedBotIds: rawEntry.allowedBotIds ?? [],
           allowedSkillIds: rawEntry.allowedSkillIds ?? [],
           requireApproval: Boolean(rawEntry.requireApproval),
+          expiresAt: rawEntry.expiresAt,
           actor,
         });
         existingByKey.set(created.key, created);
@@ -1497,6 +1685,7 @@ export class SecretVaultService {
             rawEntry.requireApproval !== undefined
               ? rawEntry.requireApproval
               : existing.requireApproval,
+          expiresAt: rawEntry.expiresAt !== undefined ? rawEntry.expiresAt : existing.expiresAt,
           actor,
         });
         overwritten += 1;
@@ -1523,6 +1712,7 @@ export class SecretVaultService {
           allowedBotIds: rawEntry.allowedBotIds ?? [],
           allowedSkillIds: rawEntry.allowedSkillIds ?? [],
           requireApproval: Boolean(rawEntry.requireApproval),
+          expiresAt: rawEntry.expiresAt,
           actor,
         });
         existingByKey.set(created.key, created);

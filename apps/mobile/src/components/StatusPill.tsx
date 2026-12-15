@@ -8,6 +8,7 @@ export interface StatusTone {
   readonly pillClassName: string;
   readonly textClassName: string;
   readonly dotClassName?: string;
+  readonly muted?: boolean;
 }
 
 export function StatusPill(
@@ -35,7 +36,7 @@ export function StatusPill(
       ) : null}
       <Text
         className={cn(
-          "font-t3-bold",
+          !props.muted && "font-t3-bold",
           size === "compact" ? "text-2xs" : "text-xs",
           props.textClassName,
         )}

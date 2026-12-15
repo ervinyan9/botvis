@@ -1424,4 +1424,118 @@ describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
       needsAction: false,
     });
   });
+
+  it("supports conversation archive, unarchive, bulk-archive, history listing, and maintenance routes", async () => {
+    const botId = "bot-conv-lifecycle";
+    await api(BOTVIS_HTTP_ROUTES.bots, {
+      method: "POST",
+      body: { id: botId, name: "Archive Test Bot", role: "worker" },
+    });
+
+    const initialList = await api(`${BOTVIS_HTTP_ROUTES.conversations}?botId=${botId}`);
+    const existingPrimary = (initialList.json.conversations as Array<{ id: string }>)[0]?.id;
+    let primaryId = existingPrimary;
+    if (!primaryId) {
+      const primaryRes = await api(BOTVIS_HTTP_ROUTES.conversations, {
+        method: "POST",
+        body: { title: "Primary Chat", botId },
+      });
+      expect(primaryRes.status).toBe(201);
+      primaryId = (primaryRes.json.conversation as { id: string }).id;
+    }
+
+    const extraRes = await api(BOTVIS_HTTP_ROUTES.conversations, {
+      method: "POST",
+      body: { title: "Extra Topic", botId },
+    });
+    expect(extraRes.status).toBe(201);
+    const extraId = (extraRes.json.conversation as { id: string }).id;
+
+    // Seed an old scheduled conversation directly so manual maintenance archives & compacts it.
+    const oldIso = "2020-01-01T00:00:00.000Z";
+    const seedStore = new BotvisControlPlane({ dbPath, skipSeed: true });
+    try {
+      seedStore.store.inbox.createConversation({
+        id: "conv_sched_route_old",
+        botId,
+        title: "Old Schedule Run",
+        createdAt: oldIso,
+        updatedAt: oldIso,
+      });
+      seedStore.store.inbox.addConversationMessage({
+        conversationId: "conv_sched_route_old",
+        senderType: "bot",
+        senderId: botId,
+        content: "Old schedule run succeeded with 4 items.",
+      });
+      seedStore.store.database.handle
+        .prepare("UPDATE conversations SET updated_at = ? WHERE id = ?")
+        .run(oldIso, "conv_sched_route_old");
+    } finally {
+      seedStore.close();
+    }
+
+    // Archive extra conversation -> excluded from default list, counted in archivedCountByBot.
+    const archiveRes = await api(
+      BOTVIS_HTTP_ROUTES.conversationArchive.replace(":conversationId", extraId),
+      { method: "POST" },
+    );
+    expect(archiveRes.status).toBe(200);
+    expect(
+      (archiveRes.json.conversation as { archivedAt?: string | null }).archivedAt,
+    ).toBeTruthy();
+
+    const activeList = await api(`${BOTVIS_HTTP_ROUTES.conversations}?botId=${botId}`);
+    expect(activeList.status).toBe(200);
+    expect((activeList.json.conversations as Array<{ id: string }>).map((c) => c.id)).not.toContain(
+      extraId,
+    );
+    expect(activeList.json.archivedCount).toBe(1);
+    expect((activeList.json.archivedCountByBot as Record<string, number>)[botId]).toBe(1);
+
+    // includeArchived=true returns archived conversations too.
+    const allList = await api(
+      `${BOTVIS_HTTP_ROUTES.conversations}?botId=${botId}&includeArchived=true`,
+    );
+    expect(allList.status).toBe(200);
+    expect((allList.json.conversations as Array<{ id: string }>).map((c) => c.id)).toContain(
+      extraId,
+    );
+
+    // Unarchive restores it back to active list.
+    const unarchiveRes = await api(
+      BOTVIS_HTTP_ROUTES.conversationUnarchive.replace(":conversationId", extraId),
+      { method: "POST" },
+    );
+    expect(unarchiveRes.status).toBe(200);
+    expect(
+      (unarchiveRes.json.conversation as { archivedAt?: string | null }).archivedAt,
+    ).toBeNull();
+
+    // Bulk archive skips primary conversation and archives the extra one.
+    const bulkRes = await api(BOTVIS_HTTP_ROUTES.conversationsBulkArchive, {
+      method: "POST",
+      body: { botId, conversationIds: [primaryId, extraId] },
+    });
+    expect(bulkRes.status).toBe(200);
+    expect(bulkRes.json.archivedIds).toEqual([extraId]);
+
+    // Trigger manual maintenance -> archives & compacts 20-day-old scheduled conversation.
+    const maintRes = await api(BOTVIS_HTTP_ROUTES.conversationsMaintenance, { method: "POST" });
+    expect(maintRes.status).toBe(200);
+    expect(maintRes.json.report as { archivedCount: number; compactedCount: number }).toMatchObject(
+      {
+        archivedCount: 1,
+        compactedCount: 1,
+      },
+    );
+
+    const compactedConvRes = await api(
+      BOTVIS_HTTP_ROUTES.conversationById.replace(":conversationId", "conv_sched_route_old"),
+    );
+    expect(compactedConvRes.status).toBe(200);
+    expect(
+      (compactedConvRes.json.conversation as { compactedSummary?: string }).compactedSummary,
+    ).toContain("Old schedule run succeeded");
+  });
 });

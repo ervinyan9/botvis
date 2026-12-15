@@ -95,6 +95,7 @@ import {
   useBotvisRefreshEffect,
   useBotvisStore,
 } from "../context/BotvisContext.tsx";
+import { isPendingInboxProposal } from "../contracts.ts";
 import {
   BOTVIS_V02_LABELS,
   normalizeBotvisLocale,
@@ -1587,6 +1588,13 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
           data-botvis-project-thread-strip=""
         >
           <div className="flex flex-wrap items-center gap-1.5">
+            {summary.tasks.length > 0 ? (
+              <span className="shrink-0 text-[11px] font-medium text-muted-foreground">
+                {summary.tasks.every((task) => isPendingInboxProposal(task))
+                  ? t("Inbox proposals", "本会话提交的待决策")
+                  : t("Spawned tasks", "本会话关联任务")}
+              </span>
+            ) : null}
             {summary.tasks.map((task) => {
               const targetDisplay = resolveTaskTargetDisplay({
                 task,
@@ -1598,7 +1606,7 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
                   key={task.id}
                   className="inline-flex items-center gap-1.5 rounded-md border border-border/70 bg-background/80 px-2 py-0.5"
                 >
-                  <TaskStatusBadge status={task.status} />
+                  <TaskStatusBadge status={task.status} task={task} />
                   <button
                     type="button"
                     onClick={() => openTaskConversation(task)}
@@ -1615,7 +1623,7 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
                   ) : null}
                   <button
                     type="button"
-                    onClick={() => openTaskConversation(task)}
+                    onClick={() => openBotvisTaskDrawer(task.id)}
                     className="text-[11px] text-primary hover:underline"
                   >
                     {t("Details", "详情")}
@@ -1996,7 +2004,7 @@ export function BotvisThreadMessageFooter(props: ExperimentalWebChatMessageFoote
               >
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <TaskStatusBadge status={task.status} />
+                    <TaskStatusBadge status={task.status} task={task} />
                     <button
                       type="button"
                       onClick={openTaskConversation}

@@ -28,6 +28,7 @@ import { SettingsScreen } from "./components/SettingsScreen";
 import type { SettingsPageTarget } from "./components/settings-page-targets";
 import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
 import { filterSettingsSections } from "./settings-search";
+import { useNativeAppUpdate } from "../updates/useNativeAppUpdate";
 import { usePaneRole } from "../../components/ui/Pane";
 import { useGT, useMessages } from "gt-react-native";
 
@@ -224,6 +225,7 @@ function useSettingsIndexSections(): SettingsListSection[] {
   const gt = useGT();
   const { selectedTargets } = useSettingsEnvironmentFilter();
   const defaultAgentValue = useDefaultAgentSummaryValue();
+  const nativeUpdate = useNativeAppUpdate();
   const noServerTargets = selectedTargets.length === 0;
   const page = (
     target: SettingsPageTarget,
@@ -258,7 +260,16 @@ function useSettingsIndexSections(): SettingsListSection[] {
       ],
     },
     {
-      rows: [page("SettingsAbout", "info.circle", gt("About"))],
+      rows: [
+        page(
+          "SettingsAbout",
+          "info.circle",
+          gt("About"),
+          nativeUpdate.available
+            ? { value: `v${nativeUpdate.available.latestVersion}` }
+            : undefined,
+        ),
+      ],
     },
   ];
 }

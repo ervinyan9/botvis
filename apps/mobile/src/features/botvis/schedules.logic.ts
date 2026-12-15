@@ -12,6 +12,7 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 
+import type { StatusTone } from "../../components/StatusPill";
 import { isThreadStatusRunning } from "./botsList.logic";
 import { formatShortTime, type BotvisMobileLocale } from "./i18n";
 import type {
@@ -538,7 +539,14 @@ function scheduleRunAttention(thread?: MobileScheduleRunThreadLike) {
 function resolveThreadStatus(thread: MobileScheduleRunThreadLike): ScheduleOccurrenceStatus {
   const runtimeStatus = thread.runtime?.status ?? null;
   if (isThreadStatusRunning(runtimeStatus)) return "running";
-  if (runtimeStatus === "error" || thread.latestRun?.status === "error") return "failed";
+  if (
+    runtimeStatus === "failed" ||
+    runtimeStatus === "error" ||
+    thread.latestRun?.status === "failed" ||
+    thread.latestRun?.status === "error"
+  ) {
+    return "failed";
+  }
   if (thread.latestRun?.status === "interrupted" || thread.latestRun?.status === "cancelled") {
     return "skipped";
   }
@@ -856,4 +864,215 @@ export function buildMobileRunListRows(
     }
   }
   return rows;
+}
+
+export type MobileTaskRunIndicatorKind =
+  | "approval"
+  | "input"
+  | "running"
+  | "pending"
+  | "failed"
+  | "completed"
+  | "skipped"
+  | null;
+
+export interface MobileTaskRunRowPresentation {
+  /** Mirrors desktop `resolveTaskRunRowStyle`: `null` when settled & read. */
+  readonly indicatorKind: MobileTaskRunIndicatorKind;
+  readonly statusTone: StatusTone;
+  readonly titleColorClassName: string;
+  readonly titleBold: boolean;
+  /** Subtle breathing pulse while running (matches desktop `titlePulse`). */
+  readonly titlePulse: boolean;
+  readonly errorBoxClassName: string;
+  readonly errorIconColorClassName: string;
+  readonly errorTextClassName: string;
+  readonly summaryColorClassName: string;
+  readonly cardBorderClassName: string;
+}
+
+function getMobileTaskRunStatusLabel(
+  status: ScheduleOccurrenceStatus,
+  t: (en: string, zh: string) => string,
+  options?: {
+    readonly needsApproval?: boolean | undefined;
+    readonly needsInput?: boolean | undefined;
+  },
+): string {
+  if (options?.needsApproval) return t("Needs approval", "等待我批准");
+  if (options?.needsInput) return t("Needs input", "等待我回复");
+  switch (status) {
+    case "running":
+      return t("Running", "运行中");
+    case "failed":
+      return t("Failed", "失败");
+    case "completed":
+      return t("Done", "成功");
+    case "pending":
+      return t("Queued", "排队中");
+    case "skipped":
+      return t("Skipped", "已跳过");
+  }
+}
+
+/**
+ * Resolves the status pill, indicator, and text styling for a mobile task
+ * execution row so unread/read and attention states match desktop
+ * `resolveTaskRunRowStyle` in `BotvisTasksSidebarSection.logic.ts`.
+ */
+export function resolveMobileTaskRunRowPresentation(input: {
+  readonly status: ScheduleOccurrenceStatus;
+  readonly needsApproval?: boolean | undefined;
+  readonly needsInput?: boolean | undefined;
+  readonly isUnread: boolean;
+  readonly t: (en: string, zh: string) => string;
+}): MobileTaskRunRowPresentation {
+  const { status, needsApproval, needsInput, isUnread, t } = input;
+  const label = getMobileTaskRunStatusLabel(status, t, { needsApproval, needsInput });
+
+  if (needsApproval) {
+    return {
+      indicatorKind: "approval",
+      statusTone: {
+        label,
+        pillClassName: "bg-adaptive-amber-500-a12-a16",
+        textClassName: "text-adaptive-amber-700-300",
+        dotClassName: "bg-adaptive-amber-700-400",
+      },
+      titleColorClassName: "text-adaptive-amber-700-300",
+      titleBold: true,
+      titlePulse: false,
+      errorBoxClassName: "border-danger-border bg-danger",
+      errorIconColorClassName: "accent-danger-foreground",
+      errorTextClassName: "text-danger-foreground",
+      summaryColorClassName: "text-foreground-muted",
+      cardBorderClassName: "border-border",
+    };
+  }
+
+  if (needsInput) {
+    return {
+      indicatorKind: "input",
+      statusTone: {
+        label,
+        pillClassName: "bg-adaptive-indigo-500-a12-a16",
+        textClassName: "text-adaptive-indigo-600-300",
+        dotClassName: "bg-adaptive-indigo-600-300",
+      },
+      titleColorClassName: "text-adaptive-indigo-600-300",
+      titleBold: true,
+      titlePulse: false,
+      errorBoxClassName: "border-danger-border bg-danger",
+      errorIconColorClassName: "accent-danger-foreground",
+      errorTextClassName: "text-danger-foreground",
+      summaryColorClassName: "text-foreground-muted",
+      cardBorderClassName: "border-border",
+    };
+  }
+
+  if (status === "running") {
+    return {
+      indicatorKind: "running",
+      statusTone: {
+        label,
+        pillClassName: "bg-adaptive-sky-500-a12-a16",
+        textClassName: "text-adaptive-sky-700-300",
+        dotClassName: "bg-adaptive-sky-600-400",
+      },
+      titleColorClassName: "text-foreground",
+      titleBold: true,
+      titlePulse: true,
+      errorBoxClassName: "border-danger-border bg-danger",
+      errorIconColorClassName: "accent-danger-foreground",
+      errorTextClassName: "text-danger-foreground",
+      summaryColorClassName: "text-foreground-muted",
+      cardBorderClassName: "border-border",
+    };
+  }
+
+  if (status === "pending") {
+    return {
+      indicatorKind: "pending",
+      statusTone: {
+        label,
+        pillClassName: "bg-adaptive-amber-500-a12-a16",
+        textClassName: "text-adaptive-amber-700-300",
+        dotClassName: "bg-adaptive-amber-700-400",
+      },
+      titleColorClassName: "text-foreground",
+      titleBold: true,
+      titlePulse: false,
+      errorBoxClassName: "border-danger-border bg-danger",
+      errorIconColorClassName: "accent-danger-foreground",
+      errorTextClassName: "text-danger-foreground",
+      summaryColorClassName: "text-foreground-muted",
+      cardBorderClassName: "border-border",
+    };
+  }
+
+  if (status === "failed" && isUnread) {
+    return {
+      indicatorKind: "failed",
+      statusTone: {
+        label,
+        pillClassName: "bg-danger",
+        textClassName: "text-danger-foreground",
+        dotClassName: "bg-danger-foreground",
+      },
+      titleColorClassName: "text-adaptive-red-700-300",
+      titleBold: true,
+      titlePulse: false,
+      errorBoxClassName: "border-danger-border bg-danger",
+      errorIconColorClassName: "accent-danger-foreground",
+      errorTextClassName: "text-danger-foreground",
+      summaryColorClassName: "text-foreground-muted",
+      cardBorderClassName: "border-border",
+    };
+  }
+
+  if (isUnread) {
+    return {
+      indicatorKind: status === "completed" ? "completed" : "skipped",
+      statusTone:
+        status === "completed"
+          ? {
+              label,
+              pillClassName: "bg-adaptive-emerald-500-a12-a16",
+              textClassName: "text-adaptive-emerald-700-300",
+              dotClassName: "bg-adaptive-emerald-600-400",
+            }
+          : {
+              label,
+              pillClassName: "bg-grouped-card",
+              textClassName: "text-foreground-muted",
+              dotClassName: "bg-foreground-tertiary",
+            },
+      titleColorClassName: "text-foreground",
+      titleBold: true,
+      titlePulse: false,
+      errorBoxClassName: "border-danger-border bg-danger",
+      errorIconColorClassName: "accent-danger-foreground",
+      errorTextClassName: "text-danger-foreground",
+      summaryColorClassName: "text-foreground-muted",
+      cardBorderClassName: "border-border",
+    };
+  }
+
+  return {
+    indicatorKind: null,
+    statusTone: {
+      label,
+      pillClassName: "border border-border-subtle bg-grouped-card",
+      textClassName: "text-foreground-muted",
+      muted: true,
+    },
+    titleColorClassName: "text-foreground-muted",
+    titleBold: false,
+    titlePulse: false,
+    errorBoxClassName: "border-border-subtle bg-grouped-card",
+    errorIconColorClassName: "accent-icon-muted",
+    errorTextClassName: "text-foreground-muted",
+    summaryColorClassName: "text-foreground-muted opacity-75",
+    cardBorderClassName: "border-border-subtle",
+  };
 }

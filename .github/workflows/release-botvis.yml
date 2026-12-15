@@ -1086,6 +1086,36 @@ jobs:
             --content-type "application/json; charset=utf-8" \
             --cache-control "public, max-age=60, must-revalidate"
 
+          if [ "$CHANNEL" = "latest" ] && find release-artifacts -maxdepth 1 -type f -name '*.apk' | grep -q .; then
+            EXISTING_MOBILE_MANIFEST="existing-mobile-latest.json"
+            if ! aws s3 cp "s3://${R2_BUCKET}/mobile/latest.json" "${EXISTING_MOBILE_MANIFEST}" \
+              --endpoint-url "${ENDPOINT}" 2>/dev/null; then
+              rm -f "${EXISTING_MOBILE_MANIFEST}"
+            fi
+
+            MOBILE_NATIVE_MANIFEST="mobile-native-latest.json"
+            MOBILE_MANIFEST_ARGS=(
+              --output "${MOBILE_NATIVE_MANIFEST}"
+              --version "${VERSION}"
+              --release-url "${RELEASE_URL}"
+              --artifacts-dir "release-artifacts"
+              --base-download-url "${R2_VERSION_BASE}"
+              --fallback-download-url "${GITHUB_BASE}"
+              --ios-app-store-url "${IOS_APP_STORE_URL}"
+              --ios-testflight-url "${IOS_TESTFLIGHT_URL}"
+            )
+            if [ -f "${EXISTING_MOBILE_MANIFEST}" ]; then
+              MOBILE_MANIFEST_ARGS+=(--existing-manifest "${EXISTING_MOBILE_MANIFEST}")
+            fi
+
+            node scripts/publish-mobile-native-manifest.mjs "${MOBILE_MANIFEST_ARGS[@]}"
+
+            r2_retry aws s3 cp "${MOBILE_NATIVE_MANIFEST}" "s3://${R2_BUCKET}/mobile/latest.json" \
+              --endpoint-url "${ENDPOINT}" \
+              --content-type "application/json; charset=utf-8" \
+              --cache-control "public, max-age=60, must-revalidate"
+          fi
+
           if [ -f "changelog.json" ]; then
             r2_retry aws s3 cp "changelog.json" "s3://${R2_BUCKET}/changelog.json" \
               --endpoint-url "${ENDPOINT}" \

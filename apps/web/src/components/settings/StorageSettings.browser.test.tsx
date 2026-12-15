@@ -108,6 +108,9 @@ function setup() {
       worktreeUnchanged: false,
       browserArtifactsAfterDays: null,
       logsAfterDays: null,
+      botScheduleAutoArchiveAfterDays: 7,
+      botConversationAutoArchiveAfterDays: null,
+      botConversationCompactAfterDays: 15,
     },
     projectSettingsOverrides: {},
   };

@@ -300,6 +300,27 @@ export function resolveRequestedRuntimeMode(
 }
 
 /**
+ * Resolves the runtimeMode for a transferred/dispatched session: respects explicit Bot overrides,
+ * otherwise inherits the caller thread's mode (or system default) without escalating above the caller.
+ */
+export function resolveDispatchedRuntimeMode(input: {
+  readonly botPermissionMode: PermissionMode | null | undefined;
+  readonly callerRuntimeMode?: RuntimeMode | null | undefined;
+  readonly systemDefaultRuntimeMode?: RuntimeMode | undefined;
+}): RuntimeMode {
+  const systemDefault = input.systemDefaultRuntimeMode ?? DEFAULT_RUNTIME_MODE;
+  const caller =
+    input.callerRuntimeMode && VALID_RUNTIME_MODES.has(input.callerRuntimeMode)
+      ? input.callerRuntimeMode
+      : null;
+  const targetBase = resolveBotRuntimeMode(input.botPermissionMode, caller ?? systemDefault);
+  if (caller && isRuntimeModeAbove(targetBase, caller)) {
+    return caller;
+  }
+  return targetBase;
+}
+
+/**
  * Resolves the effective runtimeMode for a scheduled task run:
  * - Explicit `executorOverride.runtimeMode` or `permissionMode` wins.
  * - `executorOverride.inheritBotPermission === true` follows the Bot's permissionMode / system default.
@@ -432,11 +453,27 @@ const readSystemDefaultModelSelection = Effect.gen(function* () {
   return settings?.defaultModelSelection ?? null;
 });
 
-const readSystemDefaultRuntimeMode = Effect.gen(function* () {
+export const readSystemDefaultRuntimeMode = Effect.gen(function* () {
   const settingsOpt = yield* Effect.serviceOption(ServerSettingsService);
   if (Option.isNone(settingsOpt)) return DEFAULT_RUNTIME_MODE;
   const settings = yield* settingsOpt.value.getSettings.pipe(Effect.orElseSucceed(() => null));
   return settings?.defaultRuntimeMode ?? DEFAULT_RUNTIME_MODE;
+});
+
+export const readThreadRuntimeMode = Effect.fn("BotvisChatBridge.readThreadRuntimeMode")(function* (
+  threadId: string | null | undefined,
+) {
+  if (!threadId) return null;
+  const threadsOpt = yield* Effect.serviceOption(ThreadManagementService);
+  if (Option.isNone(threadsOpt)) return null;
+  const shell = yield* Effect.suspend(() =>
+    threadsOpt.value.getThreadShell(ThreadId.make(threadId)),
+  ).pipe(
+    Effect.catchDefect(() => Effect.succeed(null)),
+    Effect.orElseSucceed(() => null),
+  );
+  const mode = shell?.runtimeMode;
+  return mode && VALID_RUNTIME_MODES.has(mode) ? mode : null;
 });
 
 function remainingQuotaScore(
@@ -885,8 +922,9 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
     const alreadyCreated = !created;
     if (alreadyCreated) {
       if (
-        input.executorSpec.runtimeMode &&
-        VALID_RUNTIME_MODES.has(input.executorSpec.runtimeMode)
+        (input.executorSpec.runtimeMode &&
+          VALID_RUNTIME_MODES.has(input.executorSpec.runtimeMode)) ||
+        Boolean(input.executorSpec.permissionMode)
       ) {
         yield* threads.dispatch({
           type: "thread.runtime-mode.set",
@@ -3057,6 +3095,10 @@ export const launchBotvisTaskSession = Effect.fn("BotvisChatBridge.launchTaskSes
 
     const createCommandId = CommandId.make(`botvis:thread:create:${String(threadId)}`);
     const alreadyCreated = yield* threads.hasReceipt(createCommandId);
+    const runtimeMode = resolveRequestedRuntimeMode(
+      executorSpec,
+      resolveBotRuntimeMode(input.bot?.permissionMode, systemDefaultRuntimeMode),
+    );
     if (!alreadyCreated) {
       yield* threads.dispatch({
         type: "thread.create",
@@ -3067,13 +3109,22 @@ export const launchBotvisTaskSession = Effect.fn("BotvisChatBridge.launchTaskSes
         projectId: project.id,
         title: input.task.title,
         modelSelection: resolved.modelSelection,
-        runtimeMode: resolveRequestedRuntimeMode(
-          executorSpec,
-          resolveBotRuntimeMode(input.bot?.permissionMode, systemDefaultRuntimeMode),
-        ),
+        runtimeMode,
         interactionMode: "default",
         branch: null,
         worktreePath: null,
+      });
+    } else if (
+      (executorSpec.runtimeMode && VALID_RUNTIME_MODES.has(executorSpec.runtimeMode)) ||
+      Boolean(executorSpec.permissionMode)
+    ) {
+      yield* threads.dispatch({
+        type: "thread.runtime-mode.set",
+        commandId: CommandId.make(
+          `botvis:task-runtime-mode:${input.task.id}:${NodeCrypto.randomUUID().slice(0, 8)}`,
+        ),
+        threadId,
+        runtimeMode,
       });
     }
 
@@ -3214,6 +3265,29 @@ export const retryBotvisTaskSession = Effect.fn("BotvisChatBridge.retryTaskSessi
     resultSummary: null,
   });
 
+  const savedRuntimeMode =
+    typeof task.metadata?.runtimeMode === "string" &&
+    VALID_RUNTIME_MODES.has(task.metadata.runtimeMode as RuntimeMode)
+      ? (task.metadata.runtimeMode as RuntimeMode)
+      : null;
+  const sourceThreadId =
+    typeof task.metadata?.sourceThreadId === "string" &&
+    task.metadata.sourceThreadId.trim().length > 0
+      ? task.metadata.sourceThreadId.trim()
+      : null;
+  const retryRuntimeMode =
+    savedRuntimeMode ??
+    (sourceThreadId
+      ? resolveDispatchedRuntimeMode({
+          botPermissionMode: bot?.permissionMode,
+          callerRuntimeMode: yield* readThreadRuntimeMode(sourceThreadId),
+          systemDefaultRuntimeMode: yield* readSystemDefaultRuntimeMode,
+        })
+      : undefined);
+  const retryExecutorSpec: DynamicExecutorSpec = retryRuntimeMode
+    ? { runtimeMode: retryRuntimeMode }
+    : {};
+
   if (targetProjects.length > 0) {
     return yield* launchBotvisTaskSession({
       cp,
@@ -3221,7 +3295,7 @@ export const retryBotvisTaskSession = Effect.fn("BotvisChatBridge.retryTaskSessi
       bot,
       targetProjects,
       targetConversationId: targetConversationId ?? undefined,
-      executorSpec: {},
+      executorSpec: retryExecutorSpec,
     });
   }
 
@@ -3286,7 +3360,7 @@ export const retryBotvisTaskSession = Effect.fn("BotvisChatBridge.retryTaskSessi
     replyMessageId: pendingReply.id,
     bot,
     userContent: prompt,
-    executorSpec: {},
+    executorSpec: retryExecutorSpec,
     onComplete: (outcome) => {
       const summary = outcome.text.trim().slice(0, 240);
       if (outcome.status === "completed") {
@@ -3919,7 +3993,8 @@ export function makeBotWebhookHandler(cp: BotvisControlPlane): BotWebhookHandler
       const threadId = ThreadId.make(botConversationThreadId(conversationId));
       if (cp.store.inbox.getTask(id)) return threadId;
       const active = running.get(task.id) ?? new Set<string>();
-      const permission = resolveBotRuntimeMode(bot.permissionMode, "approval-required");
+      const systemDefaultRuntimeMode = yield* readSystemDefaultRuntimeMode;
+      const permission = resolveBotRuntimeMode(bot.permissionMode, systemDefaultRuntimeMode);
       const runtimeMode = isRuntimeModeAbove(task.runtimeMode, permission)
         ? permission
         : task.runtimeMode;
@@ -4708,7 +4783,11 @@ function registerBotFork(
 
 export const ensureBotvisConversationThread = Effect.fn(
   "BotvisChatBridge.ensureConversationThread",
-)(function* (cp: BotvisControlPlane, conversationId: string) {
+)(function* (
+  cp: BotvisControlPlane,
+  conversationId: string,
+  options?: { readonly runtimeMode?: RuntimeMode | undefined },
+) {
   const threadsOpt = yield* Effect.serviceOption(ThreadManagementService);
   // The client can see the committed fork before the event watcher consumes thread.created.
   if (conversationId.startsWith("conv_fork_") || isLegacyBotForkId(conversationId)) {
@@ -4762,10 +4841,10 @@ export const ensureBotvisConversationThread = Effect.fn(
       ),
       model: bot?.defaultModel?.trim() || bot?.model?.trim() || "gpt-5.4",
     };
-  const runtimeMode: RuntimeMode = resolveBotRuntimeMode(
-    bot?.permissionMode,
-    systemDefaultRuntimeMode,
-  );
+  const runtimeMode: RuntimeMode =
+    options?.runtimeMode && VALID_RUNTIME_MODES.has(options.runtimeMode)
+      ? options.runtimeMode
+      : resolveBotRuntimeMode(bot?.permissionMode, systemDefaultRuntimeMode);
   const threadTitle =
     conv.title.trim() && conv.title.trim() !== "New Conversation"
       ? conv.title.trim()

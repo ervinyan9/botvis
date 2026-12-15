@@ -674,6 +674,21 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
             scope: "bot",
             botId: "bot-completely-different",
           });
+          cp.vault.createSecret({
+            key: "npm/old-publish-token",
+            label: "Old npm Token",
+            value: "NPM_OLD_SECRET_789",
+            kind: "token",
+            scope: "global",
+            expiresAt: "2020-03-01",
+          });
+          cp.store.database.handle
+            .prepare(
+              `INSERT INTO secret_metadata
+                (id, key, secret_ref, label, kind, scope, created_at, updated_at)
+               VALUES ('sec_missing_ctx', 'empty/missing-key', 'secret://empty/missing-key', 'Empty Key', 'api_key', 'global', '2026-12-04T09:00:00.000Z', '2026-12-04T09:00:00.000Z')`,
+            )
+            .run();
           const withVaultContext = yield* resolveBotvisTurnContext(
             cp,
             makeTurnInput({
@@ -689,6 +704,12 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
           expect(withVaultContext.text).toContain("botvis_resolve_secret");
           expect(withVaultContext.text).toContain("[Botvis Secret Vault Index");
           expect(withVaultContext.text).toContain("secret://tencent/edgeone-secret-id");
+          expect(withVaultContext.text).toContain("Expired credentials in Botvis Secret Vault");
+          expect(withVaultContext.text).toContain("secret://npm/old-publish-token");
+          expect(withVaultContext.text).toContain("expired on 2020-03-01");
+          expect(withVaultContext.text).not.toContain("NPM_OLD_SECRET_789");
+          expect(withVaultContext.text).toContain("Metadata-only entries missing encrypted values");
+          expect(withVaultContext.text).toContain("secret://empty/missing-key");
           expect(withVaultContext.text).not.toContain("SUPER_SECRET_EDGEONE_VALUE_123");
           expect(withVaultContext.text).not.toContain("secret://other-bot/private-token");
           expect(withVaultContext.text).not.toContain("OTHER_BOT_SECRET_VALUE_456");

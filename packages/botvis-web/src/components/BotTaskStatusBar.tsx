@@ -61,6 +61,7 @@ import {
   useBotvisApi,
   useBotvisStore,
 } from "../context/BotvisContext.tsx";
+import { isPendingInboxProposal } from "../contracts.ts";
 import { useBotvisLocale, useBotvisText } from "../i18n.ts";
 import { buildScheduleChildConversationId } from "./BotvisTasksSidebarSection.logic.ts";
 import {
@@ -244,6 +245,11 @@ export function BotTasksPanelContent({
     [activeTaskSource, inProgressLimit],
   );
 
+  const visibleChatProposalCount =
+    statusFilter === "all" || statusFilter === "pending" ? summary.pendingProposalCount : 0;
+  const activeSectionTotalCount = activeTaskSource.length + visibleChatProposalCount;
+  const activeSectionVisibleCount = activeTaskSlice.visible.length + visibleChatProposalCount;
+
   const dismissiblePendingTaskIds = useMemo(
     () => summary.pendingTasks.filter(canDismissTaskAttention).map((task) => task.id),
     [summary.pendingTasks],
@@ -255,6 +261,7 @@ export function BotTasksPanelContent({
   };
 
   const renderTaskCard = (task: InboxTask) => {
+    const pendingProposal = isPendingInboxProposal(task);
     const sessionTarget = extractTaskSessionTarget(task);
     const isCurrentConversation =
       sessionTarget?.kind === "conversation" &&
@@ -279,7 +286,7 @@ export function BotTasksPanelContent({
           <span className="line-clamp-2 min-w-0 flex-1 font-medium leading-snug text-foreground">
             {task.title}
           </span>
-          <TaskStatusBadge status={task.status} />
+          <TaskStatusBadge status={task.status} task={task} />
         </div>
 
         <div className="flex items-center justify-between gap-2 font-mono text-[10.5px] text-muted-foreground">
@@ -297,35 +304,61 @@ export function BotTasksPanelContent({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-          {sessionTarget && !isCurrentConversation ? (
-            <Button
-              type="button"
-              size="xs"
-              variant="default"
-              onClick={() => {
-                if (task.status === "failed" && canDismissTaskAttention(task)) {
-                  onDismissAttention?.([task.id]);
-                }
-                onOpenSession(sessionTarget);
-              }}
-            >
-              <ExternalLinkIcon className="size-3" />
-              {gt("Open Session")}
-            </Button>
-          ) : null}
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            onClick={() => {
-              if (task.status === "failed" && canDismissTaskAttention(task)) {
-                onDismissAttention?.([task.id]);
-              }
-              onOpenTaskDetail(task.id);
-            }}
-          >
-            {gt("Details")}
-          </Button>
+          {pendingProposal ? (
+            <>
+              <Button
+                type="button"
+                size="xs"
+                variant="default"
+                onClick={() => onOpenTaskDetail(task.id)}
+              >
+                {t("Review", "去处理")}
+              </Button>
+              {sessionTarget && !isCurrentConversation ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={() => onOpenSession(sessionTarget)}
+                >
+                  <ExternalLinkIcon className="size-3" />
+                  {t("Source Session", "来源会话")}
+                </Button>
+              ) : null}
+            </>
+          ) : (
+            <>
+              {sessionTarget && !isCurrentConversation ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="default"
+                  onClick={() => {
+                    if (task.status === "failed" && canDismissTaskAttention(task)) {
+                      onDismissAttention?.([task.id]);
+                    }
+                    onOpenSession(sessionTarget);
+                  }}
+                >
+                  <ExternalLinkIcon className="size-3" />
+                  {gt("Open Session")}
+                </Button>
+              ) : null}
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={() => {
+                  if (task.status === "failed" && canDismissTaskAttention(task)) {
+                    onDismissAttention?.([task.id]);
+                  }
+                  onOpenTaskDetail(task.id);
+                }}
+              >
+                {gt("Details")}
+              </Button>
+            </>
+          )}
           {onAbandonTask && canAbandonTask(task) ? (
             <Button
               type="button"
@@ -415,14 +448,14 @@ export function BotTasksPanelContent({
           >
             <div className="text-[10.5px] text-muted-foreground">{gt("Done")}</div>
             <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-foreground">
-              {summary.completedCount}
+              {summary.finishedCount}
             </div>
           </button>
         </div>
       </div>
 
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-3">
-        {statusFilter !== "done" && activeTaskSource.length > 0 ? (
+        {statusFilter !== "done" && activeSectionTotalCount > 0 ? (
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-muted-foreground">
               <span className="truncate">
@@ -439,21 +472,21 @@ export function BotTasksPanelContent({
                   : statusFilter === "pending"
                     ? activeTaskSlice.hiddenCount > 0
                       ? t(
-                          `Pending (${activeTaskSlice.visible.length} / ${activeTaskSource.length})`,
-                          `待确认（显示 ${activeTaskSlice.visible.length} / ${activeTaskSource.length}）`,
+                          `Pending (${activeSectionVisibleCount} / ${activeSectionTotalCount})`,
+                          `待确认（显示 ${activeSectionVisibleCount} / ${activeSectionTotalCount}）`,
                         )
                       : t(
-                          `Pending (${activeTaskSource.length})`,
-                          `待确认（${activeTaskSource.length}）`,
+                          `Pending (${activeSectionTotalCount})`,
+                          `待确认（${activeSectionTotalCount}）`,
                         )
                     : activeTaskSlice.hiddenCount > 0
                       ? t(
-                          `In Progress & Pending (${activeTaskSlice.visible.length} / ${activeTaskSource.length})`,
-                          `处理中与待确认（显示 ${activeTaskSlice.visible.length} / ${activeTaskSource.length}）`,
+                          `In Progress & Pending (${activeSectionVisibleCount} / ${activeSectionTotalCount})`,
+                          `处理中与待确认（显示 ${activeSectionVisibleCount} / ${activeSectionTotalCount}）`,
                         )
                       : t(
-                          `In Progress & Pending (${activeTaskSource.length})`,
-                          `处理中与待确认（${activeTaskSource.length}）`,
+                          `In Progress & Pending (${activeSectionTotalCount})`,
+                          `处理中与待确认（${activeSectionTotalCount}）`,
                         )}
               </span>
               <div className="flex shrink-0 items-center gap-2">
@@ -483,7 +516,31 @@ export function BotTasksPanelContent({
               </div>
             </div>
 
-            <div className="space-y-1.5">{activeTaskSlice.visible.map(renderTaskCard)}</div>
+            <div className="space-y-1.5">
+              {visibleChatProposalCount > 0 ? (
+                <div
+                  data-botvis-pending-chat-proposals=""
+                  className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 p-2.5 text-xs"
+                >
+                  <ShieldAlertIcon className="mt-0.5 size-3.5 shrink-0 text-warning-foreground" />
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="font-medium leading-snug text-foreground">
+                      {t(
+                        `${visibleChatProposalCount} project action${visibleChatProposalCount > 1 ? "s" : ""} awaiting confirmation in chat`,
+                        `对话中有 ${visibleChatProposalCount} 项待确认的项目操作`,
+                      )}
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-muted-foreground">
+                      {t(
+                        "Review and confirm in the conversation stream to start tracking here.",
+                        "请在左侧对话流中确认或取消，确认后会在此显示执行进度。",
+                      )}
+                    </p>
+                  </div>
+                </div>
+              ) : null}
+              {activeTaskSlice.visible.map(renderTaskCard)}
+            </div>
 
             {activeTaskSlice.hiddenCount > 0 ||
             (inProgressLimit > INITIAL_IN_PROGRESS_TASKS_LIMIT &&
@@ -525,10 +582,15 @@ export function BotTasksPanelContent({
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-muted-foreground">
               <span>
-                {t(
-                  `Recent Finished (${summary.recentFinishedTasks.length})`,
-                  `最近已完成（${summary.recentFinishedTasks.length}）`,
-                )}
+                {summary.finishedCount > summary.completedCount
+                  ? t(
+                      `Recent Finished (${summary.recentFinishedTasks.length})`,
+                      `最近已结束（${summary.recentFinishedTasks.length}）`,
+                    )
+                  : t(
+                      `Recent Finished (${summary.recentFinishedTasks.length})`,
+                      `最近已完成（${summary.recentFinishedTasks.length}）`,
+                    )}
               </span>
               {summary.hiddenFinishedCount > 0 && onOpenAllTasks ? (
                 <button
@@ -549,9 +611,12 @@ export function BotTasksPanelContent({
 
         {(statusFilter === "all" &&
           summary.inProgressTasks.length === 0 &&
+          summary.pendingProposalCount === 0 &&
           summary.recentFinishedTasks.length === 0) ||
         (statusFilter === "running" && summary.runningTasks.length === 0) ||
-        (statusFilter === "pending" && summary.pendingTasks.length === 0) ||
+        (statusFilter === "pending" &&
+          summary.pendingTasks.length === 0 &&
+          summary.pendingProposalCount === 0) ||
         (statusFilter === "done" && summary.recentFinishedTasks.length === 0) ? (
           <div className="rounded-lg border border-dashed border-border/80 px-3 py-5 text-center text-xs leading-relaxed text-muted-foreground">
             {statusFilter !== "all"
@@ -1660,8 +1725,8 @@ export function BotTaskStatusBar({
             <span className="shrink-0 rounded bg-muted px-1 font-mono text-[10px] tabular-nums text-muted-foreground">
               <AnimatedNumber
                 value={
-                  summary.inProgressTasks.length > 0
-                    ? summary.inProgressTasks.length
+                  summary.inProgressTasks.length + summary.pendingProposalCount > 0
+                    ? summary.inProgressTasks.length + summary.pendingProposalCount
                     : botTasks.length
                 }
               />

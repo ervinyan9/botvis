@@ -1,9 +1,12 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { useGT } from "gt-react";
 import {
+  ArchiveIcon,
   CalendarClockIcon,
+  CheckCheckIcon,
   CheckIcon,
   ChevronDownIcon,
+  HistoryIcon,
   MessageSquareIcon,
   PlusIcon,
   XIcon,
@@ -20,7 +23,9 @@ import { useBotvisText } from "../i18n.ts";
 import type { BotSidebarStatusKind } from "./BotvisSidebarSection.logic.ts";
 import { isActiveConversationStatus } from "./botLiveStatus.logic.ts";
 import {
+  computeConversationMenuBadgeCount,
   computeTabStripOverflow,
+  partitionHiddenConversationsForMenu,
   resolveHorizontalWheelDelta,
   type TabStripOverflowState,
 } from "./BotConversationTabBar.logic.ts";
@@ -66,11 +71,18 @@ const INITIAL_OVERFLOW: TabStripOverflowState = {
 interface BotConversationTabBarProps {
   readonly conversations: ReadonlyArray<Conversation>;
   readonly hiddenConversations?: ReadonlyArray<Conversation> | undefined;
+  readonly latestActivityAtByConversationId?: ReadonlyMap<string, string> | undefined;
+  readonly archivedConversationCount?: number | undefined;
   readonly selectedConversationId: string | null;
   readonly isDraftConversation: boolean;
   readonly conversationStatusById: ReadonlyMap<string, BotSidebarStatusKind>;
   readonly onSelectConversation: (conversationId: string) => void;
   readonly onCloseConversation: (conversationId: string) => void;
+  readonly onArchiveConversation?: ((conversationId: string) => void) | undefined;
+  readonly onClearReadConversations?:
+    | ((conversationIds: ReadonlyArray<string>) => void)
+    | undefined;
+  readonly onOpenHistory?: (() => void) | undefined;
   readonly onOpenNewChat: () => void;
   readonly onCloseNewChat: () => void;
 }
@@ -78,11 +90,16 @@ interface BotConversationTabBarProps {
 export function BotConversationTabBar({
   conversations,
   hiddenConversations = [],
+  latestActivityAtByConversationId,
+  archivedConversationCount = 0,
   selectedConversationId,
   isDraftConversation,
   conversationStatusById,
   onSelectConversation,
   onCloseConversation,
+  onArchiveConversation,
+  onClearReadConversations,
+  onOpenHistory,
   onOpenNewChat,
   onCloseNewChat,
 }: BotConversationTabBarProps) {
@@ -210,11 +227,18 @@ export function BotConversationTabBar({
     });
   }
 
-  const hiddenEntries = hiddenConversations.map((conv) => {
+  const partitionedHidden = partitionHiddenConversationsForMenu({
+    hiddenConversations,
+    conversationStatusById,
+    latestActivityAtByConversationId,
+  });
+
+  const hiddenEntries = partitionedHidden.visibleHidden.map((conv) => {
     const child = isScheduleChildConversationId(conv.id);
     const status = conversationStatusById.get(conv.id) ?? "idle";
     const label = resolveStatusLabel(status);
     const Icon = child ? CalendarClockIcon : MessageSquareIcon;
+    const canArchive = Boolean(onArchiveConversation) && !isActiveConversationStatus(status);
     return {
       id: conv.id,
       title: conv.title,
@@ -226,12 +250,18 @@ export function BotConversationTabBar({
           <Icon className="size-3 shrink-0 opacity-70" />
         ),
       select: () => onSelectConversation(conv.id),
+      archive: canArchive ? () => onArchiveConversation?.(conv.id) : undefined,
     };
   });
 
-  const showConversationMenu = overflow.isOverflowing || hiddenEntries.length > 0;
-  const totalConversationCount = tabs.length + hiddenEntries.length;
-  const hasHiddenUnread = hiddenEntries.some((entry) => entry.status === "unread");
+  const hasHistoryEntries = hiddenConversations.length > 0 || archivedConversationCount > 0;
+  const showConversationMenu = overflow.isOverflowing || hasHistoryEntries;
+  const menuBadgeCount = computeConversationMenuBadgeCount({
+    openTabCount: tabs.length,
+    priorityHiddenCount: partitionedHidden.priorityHiddenCount,
+  });
+  const historyTotalOverflow = partitionedHidden.overflowHiddenCount + archivedConversationCount;
+  const hasHiddenUnread = partitionedHidden.priorityHiddenCount > 0;
 
   return (
     <div className="flex min-w-0 flex-1 items-center gap-1">
@@ -311,7 +341,7 @@ export function BotConversationTabBar({
                   aria-label={t("All conversation tabs", "全部会话标签")}
                 >
                   <ChevronDownIcon className="size-3.5" />
-                  <span className="tabular-nums">{totalConversationCount}</span>
+                  <span className="tabular-nums">{menuBadgeCount}</span>
                   {hasHiddenUnread ? (
                     <span
                       aria-hidden="true"
@@ -357,24 +387,74 @@ export function BotConversationTabBar({
                 ))}
                 {hiddenEntries.length > 0 ? (
                   <div className="mt-1 border-t border-border/60 pt-1">
-                    <div className="flex items-center justify-between px-2 py-1 text-[10.5px] font-medium text-muted-foreground">
-                      <span>{t("Hidden & schedule sessions", "已隐藏与定时会话")}</span>
-                      <span className="font-mono tabular-nums">{hiddenEntries.length}</span>
+                    <div className="flex items-center justify-between gap-2 px-2 py-1 text-[10.5px] font-medium text-muted-foreground">
+                      <span>{t("Recent hidden & scheduled", "最近定时与隐藏会话")}</span>
+                      <div className="flex items-center gap-1.5">
+                        {onClearReadConversations &&
+                        partitionedHidden.clearableIdleIds.length > 0 ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onClearReadConversations(partitionedHidden.clearableIdleIds)
+                            }
+                            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                            aria-label={t(
+                              "Archive all read idle conversations",
+                              "一键归档所有已读空闲会话",
+                            )}
+                          >
+                            <CheckCheckIcon className="size-3" />
+                            <span>{t("Clear read", "清理已读")}</span>
+                          </button>
+                        ) : null}
+                      </div>
                     </div>
                     {hiddenEntries.map((entry) => (
-                      <PopoverClose
+                      <div
                         key={entry.id}
-                        onClick={entry.select}
-                        className={`flex w-full items-center gap-2 rounded-md py-1.5 px-2 text-left text-xs transition-colors ${
+                        className={`group flex items-center gap-1 rounded-md text-xs transition-colors ${
                           entry.status === "unread"
                             ? "font-medium text-foreground/90 hover:bg-accent/60 hover:text-foreground"
                             : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
                         }`}
                       >
-                        {entry.icon}
-                        <span className="min-w-0 flex-1 truncate">{entry.title}</span>
-                      </PopoverClose>
+                        <PopoverClose
+                          onClick={entry.select}
+                          className="flex min-w-0 flex-1 items-center gap-2 py-1.5 pl-2 pr-1 text-left"
+                        >
+                          {entry.icon}
+                          <span className="min-w-0 flex-1 truncate">{entry.title}</span>
+                        </PopoverClose>
+                        {entry.archive ? (
+                          <button
+                            type="button"
+                            aria-label={t("Archive conversation", "归档会话")}
+                            onClick={entry.archive}
+                            className="mr-1 inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-0 transition-opacity hover:bg-background/70 hover:text-foreground group-hover:opacity-80 hover:opacity-100 focus-visible:opacity-100"
+                          >
+                            <ArchiveIcon className="size-3" />
+                          </button>
+                        ) : null}
+                      </div>
                     ))}
+                  </div>
+                ) : null}
+                {onOpenHistory && hasHistoryEntries ? (
+                  <div className="mt-1 border-t border-border/60 pt-1">
+                    <PopoverClose
+                      onClick={onOpenHistory}
+                      className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <HistoryIcon className="size-3 shrink-0 opacity-80" />
+                        <span>{t("View all history", "查看全部历史会话")}</span>
+                      </span>
+                      {historyTotalOverflow > 0 ? (
+                        <span className="font-mono text-[10.5px] tabular-nums opacity-75">
+                          +{historyTotalOverflow}
+                        </span>
+                      ) : null}
+                    </PopoverClose>
                   </div>
                 ) : null}
               </div>

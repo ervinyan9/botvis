@@ -111,6 +111,7 @@ import {
 import { pruneNewTaskFlowStates } from "./features/threads/new-task-flow-state";
 import { pruneNewTaskBranchCheckouts } from "./features/threads/NewTaskDraftRouteScreen";
 import { installAppUpdateChecks } from "./features/updates/app-updates";
+import { installNativeAppUpdateChecks } from "./features/updates/native-app-updates";
 import { installRelayUpdateUrlSync } from "./features/updates/relay-update-sync";
 import { installMobileTelemetryPings } from "./features/telemetry/mobileTelemetry";
 
@@ -226,6 +227,7 @@ const appServiceDisposers = [
   installAppShortcuts(linkToAppPath),
   installRelayUpdateUrlSync(),
   installAppUpdateChecks(),
+  installNativeAppUpdateChecks(),
   installMobileTelemetryPings(),
   installShowcaseCapture(rootPathnameFromState),
 ];

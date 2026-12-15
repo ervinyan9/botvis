@@ -47,10 +47,10 @@ import {
 import { Input } from "~/components/ui/input";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "~/components/ui/sidebar";
-import { SidebarVersionBadge } from "~/components/sidebar/SidebarVersionBadge";
+import { SidebarInboxButton, SidebarVersionBadge } from "~/components/sidebar/SidebarVersionBadge";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { isElectron } from "~/env";
-import { isMacPlatform } from "~/lib/utils";
+import { cn, isMacPlatform } from "~/lib/utils";
 import { readLocalApi } from "~/localApi";
 import { useSidebarViewMode } from "~/sidebarViewMode/sidebarViewMode";
 
@@ -1399,49 +1399,80 @@ function BotvisBotsSidebarSection() {
       onContextMenu={(event) => void handleSidebarPanelContextMenu(event)}
     >
       {/* Fixed header: titlebar action row (aligned after macOS traffic lights when present) + pinned bots grid */}
-      <div className="flex shrink-0 flex-col" data-botvis-sidebar-fixed="">
-        {/* Top action bar: sits in the titlebar row, offset on macOS to clear traffic lights */}
+      <div
+        className="@container/sidebar-header flex shrink-0 flex-col"
+        data-botvis-sidebar-fixed=""
+      >
+        {/* Top action bar: single row when wide, wraps action icons cleanly onto a second row when narrow */}
         <div
-          className={`relative z-20 flex h-11 shrink-0 items-center gap-2 pr-3 md:h-[var(--workspace-topbar-height)] ${
-            isElectron ? "drag-region" : ""
-          } ${hasMacTrafficLights ? "pl-3 md:pl-21.5" : "pl-3"}`}
+          className={cn(
+            "relative z-20 flex shrink-0 flex-col",
+            hasMacTrafficLights
+              ? "@[320px]/sidebar-header:flex-row @[320px]/sidebar-header:items-center @[320px]/sidebar-header:gap-2 @[320px]/sidebar-header:pr-3"
+              : "@[248px]/sidebar-header:flex-row @[248px]/sidebar-header:items-center @[248px]/sidebar-header:gap-2 @[248px]/sidebar-header:pr-3",
+          )}
           data-botvis-sidebar-header=""
         >
           <div
-            className={`mr-auto flex min-w-0 items-center ${hasMacTrafficLights ? "md:translate-y-0.5" : ""}`}
+            className={cn(
+              "flex h-11 min-w-0 shrink-0 items-center pr-3 md:h-[var(--workspace-topbar-height)]",
+              isElectron && "drag-region",
+              hasMacTrafficLights
+                ? "pl-3 md:pl-21.5 @[320px]/sidebar-header:flex-1 @[320px]/sidebar-header:pr-0"
+                : "pl-3 @[248px]/sidebar-header:flex-1 @[248px]/sidebar-header:pr-0",
+            )}
           >
-            <SidebarVersionBadge />
+            <div
+              className={cn(
+                "flex min-w-0 items-center",
+                hasMacTrafficLights && "md:translate-y-0.5",
+              )}
+            >
+              <SidebarVersionBadge showInbox={false} />
+            </div>
           </div>
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <button
-                  type="button"
-                  aria-label={t("Search", "搜索")}
-                  data-testid="botvis-sidebar-search"
-                  data-track="sidebar.botvis.search"
-                  onClick={() => openCommandPalette()}
-                  className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-sidebar-border/75 bg-sidebar-row-hover/55 text-sidebar-muted-foreground transition-[background-color,color,transform] duration-150 [-webkit-app-region:no-drag] hover:bg-sidebar-row-hover hover:text-sidebar-foreground active:scale-95"
-                >
-                  <SearchIcon className="size-4" />
-                </button>
-              }
-            />
-            <TooltipPopup side="bottom">
-              {t("Search Bots, projects, threads...", "搜索 Bot、项目、会话...")}
-            </TooltipPopup>
-          </Tooltip>
 
-          <button
-            type="button"
-            aria-label={t("New Bot", "新建 Bot")}
-            data-testid="botvis-sidebar-new-bot"
-            data-track="sidebar.botvis.new_bot"
-            onClick={createBot}
-            className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-sidebar-border/75 bg-sidebar-row-hover/55 text-sidebar-muted-foreground transition-[background-color,color,transform] duration-150 [-webkit-app-region:no-drag] hover:bg-sidebar-row-hover hover:text-sidebar-foreground active:scale-95"
+          <div
+            data-botvis-sidebar-actions=""
+            className={cn(
+              "flex shrink-0 flex-wrap items-center gap-1.5 px-3 pb-2 [-webkit-app-region:no-drag]",
+              hasMacTrafficLights
+                ? "@[320px]/sidebar-header:flex-nowrap @[320px]/sidebar-header:px-0 @[320px]/sidebar-header:pb-0"
+                : "@[248px]/sidebar-header:flex-nowrap @[248px]/sidebar-header:px-0 @[248px]/sidebar-header:pb-0",
+            )}
           >
-            <PlusIcon className="size-4" />
-          </button>
+            <SidebarInboxButton size="md" />
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    aria-label={t("Search", "搜索")}
+                    data-testid="botvis-sidebar-search"
+                    data-track="sidebar.botvis.search"
+                    onClick={() => openCommandPalette()}
+                    className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-sidebar-border/75 bg-sidebar-row-hover/55 text-sidebar-muted-foreground transition-[background-color,color,transform] duration-150 [-webkit-app-region:no-drag] hover:bg-sidebar-row-hover hover:text-sidebar-foreground active:scale-95"
+                  >
+                    <SearchIcon className="size-4" />
+                  </button>
+                }
+              />
+              <TooltipPopup side="bottom">
+                {t("Search Bots, projects, threads...", "搜索 Bot、项目、会话...")}
+              </TooltipPopup>
+            </Tooltip>
+
+            <button
+              type="button"
+              aria-label={t("New Bot", "新建 Bot")}
+              data-testid="botvis-sidebar-new-bot"
+              data-track="sidebar.botvis.new_bot"
+              onClick={createBot}
+              className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-sidebar-border/75 bg-sidebar-row-hover/55 text-sidebar-muted-foreground transition-[background-color,color,transform] duration-150 [-webkit-app-region:no-drag] hover:bg-sidebar-row-hover hover:text-sidebar-foreground active:scale-95"
+            >
+              <PlusIcon className="size-4" />
+            </button>
+          </div>
         </div>
 
         {/* Pinned Bots Grid (3 columns, fixed above the scrollable bot list) */}

@@ -1427,7 +1427,7 @@ export function BotvisPortfolioContent({ embedded = true }: { readonly embedded?
                                   {task.id}
                                 </div>
                               </div>
-                              <TaskStatusBadge status={task.status} />
+                              <TaskStatusBadge status={task.status} task={task} />
                             </button>
                           ))}
                         </div>

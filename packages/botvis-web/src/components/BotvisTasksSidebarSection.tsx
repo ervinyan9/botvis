@@ -35,7 +35,7 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "~/components/ui/menu";
 import { SlidingTabIndicator } from "~/components/ui/motion";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "~/components/ui/sidebar";
-import { SidebarVersionBadge } from "~/components/sidebar/SidebarVersionBadge";
+import { SidebarInboxButton, SidebarVersionBadge } from "~/components/sidebar/SidebarVersionBadge";
 import { toastManager } from "~/components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { isElectron } from "~/env";
@@ -1032,89 +1032,120 @@ export function BotvisTasksSidebarSection() {
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-botvis-sidebar-tasks="">
       {/* Fixed header matching Bot & Projects sidebars */}
-      <div className="flex shrink-0 flex-col" data-botvis-tasks-sidebar-fixed="">
-        {/* Top titlebar row */}
+      <div
+        className="@container/sidebar-header flex shrink-0 flex-col"
+        data-botvis-tasks-sidebar-fixed=""
+      >
+        {/* Top titlebar row: single row when wide, wraps action icons cleanly onto a second row when narrow */}
         <div
-          className={`relative z-20 flex h-11 shrink-0 items-center gap-1.5 pr-3 md:h-[var(--workspace-topbar-height)] ${
-            isElectron ? "drag-region" : ""
-          } ${hasMacTrafficLights ? "pl-3 md:pl-21.5" : "pl-3"}`}
+          className={cn(
+            "relative z-20 flex shrink-0 flex-col",
+            hasMacTrafficLights
+              ? "@[348px]/sidebar-header:flex-row @[348px]/sidebar-header:items-center @[348px]/sidebar-header:gap-2 @[348px]/sidebar-header:pr-3"
+              : "@[272px]/sidebar-header:flex-row @[272px]/sidebar-header:items-center @[272px]/sidebar-header:gap-2 @[272px]/sidebar-header:pr-3",
+          )}
           data-botvis-tasks-sidebar-header=""
         >
           <div
-            className={`mr-auto flex min-w-0 items-center ${hasMacTrafficLights ? "md:translate-y-0.5" : ""}`}
+            className={cn(
+              "flex h-11 min-w-0 shrink-0 items-center pr-3 md:h-[var(--workspace-topbar-height)]",
+              isElectron && "drag-region",
+              hasMacTrafficLights
+                ? "pl-3 md:pl-21.5 @[348px]/sidebar-header:flex-1 @[348px]/sidebar-header:pr-0"
+                : "pl-3 @[272px]/sidebar-header:flex-1 @[272px]/sidebar-header:pr-0",
+            )}
           >
-            <SidebarVersionBadge />
+            <div
+              className={cn(
+                "flex min-w-0 items-center",
+                hasMacTrafficLights && "md:translate-y-0.5",
+              )}
+            >
+              <SidebarVersionBadge showInbox={false} />
+            </div>
           </div>
 
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <button
-                  type="button"
-                  aria-label={t("Search tasks", "搜索任务记录")}
-                  aria-pressed={searchOpen}
-                  data-testid="tasks-sidebar-search-toggle"
-                  onClick={() => {
-                    setSearchOpen((prev) => {
-                      const next = !prev;
-                      if (!next) setSearchQuery("");
-                      else {
-                        queueMicrotask(() => searchInputRef.current?.focus());
-                      }
-                      return next;
-                    });
-                  }}
-                  className={cn(
-                    "inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border transition-[background-color,color,transform] duration-150 [-webkit-app-region:no-drag] active:scale-95",
-                    searchOpen || searchQuery.trim().length > 0
-                      ? "border-sidebar-border bg-background text-sidebar-foreground shadow-2xs"
-                      : "border-sidebar-border/75 bg-sidebar-row-hover/55 text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
-                  )}
-                >
-                  <SearchIcon className="size-3.5" />
-                </button>
-              }
-            />
-            <TooltipPopup side="bottom">
-              {t("Search schedules, Bots, errors...", "搜索定时任务、Bot、错误信息...")}
-            </TooltipPopup>
-          </Tooltip>
+          <div
+            data-botvis-tasks-sidebar-actions=""
+            className={cn(
+              "flex shrink-0 flex-wrap items-center gap-1.5 px-3 pb-1.5 [-webkit-app-region:no-drag]",
+              hasMacTrafficLights
+                ? "@[348px]/sidebar-header:flex-nowrap @[348px]/sidebar-header:px-0 @[348px]/sidebar-header:pb-0"
+                : "@[272px]/sidebar-header:flex-nowrap @[272px]/sidebar-header:px-0 @[272px]/sidebar-header:pb-0",
+            )}
+          >
+            <SidebarInboxButton size="sm" />
 
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <button
-                  type="button"
-                  aria-label={t("Refresh", "刷新")}
-                  disabled={refreshing}
-                  onClick={() => void handleManualRefresh()}
-                  className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-sidebar-border/75 bg-sidebar-row-hover/55 text-sidebar-muted-foreground transition-[background-color,color,transform] duration-150 [-webkit-app-region:no-drag] hover:bg-sidebar-row-hover hover:text-sidebar-foreground active:scale-95 disabled:opacity-50"
-                >
-                  <RefreshCwIcon className={cn("size-3.5", refreshing && "animate-spin")} />
-                </button>
-              }
-            />
-            <TooltipPopup side="bottom">{t("Refresh runs", "刷新执行记录")}</TooltipPopup>
-          </Tooltip>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    aria-label={t("Search tasks", "搜索任务记录")}
+                    aria-pressed={searchOpen}
+                    data-testid="tasks-sidebar-search-toggle"
+                    onClick={() => {
+                      setSearchOpen((prev) => {
+                        const next = !prev;
+                        if (!next) setSearchQuery("");
+                        else {
+                          queueMicrotask(() => searchInputRef.current?.focus());
+                        }
+                        return next;
+                      });
+                    }}
+                    className={cn(
+                      "inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border transition-[background-color,color,transform] duration-150 [-webkit-app-region:no-drag] active:scale-95",
+                      searchOpen || searchQuery.trim().length > 0
+                        ? "border-sidebar-border bg-background text-sidebar-foreground shadow-2xs"
+                        : "border-sidebar-border/75 bg-sidebar-row-hover/55 text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
+                    )}
+                  >
+                    <SearchIcon className="size-3.5" />
+                  </button>
+                }
+              />
+              <TooltipPopup side="bottom">
+                {t("Search schedules, Bots, errors...", "搜索定时任务、Bot、错误信息...")}
+              </TooltipPopup>
+            </Tooltip>
 
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <button
-                  type="button"
-                  aria-label={t("Manage all schedules", "管理全部定时任务")}
-                  data-testid="tasks-sidebar-open-schedules-page"
-                  onClick={openAllSchedulesPage}
-                  className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-sidebar-border/75 bg-sidebar-row-hover/55 text-sidebar-muted-foreground transition-[background-color,color,transform] duration-150 [-webkit-app-region:no-drag] hover:bg-sidebar-row-hover hover:text-sidebar-foreground active:scale-95"
-                >
-                  <ArrowUpRightIcon className="size-3.5" />
-                </button>
-              }
-            />
-            <TooltipPopup side="bottom">
-              {t("Open full Schedules manager", "打开全部定时任务管理页")}
-            </TooltipPopup>
-          </Tooltip>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    aria-label={t("Refresh", "刷新")}
+                    disabled={refreshing}
+                    onClick={() => void handleManualRefresh()}
+                    className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-sidebar-border/75 bg-sidebar-row-hover/55 text-sidebar-muted-foreground transition-[background-color,color,transform] duration-150 [-webkit-app-region:no-drag] hover:bg-sidebar-row-hover hover:text-sidebar-foreground active:scale-95 disabled:opacity-50"
+                  >
+                    <RefreshCwIcon className={cn("size-3.5", refreshing && "animate-spin")} />
+                  </button>
+                }
+              />
+              <TooltipPopup side="bottom">{t("Refresh runs", "刷新执行记录")}</TooltipPopup>
+            </Tooltip>
+
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    aria-label={t("Manage all schedules", "管理全部定时任务")}
+                    data-testid="tasks-sidebar-open-schedules-page"
+                    onClick={openAllSchedulesPage}
+                    className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-sidebar-border/75 bg-sidebar-row-hover/55 text-sidebar-muted-foreground transition-[background-color,color,transform] duration-150 [-webkit-app-region:no-drag] hover:bg-sidebar-row-hover hover:text-sidebar-foreground active:scale-95"
+                  >
+                    <ArrowUpRightIcon className="size-3.5" />
+                  </button>
+                }
+              />
+              <TooltipPopup side="bottom">
+                {t("Open full Schedules manager", "打开全部定时任务管理页")}
+              </TooltipPopup>
+            </Tooltip>
+          </div>
         </div>
 
         {/* Inline search box when toggled */}

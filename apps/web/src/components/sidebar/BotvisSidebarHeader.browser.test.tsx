@@ -1,0 +1,166 @@
+import "~/index.css";
+
+import { describe, expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
+
+import { render } from "../../../test/render";
+import { ProductSidebarSections } from "../../product/ProductSlots";
+import { resetSidebarViewModeForTest } from "../../sidebarViewMode/sidebarViewMode";
+import { SidebarProvider } from "../ui/sidebar";
+
+const mockEnvState = vi.hoisted(() => ({
+  isElectron: true,
+}));
+
+vi.mock("../../env", () => ({
+  get isElectron() {
+    return mockEnvState.isElectron;
+  },
+  isSecretsFeatureEnabled: false,
+}));
+
+function setup(options: { isElectron: boolean; viewMode: "bots" | "tasks" }) {
+  mockEnvState.isElectron = options.isElectron;
+  resetSidebarViewModeForTest(options.viewMode);
+  const platformSpy = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  return {
+    [Symbol.dispose]: () => {
+      platformSpy.mockRestore();
+      mockEnvState.isElectron = true;
+      resetSidebarViewModeForTest();
+    },
+  };
+}
+
+function rectsOverlap(a: DOMRect, b: DOMRect): boolean {
+  return (
+    a.left < b.right - 0.5 &&
+    a.right > b.left + 0.5 &&
+    a.top < b.bottom - 0.5 &&
+    a.bottom > b.top + 0.5
+  );
+}
+
+function assertNoPairwiseOverlap(elements: ReadonlyArray<HTMLElement>) {
+  const rects = elements.map((el) => el.getBoundingClientRect());
+  for (let i = 0; i < rects.length; i++) {
+    const a = rects[i]!;
+    expect(a.width).toBeGreaterThan(0);
+    expect(a.height).toBeGreaterThan(0);
+    for (let j = i + 1; j < rects.length; j++) {
+      const b = rects[j]!;
+      expect(rectsOverlap(a, b)).toBe(false);
+    }
+  }
+}
+
+describe("Botvis sidebar header responsive wrapping", () => {
+  it("wraps Bots sidebar header actions onto a second row at narrow widths without overlapping", async () => {
+    const previousViewport = { width: window.innerWidth, height: window.innerHeight };
+    await page.viewport(1280, 800);
+    await using _viewport = {
+      [Symbol.asyncDispose]: () => page.viewport(previousViewport.width, previousViewport.height),
+    };
+    using _env = setup({ isElectron: true, viewMode: "bots" });
+
+    await using screen = await render(
+      <SidebarProvider>
+        <div data-testid="sidebar-frame" className="flex h-screen flex-col" style={{ width: 256 }}>
+          <ProductSidebarSections />
+        </div>
+      </SidebarProvider>,
+    );
+
+    const frame = screen.getByTestId("sidebar-frame").element() as HTMLElement;
+    const inboxButton = screen.getByTestId("sidebar-inbox-button");
+    const searchButton = screen.getByTestId("botvis-sidebar-search");
+    const newBotButton = screen.getByTestId("botvis-sidebar-new-bot");
+
+    await expect.element(inboxButton).toBeVisible();
+    await expect.element(searchButton).toBeVisible();
+    await expect.element(newBotButton).toBeVisible();
+
+    const versionTrigger = frame.querySelector<HTMLElement>("[data-sidebar-version-badge]")!;
+    const actionsRow = frame.querySelector<HTMLElement>("[data-botvis-sidebar-actions]")!;
+    const inboxEl = inboxButton.element() as HTMLElement;
+    const searchEl = searchButton.element() as HTMLElement;
+    const newBotEl = newBotButton.element() as HTMLElement;
+
+    // At 256px with macOS traffic lights (< 320px), actions wrap cleanly below the titlebar row.
+    const narrowBadgeRect = versionTrigger.getBoundingClientRect();
+    const narrowActionsRect = actionsRow.getBoundingClientRect();
+    expect(narrowActionsRect.top).toBeGreaterThanOrEqual(narrowBadgeRect.bottom - 1);
+    assertNoPairwiseOverlap([versionTrigger, inboxEl, searchEl, newBotEl]);
+
+    // At 208px (minimum sidebar width), still wraps with zero overlap and fits within sidebar bounds.
+    frame.style.width = "208px";
+    await vi.waitFor(() => {
+      expect(frame.getBoundingClientRect().width).toBeCloseTo(208, 0);
+    });
+    const minFrameRect = frame.getBoundingClientRect();
+    assertNoPairwiseOverlap([versionTrigger, inboxEl, searchEl, newBotEl]);
+    for (const el of [versionTrigger, inboxEl, searchEl, newBotEl]) {
+      expect(el.getBoundingClientRect().right).toBeLessThanOrEqual(minFrameRect.right + 1);
+    }
+
+    // At 360px (>= 320px), actions return to a single horizontal row beside the version badge.
+    frame.style.width = "360px";
+    await vi.waitFor(() => {
+      const badgeRect = versionTrigger.getBoundingClientRect();
+      const searchRect = searchEl.getBoundingClientRect();
+      const badgeCenter = badgeRect.top + badgeRect.height / 2;
+      const searchCenter = searchRect.top + searchRect.height / 2;
+      expect(Math.abs(searchCenter - badgeCenter)).toBeLessThan(8);
+    });
+    assertNoPairwiseOverlap([versionTrigger, inboxEl, searchEl, newBotEl]);
+  });
+
+  it("wraps Tasks sidebar header actions onto a second row at narrow widths without overlapping", async () => {
+    const previousViewport = { width: window.innerWidth, height: window.innerHeight };
+    await page.viewport(1280, 800);
+    await using _viewport = {
+      [Symbol.asyncDispose]: () => page.viewport(previousViewport.width, previousViewport.height),
+    };
+    using _env = setup({ isElectron: true, viewMode: "tasks" });
+
+    await using screen = await render(
+      <SidebarProvider>
+        <div data-testid="sidebar-frame" className="flex h-screen flex-col" style={{ width: 256 }}>
+          <ProductSidebarSections />
+        </div>
+      </SidebarProvider>,
+    );
+
+    const frame = screen.getByTestId("sidebar-frame").element() as HTMLElement;
+    const inboxButton = screen.getByTestId("sidebar-inbox-button");
+    const searchButton = screen.getByTestId("tasks-sidebar-search-toggle");
+    const schedulesButton = screen.getByTestId("tasks-sidebar-open-schedules-page");
+
+    await expect.element(inboxButton).toBeVisible();
+    await expect.element(searchButton).toBeVisible();
+    await expect.element(schedulesButton).toBeVisible();
+
+    const versionTrigger = frame.querySelector<HTMLElement>("[data-sidebar-version-badge]")!;
+    const actionsRow = frame.querySelector<HTMLElement>("[data-botvis-tasks-sidebar-actions]")!;
+    const inboxEl = inboxButton.element() as HTMLElement;
+    const searchEl = searchButton.element() as HTMLElement;
+    const schedulesEl = schedulesButton.element() as HTMLElement;
+
+    // At 256px with macOS traffic lights (< 348px), actions wrap cleanly onto row 2.
+    const narrowBadgeRect = versionTrigger.getBoundingClientRect();
+    const narrowActionsRect = actionsRow.getBoundingClientRect();
+    expect(narrowActionsRect.top).toBeGreaterThanOrEqual(narrowBadgeRect.bottom - 1);
+    assertNoPairwiseOverlap([versionTrigger, inboxEl, searchEl, schedulesEl]);
+
+    // At 360px (>= 348px), actions return to a single horizontal row beside the version badge.
+    frame.style.width = "360px";
+    await vi.waitFor(() => {
+      const badgeRect = versionTrigger.getBoundingClientRect();
+      const searchRect = searchEl.getBoundingClientRect();
+      const badgeCenter = badgeRect.top + badgeRect.height / 2;
+      const searchCenter = searchRect.top + searchRect.height / 2;
+      expect(Math.abs(searchCenter - badgeCenter)).toBeLessThan(8);
+    });
+    assertNoPairwiseOverlap([versionTrigger, inboxEl, searchEl, schedulesEl]);
+  });
+});

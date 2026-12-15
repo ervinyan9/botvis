@@ -31,6 +31,14 @@ export interface ProjectionMaintenanceV2Shape {
     },
     ProjectionMaintenanceError
   >;
+  /** Builds compact text summaries for threads from their projected user/assistant messages. */
+  readonly readThreadSummaries?: (
+    threadIds: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyMap<string, string>, ProjectionMaintenanceError>;
+  /** Purges heavy projection & event payload rows for already-deleted threads to reclaim SQLite space. */
+  readonly purgeThreadPayloads?: (
+    threadIds: ReadonlyArray<string>,
+  ) => Effect.Effect<{ readonly purgedThreadCount: number }, ProjectionMaintenanceError>;
 }
 
 export class ProjectionMaintenanceV2 extends Context.Service<
@@ -314,6 +322,131 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       ),
     );
 
-    return ProjectionMaintenanceV2.of({ pruneEventStore });
+    const cleanSummarySnippet = (text: string, maxLen: number): string => {
+      const normalized = text.replace(/\s+/g, " ").trim();
+      if (normalized.length <= maxLen) return normalized;
+      return `${normalized.slice(0, Math.max(0, maxLen - 1)).trimEnd()}…`;
+    };
+
+    const extractMessageText = (payloadJson: string): string => {
+      try {
+        const parsed = JSON.parse(payloadJson) as { text?: unknown; content?: unknown };
+        if (typeof parsed.text === "string" && parsed.text.trim()) return parsed.text.trim();
+        if (typeof parsed.content === "string" && parsed.content.trim())
+          return parsed.content.trim();
+      } catch {
+        // Ignore malformed JSON rows.
+      }
+      return "";
+    };
+
+    const readThreadSummaries = Effect.fn("ProjectionMaintenance.readThreadSummaries")(
+      function* (threadIds: ReadonlyArray<string>) {
+        const unique = Array.from(new Set(threadIds.filter((id) => id.trim().length > 0)));
+        const summaries = new Map<string, string>();
+        if (unique.length === 0) return summaries;
+        for (let offset = 0; offset < unique.length; offset += PAGE_SIZE) {
+          const batch = unique.slice(offset, offset + PAGE_SIZE);
+          const rows = yield* sql<{
+            readonly thread_id: string;
+            readonly role: string;
+            readonly payload_json: string;
+          }>`
+            SELECT thread_id, role, payload_json
+            FROM orchestration_v2_projection_messages
+            WHERE thread_id IN ${sql.in(batch)}
+            ORDER BY thread_id ASC, created_at ASC, message_id ASC
+          `.pipe(NodeSqliteClient.readOnly);
+          const byThread = new Map<string, { firstUser: string; lastAssistant: string }>();
+          for (const row of rows) {
+            const text = extractMessageText(row.payload_json);
+            if (!text) continue;
+            let acc = byThread.get(row.thread_id);
+            if (!acc) {
+              acc = { firstUser: "", lastAssistant: "" };
+              byThread.set(row.thread_id, acc);
+            }
+            if (row.role === "user" && !acc.firstUser) {
+              acc.firstUser = cleanSummarySnippet(text, 180);
+            } else if (row.role === "assistant") {
+              acc.lastAssistant = cleanSummarySnippet(text, 380);
+            }
+          }
+          for (const [threadId, acc] of byThread) {
+            const parts: string[] = [];
+            if (acc.firstUser) parts.push(`Request: ${acc.firstUser}`);
+            if (acc.lastAssistant) parts.push(`Summary: ${acc.lastAssistant}`);
+            if (parts.length > 0) {
+              summaries.set(threadId, cleanSummarySnippet(parts.join("\n"), 700));
+            }
+          }
+        }
+        return summaries;
+      },
+      Effect.mapError(
+        (cause) => new ProjectionMaintenanceError({ operation: "read thread summaries", cause }),
+      ),
+    );
+
+    const purgeThreadPayloads = Effect.fn("ProjectionMaintenance.purgeThreadPayloads")(
+      function* (threadIds: ReadonlyArray<string>) {
+        const unique = Array.from(new Set(threadIds.filter((id) => id.trim().length > 0)));
+        if (unique.length === 0) return { purgedThreadCount: 0 };
+        let purgedThreadCount = 0;
+        for (let offset = 0; offset < unique.length; offset += PAGE_SIZE) {
+          const batch = unique.slice(offset, offset + PAGE_SIZE);
+          // Safety guard: only purge payload rows for threads already marked deleted.
+          const deletedRows = yield* sql<{ readonly thread_id: string }>`
+            SELECT thread_id
+            FROM orchestration_v2_projection_threads
+            WHERE thread_id IN ${sql.in(batch)}
+              AND deleted_at IS NOT NULL
+          `.pipe(NodeSqliteClient.readOnly);
+          const eligible = deletedRows.map((row) => row.thread_id);
+          if (eligible.length === 0) continue;
+
+          yield* sql.withTransaction(
+            Effect.gen(function* () {
+              yield* sql`DELETE FROM orchestration_v2_projection_turn_items WHERE thread_id IN ${sql.in(eligible)}`;
+              yield* sql`DELETE FROM orchestration_v2_projection_messages WHERE thread_id IN ${sql.in(eligible)}`;
+              yield* sql`DELETE FROM orchestration_v2_projection_plans WHERE thread_id IN ${sql.in(eligible)}`;
+              yield* sql`DELETE FROM orchestration_v2_projection_runs WHERE thread_id IN ${sql.in(eligible)}`;
+              yield* sql`DELETE FROM orchestration_v2_projection_run_attempts WHERE thread_id IN ${sql.in(eligible)}`;
+              yield* sql`DELETE FROM orchestration_v2_projection_nodes WHERE thread_id IN ${sql.in(eligible)}`;
+              yield* sql`DELETE FROM orchestration_v2_projection_provider_turns WHERE thread_id IN ${sql.in(eligible)}`;
+              yield* sql`DELETE FROM orchestration_v2_projection_provider_threads WHERE thread_id IN ${sql.in(eligible)}`;
+              yield* sql`DELETE FROM orchestration_v2_projection_provider_sessions WHERE thread_id IN ${sql.in(eligible)}`;
+              yield* sql`DELETE FROM orchestration_v2_projection_checkpoint_scopes WHERE thread_id IN ${sql.in(eligible)}`;
+              yield* sql`DELETE FROM orchestration_v2_projection_checkpoints WHERE thread_id IN ${sql.in(eligible)}`;
+              yield* sql`DELETE FROM orchestration_v2_projection_runtime_requests WHERE thread_id IN ${sql.in(eligible)}`;
+              yield* sql`DELETE FROM orchestration_v2_projection_context_handoffs WHERE thread_id IN ${sql.in(eligible)}`;
+              yield* sql`
+                DELETE FROM orchestration_v2_projection_context_transfers
+                WHERE source_thread_id IN ${sql.in(eligible)} OR target_thread_id IN ${sql.in(eligible)}
+              `;
+              yield* sql`DELETE FROM orchestration_v2_projection_turn_item_counts WHERE thread_id IN ${sql.in(eligible)}`;
+              yield* sql`DELETE FROM orchestration_v2_projection_thread_item_counts WHERE thread_id IN ${sql.in(eligible)}`;
+              yield* sql`DELETE FROM orchestration_v2_projection_subagents WHERE thread_id IN ${sql.in(eligible)}`;
+              yield* sql`DELETE FROM orchestration_v2_projection_provider_session_bindings WHERE thread_id IN ${sql.in(eligible)}`;
+              yield* sql`DELETE FROM orchestration_v2_turn_item_positions WHERE thread_id IN ${sql.in(eligible)}`;
+              yield* sql`DELETE FROM orchestration_v2_events WHERE thread_id IN ${sql.in(eligible)}`;
+              yield* sql`DELETE FROM orchestration_v2_command_receipts WHERE thread_id IN ${sql.in(eligible)}`;
+            }),
+          );
+          purgedThreadCount += eligible.length;
+          yield* Effect.yieldNow;
+        }
+        return { purgedThreadCount };
+      },
+      Effect.mapError(
+        (cause) => new ProjectionMaintenanceError({ operation: "purge thread payloads", cause }),
+      ),
+    );
+
+    return ProjectionMaintenanceV2.of({
+      pruneEventStore,
+      readThreadSummaries,
+      purgeThreadPayloads,
+    });
   }),
 );

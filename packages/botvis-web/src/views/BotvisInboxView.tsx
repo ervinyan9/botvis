@@ -1024,7 +1024,7 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <div className="min-w-0 flex-1 space-y-1.5">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <TaskStatusBadge status={task.status} />
+                            <TaskStatusBadge status={task.status} task={task} />
                             {bot ? (
                               <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
                                 <BotIcon className="size-3" />
@@ -1378,7 +1378,7 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
                       />
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <TaskStatusBadge status={task.status} />
+                          <TaskStatusBadge status={task.status} task={task} />
                           <button
                             type="button"
                             onClick={() => openBotvisTaskDrawer(task.id)}

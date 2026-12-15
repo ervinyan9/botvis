@@ -173,7 +173,9 @@ export interface BotTaskStatusSummary {
   readonly activeRunningCount: number;
   readonly queuedCount: number;
   readonly needsConfirmCount: number;
+  readonly pendingProposalCount: number;
   readonly completedCount: number;
+  readonly finishedCount: number;
   readonly pendingTasks: ReadonlyArray<InboxTask>;
   readonly runningTasks: ReadonlyArray<InboxTask>;
   readonly inProgressTasks: ReadonlyArray<InboxTask>;
@@ -187,6 +189,7 @@ export function partitionBotTasksForStatusBar(
   recentFinishedLimit = RECENT_FINISHED_TASKS_LIMIT,
 ): BotTaskStatusSummary {
   const sorted = [...tasks].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const safePendingProposalCount = Math.max(0, pendingProposalCount);
 
   const needsConfirmTasks: InboxTask[] = [];
   const activeRunningTasks: InboxTask[] = [];
@@ -224,8 +227,10 @@ export function partitionBotTasksForStatusBar(
     runningCount: runningTasks.length,
     activeRunningCount: activeRunningTasks.length,
     queuedCount: queuedTasks.length,
-    needsConfirmCount: needsConfirmTasks.length + pendingProposalCount,
+    needsConfirmCount: needsConfirmTasks.length + safePendingProposalCount,
+    pendingProposalCount: safePendingProposalCount,
     completedCount,
+    finishedCount: finishedTasks.length,
     pendingTasks: needsConfirmTasks,
     runningTasks,
     inProgressTasks,

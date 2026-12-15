@@ -741,7 +741,10 @@ export function TaskDetailDrawer() {
                           onClick={() => openBotvisTaskDrawer(detail.parentTask!.id)}
                         >
                           <span className="truncate">{detail.parentTask.title}</span>
-                          <TaskStatusBadge status={detail.parentTask.status} />
+                          <TaskStatusBadge
+                            status={detail.parentTask.status}
+                            task={detail.parentTask}
+                          />
                         </button>
                       ) : (
                         <span className="font-mono text-[11px] text-muted-foreground">
@@ -770,7 +773,7 @@ export function TaskDetailDrawer() {
                               {child.title}
                             </span>
                           </div>
-                          <TaskStatusBadge status={child.status} />
+                          <TaskStatusBadge status={child.status} task={child} />
                         </button>
                       ))
                     )}

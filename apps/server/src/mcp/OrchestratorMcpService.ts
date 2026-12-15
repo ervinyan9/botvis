@@ -1194,7 +1194,9 @@ function turnItemText(
     case "thread_created":
       return `Created thread ${item.targetThreadId} with ${item.targetProviderInstanceId} (${item.targetModel}).`;
     case "secret_request":
-      return `Asked the user for ${item.label}: ${item.secretStatus}.`;
+      return item.expiresAt
+        ? `Asked the user for ${item.label}: ${item.secretStatus} (expires ${item.expiresAt.slice(0, 10)}).`
+        : `Asked the user for ${item.label}: ${item.secretStatus}.`;
     case "link_request":
       return item.linkStatus === "linked"
         ? `Linked ${item.linkedLabel ?? item.url ?? "an environment"} (${item.linkedAccess}).`
@@ -2720,7 +2722,10 @@ const make = Effect.gen(function* () {
             );
           const item = projection.turnItems.find((candidate) => candidate.id === turnItemId);
           if (item?.type === "secret_request" && item.secretStatus !== "pending") {
-            return item.secretStatus;
+            return {
+              status: item.secretStatus,
+              ...(item.expiresAt === undefined ? {} : { expiresAt: item.expiresAt }),
+            };
           }
           const current = projection.runs.find((candidate) => candidate.id === runId);
           if (
@@ -2728,14 +2733,14 @@ const make = Effect.gen(function* () {
             ThreadManagementService.isTerminalRunStatus(current.status)
           ) {
             yield* record("cancelled");
-            return "cancelled" as const;
+            return { status: "cancelled" as const };
           }
           // A steering restart replaced the run's root, so this request belonged to
           // the superseded attempt: its card can never be answered into that attempt,
           // and the call must stop blocking the agent's turn.
           if (current.rootNodeId !== nodeId) {
             yield* record("cancelled");
-            return "cancelled" as const;
+            return { status: "cancelled" as const };
           }
           yield* Effect.sleep(Duration.millis(SECRET_REQUEST_POLL_INTERVAL_MS));
         }
@@ -2751,7 +2756,10 @@ const make = Effect.gen(function* () {
         Effect.onExit((exit) => (Exit.isSuccess(exit) ? Effect.void : closeCard)),
       );
       if (Option.isNone(answered)) yield* closeCard;
-      const status = Option.isSome(answered)
+      const outcome: {
+        readonly status: "saved" | "declined" | "cancelled" | "timed_out";
+        readonly expiresAt?: string;
+      } = Option.isSome(answered)
         ? answered.value
         : yield* threadManagement
             .getThreadRecords(threadId, ["turnItems"], {
@@ -2763,11 +2771,15 @@ const make = Effect.gen(function* () {
                 const item = records.turnItems.find((candidate) => candidate.id === turnItemId);
                 return item?.type === "secret_request" &&
                   (item.secretStatus === "saved" || item.secretStatus === "declined")
-                  ? item.secretStatus
-                  : ("timed_out" as const);
+                  ? {
+                      status: item.secretStatus,
+                      ...(item.expiresAt === undefined ? {} : { expiresAt: item.expiresAt }),
+                    }
+                  : { status: "timed_out" as const };
               }),
-              Effect.orElseSucceed(() => "timed_out" as const),
+              Effect.orElseSucceed(() => ({ status: "timed_out" as const })),
             );
+      const { status, expiresAt } = outcome;
       yield* Effect.annotateCurrentSpan({ "secret_request.status": status });
       yield* Metrics.increment(Metrics.secretRequestsTotal, { status });
       if (status !== "saved") return { status, note: SECRET_REQUEST_UNSAVED_NOTE[status] };
@@ -2775,7 +2787,7 @@ const make = Effect.gen(function* () {
         const file = yield* secretRequests
           .saveToFile({ threadId, turnItemId })
           .pipe(Effect.mapError((error) => failure("orchestration_error", error.message)));
-        return { status, file };
+        return { status, file, ...(expiresAt === undefined ? {} : { expiresAt }) };
       }
       const secretRef = yield* secretRequests.savedRef({ threadId: threadId, turnItemId });
       if (Option.isNone(secretRef)) {
@@ -2784,7 +2796,11 @@ const make = Effect.gen(function* () {
           "The person saved the secret, but it couldn't be read back. Ask for it again with a new clientRequestId, and tell them to enter it once more.",
         );
       }
-      return { status, secretRef: secretRef.value };
+      return {
+        status,
+        secretRef: secretRef.value,
+        ...(expiresAt === undefined ? {} : { expiresAt }),
+      };
     }),
 
     capabilities: Effect.fn("OrchestratorMcpService.capabilities")(function* (scope, input = {}) {

@@ -1393,6 +1393,15 @@ export const StorageCleanupSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
   logsAfterDays: StorageRetentionDays.pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  botScheduleAutoArchiveAfterDays: StorageRetentionDays.pipe(
+    Schema.withDecodingDefault(Effect.succeed(7)),
+  ),
+  botConversationAutoArchiveAfterDays: StorageRetentionDays.pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  botConversationCompactAfterDays: StorageRetentionDays.pipe(
+    Schema.withDecodingDefault(Effect.succeed(15)),
+  ),
 });
 export type StorageCleanupSettings = typeof StorageCleanupSettings.Type;
 
@@ -1928,6 +1937,9 @@ export const ServerSettingsPatch = Schema.Struct({
       worktreeUnchanged: Schema.optionalKey(Schema.Boolean),
       browserArtifactsAfterDays: Schema.optionalKey(StorageRetentionDays),
       logsAfterDays: Schema.optionalKey(StorageRetentionDays),
+      botScheduleAutoArchiveAfterDays: Schema.optionalKey(StorageRetentionDays),
+      botConversationAutoArchiveAfterDays: Schema.optionalKey(StorageRetentionDays),
+      botConversationCompactAfterDays: Schema.optionalKey(StorageRetentionDays),
     }),
   ),
   worktreesDirectory: Schema.optionalKey(TrimmedString),

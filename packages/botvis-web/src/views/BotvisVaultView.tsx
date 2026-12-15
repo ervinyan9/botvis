@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import {
+  CalendarClockIcon,
   CheckIcon,
   CopyIcon,
   DownloadIcon,
@@ -69,6 +70,53 @@ const SECRET_KINDS: ReadonlyArray<SecretKind> = [
   "other",
 ];
 
+type SecretExpirationMode = "never" | "days" | "date";
+type SecretExpirationUiStatus = "never" | "active" | "expiring_soon" | "expired";
+
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+const EXPIRING_SOON_DAYS = 7;
+const EXPIRATION_DAY_PRESETS = [7, 30, 90, 365] as const;
+
+function defaultExpirationDateInput(): string {
+  return new Date(Date.now() + 30 * MS_PER_DAY).toISOString().slice(0, 10);
+}
+
+function previewDateForDays(rawDays: string, nowMs: number): string | null {
+  const trimmed = rawDays.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const days = Number(trimmed);
+  if (!Number.isSafeInteger(days) || days <= 0 || days > 36_500) return null;
+  return new Date(nowMs + days * MS_PER_DAY).toISOString().slice(0, 10);
+}
+
+function describeSecretExpiration(
+  expiresAt: string | null | undefined,
+  nowMs: number,
+): {
+  readonly status: SecretExpirationUiStatus;
+  readonly dateLabel: string | null;
+  readonly daysRemaining: number | null;
+} {
+  if (!expiresAt) {
+    return { status: "never", dateLabel: null, daysRemaining: null };
+  }
+  const ms = Date.parse(expiresAt);
+  if (!Number.isFinite(ms)) {
+    return { status: "never", dateLabel: null, daysRemaining: null };
+  }
+  const dateLabel = expiresAt.slice(0, 10);
+  const diffMs = ms - nowMs;
+  if (diffMs <= 0) {
+    return { status: "expired", dateLabel, daysRemaining: 0 };
+  }
+  const daysRemaining = Math.ceil(diffMs / MS_PER_DAY);
+  return {
+    status: daysRemaining <= EXPIRING_SOON_DAYS ? "expiring_soon" : "active",
+    dateLabel,
+    daysRemaining,
+  };
+}
+
 function triggerJsonDownload(filename: string, data: unknown) {
   if (typeof window === "undefined" || typeof Blob === "undefined") return;
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
@@ -86,12 +134,16 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
   const t = useBotvisText();
 
   const [secrets, setSecrets] = useState<SecretMetadata[]>([]);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [accessLogs, setAccessLogs] = useState<SecretAccessLog[]>([]);
   const [dataDirStatus, setDataDirStatus] = useState<ExternalDataDirStatus | null>(null);
   const [bots, setBots] = useState<BotRosterItem[]>([]);
   const [projects, setProjects] = useState<ProjectInstance[]>([]);
 
   const [scopeFilter, setScopeFilter] = useState<SecretScope | "">("");
+  const [valueFilter, setValueFilter] = useState<
+    "all" | "set" | "missing" | "expired" | "expiring_soon"
+  >("all");
   const [logSecretFilter, setLogSecretFilter] = useState<string>("");
   const [copiedRef, setCopiedRef] = useState<string | null>(null);
   const auditLogsSectionRef = useRef<HTMLElement | null>(null);
@@ -113,6 +165,9 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
   const [allowedBotIds, setAllowedBotIds] = useState<string[]>([]);
   const [allowedSkillIdsCsv, setAllowedSkillIdsCsv] = useState("");
   const [requireApproval, setRequireApproval] = useState(false);
+  const [expirationMode, setExpirationMode] = useState<SecretExpirationMode>("never");
+  const [expirationDays, setExpirationDays] = useState("90");
+  const [expirationDate, setExpirationDate] = useState(defaultExpirationDateInput);
 
   // Encrypted Vault Export dialog state
   const [exportModalOpen, setExportModalOpen] = useState(false);
@@ -158,6 +213,7 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
         api.searchProjects().catch(() => [] as ProjectInstance[]),
       ]);
       setSecrets(secretList);
+      setNowMs(Date.now());
       setAccessLogs(logs);
       setDataDirStatus(dataDir);
       setBots(botList);
@@ -185,6 +241,9 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
     setAllowedBotIds([]);
     setAllowedSkillIdsCsv("");
     setRequireApproval(false);
+    setExpirationMode("never");
+    setExpirationDays("90");
+    setExpirationDate(defaultExpirationDateInput());
     setSecretDialogOpen(true);
   };
 
@@ -200,6 +259,14 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
     setAllowedBotIds([...secret.allowedBotIds]);
     setAllowedSkillIdsCsv(secret.allowedSkillIds.join(", "));
     setRequireApproval(secret.requireApproval);
+    if (secret.expiresAt) {
+      setExpirationMode("date");
+      setExpirationDate(secret.expiresAt.slice(0, 10));
+    } else {
+      setExpirationMode("never");
+      setExpirationDate(defaultExpirationDateInput());
+    }
+    setExpirationDays("90");
     setSecretDialogOpen(true);
   };
 
@@ -209,6 +276,31 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
       setError(t("Secret key and value are required.", "密钥键名和值均为必填项。"));
       return;
     }
+    let expirationPayload: { expiresAt?: string | null; expiresInDays?: number | null };
+    if (expirationMode === "never") {
+      expirationPayload = { expiresAt: null };
+    } else if (expirationMode === "days") {
+      const trimmedDays = expirationDays.trim();
+      const parsedDays = /^\d+$/.test(trimmedDays) ? Number(trimmedDays) : NaN;
+      if (!Number.isSafeInteger(parsedDays) || parsedDays <= 0 || parsedDays > 36_500) {
+        setError(
+          t(
+            "Expiration days must be a positive integer between 1 and 36500.",
+            "有效期天数需为 1 到 36500 之间的正整数。",
+          ),
+        );
+        return;
+      }
+      expirationPayload = { expiresInDays: parsedDays };
+    } else {
+      const trimmedDate = expirationDate.trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmedDate)) {
+        setError(t("Please select a valid expiration date.", "请选择有效的到期日期。"));
+        return;
+      }
+      expirationPayload = { expiresAt: trimmedDate };
+    }
+
     setBusyKey("save-secret");
     setError(null);
     try {
@@ -224,6 +316,7 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
           allowedBotIds,
           allowedSkillIds,
           requireApproval,
+          ...expirationPayload,
         });
       } else {
         await api.createSecret({
@@ -237,6 +330,7 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
           allowedBotIds,
           allowedSkillIds,
           requireApproval,
+          ...expirationPayload,
         });
       }
       setSecretValue("");
@@ -537,6 +631,32 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
     </div>
   );
 
+  const missingValueCount = secrets.filter((secret) => secret.hasValue === false).length;
+  const configuredValueCount = secrets.length - missingValueCount;
+  const expiredCount = secrets.filter(
+    (secret) => describeSecretExpiration(secret.expiresAt, nowMs).status === "expired",
+  ).length;
+  const expiringSoonCount = secrets.filter(
+    (secret) => describeSecretExpiration(secret.expiresAt, nowMs).status === "expiring_soon",
+  ).length;
+  const visibleSecrets =
+    valueFilter === "missing"
+      ? secrets.filter((secret) => secret.hasValue === false)
+      : valueFilter === "set"
+        ? secrets.filter((secret) => secret.hasValue !== false)
+        : valueFilter === "expired"
+          ? secrets.filter(
+              (secret) => describeSecretExpiration(secret.expiresAt, nowMs).status === "expired",
+            )
+          : valueFilter === "expiring_soon"
+            ? secrets.filter(
+                (secret) =>
+                  describeSecretExpiration(secret.expiresAt, nowMs).status === "expiring_soon",
+              )
+            : secrets;
+  const expirationDaysPreview =
+    expirationMode === "days" ? previewDateForDays(expirationDays, nowMs) : null;
+
   const body = (
     <>
       {embedded ? (
@@ -750,7 +870,7 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
         {/* Secret Vault List */}
         <section className="space-y-3 rounded-xl border border-border bg-card p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <KeyRoundIcon className="size-4 text-muted-foreground" />
               <h2 className="text-sm font-semibold text-foreground">
                 {t(`Encrypted Secrets (${secrets.length})`, `加密密钥列表（${secrets.length}）`)}
@@ -758,9 +878,60 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
               <Badge size="sm" variant="outline">
                 AES-256-GCM
               </Badge>
+              {secrets.length > 0 ? (
+                <Badge size="sm" variant="success">
+                  <ShieldCheckIcon className="size-3" />
+                  {t(`${configuredValueCount} set`, `已设值 ${configuredValueCount}`)}
+                </Badge>
+              ) : null}
+              {missingValueCount > 0 ? (
+                <Badge size="sm" variant="warning">
+                  <ShieldAlertIcon className="size-3" />
+                  {t(`${missingValueCount} missing`, `未设值 ${missingValueCount}`)}
+                </Badge>
+              ) : null}
+              {expiredCount > 0 ? (
+                <Badge size="sm" variant="error">
+                  <CalendarClockIcon className="size-3" />
+                  {t(`${expiredCount} expired`, `已过期 ${expiredCount}`)}
+                </Badge>
+              ) : null}
+              {expiringSoonCount > 0 ? (
+                <Badge size="sm" variant="warning">
+                  <CalendarClockIcon className="size-3" />
+                  {t(`${expiringSoonCount} expiring soon`, `即将到期 ${expiringSoonCount}`)}
+                </Badge>
+              ) : null}
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
+              {missingValueCount > 0 || expiredCount > 0 || expiringSoonCount > 0 ? (
+                <>
+                  {(
+                    [
+                      ["all", t("All Status", "全部状态")],
+                      ["set", t("Value Set", "已设值")],
+                      ...(missingValueCount > 0
+                        ? ([["missing", t("No Value", "未设值")]] as const)
+                        : []),
+                      ...(expiredCount > 0 ? ([["expired", t("Expired", "已过期")]] as const) : []),
+                      ...(expiringSoonCount > 0
+                        ? ([["expiring_soon", t("Expiring Soon", "即将到期")]] as const)
+                        : []),
+                    ] as const
+                  ).map(([valMode, label]) => (
+                    <Button
+                      key={valMode}
+                      size="xs"
+                      variant={valueFilter === valMode ? "secondary" : "ghost"}
+                      onClick={() => setValueFilter(valMode)}
+                    >
+                      {label}
+                    </Button>
+                  ))}
+                  <span className="mx-0.5 text-border">|</span>
+                </>
+              ) : null}
               {(["", "global", "bot", "project"] as const).map((scope) => (
                 <Button
                   key={scope || "all"}
@@ -781,30 +952,79 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
             )}
           </p>
 
-          {secrets.length === 0 ? (
+          {visibleSecrets.length === 0 ? (
             <div className="flex flex-col items-center gap-2 rounded-lg border border-border bg-background py-10 text-center text-muted-foreground">
               <LockIcon className="size-5" />
               <p>
-                {t(
-                  "No secrets stored in the vault yet. Add a secret or import from .botvis-vault.enc / .env.",
-                  "密钥库暂无条目。点击“新增密钥”或从 .botvis-vault.enc / .env 安全导入。",
-                )}
+                {secrets.length === 0
+                  ? t(
+                      "No secrets stored in the vault yet. Add a secret or import from .botvis-vault.enc / .env.",
+                      "密钥库暂无条目。点击“新增密钥”或从 .botvis-vault.enc / .env 安全导入。",
+                    )
+                  : t(
+                      "No secrets match the current status filter.",
+                      "当前筛选条件下没有匹配的密钥条目。",
+                    )}
               </p>
             </div>
           ) : (
             <div className="space-y-2">
-              {secrets.map((secret) => {
+              {visibleSecrets.map((secret) => {
                 const isCopied = copiedRef === secret.secretRef;
+                const isMissingValue = secret.hasValue === false;
+                const expiry = describeSecretExpiration(secret.expiresAt, nowMs);
+                const isExpired = expiry.status === "expired";
                 return (
                   <div
                     key={secret.id}
-                    className="group flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border bg-background p-3 transition-[border-color,background-color] duration-200 hover:border-border/90"
+                    className={`group flex flex-wrap items-start justify-between gap-3 rounded-lg border p-3 transition-[border-color,background-color] duration-200 ${
+                      isExpired
+                        ? "border-destructive/50 bg-destructive/5 hover:border-destructive/70"
+                        : isMissingValue
+                          ? "border-warning/50 bg-warning/5 hover:border-warning/70"
+                          : "border-border bg-background hover:border-border/90"
+                    }`}
                   >
                     <div className="min-w-0 space-y-1.5">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="text-sm font-semibold text-foreground">
                           {secret.label}
                         </span>
+                        {isMissingValue ? (
+                          <Badge size="sm" variant="warning">
+                            <ShieldAlertIcon className="size-3" />
+                            {t("No Value", "未设值")}
+                          </Badge>
+                        ) : (
+                          <Badge size="sm" variant="success">
+                            <ShieldCheckIcon className="size-3" />
+                            {t("Value Set", "已设值")}
+                          </Badge>
+                        )}
+                        {expiry.status === "expired" ? (
+                          <Badge size="sm" variant="error">
+                            <CalendarClockIcon className="size-3" />
+                            {t(`Expired (${expiry.dateLabel})`, `已过期 (${expiry.dateLabel})`)}
+                          </Badge>
+                        ) : expiry.status === "expiring_soon" ? (
+                          <Badge size="sm" variant="warning">
+                            <CalendarClockIcon className="size-3" />
+                            {t(
+                              `Expires in ${expiry.daysRemaining}d (${expiry.dateLabel})`,
+                              `剩余 ${expiry.daysRemaining} 天到期 (${expiry.dateLabel})`,
+                            )}
+                          </Badge>
+                        ) : expiry.status === "active" ? (
+                          <Badge size="sm" variant="outline">
+                            <CalendarClockIcon className="size-3" />
+                            {t(`Expires ${expiry.dateLabel}`, `有效期至 ${expiry.dateLabel}`)}
+                          </Badge>
+                        ) : (
+                          <Badge size="sm" variant="outline">
+                            <CalendarClockIcon className="size-3" />
+                            {t("Never expires", "一直有效")}
+                          </Badge>
+                        )}
                         <Badge size="sm" variant="info">
                           {secret.scope}
                         </Badge>
@@ -861,12 +1081,39 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
                           </span>
                         ) : null}
                         <span>
+                          · {t("Validity:", "有效期:")}{" "}
+                          {expiry.status === "never"
+                            ? t("Never expires", "一直有效")
+                            : expiry.status === "expired"
+                              ? t(`Expired on ${expiry.dateLabel}`, `已于 ${expiry.dateLabel} 到期`)
+                              : t(
+                                  `Until ${expiry.dateLabel} (${expiry.daysRemaining}d left)`,
+                                  `至 ${expiry.dateLabel}（剩余 ${expiry.daysRemaining} 天）`,
+                                )}
+                        </span>
+                        <span>
                           · {t("Last used:", "最近使用:")}{" "}
                           {secret.lastUsedAt
                             ? formatShortTimestamp(secret.lastUsedAt)
                             : t("Never", "从未")}
                         </span>
                       </div>
+                      {isExpired ? (
+                        <p className="text-[11px] text-destructive">
+                          {t(
+                            `This secret expired on ${expiry.dateLabel}. MCP tools will block usage and ask you to update it. Click Renew to enter a new value and expiration.`,
+                            `该密钥已于 ${expiry.dateLabel} 到期，后续 MCP 调用将明确告知已到期需更新；点击右侧“更新密钥”填入新值并设置新有效期。`,
+                          )}
+                        </p>
+                      ) : null}
+                      {isMissingValue ? (
+                        <p className="text-[11px] text-warning-foreground">
+                          {t(
+                            "Metadata exists, but no encrypted payload is stored yet. Click Set Value to save a secret value.",
+                            "当前仅保存了键名元数据，尚未写入加密值；点击右侧“补填值”即可补全。",
+                          )}
+                        </p>
+                      ) : null}
                     </div>
 
                     <div className="flex items-center gap-1.5 transition-[opacity,transform] duration-200 ease-(--ease-out-expo) sm:opacity-80 sm:group-hover:translate-x-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
@@ -888,9 +1135,17 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
                           ? t("Show All Logs", "查看全部日志")
                           : t("Logs", "日志")}
                       </Button>
-                      <Button size="xs" variant="ghost" onClick={() => openEditSecret(secret)}>
+                      <Button
+                        size="xs"
+                        variant={isMissingValue || isExpired ? "outline" : "ghost"}
+                        onClick={() => openEditSecret(secret)}
+                      >
                         <Edit3Icon className="size-3" />
-                        {t("Edit", "编辑")}
+                        {isMissingValue
+                          ? t("Set Value", "补填值")
+                          : isExpired
+                            ? t("Renew", "更新密钥")
+                            : t("Edit", "编辑")}
                       </Button>
                       <Button
                         size="xs"
@@ -1025,10 +1280,15 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
               <label className="block space-y-1">
                 <span className="font-medium text-foreground">
                   {editingSecret
-                    ? t(
-                        "New Secret Value (leave blank to keep existing)",
-                        "新密钥值（留空则保持不变）",
-                      )
+                    ? editingSecret.hasValue === false
+                      ? t(
+                          "Secret Value (currently missing, enter a value to restore)",
+                          "密钥明文值（当前未设值，请输入以补全）",
+                        )
+                      : t(
+                          "New Secret Value (leave blank to keep existing)",
+                          "新密钥值（留空则保持不变）",
+                        )
                     : t("Secret Value", "密钥明文值")}
                 </span>
                 <Input
@@ -1038,7 +1298,11 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
                   required={editingSecret === null}
                   value={secretValue}
                   onChange={(e) => setSecretValue(e.target.value)}
-                  placeholder={editingSecret ? "••••••••" : t("Paste secret value", "输入密钥值")}
+                  placeholder={
+                    editingSecret && editingSecret.hasValue !== false
+                      ? "••••••••"
+                      : t("Paste secret value", "输入密钥值")
+                  }
                 />
               </label>
 
@@ -1144,6 +1408,104 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
                   placeholder="skill-deploy, skill-audit"
                 />
               </label>
+
+              <div className="space-y-2 rounded-lg border border-border bg-background p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                    <CalendarClockIcon className="size-3.5 text-muted-foreground" />
+                    {t("Expiration", "有效期")}
+                  </span>
+                  <div className="inline-flex items-center rounded-md border border-border bg-card p-0.5">
+                    {(
+                      [
+                        ["never", t("Never expires", "一直有效")],
+                        ["days", t("In N days", "多少天后到期")],
+                        ["date", t("Specific date", "具体哪一天")],
+                      ] as const
+                    ).map(([mode, label]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        aria-pressed={expirationMode === mode}
+                        onClick={() => setExpirationMode(mode)}
+                        className={`rounded px-2 py-1 text-[11px] transition-colors ${
+                          expirationMode === mode
+                            ? "bg-secondary font-medium text-foreground shadow-2xs"
+                            : "text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {expirationMode === "never" ? (
+                  <p className="text-[11px] text-muted-foreground">
+                    {t(
+                      "Default: this secret remains valid indefinitely until manually rotated or deleted.",
+                      "默认一直有效，除非手动修改或删除。",
+                    )}
+                  </p>
+                ) : null}
+
+                {expirationMode === "days" ? (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Input
+                        size="sm"
+                        type="number"
+                        inputMode="numeric"
+                        min={1}
+                        max={36500}
+                        step={1}
+                        value={expirationDays}
+                        onChange={(e) => setExpirationDays(e.target.value)}
+                        className="w-24"
+                      />
+                      <span className="text-muted-foreground">
+                        {t("days from now", "天后到期")}
+                      </span>
+                      {expirationDaysPreview ? (
+                        <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                          → {expirationDaysPreview}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {EXPIRATION_DAY_PRESETS.map((preset) => (
+                        <Button
+                          key={preset}
+                          type="button"
+                          size="xs"
+                          variant={expirationDays === String(preset) ? "secondary" : "outline"}
+                          onClick={() => setExpirationDays(String(preset))}
+                        >
+                          {t(`${preset} days`, `${preset} 天`)}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+
+                {expirationMode === "date" ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Input
+                      size="sm"
+                      type="date"
+                      value={expirationDate}
+                      onChange={(e) => setExpirationDate(e.target.value)}
+                      className="w-44"
+                    />
+                    <span className="text-[11px] text-muted-foreground">
+                      {t(
+                        "Expires at the end of the selected date (UTC).",
+                        "将在所选日期当天结束时（UTC）过期。",
+                      )}
+                    </span>
+                  </div>
+                ) : null}
+              </div>
 
               <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2">
                 <div>

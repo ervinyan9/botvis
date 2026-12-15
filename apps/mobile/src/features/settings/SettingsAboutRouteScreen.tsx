@@ -12,7 +12,13 @@ import { Progress } from "../../components/ui/Progress";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { useBotvisMobileLocale } from "../botvis/i18n";
 import { runAppUpdateCheck } from "../updates/app-updates";
+import {
+  checkForNativeAppUpdate,
+  isNativeAppUpdateCheckSupported,
+  openNativeAppUpdate,
+} from "../updates/native-app-updates";
 import { useAppUpdateStatus } from "../updates/useAppUpdateStatus";
+import { useNativeAppUpdate } from "../updates/useNativeAppUpdate";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsScreen } from "./components/SettingsScreen";
@@ -41,24 +47,60 @@ function UpdatesSection() {
   const gt = useGT();
   const locale = useLocale();
   const { versionLabel, status, statusLabel, lastChecked, progress } = useAppUpdateStatus();
-  const busy = status === "checking" || status === "downloading" || status === "restarting";
+  const nativeUpdate = useNativeAppUpdate();
+  const nativeCheckSupported = isNativeAppUpdateCheckSupported();
+  const otaBusy = status === "checking" || status === "downloading" || status === "restarting";
+  const busy = otaBusy || nativeUpdate.status === "checking";
+  const checksUnavailable = status === "disabled" && !nativeCheckSupported;
   const updateInFlight = useRef(false);
   const native = Application.nativeApplicationVersion;
   const build = Application.nativeBuildVersion;
   const nativeLabel = native && build ? `${native} (${build})` : (native ?? gt("Unavailable"));
+  const nativeDescription = nativeUpdate.available
+    ? gt("Version v{version} available", { version: nativeUpdate.available.latestVersion })
+    : nativeUpdate.status === "checking"
+      ? gt("Checking…")
+      : nativeUpdate.status === "current"
+        ? gt("Up to date")
+        : undefined;
+  const effectiveLastChecked =
+    lastChecked && nativeUpdate.checkedAt
+      ? lastChecked.getTime() >= nativeUpdate.checkedAt.getTime()
+        ? lastChecked
+        : nativeUpdate.checkedAt
+      : (lastChecked ?? nativeUpdate.checkedAt);
 
   async function checkForUpdate() {
-    if (updateInFlight.current || busy || status === "disabled") return;
+    if (updateInFlight.current || busy || checksUnavailable) return;
     updateInFlight.current = true;
-    const result = await settlePromise(() =>
-      runAppUpdateCheck({
-        applyMode: status === "ready" ? "immediate" : "background",
-        nativeUpdatePending: status === "ready",
-        onFailure: (message) => Dialog.alert(gt("Update failed"), message),
-      }),
-    );
-    updateInFlight.current = false;
-    if (result._tag === "Failure") Dialog.alert(gt("Update failed"));
+    try {
+      const otaPromise =
+        status === "disabled"
+          ? Promise.resolve(null)
+          : settlePromise(() =>
+              runAppUpdateCheck({
+                applyMode: status === "ready" ? "immediate" : "background",
+                nativeUpdatePending: status === "ready",
+                onFailure: (message) => Dialog.alert(gt("Update failed"), message),
+              }),
+            );
+      const nativePromise =
+        status === "ready" || !nativeCheckSupported
+          ? Promise.resolve(null)
+          : checkForNativeAppUpdate({ force: true, prompt: "always" });
+      const [otaResult] = await Promise.all([otaPromise, nativePromise]);
+      if (otaResult && otaResult._tag === "Failure") Dialog.alert(gt("Update failed"));
+    } finally {
+      updateInFlight.current = false;
+    }
+  }
+
+  async function installNativeUpdate() {
+    if (!nativeUpdate.available) return;
+    const opened = await openNativeAppUpdate(nativeUpdate.available);
+    if (!opened) {
+      Dialog.alert(gt("Could not open the download link."));
+    }
   }
 
   return (
@@ -76,13 +118,32 @@ function UpdatesSection() {
         icon="internaldrive"
         label={gt("Installed app version")}
         detail={nativeLabel}
+        description={nativeDescription}
       />
+      {nativeUpdate.available ? (
+        <ListActionRow
+          icon={nativeUpdate.available.platform === "ios" ? "arrow.up.circle" : "arrow.down.circle"}
+          label={
+            nativeUpdate.available.platform === "ios"
+              ? gt("Update in App Store (v{version})", {
+                  version: nativeUpdate.available.latestVersion,
+                })
+              : gt("Download app v{version}", {
+                  version: nativeUpdate.available.latestVersion,
+                })
+          }
+          onPress={() => void installNativeUpdate()}
+        />
+      ) : null}
       <ListRowLayout
         icon="clock"
         label={gt("Last checked")}
         description={
-          lastChecked
-            ? lastChecked.toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" })
+          effectiveLastChecked
+            ? effectiveLastChecked.toLocaleString(locale, {
+                dateStyle: "medium",
+                timeStyle: "short",
+              })
             : gt("Not checked yet")
         }
       />
@@ -90,7 +151,7 @@ function UpdatesSection() {
         icon="arrow.clockwise"
         label={status === "ready" ? gt("Install Now") : gt("Check for updates")}
         loading={busy}
-        disabled={status === "disabled"}
+        disabled={checksUnavailable}
         onPress={() => void checkForUpdate()}
       />
       <SettingsRow

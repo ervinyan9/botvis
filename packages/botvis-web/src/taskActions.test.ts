@@ -21,12 +21,26 @@ describe("canAbandonTask", () => {
     expect(canAbandonTask({ status: "in_progress", activeRunCount: 0 })).toBe(true);
   });
 
-  it("blocks terminal, approval, blocked, and actively running tasks", () => {
+  it("blocks terminal, approval, blocked, pending inbox proposal, and actively running tasks", () => {
     expect(canAbandonTask({ status: "done" })).toBe(false);
     expect(canAbandonTask({ status: "cancelled" })).toBe(false);
     expect(canAbandonTask({ status: "approval" })).toBe(false);
     expect(canAbandonTask({ status: "blocked" })).toBe(false);
     expect(canAbandonTask({ status: "in_progress", activeRunCount: 1 })).toBe(false);
+    expect(
+      canAbandonTask({
+        status: "idea",
+        needsAction: true,
+        metadata: { inboxProposal: { kind: "proposed_task", resolution: null } },
+      }),
+    ).toBe(false);
+    expect(
+      canAbandonTask({
+        status: "idea",
+        needsAction: true,
+        metadata: { inboxProposal: { kind: "finding", resolution: null } },
+      }),
+    ).toBe(false);
   });
 });
 

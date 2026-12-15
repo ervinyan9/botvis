@@ -5,12 +5,13 @@ import type {
 } from "@t3tools/contracts";
 import { resolvePastedPath } from "@t3tools/shared/path";
 import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { createEnvironmentFetch } from "../../state/environmentFetch";
 import { formatBytes } from "../../lib/formatBytes";
 import { environmentAtomList, environmentIdsKey } from "../../state/environmentAtomList";
 import { serverEnvironment } from "../../state/server";
@@ -871,6 +872,225 @@ export function WorktreeCleanupSection() {
   );
 }
 
+interface BotConversationMaintenanceReportLike {
+  readonly archivedCount: number;
+  readonly compactedCount: number;
+  readonly purgedMessageCount: number;
+  readonly purgedHostThreadCount: number;
+  readonly purgedOccurrenceCount: number;
+  readonly reclaimedBytes: number;
+  readonly databaseBytes: number;
+  readonly reclaimableBytes: number;
+}
+
+interface BotConversationMaintenanceStatusLike {
+  readonly totalConversations: number;
+  readonly activeConversations: number;
+  readonly archivedConversations: number;
+  readonly compactedConversations: number;
+  readonly databaseBytes: number;
+  readonly reclaimableBytes: number;
+  readonly lastReport: BotConversationMaintenanceReportLike | null;
+}
+
+function BotConversationStorageSection({
+  settings,
+  targets,
+  update,
+}: {
+  settings: StorageCleanupSettings;
+  targets: ReadonlyArray<ScopedSettingsTarget>;
+  update: (patch: Partial<StorageCleanupSettings>, options: SaveOptions) => void;
+}) {
+  const gt = useGT();
+  const targetIdsKey = environmentIdsKey(targets.map((target) => target.environmentId).sort());
+  const primaryEnvId = targets[0]?.environmentId ?? null;
+  const [status, setStatus] = useState<BotConversationMaintenanceStatusLike | null>(null);
+  const [running, setRunning] = useState(false);
+
+  const schedMixed =
+    targets.length > 1 &&
+    targets.some(
+      (target) =>
+        target.settings.storageCleanup.botScheduleAutoArchiveAfterDays !==
+        settings.botScheduleAutoArchiveAfterDays,
+    );
+  const convMixed =
+    targets.length > 1 &&
+    targets.some(
+      (target) =>
+        target.settings.storageCleanup.botConversationAutoArchiveAfterDays !==
+        settings.botConversationAutoArchiveAfterDays,
+    );
+  const compactMixed =
+    targets.length > 1 &&
+    targets.some(
+      (target) =>
+        target.settings.storageCleanup.botConversationCompactAfterDays !==
+        settings.botConversationCompactAfterDays,
+    );
+
+  const settledSchedStatus = useDebouncedValue(`${targetIdsKey}:${schedMixed}`, 300);
+  const settledConvStatus = useDebouncedValue(`${targetIdsKey}:${convMixed}`, 300);
+  const settledCompactStatus = useDebouncedValue(`${targetIdsKey}:${compactMixed}`, 300);
+  const mixedLabel = gt("Mixed across selected machines");
+  const schedStatus =
+    targets.length > 1 && settledSchedStatus === `${targetIdsKey}:true` ? mixedLabel : undefined;
+  const convStatus =
+    targets.length > 1 && settledConvStatus === `${targetIdsKey}:true` ? mixedLabel : undefined;
+  const compactStatus =
+    targets.length > 1 && settledCompactStatus === `${targetIdsKey}:true` ? mixedLabel : undefined;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches current Bot conversation maintenance stats for the active target environment
+  useEffect(() => {
+    if (!primaryEnvId) return;
+    let cancelled = false;
+    const envFetch = createEnvironmentFetch(primaryEnvId);
+    void envFetch("/api/botvis/v1/conversations/maintenance")
+      .then((res) =>
+        res.ok ? (res.json() as Promise<BotConversationMaintenanceStatusLike>) : null,
+      )
+      .then((data) => {
+        if (!cancelled && data && typeof data.totalConversations === "number") {
+          setStatus(data);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [primaryEnvId]);
+
+  const runMaintenanceNow = async () => {
+    if (!primaryEnvId || running) return;
+    setRunning(true);
+    try {
+      const envFetch = createEnvironmentFetch(primaryEnvId);
+      const res = await envFetch("/api/botvis/v1/conversations/maintenance", {
+        method: "POST",
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data = (await res.json()) as {
+        report?: BotConversationMaintenanceReportLike;
+        status?: BotConversationMaintenanceStatusLike;
+      };
+      if (data.status) setStatus(data.status);
+      const report = data.report;
+      toastManager.add({
+        type: "success",
+        title: gt("Bot conversation maintenance finished"),
+        description: report
+          ? gt("Archived {archived}, compacted {compacted}, reclaimed {bytes}.", {
+              archived: report.archivedCount,
+              compacted: report.compactedCount,
+              bytes: formatBytes(report.reclaimedBytes),
+            })
+          : undefined,
+      });
+    } catch {
+      toastManager.add({
+        type: "error",
+        title: gt("Could not run Bot conversation maintenance"),
+      });
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  const maintenanceDescription = status
+    ? gt("{active} active, {archived} archived ({compacted} compacted) · Bot database {dbSize}.", {
+        active: status.activeConversations,
+        archived: status.archivedConversations,
+        compacted: status.compactedConversations,
+        dbSize: formatBytes(status.databaseBytes),
+      })
+    : gt(
+        "Archive idle Bot sessions and compact old transcripts while keeping searchable summaries.",
+      );
+
+  return (
+    <SettingsSection id="storage-bot-conversations" title={gt("Bot conversations")}>
+      <AnimatedHeight>
+        <SettingsRow
+          title={gt("Auto-archive scheduled bot conversations")}
+          status={schedStatus}
+          managedPaths={["storageCleanup.botScheduleAutoArchiveAfterDays"]}
+          description={gt(
+            "Automatically archive read and idle scheduled run conversations after this many days. Unread or active runs are skipped.",
+          )}
+          serverScoped
+          control={
+            <RetentionControl
+              label={gt("Auto-archive scheduled bot conversations")}
+              value={settings.botScheduleAutoArchiveAfterDays}
+              onChange={(botScheduleAutoArchiveAfterDays, onFailed) =>
+                update({ botScheduleAutoArchiveAfterDays }, { onFailed })
+              }
+            />
+          }
+        />
+      </AnimatedHeight>
+      <AnimatedHeight>
+        <SettingsRow
+          title={gt("Auto-archive idle bot conversations")}
+          status={convStatus}
+          managedPaths={["storageCleanup.botConversationAutoArchiveAfterDays"]}
+          description={gt(
+            "Automatically archive non-primary idle Bot conversations after this many days. Main Bot chats are always kept.",
+          )}
+          serverScoped
+          control={
+            <RetentionControl
+              label={gt("Auto-archive idle bot conversations")}
+              value={settings.botConversationAutoArchiveAfterDays}
+              onChange={(botConversationAutoArchiveAfterDays, onFailed) =>
+                update({ botConversationAutoArchiveAfterDays }, { onFailed })
+              }
+            />
+          }
+        />
+      </AnimatedHeight>
+      <AnimatedHeight>
+        <SettingsRow
+          title={gt("Compact cold archived conversations")}
+          status={compactStatus}
+          managedPaths={["storageCleanup.botConversationCompactAfterDays"]}
+          description={gt(
+            "After this many days, prune heavy messages, tool logs, and old schedule occurrences from archived Bot conversations while keeping a compact summary, then reclaim database space.",
+          )}
+          serverScoped
+          control={
+            <RetentionControl
+              label={gt("Compact cold archived conversations")}
+              value={settings.botConversationCompactAfterDays}
+              onChange={(botConversationCompactAfterDays, onFailed) =>
+                update({ botConversationCompactAfterDays }, { onFailed })
+              }
+            />
+          }
+        />
+      </AnimatedHeight>
+      <SettingsRow
+        title={gt("Archive and compact now")}
+        description={maintenanceDescription}
+        control={
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={!primaryEnvId || running}
+            onClick={() => void runMaintenanceNow()}
+          >
+            {running ? gt("Running…") : gt("Run now")}
+          </Button>
+        }
+      />
+    </SettingsSection>
+  );
+}
+
 /** Retention for logs and captures, and the manual cleanup run, which covers worktrees too. */
 export function StorageCleanupSections() {
   const gt = useGT();
@@ -966,6 +1186,7 @@ export function StorageCleanupSections() {
           />
         </AnimatedHeight>
       </SettingsSection>
+      <BotConversationStorageSection settings={settings} targets={targets} update={update} />
       <CleanupSection />
     </>
   );

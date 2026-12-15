@@ -1,6 +1,7 @@
 import {
   BOTVIS_EXTENSION_OWNER_ID,
   BOTVIS_HTTP_ROUTES,
+  botConversationThreadId,
   readInboxProposal,
   type BatchTaskAction,
   type BotMemoryPolicy,
@@ -44,12 +45,22 @@ import {
   launchBotvisChatTurn,
   launchBotvisTaskSession,
   patchTaskMetadata,
+  readSystemDefaultRuntimeMode,
+  readThreadRuntimeMode,
   reconcileBotvisTaskStatus,
   reconcileBotvisTasksForConversation,
+  resolveDispatchedRuntimeMode,
   retryBotvisChatMessage,
   retryBotvisTaskSession,
   syncBotReadWatermarkToHostThreads,
 } from "./chatBridge.ts";
+import {
+  archiveBotvisConversation,
+  bulkArchiveBotvisConversations,
+  getBotvisConversationMaintenanceStatus,
+  runBotvisConversationMaintenance,
+  unarchiveBotvisConversation,
+} from "./conversationMaintenance.ts";
 import { NotFoundError, ValidationError, mapErrorToHttp } from "./errors.ts";
 import {
   defineBotvisRoute,
@@ -440,14 +451,194 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
     ({ cp, query }) => {
       const botId = query.get("botId") || undefined;
       const projectId = query.get("projectId") || undefined;
-      const conversations = cp.store.inbox.listConversations().filter((conv) => {
+      const includeArchived = query.get("includeArchived") === "true";
+      const archivedMode = query.get("archived") || undefined;
+      const searchQ = query.get("q")?.trim().toLowerCase() || "";
+      const limitRaw = query.get("limit");
+      const limit =
+        limitRaw && Number.isFinite(Number(limitRaw)) && Number(limitRaw) > 0
+          ? Math.min(500, Math.floor(Number(limitRaw)))
+          : null;
+
+      const scopedAll = cp.store.inbox.listConversations().filter((conv) => {
         if (botId && conv.botId !== botId) return false;
         if (projectId && conv.projectId !== projectId) return false;
         return true;
       });
-      return jsonResponse({ conversations });
+      const archivedCountByBot: Record<string, number> = {};
+      let archivedCount = 0;
+      for (const conv of scopedAll) {
+        if (!conv.archivedAt) continue;
+        archivedCount += 1;
+        if (conv.botId) {
+          archivedCountByBot[conv.botId] = (archivedCountByBot[conv.botId] ?? 0) + 1;
+        }
+      }
+      let conversations = scopedAll.filter((conv) => {
+        if (archivedMode === "only") {
+          if (!conv.archivedAt) return false;
+        } else if (!includeArchived) {
+          if (conv.archivedAt) return false;
+        }
+        if (searchQ) {
+          const hay = `${conv.title} ${conv.compactedSummary ?? ""}`.toLowerCase();
+          if (!hay.includes(searchQ)) return false;
+        }
+        return true;
+      });
+      if (limit !== null && conversations.length > limit) {
+        conversations = conversations.slice(0, limit);
+      }
+      return jsonResponse({ conversations, archivedCount, archivedCountByBot });
     },
   ),
+
+  defineHttpRouteContribution({
+    id: "conversations.bulk-archive",
+    ownerId: BOTVIS_EXTENSION_OWNER_ID,
+    version: 1,
+    method: "POST",
+    path: BOTVIS_HTTP_ROUTES.conversationsBulkArchive,
+    handler: Effect.gen(function* () {
+      const cp = yield* BotvisControlPlaneService;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const requestId = getHeader(request, "x-request-id");
+      const rawBody = yield* request.text.pipe(Effect.orElseSucceed(() => ""));
+      const outcome = yield* Effect.gen(function* () {
+        const body = parseJsonString<{
+          conversationIds?: unknown;
+          botId?: string;
+          scope?: "read_idle" | "schedule_read_idle";
+          excludeConversationIds?: unknown;
+        }>(rawBody);
+        const conversationIds = Array.isArray(body.conversationIds)
+          ? body.conversationIds.filter((x): x is string => typeof x === "string")
+          : undefined;
+        const excludeConversationIds = Array.isArray(body.excludeConversationIds)
+          ? body.excludeConversationIds.filter((x): x is string => typeof x === "string")
+          : undefined;
+        const result = yield* bulkArchiveBotvisConversations(cp, {
+          conversationIds,
+          botId: typeof body.botId === "string" ? body.botId : undefined,
+          scope:
+            body.scope === "schedule_read_idle" || body.scope === "read_idle"
+              ? body.scope
+              : undefined,
+          excludeConversationIds,
+        });
+        return jsonResponse(result, 200);
+      }).pipe(
+        Effect.catchCause((cause) => {
+          const mapped = mapErrorToHttp(cause);
+          return Effect.succeed(
+            jsonResponse({ error: mapped.error, code: mapped.code }, mapped.status),
+          );
+        }),
+      );
+      return requestId ? HttpServerResponse.setHeader(outcome, "x-request-id", requestId) : outcome;
+    }) as unknown as HttpRouteContribution["handler"],
+  }),
+
+  defineBotvisRoute(
+    "conversations.maintenance.status",
+    "GET",
+    BOTVIS_HTTP_ROUTES.conversationsMaintenance,
+    ({ cp }) => jsonResponse(getBotvisConversationMaintenanceStatus(cp)),
+  ),
+
+  defineHttpRouteContribution({
+    id: "conversations.maintenance.run",
+    ownerId: BOTVIS_EXTENSION_OWNER_ID,
+    version: 1,
+    method: "POST",
+    path: BOTVIS_HTTP_ROUTES.conversationsMaintenance,
+    handler: Effect.gen(function* () {
+      const cp = yield* BotvisControlPlaneService;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const requestId = getHeader(request, "x-request-id");
+      const outcome = yield* Effect.gen(function* () {
+        const report = yield* runBotvisConversationMaintenance(cp, "manual");
+        const status = getBotvisConversationMaintenanceStatus(cp);
+        return jsonResponse({ report, status }, 200);
+      }).pipe(
+        Effect.catchCause((cause) => {
+          const mapped = mapErrorToHttp(cause);
+          return Effect.succeed(
+            jsonResponse({ error: mapped.error, code: mapped.code }, mapped.status),
+          );
+        }),
+      );
+      return requestId ? HttpServerResponse.setHeader(outcome, "x-request-id", requestId) : outcome;
+    }) as unknown as HttpRouteContribution["handler"],
+  }),
+
+  defineBotvisRoute(
+    "conversations.get",
+    "GET",
+    BOTVIS_HTTP_ROUTES.conversationById,
+    ({ cp, params }) => {
+      const conversationId = requireParam(params, "conversationId");
+      const conversation = cp.store.inbox.getConversation(conversationId);
+      if (!conversation) {
+        throw new NotFoundError(`Conversation "${conversationId}" not found`);
+      }
+      return jsonResponse({ conversation });
+    },
+  ),
+
+  defineHttpRouteContribution({
+    id: "conversations.archive",
+    ownerId: BOTVIS_EXTENSION_OWNER_ID,
+    version: 1,
+    method: "POST",
+    path: BOTVIS_HTTP_ROUTES.conversationArchive,
+    handler: Effect.gen(function* () {
+      const cp = yield* BotvisControlPlaneService;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const params = yield* HttpRouter.params;
+      const requestId = getHeader(request, "x-request-id");
+      const outcome = yield* Effect.gen(function* () {
+        const conversationId = requireParam(params, "conversationId");
+        const conversation = yield* archiveBotvisConversation(cp, conversationId);
+        return jsonResponse({ conversation }, 200);
+      }).pipe(
+        Effect.catch((err) => {
+          const mapped = mapErrorToHttp(err);
+          return Effect.succeed(
+            jsonResponse({ error: mapped.error, code: mapped.code }, mapped.status),
+          );
+        }),
+      );
+      return requestId ? HttpServerResponse.setHeader(outcome, "x-request-id", requestId) : outcome;
+    }) as unknown as HttpRouteContribution["handler"],
+  }),
+
+  defineHttpRouteContribution({
+    id: "conversations.unarchive",
+    ownerId: BOTVIS_EXTENSION_OWNER_ID,
+    version: 1,
+    method: "POST",
+    path: BOTVIS_HTTP_ROUTES.conversationUnarchive,
+    handler: Effect.gen(function* () {
+      const cp = yield* BotvisControlPlaneService;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const params = yield* HttpRouter.params;
+      const requestId = getHeader(request, "x-request-id");
+      const outcome = yield* Effect.gen(function* () {
+        const conversationId = requireParam(params, "conversationId");
+        const conversation = yield* unarchiveBotvisConversation(cp, conversationId);
+        return jsonResponse({ conversation }, 200);
+      }).pipe(
+        Effect.catch((err) => {
+          const mapped = mapErrorToHttp(err);
+          return Effect.succeed(
+            jsonResponse({ error: mapped.error, code: mapped.code }, mapped.status),
+          );
+        }),
+      );
+      return requestId ? HttpServerResponse.setHeader(outcome, "x-request-id", requestId) : outcome;
+    }) as unknown as HttpRouteContribution["handler"],
+  }),
 
   defineBotvisRoute(
     "conversations.create",
@@ -639,10 +830,30 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         ) {
           const allProjects = cp.store.listProjects();
           const projectById = new Map(allProjects.map((p) => [p.id, p]));
-          const executorSpec = {
+          const baseExecutorSpec = {
             ...responseBody.routePlan.executorSpec,
             ...body.executorSpec,
           };
+          const hasExplicitRuntimeMode = Boolean(
+            baseExecutorSpec.runtimeMode || baseExecutorSpec.permissionMode,
+          );
+          const callerRuntimeMode = hasExplicitRuntimeMode
+            ? null
+            : yield* readThreadRuntimeMode(botConversationThreadId(conversationId));
+          const systemDefaultRuntimeMode = hasExplicitRuntimeMode
+            ? undefined
+            : yield* readSystemDefaultRuntimeMode;
+          const resolveTaskExecutorSpec = (botPermissionMode: PermissionMode | null | undefined) =>
+            hasExplicitRuntimeMode
+              ? baseExecutorSpec
+              : {
+                  ...baseExecutorSpec,
+                  runtimeMode: resolveDispatchedRuntimeMode({
+                    botPermissionMode,
+                    callerRuntimeMode,
+                    systemDefaultRuntimeMode,
+                  }),
+                };
           if (responseBody.childTasks.length > 0) {
             for (const child of responseBody.childTasks) {
               if (child.status !== "queued") continue;
@@ -658,7 +869,7 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
                 task: child,
                 bot: childBot,
                 targetProjects: [childProj],
-                executorSpec,
+                executorSpec: resolveTaskExecutorSpec(childBot?.permissionMode),
               }).pipe(Effect.orElseSucceed(() => false));
             }
           } else {
@@ -676,7 +887,7 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
                 task: responseBody.task,
                 bot: taskBot,
                 targetProjects: [targetProj],
-                executorSpec,
+                executorSpec: resolveTaskExecutorSpec(taskBot?.permissionMode),
               }).pipe(Effect.orElseSucceed(() => false));
             }
           }
@@ -799,7 +1010,7 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       const rawBody = yield* request.text.pipe(Effect.orElseSucceed(() => ""));
 
       const outcome = yield* Effect.gen(function* () {
-        const { decision, result } = yield* Effect.try({
+        const { conversationId, decision, result } = yield* Effect.try({
           try: () => {
             const conversationId = requireParam(params, "conversationId");
             const messageId = requireParam(params, "messageId");
@@ -818,23 +1029,33 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
                   ? body.executionMode
                   : undefined,
             });
-            return { decision: resolvedDecision, result: resolvedResult };
+            return { conversationId, decision: resolvedDecision, result: resolvedResult };
           },
           catch: (err) => err,
         });
 
         const hostChatAvailable = yield* hasHostChatRuntime;
         if (decision === "confirm" && hostChatAvailable && result.dispatchTargets.length > 0) {
+          const callerRuntimeMode = yield* readThreadRuntimeMode(
+            botConversationThreadId(conversationId),
+          );
+          const systemDefaultRuntimeMode = yield* readSystemDefaultRuntimeMode;
           for (const target of result.dispatchTargets) {
             const bot = target.task.assignedBotId
               ? cp.store.getBot(target.task.assignedBotId)
               : null;
+            const runtimeMode = resolveDispatchedRuntimeMode({
+              botPermissionMode: bot?.permissionMode,
+              callerRuntimeMode,
+              systemDefaultRuntimeMode,
+            });
             yield* launchBotvisTaskSession({
               cp,
               task: target.task,
               bot,
               targetProjects: target.projects,
               targetConversationId: target.targetConversationId,
+              executorSpec: { runtimeMode },
             });
           }
         }
@@ -1636,7 +1857,6 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
               prompt?: string;
               executionMode?: BotProjectExecutionMode;
               requireConfirmation?: boolean;
-              conversationId?: string;
             }>(rawBody);
             if (typeof parsed.prompt !== "string" || !parsed.prompt.trim()) {
               throw new ValidationError("Field 'prompt' is required");
@@ -1665,8 +1885,6 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
               prompt: body.prompt!.trim(),
               title: typeof body.title === "string" ? body.title : undefined,
               ...(projectIds.length > 0 ? { projectIds } : {}),
-              conversationId:
-                typeof body.conversationId === "string" ? body.conversationId : undefined,
             },
             threadId,
           ).pipe(Effect.mapError((err) => new ValidationError(err.message)));
@@ -1796,16 +2014,24 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           }
           const hostChatAvailable = yield* hasHostChatRuntime;
           if (decision === "confirm" && hostChatAvailable && result.dispatchTargets.length > 0) {
+            const callerRuntimeMode = yield* readThreadRuntimeMode(threadId);
+            const systemDefaultRuntimeMode = yield* readSystemDefaultRuntimeMode;
             for (const targetItem of result.dispatchTargets) {
               const bot = targetItem.task.assignedBotId
                 ? cp.store.getBot(targetItem.task.assignedBotId)
                 : null;
+              const runtimeMode = resolveDispatchedRuntimeMode({
+                botPermissionMode: bot?.permissionMode,
+                callerRuntimeMode,
+                systemDefaultRuntimeMode,
+              });
               yield* launchBotvisTaskSession({
                 cp,
                 task: targetItem.task,
                 bot,
                 targetProjects: targetItem.projects,
                 targetConversationId: targetItem.targetConversationId,
+                executorSpec: { runtimeMode },
               });
             }
           }

@@ -248,8 +248,34 @@ export interface Conversation {
   title: string;
   scope: ConversationScope;
   projectId: string | null;
+  archivedAt?: string | null | undefined;
+  compactedAt?: string | null | undefined;
+  compactedSummary?: string | null | undefined;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ConversationMaintenanceReport {
+  trigger: "automatic" | "manual";
+  ranAt: string;
+  archivedCount: number;
+  compactedCount: number;
+  purgedMessageCount: number;
+  purgedHostThreadCount: number;
+  purgedOccurrenceCount: number;
+  reclaimedBytes: number;
+  databaseBytes: number;
+  reclaimableBytes: number;
+}
+
+export interface ConversationMaintenanceStatus {
+  totalConversations: number;
+  activeConversations: number;
+  archivedConversations: number;
+  compactedConversations: number;
+  databaseBytes: number;
+  reclaimableBytes: number;
+  lastReport: ConversationMaintenanceReport | null;
 }
 
 export type BotChoiceSelectionMode = "single" | "multiple";
@@ -1198,6 +1224,8 @@ export interface SecretMetadata {
   allowedBotIds: string[];
   allowedSkillIds: string[];
   requireApproval: boolean;
+  hasValue?: boolean;
+  expiresAt?: string | null;
   createdAt: string;
   updatedAt: string;
   lastUsedAt: string | null;

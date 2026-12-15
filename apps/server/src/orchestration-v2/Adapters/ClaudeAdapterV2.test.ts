@@ -7813,7 +7813,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
 
     const startElicitationTurn = Effect.fnUntraced(function* (
       options?: Parameters<typeof makeWakeHarnessWithOptions>[0],
-      runtimeMode: "full-access" | "approval-required" = "full-access",
+      runtimeMode: "full-access" | "auto-accept-edits" | "approval-required" = "full-access",
     ) {
       const harness = yield* makeWakeHarnessWithOptions(options);
       const sessions = yield* McpProviderSessions.McpProviderSessions;
@@ -7848,7 +7848,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       return { harness, elicit, awaitCard, runtimeRequests };
     });
 
-    it.effect.each(["full-access", "approval-required"] as const)(
+    it.effect.each(["full-access", "auto-accept-edits", "approval-required"] as const)(
       "handles built-in MCP tool approval in %s",
       (mode) =>
         Effect.gen(function* () {
@@ -7863,7 +7863,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             Queue.take(harness.runtimeRequestReceipts),
             Fiber.join(answer).pipe(Effect.as(undefined)),
           );
-          if (mode === "full-access") {
+          if (mode !== "approval-required") {
             assert.isUndefined(card);
             assert.isEmpty(runtimeRequests());
           } else {

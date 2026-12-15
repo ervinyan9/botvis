@@ -35,6 +35,7 @@ import { useUiStateStore } from "~/uiStateStore";
 
 import { sortBotsByCreatedAt } from "../sorting.ts";
 import type { BotRosterItem } from "../api.ts";
+import { BotConversationHistoryDialog } from "../components/BotConversationHistoryDialog.tsx";
 import { BotConversationTabBar } from "../components/BotConversationTabBar.tsx";
 import { BotvisBotChatView } from "../components/BotvisBotChatView.tsx";
 import { BotEditorDialog, BotEditorForm } from "../components/BotEditorDialog.tsx";
@@ -232,6 +233,10 @@ function BotvisHubViewContent() {
   );
   const [composerText, setComposerText] = useState("");
   const [changedFilesOpen, setChangedFilesOpen] = useState(false);
+  const [historyDialogOpen, setHistoryDialogOpen] = useState(false);
+  const [archivedCountByBot, setArchivedCountByBot] = useState<Record<string, number>>({});
+  const [inspectedArchivedConversation, setInspectedArchivedConversation] =
+    useState<Conversation | null>(null);
 
   const [editingBot, setEditingBot] = useState<BotRosterItem | null>(null);
   const [starterTemplate, setStarterTemplate] = useState<BotTemplate | null>(null);
@@ -247,13 +252,13 @@ function BotvisHubViewContent() {
     setLoading(true);
     setError(null);
     try {
-      const [botList, templateList, projectList, rootGroupList, convList, inboxList] =
+      const [botList, templateList, projectList, rootGroupList, convRes, inboxList] =
         await Promise.all([
           api.listBots().catch(() => null),
           api.listBotTemplates().catch(() => null),
           api.searchProjects().catch(() => null),
           api.listRootGroups().catch(() => null),
-          api.listConversations().catch(() => null),
+          api.listConversationsWithMeta().catch(() => null),
           api.listInboxTasks().catch(() => null),
         ]);
 
@@ -289,9 +294,10 @@ function BotvisHubViewContent() {
         setProjects(nextProjects);
       }
       if (rootGroupList !== null) setRootGroups(rootGroupList);
-      if (convList !== null) {
-        setConversations(convList);
-        syncBotvisConversations(convList);
+      if (convRes !== null) {
+        setConversations(convRes.conversations);
+        setArchivedCountByBot(convRes.archivedCountByBot);
+        syncBotvisConversations(convRes.conversations);
       }
       if (inboxList !== null) setTasks(inboxList);
     } catch (err) {
@@ -408,11 +414,23 @@ function BotvisHubViewContent() {
   }, [activeBotForReadCheck, api, localBotReadState, settingsOpen, workspaceMode]);
 
   const effectiveConversations = useMemo(() => {
-    if (storeConversations.length === 0) return conversations;
-    const seen = new Set(conversations.map((c) => c.id));
-    const additions = storeConversations.filter((c) => !seen.has(c.id));
-    return additions.length > 0 ? [...conversations, ...additions] : conversations;
-  }, [conversations, storeConversations]);
+    const base =
+      storeConversations.length === 0
+        ? conversations
+        : (() => {
+            const seen = new Set(conversations.map((c) => c.id));
+            const additions = storeConversations.filter((c) => !seen.has(c.id));
+            return additions.length > 0 ? [...conversations, ...additions] : conversations;
+          })();
+    const activeOnly = base.filter((c) => !c.archivedAt);
+    if (
+      inspectedArchivedConversation &&
+      !activeOnly.some((c) => c.id === inspectedArchivedConversation.id)
+    ) {
+      return [...activeOnly, inspectedArchivedConversation];
+    }
+    return activeOnly;
+  }, [conversations, inspectedArchivedConversation, storeConversations]);
 
   const sortedActiveBotConversations = useMemo(
     () =>
@@ -561,8 +579,134 @@ function BotvisHubViewContent() {
           null;
         selectBotvisConversation(botId, fallback);
       }
+      setInspectedArchivedConversation((prev) => (prev?.id === convId ? null : prev));
     },
     [activeBotConversations, activeConversationIds, selectedConversationId],
+  );
+
+  const handleArchiveConversation = useCallback(
+    async (convId: string) => {
+      if (!activeBot) return;
+      try {
+        await api.archiveConversation(convId);
+        setConversations((prev) => {
+          const next = prev.filter((c) => c.id !== convId);
+          syncBotvisConversations(next);
+          return next;
+        });
+        setArchivedCountByBot((prev) => ({
+          ...prev,
+          [activeBot.id]: (prev[activeBot.id] ?? 0) + 1,
+        }));
+        setOpenedChildConversationIds((prev) => {
+          if (!prev.has(convId)) return prev;
+          const next = new Set(prev);
+          next.delete(convId);
+          return next;
+        });
+        setInspectedArchivedConversation((prev) => (prev?.id === convId ? null : prev));
+        if (selectedConversationId === convId) {
+          const fallback = activeBotConversations.find((c) => c.id !== convId)?.id ?? null;
+          selectBotvisConversation(activeBot.id, fallback);
+        }
+      } catch (err) {
+        setError(
+          err instanceof Error ? err.message : t("Failed to archive conversation", "归档会话失败"),
+        );
+      }
+    },
+    [activeBot, activeBotConversations, api, selectedConversationId, t],
+  );
+
+  const handleUnarchiveConversation = useCallback(
+    async (convId: string) => {
+      try {
+        const restored = await api.unarchiveConversation(convId);
+        setConversations((prev) => {
+          const exists = prev.some((c) => c.id === restored.id);
+          const next = exists
+            ? prev.map((c) => (c.id === restored.id ? restored : c))
+            : [restored, ...prev];
+          syncBotvisConversations(next);
+          return next;
+        });
+        if (restored.botId) {
+          const targetBotId = restored.botId;
+          setArchivedCountByBot((prev) => ({
+            ...prev,
+            [targetBotId]: Math.max(0, (prev[targetBotId] ?? 0) - 1),
+          }));
+        }
+        setInspectedArchivedConversation((prev) => (prev?.id === convId ? null : prev));
+        reopenConversationTab(restored.id);
+        if (restored.botId) {
+          setBotvisDraftConversation(restored.botId, false);
+          selectBotvisConversation(restored.botId, restored.id);
+        }
+      } catch (err) {
+        setError(
+          err instanceof Error ? err.message : t("Failed to restore conversation", "恢复会话失败"),
+        );
+      }
+    },
+    [api, reopenConversationTab, t],
+  );
+
+  const handleClearReadConversations = useCallback(
+    async (conversationIds: ReadonlyArray<string>) => {
+      if (!activeBot || conversationIds.length === 0) return;
+      try {
+        const res = await api.bulkArchiveConversations({
+          botId: activeBot.id,
+          conversationIds,
+        });
+        if (res.archivedIds.length === 0) return;
+        const archivedSet = new Set(res.archivedIds);
+        setConversations((prev) => {
+          const next = prev.filter((c) => !archivedSet.has(c.id));
+          syncBotvisConversations(next);
+          return next;
+        });
+        setArchivedCountByBot((prev) => ({
+          ...prev,
+          [activeBot.id]: (prev[activeBot.id] ?? 0) + res.archivedIds.length,
+        }));
+        setOpenedChildConversationIds((prev) => {
+          let changed = false;
+          const next = new Set(prev);
+          for (const id of archivedSet) {
+            if (next.delete(id)) changed = true;
+          }
+          return changed ? next : prev;
+        });
+        if (selectedConversationId && archivedSet.has(selectedConversationId)) {
+          const fallback = activeBotConversations.find((c) => !archivedSet.has(c.id))?.id ?? null;
+          selectBotvisConversation(activeBot.id, fallback);
+        }
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : t("Failed to clear read conversations", "清理已读会话失败"),
+        );
+      }
+    },
+    [activeBot, activeBotConversations, api, selectedConversationId, t],
+  );
+
+  const handleOpenHistoryConversation = useCallback(
+    (conv: Conversation) => {
+      if (!activeBot) return;
+      if (conv.archivedAt) {
+        setInspectedArchivedConversation(conv);
+      } else {
+        setInspectedArchivedConversation((prev) => (prev?.id === conv.id ? null : prev));
+      }
+      reopenConversationTab(conv.id);
+      setBotvisDraftConversation(activeBot.id, false);
+      selectBotvisConversation(activeBot.id, conv.id);
+    },
+    [activeBot, reopenConversationTab],
   );
 
   const isDraftConversation = Boolean(
@@ -813,6 +957,8 @@ function BotvisHubViewContent() {
           <BotConversationTabBar
             conversations={activeBotConversations}
             hiddenConversations={hiddenBotConversations}
+            latestActivityAtByConversationId={latestActivityAtByConversationId}
+            archivedConversationCount={archivedCountByBot[activeBot.id] ?? 0}
             selectedConversationId={selectedConversationId}
             isDraftConversation={isDraftConversation}
             conversationStatusById={conversationStatusById}
@@ -820,6 +966,13 @@ function BotvisHubViewContent() {
             onCloseConversation={(conversationId) => {
               closeConversationTab(activeBot.id, conversationId);
             }}
+            onArchiveConversation={(conversationId) => {
+              void handleArchiveConversation(conversationId);
+            }}
+            onClearReadConversations={(conversationIds) => {
+              void handleClearReadConversations(conversationIds);
+            }}
+            onOpenHistory={() => setHistoryDialogOpen(true)}
             onOpenNewChat={() => setBotvisDraftConversation(activeBot.id, true)}
             onCloseNewChat={() => setBotvisDraftConversation(activeBot.id, false)}
           />
@@ -1269,7 +1422,7 @@ function BotvisHubViewContent() {
             activeBot={activeBot}
             bots={bots}
             projects={projects}
-            conversations={conversations}
+            conversations={effectiveConversations}
             selectedConversationId={selectedConversationId}
             isDraftConversation={isDraftConversation}
             onSelectConversation={handleSelectConversation}
@@ -1280,9 +1433,25 @@ function BotvisHubViewContent() {
             changedFilesOpen={changedFilesOpen}
             onChangedFilesOpenChange={setChangedFilesOpen}
             onConversationInteract={markActiveBotReadOnInteraction}
+            onUnarchiveConversation={handleUnarchiveConversation}
           />
         </SessionErrorBoundary>
       )}
+
+      {activeBot ? (
+        <BotConversationHistoryDialog
+          open={historyDialogOpen}
+          onOpenChange={setHistoryDialogOpen}
+          botId={activeBot.id}
+          botName={activeBot.name}
+          primaryConversationId={sortedActiveBotConversations[0]?.id ?? null}
+          conversationStatusById={conversationStatusById}
+          onOpenConversation={handleOpenHistoryConversation}
+          onArchiveConversation={handleArchiveConversation}
+          onUnarchiveConversation={handleUnarchiveConversation}
+          onClearReadConversations={handleClearReadConversations}
+        />
+      ) : null}
 
       <BotEditorDialog
         open={editorOpen}

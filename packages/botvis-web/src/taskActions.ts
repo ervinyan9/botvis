@@ -17,13 +17,29 @@ export interface AbandonTaskApi {
 }
 
 export function canAbandonTask(
-  task: Pick<InboxTask, "status"> & { readonly activeRunCount?: number | undefined },
+  task: Pick<InboxTask, "status"> & {
+    readonly activeRunCount?: number | undefined;
+    readonly needsAction?: boolean | undefined;
+    readonly metadata?: InboxTask["metadata"] | undefined;
+    readonly archivedAt?: InboxTask["archivedAt"] | undefined;
+  },
 ): boolean {
   if (
     task.status === "done" ||
     task.status === "cancelled" ||
     task.status === "approval" ||
     task.status === "blocked"
+  ) {
+    return false;
+  }
+  if (
+    task.needsAction !== undefined &&
+    isPendingInboxProposal({
+      status: task.status,
+      needsAction: task.needsAction,
+      metadata: task.metadata,
+      archivedAt: task.archivedAt ?? null,
+    })
   ) {
     return false;
   }

@@ -25,6 +25,11 @@ export const BOTVIS_HTTP_ROUTES = {
 
   // Bots, Conversations & Tasks (Section 14.2)
   conversations: `${BOTVIS_HTTP_BASE_PATH}/conversations`,
+  conversationById: `${BOTVIS_HTTP_BASE_PATH}/conversations/:conversationId`,
+  conversationArchive: `${BOTVIS_HTTP_BASE_PATH}/conversations/:conversationId/archive`,
+  conversationUnarchive: `${BOTVIS_HTTP_BASE_PATH}/conversations/:conversationId/unarchive`,
+  conversationsBulkArchive: `${BOTVIS_HTTP_BASE_PATH}/conversations/bulk-archive`,
+  conversationsMaintenance: `${BOTVIS_HTTP_BASE_PATH}/conversations/maintenance`,
   conversationEnsureThread: `${BOTVIS_HTTP_BASE_PATH}/conversations/:conversationId/ensure-thread`,
   conversationMessages: `${BOTVIS_HTTP_BASE_PATH}/conversations/:conversationId/messages`,
   conversationMessageCancel: `${BOTVIS_HTTP_BASE_PATH}/conversations/:conversationId/messages/:messageId/cancel`,

@@ -21,8 +21,11 @@ import { liveThreadShell } from "../../../apps/server/src/mcp/McpToolAccess.test
 import {
   McpInvocationContext,
   ProjectStoreV2,
+  ProviderRegistry,
   ThreadManagementService,
 } from "../../../apps/server/src/extensionApi.ts";
+import { ProjectService } from "../../../apps/server/src/project/ProjectService.ts";
+import { ServerSettingsService } from "../../../apps/server/src/serverSettings.ts";
 
 import { buildChatTurnPrompt, buildProjectTaskPrompt } from "./chatBridge.ts";
 import {
@@ -763,7 +766,7 @@ describe("botvis MCP tools & clean prompt builders", () => {
             }
           }
 
-          // 3. dispatchBotvisBotTask creates a Bot conversation when absent, records sourceThreadId & dispatchedTaskIds
+          // 3. Bot dispatch
           const botDispatched = yield* dispatchBotvisBotTask(
             cp,
             {
@@ -801,6 +804,36 @@ describe("botvis MCP tools & clean prompt builders", () => {
               .map((t) => t.id),
           ).toContain(botDispatched.taskId);
           expect(events.some((e) => e.type === "thread.context_updated")).toBe(true);
+
+          const legacyRequest = {
+            botId: opsBot.id,
+            prompt: "Check deployment logs",
+            conversationId: botDispatched.conversationId,
+          };
+          const incoming = yield* Effect.all(
+            [
+              dispatchBotvisBotTask(cp, legacyRequest, String(projectThreadId)),
+              dispatchBotvisBotTask(
+                cp,
+                { botId: opsBot.id, prompt: "Review alerts" },
+                botDispatched.threadId,
+              ),
+            ],
+            { concurrency: "unbounded" },
+          ).pipe(Effect.provide(projectCtxLayer));
+          expect(new Set([botDispatched, ...incoming].map((result) => result.threadId)).size).toBe(
+            3,
+          );
+          for (const result of incoming) {
+            const messages = cp.store.inbox.listRecentConversationMessages(
+              result.conversationId,
+              10,
+            );
+            expect(messages.map((message) => message.taskId)).toEqual([
+              result.taskId,
+              result.taskId,
+            ]);
+          }
 
           // Rejects disabled bots
           const disabledErr = yield* dispatchBotvisBotTask(
@@ -988,6 +1021,38 @@ describe("botvis MCP tools & clean prompt builders", () => {
           expect(cp.store.inbox.listTasks({ status: "idea" })).toHaveLength(2);
           expect(events.filter((e) => e.type === "task.created")).toHaveLength(2);
           expect(events.some((e) => e.type === "task.updated")).toBe(true);
+
+          // Dismissing attention on an inbox proposal acknowledges it and prevents the same dedupeKey from recreating it.
+          const dismissed = cp.store.inbox.batchTaskAction({
+            action: "dismiss_attention",
+            taskIds: [first.taskId],
+            reason: "mobile_user_confirmed",
+          });
+          expect(dismissed.succeeded).toBe(1);
+          expect(dismissed.items[0]?.taskStatus).toBe("done");
+          const afterDismiss = cp.store.inbox.getTask(first.taskId);
+          expect(afterDismiss?.status).toBe("done");
+          expect(afterDismiss?.needsAction).toBe(false);
+          expect(readInboxProposal(afterDismiss)).toMatchObject({
+            dedupeKey: "docs-sync-v2.1",
+            resolution: "acknowledged",
+            resolvedNote: "mobile_user_confirmed",
+          });
+
+          const suppressed = yield* submitBotvisInboxItem(cp, {
+            kind: "proposed_task",
+            title: "Sync docs for v2.1 release (re-check)",
+            summary: "Recurring check saw the same state again.",
+            targetProjectIds: [alpha.id],
+            targetBotId: opsBot.id,
+            dedupeKey: "docs-sync-v2.1",
+          });
+          expect(suppressed.ok).toBe(true);
+          expect(suppressed.deduplicated).toBe(true);
+          expect(suppressed.taskId).toBe(first.taskId);
+          expect(suppressed.status).toBe("done");
+          expect(cp.store.inbox.getTask(first.taskId)?.needsAction).toBe(false);
+          expect(cp.store.inbox.listTasks({ status: "idea", needsAction: true })).toHaveLength(1);
         } finally {
           unsubscribe();
           cp.close();
@@ -1076,10 +1141,254 @@ describe("botvis MCP tools & clean prompt builders", () => {
             }),
           ).toThrow(/restricted to bot/i);
 
+          // Expired secret metadata is surfaced in botvis_list_secrets and rejected by botvis_resolve_secret
+          const savedExpired = saveBotvisSecret(cp, callerBotA, {
+            key: "npm/expired-token",
+            label: "Expired npm token",
+            value: "npm_expired_value",
+            expiresAt: "2020-02-01",
+          });
+          expect(savedExpired.secret.expiresAt).toBe("2020-02-01T23:59:59.999Z");
+          expect(savedExpired.secret.isExpired).toBe(true);
+          expect(savedExpired.secret.expirationStatus).toBe("expired");
+          expect(savedExpired.secret.expiredNotice).toContain("2020-02-01");
+
+          const listedExpired = listBotvisSecrets(cp, callerBotA, {
+            query: "npm/expired-token",
+          }).secrets[0];
+          expect(listedExpired?.isExpired).toBe(true);
+          expect(listedExpired?.expiredNotice).toContain("2020-02-01");
+
+          expect(() =>
+            resolveBotvisSecret(cp, callerBotA, {
+              secretRef: "secret://npm/expired-token",
+            }),
+          ).toThrow(/expired on 2020-02-01/i);
+
+          // Renewing the secret with expiresInDays restores resolution
+          const renewed = saveBotvisSecret(cp, callerBotA, {
+            key: "npm/expired-token",
+            value: "npm_renewed_value",
+            expiresInDays: 90,
+          });
+          expect(renewed.secret.isExpired).toBe(false);
+          expect(renewed.secret.expirationStatus).toBe("active");
+          const resolvedRenewed = resolveBotvisSecret(cp, callerBotA, {
+            secretRef: "secret://npm/expired-token",
+            format: "raw",
+          });
+          expect(NodeFS.readFileSync(resolvedRenewed.file, "utf8")).toBe("npm_renewed_value");
+
           // Audit logs recorded resolve + deny
           const logs = cp.vault.listAccessLogs(undefined, 20);
           expect(logs.some((l) => l.action === "resolve" && l.allowed)).toBe(true);
           expect(logs.some((l) => l.action === "deny" && !l.allowed)).toBe(true);
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.effect(
+    "propagates caller runtimeMode across botvis_dispatch_bot_task and skips confirmation on full-access transferred Bot turns",
+    () =>
+      Effect.gen(function* () {
+        const { tmpDir, cp, alpha } = setupControlPlaneWithProjects();
+        try {
+          const defaultPermBot = cp.store.saveBot({
+            id: "bot-target-default-perm",
+            name: "Memory Bot",
+            role: "worker",
+            enabled: true,
+          });
+          const restrictedBot = cp.store.saveBot({
+            id: "bot-target-restricted",
+            name: "Restricted Bot",
+            role: "worker",
+            enabled: true,
+            permissionMode: "approval_required",
+          });
+          const fullPermBot = cp.store.saveBot({
+            id: "bot-target-full",
+            name: "Full Bot",
+            role: "worker",
+            enabled: true,
+            permissionMode: "full",
+          });
+
+          const fullCallerThreadId = ThreadId.make("botvis:conv:caller-full");
+          const supervisedCallerThreadId = ThreadId.make("botvis:conv:caller-supervised");
+          const createdThreads = new Map<string, string>();
+          const dispatchedModes: Array<{
+            threadId: string;
+            type: string;
+            runtimeMode?: string | undefined;
+          }> = [];
+
+          const fakeProviders = Layer.mock(ProviderRegistry)({
+            getProviders: Effect.succeed([
+              {
+                instanceId: ProviderInstanceId.make("codex"),
+                driver: "codex",
+                enabled: true,
+                installed: true,
+                status: "ready",
+                models: [{ slug: "gpt-5.4", name: "GPT-5.4" }],
+              } as never,
+            ]),
+          });
+          const fakeProjects = Layer.mock(ProjectService)({
+            bootstrap: () =>
+              Effect.succeed({
+                project: {
+                  id: ProjectId.make("botvis-chat-project"),
+                  title: "Botvis",
+                  workspaceRoot: tmpDir,
+                },
+                created: false,
+              } as never),
+          });
+          const fakeSettings = Layer.mock(ServerSettingsService)({
+            getSettings: Effect.succeed({
+              defaultRuntimeMode: "approval-required",
+              defaultModelSelection: null,
+            } as never),
+          });
+          const fakeThreads = Layer.mock(ThreadManagementService)({
+            getThreadShell: (tid) => {
+              if (tid === fullCallerThreadId) {
+                return Effect.succeed({
+                  id: tid,
+                  runtimeMode: "full-access",
+                  interactionMode: "default",
+                } as never);
+              }
+              if (tid === supervisedCallerThreadId) {
+                return Effect.succeed({
+                  id: tid,
+                  runtimeMode: "approval-required",
+                  interactionMode: "default",
+                } as never);
+              }
+              const createdMode = createdThreads.get(String(tid));
+              return Effect.succeed(
+                createdMode
+                  ? ({
+                      id: tid,
+                      runtimeMode: createdMode,
+                      interactionMode: "default",
+                    } as never)
+                  : null,
+              );
+            },
+            hasReceipt: () => Effect.succeed(false),
+            dispatch: (cmd: unknown) => {
+              const typed = cmd as { type: string; threadId?: string; runtimeMode?: string };
+              if (
+                typed.threadId &&
+                (typed.type === "thread.create" || typed.type === "thread.runtime-mode.set")
+              ) {
+                if (typed.runtimeMode) {
+                  createdThreads.set(String(typed.threadId), typed.runtimeMode);
+                }
+                dispatchedModes.push({
+                  threadId: String(typed.threadId),
+                  type: typed.type,
+                  runtimeMode: typed.runtimeMode,
+                });
+              }
+              return Effect.succeed({ sequence: dispatchedModes.length } as never);
+            },
+            sendToThread: () =>
+              Effect.succeed({ run: { id: "run-dispatched", status: "running" } } as never),
+            streamDomainEvents: (() => {
+              throw new Error("unused");
+            }) as never,
+            waitForThread: () =>
+              Effect.succeed({
+                threadId: fullCallerThreadId,
+                run: { id: "run-dispatched", status: "completed" } as never,
+                timedOut: false,
+              }),
+            getThreadRecords: () =>
+              Effect.succeed({ messages: [], runs: [], turnItems: [] } as never),
+          });
+          const layer = Layer.mergeAll(fakeProviders, fakeProjects, fakeSettings, fakeThreads);
+
+          // 1. Caller in full-access dispatching to a default-permission Bot inherits full-access
+          //    even when system defaultRuntimeMode is approval-required.
+          const toDefaultBot = yield* dispatchBotvisBotTask(
+            cp,
+            {
+              botId: defaultPermBot.id,
+              title: "Sync context",
+              prompt: "Save this context into Bot memory.",
+            },
+            String(fullCallerThreadId),
+          ).pipe(Effect.provide(layer));
+          expect(createdThreads.get(toDefaultBot.threadId)).toBe("full-access");
+          expect(cp.store.inbox.getTask(toDefaultBot.taskId)?.metadata?.runtimeMode).toBe(
+            "full-access",
+          );
+
+          // 2. Caller in full-access dispatching to an explicitly restricted Bot keeps approval-required.
+          const toRestrictedBot = yield* dispatchBotvisBotTask(
+            cp,
+            {
+              botId: restrictedBot.id,
+              title: "Restricted check",
+              prompt: "Review release notes.",
+            },
+            String(fullCallerThreadId),
+          ).pipe(Effect.provide(layer));
+          expect(createdThreads.get(toRestrictedBot.threadId)).toBe("approval-required");
+          expect(cp.store.inbox.getTask(toRestrictedBot.taskId)?.metadata?.runtimeMode).toBe(
+            "approval-required",
+          );
+
+          // 3. Caller in approval-required dispatching to a full-access Bot does NOT escalate.
+          const toFullBotFromSupervised = yield* dispatchBotvisBotTask(
+            cp,
+            {
+              botId: fullPermBot.id,
+              title: "Supervised handoff",
+              prompt: "Inspect repo status.",
+            },
+            String(supervisedCallerThreadId),
+          ).pipe(Effect.provide(layer));
+          expect(createdThreads.get(toFullBotFromSupervised.threadId)).toBe("approval-required");
+
+          // 4. Inside the transferred full-access Bot conversation, dispatching a project task
+          //    runs directly without blocking on a confirmation card.
+          const directFromTransferredFull = yield* dispatchBotvisProjectTask(
+            cp,
+            {
+              title: "Update alpha",
+              prompt: "Update docs in alpha-web",
+              projectIds: [alpha.id],
+            },
+            toDefaultBot.threadId,
+          ).pipe(Effect.provide(layer));
+          expect(directFromTransferredFull.awaitingConfirmation).toBe(false);
+          if (!directFromTransferredFull.awaitingConfirmation) {
+            expect(
+              cp.store.inbox.getTask(directFromTransferredFull.taskId)?.metadata?.runtimeMode,
+            ).toBe("full-access");
+          }
+
+          // 5. Inside the transferred approval-required Bot conversation, dispatching a project task
+          //    still asks for confirmation.
+          const confirmFromTransferredSupervised = yield* dispatchBotvisProjectTask(
+            cp,
+            {
+              title: "Update alpha",
+              prompt: "Update docs in alpha-web",
+              projectIds: [alpha.id],
+            },
+            toRestrictedBot.threadId,
+          ).pipe(Effect.provide(layer));
+          expect(confirmFromTransferredSupervised.awaitingConfirmation).toBe(true);
         } finally {
           cp.close();
           NodeFS.rmSync(tmpDir, { recursive: true, force: true });

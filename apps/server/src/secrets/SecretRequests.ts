@@ -4,6 +4,7 @@
 // A secret the user pasted in chat goes straight to such a file, with no card.
 import {
   CommandId,
+  normalizeSecretExpiration,
   SecretRef,
   SecretRequestError,
   type ProjectId,
@@ -159,6 +160,10 @@ const make = Effect.gen(function* () {
           );
       }
       const secretStatus = secret === undefined ? "declined" : "saved";
+      const expiresAt =
+        input.answer.type === "decline" || input.answer.expiresAt === undefined
+          ? undefined
+          : (normalizeSecretExpiration(input.answer.expiresAt) ?? undefined);
       yield* threadManagement
         .dispatch({
           type: "secret_request.record",
@@ -172,6 +177,7 @@ const make = Effect.gen(function* () {
           ...(item.url === undefined ? {} : { url: item.url }),
           ...(item.placeholder === undefined ? {} : { placeholder: item.placeholder }),
           ...(item.delivery === undefined ? {} : { delivery: item.delivery }),
+          ...(expiresAt === undefined ? {} : { expiresAt }),
           secretStatus,
         })
         .pipe(

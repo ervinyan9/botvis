@@ -11,6 +11,7 @@ import type {
   BotSidebarPreferences,
   BotTemplate,
   Conversation,
+  ConversationMaintenanceReport,
   ConversationMessage,
   DomainEvent,
   ExternalDataDirStatus,
@@ -169,6 +170,19 @@ export class BotvisControlPlane {
   private readonly scanCheckpoints = new Map<string, ScanCheckpoint>();
   private readonly publishedQuickCommandRunExits = new Set<string>();
   private readonly publishedBackgroundRunExits = new Set<string>();
+  private lastConversationMaintenanceReport: ConversationMaintenanceReport | null = null;
+
+  nowDate(): Date {
+    return this.now();
+  }
+
+  getLastConversationMaintenanceReport(): ConversationMaintenanceReport | null {
+    return this.lastConversationMaintenanceReport;
+  }
+
+  setLastConversationMaintenanceReport(report: ConversationMaintenanceReport): void {
+    this.lastConversationMaintenanceReport = report;
+  }
 
   constructor(options: BotvisControlPlaneOptions = {}) {
     this.now = options.now ?? (() => new Date());

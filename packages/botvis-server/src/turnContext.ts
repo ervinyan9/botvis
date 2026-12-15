@@ -12,7 +12,11 @@ import type {
   ThreadProjectHint,
 } from "@botvis/contracts";
 import { parseMentionsAndPaths } from "@botvis/discovery";
-import { normalizeWorkspacePath, type MemoryLookup } from "@botvis/execution";
+import {
+  getSecretExpirationInfo,
+  normalizeWorkspacePath,
+  type MemoryLookup,
+} from "@botvis/execution";
 import { effectiveMemoryTopics, memoryBrief } from "@botvis/contracts/memory-topics";
 import { ProjectId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -451,15 +455,15 @@ function buildProjectViewBasePrompt(input: {
     "- `botvis_list_quick_commands` / `botvis_propose_quick_commands`: inspect existing Quick Commands or propose new reusable commands.",
     "- `botvis_submit_inbox_item`: submit a proactive Finding (cross-source insight) or Proposed Task (awaiting one-click Accept) to the Botvis Decision Inbox.",
     "- `botvis_list_ssh_hosts` / `botvis_ssh_exec` / `botvis_ssh_read_file` / `botvis_ssh_write_file`: inspect and operate on saved lightweight (no-install) SSH servers.",
-    "- `botvis_list_secrets` / `botvis_save_secret` / `botvis_resolve_secret`: manage Botvis's encrypted Secret Vault. ALWAYS save newly created or reusable API keys, tokens, passwords, and credentials via `botvis_save_secret` (NEVER store them in macOS Keychain). Retrieve secrets strictly via `botvis_resolve_secret` as 0600 ephemeral files/env files for commands and scripts, and never print secret values in chat.",
+    "- `botvis_list_secrets` / `botvis_save_secret` / `botvis_resolve_secret`: manage Botvis's encrypted Secret Vault. ALWAYS save newly created or reusable API keys, tokens, passwords, and credentials via `botvis_save_secret` (NEVER store them in macOS Keychain); if `request_secret` returns an `expiresAt` chosen by the user, pass it to `botvis_save_secret`. Retrieve secrets strictly via `botvis_resolve_secret` as 0600 ephemeral files/env files for commands and scripts, never print secret values in chat, and if a secret is marked expired, explicitly inform the user it has expired and needs to be renewed.",
   ].join("\n");
 }
 
 function buildBotVaultGuidance(): string {
   return [
     "[Botvis Secret Vault]",
-    "For any API keys, tokens, passwords, or reusable credentials, ALWAYS encrypt and save them into Botvis Secret Vault via `botvis_save_secret` (NEVER store them in macOS Keychain or ad-hoc plaintext files).",
-    "To inspect or reuse stored credentials, call `botvis_list_secrets` (metadata only) and `botvis_resolve_secret` (strict mode: materializes a 0600 ephemeral file or POSIX env file for commands/scripts). Never print plaintext secret values into chat.",
+    "For any API keys, tokens, passwords, or reusable credentials, ALWAYS encrypt and save them into Botvis Secret Vault via `botvis_save_secret` (NEVER store them in macOS Keychain or ad-hoc plaintext files). If `request_secret` returns an `expiresAt` set by the user, forward it to `botvis_save_secret`.",
+    "To inspect or reuse stored credentials, call `botvis_list_secrets` (metadata only) and `botvis_resolve_secret` (strict mode: materializes a 0600 ephemeral file or POSIX env file for commands/scripts). Never print plaintext secret values into chat. If a credential is expired, explicitly inform the user and ask them to renew/update it.",
   ].join("\n");
 }
 
@@ -476,23 +480,60 @@ function formatVaultSecretsContextSection(
   });
   if (accessible.length === 0) return "";
 
-  const previewCount =
-    accessible.length <= MAX_INLINE_VAULT_SECRETS
-      ? accessible.length
-      : TRUNCATED_VAULT_SECRETS_PREVIEW;
-  const lines = [
-    "[Botvis Secret Vault Index (metadata only, no plaintext)]",
-    "Accessible credentials already stored in Botvis Secret Vault (call `botvis_resolve_secret` to materialize as a 0600 ephemeral file or env file; do not ask the user again or look in macOS Keychain):",
-  ];
-  for (const item of accessible.slice(0, previewCount)) {
-    const scopeNote = item.scope === "global" ? "" : `, scope: ${item.scope}`;
-    const approvalNote = item.requireApproval ? ", approval required" : "";
-    const labelPart = item.label && item.label !== item.key ? `: ${item.label}` : "";
-    lines.push(`- ${item.secretRef}${labelPart} (${item.kind}${scopeNote}${approvalNote})`);
-  }
-  if (accessible.length > previewCount) {
+  const populated = accessible.filter((item) => item.hasValue !== false);
+  const missing = accessible.filter((item) => item.hasValue === false);
+  if (populated.length === 0 && missing.length === 0) return "";
+
+  const now = new Date();
+  const activePopulated = populated.filter(
+    (item) => !getSecretExpirationInfo(item.expiresAt, now).isExpired,
+  );
+  const expiredPopulated = populated.filter(
+    (item) => getSecretExpirationInfo(item.expiresAt, now).isExpired,
+  );
+
+  const lines = ["[Botvis Secret Vault Index (metadata only, no plaintext)]"];
+  if (activePopulated.length > 0) {
+    const previewCount =
+      activePopulated.length <= MAX_INLINE_VAULT_SECRETS
+        ? activePopulated.length
+        : TRUNCATED_VAULT_SECRETS_PREVIEW;
     lines.push(
-      `... and ${accessible.length - previewCount} more secret(s); call \`botvis_list_secrets\` with a \`query\` to search.`,
+      "Accessible credentials already stored in Botvis Secret Vault (call `botvis_resolve_secret` to materialize as a 0600 ephemeral file or env file; do not ask the user again or look in macOS Keychain):",
+    );
+    for (const item of activePopulated.slice(0, previewCount)) {
+      const scopeNote = item.scope === "global" ? "" : `, scope: ${item.scope}`;
+      const approvalNote = item.requireApproval ? ", approval required" : "";
+      const expiryInfo = getSecretExpirationInfo(item.expiresAt, now);
+      const expiryNote = item.expiresAt
+        ? expiryInfo.status === "expiring_soon"
+          ? `, expiring soon: ${item.expiresAt.slice(0, 10)} (${expiryInfo.daysRemaining}d left)`
+          : `, expires: ${item.expiresAt.slice(0, 10)}`
+        : "";
+      const labelPart = item.label && item.label !== item.key ? `: ${item.label}` : "";
+      lines.push(
+        `- ${item.secretRef}${labelPart} (${item.kind}${scopeNote}${approvalNote}${expiryNote})`,
+      );
+    }
+    if (activePopulated.length > previewCount) {
+      lines.push(
+        `... and ${activePopulated.length - previewCount} more secret(s); call \`botvis_list_secrets\` with a \`query\` to search.`,
+      );
+    }
+  }
+  if (expiredPopulated.length > 0) {
+    lines.push(
+      "Expired credentials in Botvis Secret Vault (DO NOT use; explicitly inform the user these credentials have expired and ask them to provide/update a new value):",
+    );
+    for (const item of expiredPopulated) {
+      const labelPart = item.label && item.label !== item.key ? `: ${item.label}` : "";
+      const expiredDate = item.expiresAt ? item.expiresAt.slice(0, 10) : "unknown date";
+      lines.push(`- ${item.secretRef}${labelPart} (${item.kind}, expired on ${expiredDate})`);
+    }
+  }
+  if (missing.length > 0) {
+    lines.push(
+      `Metadata-only entries missing encrypted values (ask the user or call \`botvis_save_secret\` to set values): ${missing.map((item) => item.secretRef).join(", ")}`,
     );
   }
   return lines.join("\n");

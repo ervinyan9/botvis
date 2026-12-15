@@ -205,19 +205,19 @@ type BotProfile struct {
 	DefaultModel        string             `json:"defaultModel,omitempty"`
 	DefaultModelOptions []BotModelOption   `json:"defaultModelOptions,omitempty"`
 	PolicyRef           *string            `json:"policyRef,omitempty"`
-	Tags                []string         `json:"tags,omitempty"`
-	Capabilities        []string         `json:"capabilities,omitempty"`
-	Provider            string           `json:"provider,omitempty"`
-	Model               string           `json:"model,omitempty"`
-	AllowedRootGroupIDs []string         `json:"allowedRootGroupIds,omitempty"`
-	AllowedTags         []string         `json:"allowedTags,omitempty"`
-	ToolWhitelist       []string         `json:"toolWhitelist,omitempty"`
-	Skills              []string         `json:"skills,omitempty"`
-	PermissionMode      string           `json:"permissionMode,omitempty"`
-	TriggerStatuses     []string         `json:"triggerStatuses,omitempty"`
-	FallbackBotID       *string          `json:"fallbackBotId,omitempty"`
-	CreatedAt           string           `json:"createdAt,omitempty"`
-	UpdatedAt           string           `json:"updatedAt,omitempty"`
+	Tags                []string           `json:"tags,omitempty"`
+	Capabilities        []string           `json:"capabilities,omitempty"`
+	Provider            string             `json:"provider,omitempty"`
+	Model               string             `json:"model,omitempty"`
+	AllowedRootGroupIDs []string           `json:"allowedRootGroupIds,omitempty"`
+	AllowedTags         []string           `json:"allowedTags,omitempty"`
+	ToolWhitelist       []string           `json:"toolWhitelist,omitempty"`
+	Skills              []string           `json:"skills,omitempty"`
+	PermissionMode      string             `json:"permissionMode,omitempty"`
+	TriggerStatuses     []string           `json:"triggerStatuses,omitempty"`
+	FallbackBotID       *string            `json:"fallbackBotId,omitempty"`
+	CreatedAt           string             `json:"createdAt,omitempty"`
+	UpdatedAt           string             `json:"updatedAt,omitempty"`
 }
 
 // BotTemplate defines an optional starter template for creating a new Bot (never auto-seeded).
@@ -296,13 +296,41 @@ type UpdateBotSidebarPreferencesInput struct {
 
 // Conversation represents a chat thread scoped globally, to a portfolio, or to a project.
 type Conversation struct {
-	ID        string  `json:"id"`
-	BotID     *string `json:"botId"`
-	Title     string  `json:"title"`
-	Scope     string  `json:"scope"`
-	ProjectID *string `json:"projectId"`
-	CreatedAt string  `json:"createdAt"`
-	UpdatedAt string  `json:"updatedAt"`
+	ID               string  `json:"id"`
+	BotID            *string `json:"botId"`
+	Title            string  `json:"title"`
+	Scope            string  `json:"scope"`
+	ProjectID        *string `json:"projectId"`
+	ArchivedAt       *string `json:"archivedAt,omitempty"`
+	CompactedAt      *string `json:"compactedAt,omitempty"`
+	CompactedSummary *string `json:"compactedSummary,omitempty"`
+	CreatedAt        string  `json:"createdAt"`
+	UpdatedAt        string  `json:"updatedAt"`
+}
+
+// ConversationMaintenanceReport summarizes one auto-archive & cold-data compaction pass.
+type ConversationMaintenanceReport struct {
+	Trigger               string `json:"trigger"`
+	RanAt                 string `json:"ranAt"`
+	ArchivedCount         int    `json:"archivedCount"`
+	CompactedCount        int    `json:"compactedCount"`
+	PurgedMessageCount    int    `json:"purgedMessageCount"`
+	PurgedHostThreadCount int    `json:"purgedHostThreadCount"`
+	PurgedOccurrenceCount int    `json:"purgedOccurrenceCount"`
+	ReclaimedBytes        int64  `json:"reclaimedBytes"`
+	DatabaseBytes         int64  `json:"databaseBytes"`
+	ReclaimableBytes      int64  `json:"reclaimableBytes"`
+}
+
+// ConversationMaintenanceStatus reports live conversation storage accounting and the last pass.
+type ConversationMaintenanceStatus struct {
+	TotalConversations     int                            `json:"totalConversations"`
+	ActiveConversations    int                            `json:"activeConversations"`
+	ArchivedConversations  int                            `json:"archivedConversations"`
+	CompactedConversations int                            `json:"compactedConversations"`
+	DatabaseBytes          int64                          `json:"databaseBytes"`
+	ReclaimableBytes       int64                          `json:"reclaimableBytes"`
+	LastReport             *ConversationMaintenanceReport `json:"lastReport"`
 }
 
 // ConversationMessage represents a single entry in a conversation timeline.
@@ -564,29 +592,29 @@ type UsageLedgerEntry struct {
 
 // Run represents a single provider execution attempt for a task.
 type Run struct {
-	ID                string         `json:"id"`
-	TaskID            string         `json:"taskId"`
-	ConversationID    *string        `json:"conversationId"`
-	Provider          string         `json:"provider"`
-	AccountID         string         `json:"accountId"`
-	Model             string         `json:"model"`
-	NativeSessionID   *string        `json:"nativeSessionId"`
-	WorktreeID        *string        `json:"worktreeId"`
-	Status            string         `json:"status"`
-	ContinuesRunID    *string        `json:"continuesRunId"`
-	StartedAt         *string        `json:"startedAt"`
-	CompletedAt       *string        `json:"completedAt"`
-	ProjectID         *string        `json:"projectId,omitempty"`
-	RequestID         *string        `json:"requestId,omitempty"`
-	Error             *string        `json:"error,omitempty"`
-	ErrorCode         *string        `json:"errorCode,omitempty"`
-	EstimatedCost     *float64       `json:"estimatedCost,omitempty"`
+	ID                string               `json:"id"`
+	TaskID            string               `json:"taskId"`
+	ConversationID    *string              `json:"conversationId"`
+	Provider          string               `json:"provider"`
+	AccountID         string               `json:"accountId"`
+	Model             string               `json:"model"`
+	NativeSessionID   *string              `json:"nativeSessionId"`
+	WorktreeID        *string              `json:"worktreeId"`
+	Status            string               `json:"status"`
+	ContinuesRunID    *string              `json:"continuesRunId"`
+	StartedAt         *string              `json:"startedAt"`
+	CompletedAt       *string              `json:"completedAt"`
+	ProjectID         *string              `json:"projectId,omitempty"`
+	RequestID         *string              `json:"requestId,omitempty"`
+	Error             *string              `json:"error,omitempty"`
+	ErrorCode         *string              `json:"errorCode,omitempty"`
+	EstimatedCost     *float64             `json:"estimatedCost,omitempty"`
 	ToolCallCount     int                  `json:"toolCallCount,omitempty"`
 	ChangedFilesCount int                  `json:"changedFilesCount,omitempty"`
 	ExecutorSpec      *DynamicExecutorSpec `json:"executorSpec,omitempty"`
 	Metrics           map[string]any       `json:"metrics,omitempty"`
-	CreatedAt         string         `json:"createdAt,omitempty"`
-	UpdatedAt         string         `json:"updatedAt,omitempty"`
+	CreatedAt         string               `json:"createdAt,omitempty"`
+	UpdatedAt         string               `json:"updatedAt,omitempty"`
 }
 
 // RunEvent records a sequenced execution event emitted during a Run.
@@ -909,6 +937,8 @@ type SecretMetadata struct {
 	AllowedBotIDs   []string `json:"allowedBotIds"`
 	AllowedSkillIDs []string `json:"allowedSkillIds"`
 	RequireApproval bool     `json:"requireApproval"`
+	HasValue        bool     `json:"hasValue"`
+	ExpiresAt       *string  `json:"expiresAt"`
 	CreatedAt       string   `json:"createdAt"`
 	UpdatedAt       string   `json:"updatedAt"`
 	LastUsedAt      *string  `json:"lastUsedAt"`
@@ -1219,18 +1249,18 @@ type PairingCode struct {
 
 // RelayConfig stores cloud/tailnet relay link configuration (using credentialRef, never raw secrets).
 type RelayConfig struct {
-	ID                     string `json:"id"`
-	RelayURL               string `json:"relayUrl"`
-	Issuer                 string `json:"issuer,omitempty"`
-	EnvironmentID          string `json:"environmentId,omitempty"`
-	CredentialRef          string `json:"credentialRef"`
-	Enabled                bool   `json:"enabled"`
-	PublishAgentActivity   bool   `json:"publishAgentActivity"`
-	HoldWebhooksWhileOffline bool `json:"holdWebhooksWhileOffline"`
-	TailscaleServeEnabled  bool   `json:"tailscaleServeEnabled"`
-	TailscaleServePort     int    `json:"tailscaleServePort"`
-	CreatedAt              string `json:"createdAt,omitempty"`
-	UpdatedAt              string `json:"updatedAt"`
+	ID                       string `json:"id"`
+	RelayURL                 string `json:"relayUrl"`
+	Issuer                   string `json:"issuer,omitempty"`
+	EnvironmentID            string `json:"environmentId,omitempty"`
+	CredentialRef            string `json:"credentialRef"`
+	Enabled                  bool   `json:"enabled"`
+	PublishAgentActivity     bool   `json:"publishAgentActivity"`
+	HoldWebhooksWhileOffline bool   `json:"holdWebhooksWhileOffline"`
+	TailscaleServeEnabled    bool   `json:"tailscaleServeEnabled"`
+	TailscaleServePort       int    `json:"tailscaleServePort"`
+	CreatedAt                string `json:"createdAt,omitempty"`
+	UpdatedAt                string `json:"updatedAt"`
 }
 
 // RelayStatus reports the live connectivity status of the relay profile.

@@ -1,3 +1,5 @@
+import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { ThreadId, TrimmedNonEmptyString, TurnItemId } from "./baseSchemas.ts";
@@ -14,15 +16,56 @@ export function secretRequestPageUrl(value: string): URL | null {
   }
 }
 
+const SECRET_EXPIRES_DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/** Normalizes an ISO 8601 timestamp or YYYY-MM-DD date (end of UTC day) to ISO 8601, or null if invalid. */
+export function normalizeSecretExpiration(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const dateOnly = SECRET_EXPIRES_DATE_ONLY.exec(trimmed);
+  if (dateOnly) {
+    const year = Number(dateOnly[1]);
+    const month = Number(dateOnly[2]);
+    const day = Number(dateOnly[3]);
+    const parsed = DateTime.make(Date.UTC(year, month - 1, day, 23, 59, 59, 999));
+    if (Option.isNone(parsed)) return null;
+    const parts = DateTime.toPartsUtc(parsed.value);
+    if (parts.year !== year || parts.month !== month || parts.day !== day) {
+      return null;
+    }
+    return DateTime.formatIso(parsed.value);
+  }
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) return null;
+  const parsed = DateTime.make(ms);
+  return Option.isSome(parsed) ? DateTime.formatIso(parsed.value) : null;
+}
+
+const SecretRequestExpiresAt = TrimmedNonEmptyString.check(
+  Schema.makeFilter((value) => normalizeSecretExpiration(value) !== null, {
+    expected: "an ISO 8601 timestamp or YYYY-MM-DD date",
+  }),
+);
+
 /** Server stores the value under a one-use SecretRef; the thread learns only status. */
 export const SecretRequestAnswerInput = Schema.Struct({
   threadId: ThreadId,
   turnItemId: TurnItemId,
   answer: Schema.Union([
-    Schema.Struct({ type: Schema.Literal("save"), secret: TrimmedNonEmptyString }),
+    Schema.Struct({
+      type: Schema.Literal("save"),
+      secret: TrimmedNonEmptyString,
+      /** Optional expiration timestamp or YYYY-MM-DD date chosen by the user. */
+      expiresAt: Schema.optional(SecretRequestExpiresAt),
+    }),
     Schema.Struct({ type: Schema.Literal("decline") }),
     /** Read once through a configured secret provider; only servers advertising `secretRequestReferences` accept it. */
-    Schema.Struct({ type: Schema.Literal("reference"), reference: SecretReference }),
+    Schema.Struct({
+      type: Schema.Literal("reference"),
+      reference: SecretReference,
+      /** Optional expiration timestamp or YYYY-MM-DD date chosen by the user. */
+      expiresAt: Schema.optional(SecretRequestExpiresAt),
+    }),
   ]),
 });
 export type SecretRequestAnswerInput = typeof SecretRequestAnswerInput.Type;

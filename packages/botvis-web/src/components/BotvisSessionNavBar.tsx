@@ -351,7 +351,9 @@ export function BotvisSessionNavBar(props: ExperimentalWebChatTopBannerProps) {
       </div>
 
       <div className="flex shrink-0 items-center gap-1.5">
-        {taskDetail ? <TaskStatusBadge status={taskDetail.task.status} /> : null}
+        {taskDetail ? (
+          <TaskStatusBadge status={taskDetail.task.status} task={taskDetail.task} />
+        ) : null}
         <span
           data-session-owner-kind={ownerInfo.kind}
           className={

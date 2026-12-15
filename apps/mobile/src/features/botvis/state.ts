@@ -230,16 +230,23 @@ export function useMobileScheduleRunReadState(
   return useSyncExternalStore(subscribeLocalReadState, getSnapshot, getSnapshot);
 }
 
-export function markMobileScheduleRunRead(run: MobileScheduleRunItem): void {
+export function markMobileScheduleRunRead(
+  run: Pick<
+    MobileScheduleRunItem,
+    "environmentId" | "key" | "completedAt" | "startedAt" | "scheduledAt"
+  >,
+): string {
   const reads = runReadsByEnv.get(run.environmentId) ?? emptyRunReads;
+  const readAt = resolveMarkReadTimestamp(getTaskRunActivityAt(run));
   const next: Record<string, TaskRunLocalReadOverride> = { ...reads };
   delete next[run.key];
   next[run.key] = {
     mode: "read",
-    readAt: resolveMarkReadTimestamp(getTaskRunActivityAt(run)),
+    readAt,
   };
   runReadsByEnv.set(run.environmentId, trimMobileRunReads(next));
   notifyLocalReadListeners();
+  return readAt;
 }
 
 export function setMobileScheduleRunReadOverrides(

@@ -582,7 +582,7 @@ export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceP
                     >
                       {task.title}
                     </button>
-                    <TaskStatusBadge status={task.status} />
+                    <TaskStatusBadge status={task.status} task={task} />
                   </div>
                   {targetDisplay.targetLabel ? (
                     <div className="flex items-center gap-1 text-[10.5px] text-muted-foreground">

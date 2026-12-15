@@ -29,6 +29,7 @@ import {
 } from "@botvis/contracts";
 import {
   SecretAccessDeniedError,
+  getSecretExpirationInfo,
   inferSecretKind,
   normalizeWorkspacePath,
   resolveSafeCommandCwd,
@@ -57,6 +58,9 @@ import {
   launchBotvisChatTurn,
   launchBotvisTaskSession,
   patchTaskMetadata,
+  readSystemDefaultRuntimeMode,
+  readThreadRuntimeMode,
+  resolveDispatchedRuntimeMode,
   safeTransitionTaskStatus,
 } from "./chatBridge.ts";
 import { BotvisControlPlaneService, type BotvisControlPlane } from "./runtime.ts";
@@ -146,7 +150,6 @@ export interface BotvisDispatchBotTaskArgs {
   readonly prompt: string;
   readonly title?: string | undefined;
   readonly projectIds?: ReadonlyArray<string> | undefined;
-  readonly conversationId?: string | undefined;
 }
 
 export interface BotvisListQuickCommandsArgs {
@@ -518,6 +521,58 @@ const activeDispatchTurn = Effect.fn("BotvisMcpTools.activeDispatchTurn")(functi
   return { text: user.text, messageId: user.id, runId };
 });
 
+function isDispatchedAiTask(cp: BotvisControlPlane, taskId: string | null | undefined): boolean {
+  if (!taskId) return false;
+  const task = cp.store.inbox.getTask(taskId);
+  return task?.metadata?.dispatchedByAi === true;
+}
+
+const isActiveTransferredBotTaskTurn = Effect.fn("BotvisMcpTools.isActiveTransferredBotTaskTurn")(
+  function* (cp: BotvisControlPlane, caller: BotvisCallerContext) {
+    if (isDispatchedAiTask(cp, caller.parentTaskId)) {
+      return true;
+    }
+    if (!caller.conversationId) return false;
+    const threads = yield* Effect.serviceOption(ThreadManagementService);
+    if (Option.isSome(threads) && caller.threadId) {
+      const threadId = ThreadId.make(caller.threadId);
+      const shell = yield* threads.value
+        .getThreadShell(threadId)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (shell?.activeRunId) {
+        const runId = shell.activeRunId;
+        const records = yield* threads.value
+          .getThreadRecords(threadId, ["runs", "messages"], {
+            runIds: [runId],
+            messageRunIds: [runId],
+            messageRoles: ["user"],
+          })
+          .pipe(Effect.orElseSucceed(() => null));
+        const run = records?.runs.find((candidate) => candidate.id === runId);
+        const user = records?.messages.find(
+          (m) => m.id === run?.userMessageId && m.role === "user",
+        );
+        if (user) {
+          if (!user.id.startsWith("botvis:msg:")) return false;
+          const replyId = user.id.slice("botvis:msg:".length).replace(/:attempt:\d+$/u, "");
+          return isDispatchedAiTask(cp, cp.store.inbox.getConversationMessage(replyId)?.taskId);
+        }
+      }
+    }
+    const recent = cp.store.inbox.listRecentConversationMessages(caller.conversationId, 30);
+    const latest = recent.at(-1);
+    if (
+      latest?.senderType !== "user" &&
+      latest?.metadata?.status !== "streaming" &&
+      latest?.metadata?.status !== "pending"
+    ) {
+      return false;
+    }
+    const latestUser = recent.findLast((m) => m.senderType === "user");
+    return isDispatchedAiTask(cp, latestUser?.taskId);
+  },
+);
+
 export const dispatchBotvisProjectTask = Effect.fn("BotvisMcpTools.dispatchProjectTask")(function* (
   cp: BotvisControlPlane,
   args: BotvisDispatchProjectTaskArgs,
@@ -561,6 +616,13 @@ export const dispatchBotvisProjectTask = Effect.fn("BotvisMcpTools.dispatchProje
   const caller = yield* resolveCallerContext(cp, callerThreadId);
   const botId = args.botId?.trim() || caller.botId || "bot-default";
   const bot = cp.store.getBot(botId);
+  const callerRuntimeMode = yield* readThreadRuntimeMode(caller.threadId ?? callerThreadId);
+  const systemDefaultRuntimeMode = yield* readSystemDefaultRuntimeMode;
+  const dispatchedRuntimeMode = resolveDispatchedRuntimeMode({
+    botPermissionMode: bot?.permissionMode,
+    callerRuntimeMode,
+    systemDefaultRuntimeMode,
+  });
   const executionMode: "single_session" | "per_project" =
     args.executionMode === "single_session" || resolvedProjects.length === 1
       ? "single_session"
@@ -574,8 +636,15 @@ export const dispatchBotvisProjectTask = Effect.fn("BotvisMcpTools.dispatchProje
     activeProjects,
     cp.store.listBots(),
   );
+  const transferredBotTask =
+    args.requireConfirmation === undefined &&
+    turn === null &&
+    (yield* isActiveTransferredBotTaskTurn(cp, caller).pipe(Effect.orElseSucceed(() => false)));
   const requireConfirmation =
-    args.requireConfirmation ?? !resolvedProjects.every((p) => mentioned.has(p.id));
+    args.requireConfirmation ??
+    (transferredBotTask && dispatchedRuntimeMode === "full-access"
+      ? false
+      : !resolvedProjects.every((p) => mentioned.has(p.id)));
 
   if (requireConfirmation) {
     const selectionMode: BotChoiceSelectionMode =
@@ -705,6 +774,7 @@ export const dispatchBotvisProjectTask = Effect.fn("BotvisMcpTools.dispatchProje
     metadata: {
       dispatchedByAi: true,
       executionMode,
+      runtimeMode: dispatchedRuntimeMode,
       targetCount: resolvedProjects.length,
       targetProjectIds: resolvedProjects.map((p) => p.id),
       ...(caller.threadId ? { sourceThreadId: caller.threadId } : {}),
@@ -739,6 +809,7 @@ export const dispatchBotvisProjectTask = Effect.fn("BotvisMcpTools.dispatchProje
         metadata: {
           dispatchedByAi: true,
           executionMode: "per_project",
+          runtimeMode: dispatchedRuntimeMode,
           ...(caller.threadId ? { sourceThreadId: caller.threadId } : {}),
         },
       });
@@ -756,6 +827,7 @@ export const dispatchBotvisProjectTask = Effect.fn("BotvisMcpTools.dispatchProje
           task: child,
           bot,
           targetProjects: [proj],
+          executorSpec: { runtimeMode: dispatchedRuntimeMode },
         }).pipe(Effect.orElseSucceed(() => false));
       },
       { concurrency: 2 },
@@ -767,6 +839,7 @@ export const dispatchBotvisProjectTask = Effect.fn("BotvisMcpTools.dispatchProje
       task: rootTask,
       bot,
       targetProjects: resolvedProjects,
+      executorSpec: { runtimeMode: dispatchedRuntimeMode },
     }).pipe(Effect.orElseSucceed(() => false));
     if (launched) launchedCount = 1;
   }
@@ -903,35 +976,14 @@ function findBotByToken(token: string, bots: ReadonlyArray<BotProfile>): BotProf
   );
 }
 
-function ensureConversationForBot(
+function createDispatchConversation(
   cp: BotvisControlPlane,
   bot: BotProfile,
-  requestedConvId: string | undefined,
+  title: string,
   targetProjects: ReadonlyArray<ProjectInstance>,
 ): Conversation {
-  const allConvs = cp.store.inbox.listConversations();
-  if (requestedConvId?.trim()) {
-    const existing = allConvs.find((c) => c.id === requestedConvId.trim());
-    if (!existing) {
-      throw new Error(`Conversation "${requestedConvId.trim()}" not found.`);
-    }
-    if (existing.botId && existing.botId !== bot.id) {
-      throw new Error(
-        `Conversation "${existing.id}" belongs to Bot "${existing.botId}", not "${bot.id}".`,
-      );
-    }
-    return existing;
-  }
-
-  const existingBotConv = allConvs
-    .filter((c) => c.botId === bot.id && c.scope === "bot")
-    .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
-  if (existingBotConv) {
-    return existingBotConv;
-  }
-
   const created = cp.store.inbox.createConversation({
-    title: bot.name,
+    title,
     scope: "bot",
     botId: bot.id,
     projectId: targetProjects.length === 1 ? (targetProjects[0]?.id ?? null) : null,
@@ -986,19 +1038,26 @@ export const dispatchBotvisBotTask = Effect.fn("BotvisMcpTools.dispatchBotTask")
   }
 
   const caller = yield* resolveCallerContext(cp, callerThreadId);
+  const callerRuntimeMode = yield* readThreadRuntimeMode(caller.threadId ?? callerThreadId);
+  const systemDefaultRuntimeMode = yield* readSystemDefaultRuntimeMode;
+  const dispatchedRuntimeMode = resolveDispatchedRuntimeMode({
+    botPermissionMode: targetBot.permissionMode,
+    callerRuntimeMode,
+    systemDefaultRuntimeMode,
+  });
   const title =
     args.title?.trim() || prompt.split(/\r?\n/)[0]?.trim().slice(0, 80) || targetBot.name;
 
   const convRes = trySyncValue(() =>
-    ensureConversationForBot(cp, targetBot, args.conversationId, targetProjects),
+    createDispatchConversation(cp, targetBot, title, targetProjects),
   );
   if (!convRes.ok) {
     return yield* Effect.fail(convRes.error);
   }
   const targetConversation = convRes.value;
-  const ensuredThread = yield* ensureBotvisConversationThread(cp, targetConversation.id).pipe(
-    Effect.orElseSucceed(() => null),
-  );
+  const ensuredThread = yield* ensureBotvisConversationThread(cp, targetConversation.id, {
+    runtimeMode: dispatchedRuntimeMode,
+  }).pipe(Effect.orElseSucceed(() => null));
   const targetThreadId = ensuredThread?.threadId ?? botConversationThreadId(targetConversation.id);
 
   const task = cp.store.inbox.createTask({
@@ -1014,6 +1073,7 @@ export const dispatchBotvisBotTask = Effect.fn("BotvisMcpTools.dispatchBotTask")
     status: "queued",
     metadata: {
       dispatchedByAi: true,
+      runtimeMode: dispatchedRuntimeMode,
       targetBotId: targetBot.id,
       targetConversationId: targetConversation.id,
       threadId: targetThreadId,
@@ -1040,6 +1100,7 @@ export const dispatchBotvisBotTask = Effect.fn("BotvisMcpTools.dispatchBotTask")
       bot: targetBot,
       targetProjects,
       targetConversationId: targetConversation.id,
+      executorSpec: { runtimeMode: dispatchedRuntimeMode },
     }).pipe(Effect.orElseSucceed(() => false));
   } else {
     const userMsg = cp.store.inbox.addConversationMessage({
@@ -1074,7 +1135,7 @@ export const dispatchBotvisBotTask = Effect.fn("BotvisMcpTools.dispatchBotTask")
       replyMessageId: pendingReply.id,
       bot: targetBot,
       userContent: prompt,
-      executorSpec: {},
+      executorSpec: { runtimeMode: dispatchedRuntimeMode },
       onComplete: (outcome) => {
         const summary = outcome.text.trim().slice(0, 240);
         if (outcome.status === "completed") {
@@ -1215,24 +1276,24 @@ export const submitBotvisInboxItem = Effect.fn("BotvisMcpTools.submitInboxItem")
   };
 
   if (dedupeKey) {
-    const existing = cp.store.inbox
-      .listTasks({ status: "idea", needsAction: true, limit: 500 })
-      .find((candidate) => {
-        const existingProposal = readInboxProposal(candidate);
-        return existingProposal?.dedupeKey === dedupeKey && existingProposal.resolution === null;
-      });
-    if (existing) {
+    const dedupeCandidates = cp.store.inbox.listTasks({ limit: 500 });
+    const existingPending = dedupeCandidates.find((candidate) => {
+      if (candidate.status !== "idea" || !candidate.needsAction) return false;
+      const existingProposal = readInboxProposal(candidate);
+      return existingProposal?.dedupeKey === dedupeKey && existingProposal.resolution === null;
+    });
+    if (existingPending) {
       const nowIso = new Date().toISOString();
       const updated: Task = {
-        ...existing,
+        ...existingPending,
         title,
         description: summary,
         priority,
-        primaryProjectId: resolvedProjects[0]?.id ?? existing.primaryProjectId,
-        assignedBotId: resolvedBot?.id ?? existing.assignedBotId ?? null,
+        primaryProjectId: resolvedProjects[0]?.id ?? existingPending.primaryProjectId,
+        assignedBotId: resolvedBot?.id ?? existingPending.assignedBotId ?? null,
         needsAction: true,
         metadata: {
-          ...existing.metadata,
+          ...existingPending.metadata,
           inboxProposal: proposalPayload,
         },
         updatedAt: nowIso,
@@ -1253,6 +1314,24 @@ export const submitBotvisInboxItem = Effect.fn("BotvisMcpTools.submitInboxItem")
         taskId: updated.id,
         kind,
         status: updated.status,
+      };
+    }
+
+    const existingResolved = dedupeCandidates.find((candidate) => {
+      const existingProposal = readInboxProposal(candidate);
+      if (existingProposal?.dedupeKey !== dedupeKey) return false;
+      if (existingProposal.resolution !== null) return true;
+      // Legacy dismiss_attention cleared needsAction without setting resolution.
+      return candidate.status === "idea" && !candidate.needsAction;
+    });
+    if (existingResolved) {
+      return {
+        ok: true as const,
+        deduplicated: true as const,
+        suppressed: true as const,
+        taskId: existingResolved.id,
+        kind,
+        status: existingResolved.status,
       };
     }
   }
@@ -2639,10 +2718,6 @@ const DISPATCH_BOT_TASK_SCHEMA: JsonSchema.JsonSchema = {
       items: { type: "string" },
       description: "Optional target project IDs or exact names for project context.",
     },
-    conversationId: {
-      type: "string",
-      description: "Optional existing Bot conversation ID to reuse.",
-    },
   },
 };
 
@@ -2786,7 +2861,7 @@ const BotvisListBotsTool = Tool.dynamic("botvis_list_bots", {
 
 const BotvisDispatchBotTaskTool = Tool.dynamic("botvis_dispatch_bot_task", {
   description:
-    "Delegate a task directly to an enabled Botvis Bot, creating or reusing a Bot conversation and tracking the dispatched task against the calling thread.",
+    "Delegate a task directly to an enabled Botvis Bot, creating a new conversation for each task and tracking the dispatched task against the calling thread.",
   parameters: DISPATCH_BOT_TASK_SCHEMA,
   success: McpSchema.CallToolResult,
   failure: OrchestratorMcpFailure,
@@ -3116,6 +3191,8 @@ export interface BotvisSaveSecretArgs {
   readonly allowedBotIds?: ReadonlyArray<string> | undefined;
   readonly allowedSkillIds?: ReadonlyArray<string> | undefined;
   readonly requireApproval?: boolean | undefined;
+  readonly expiresAt?: string | null | undefined;
+  readonly expiresInDays?: number | null | undefined;
   readonly overwrite?: boolean | undefined;
 }
 
@@ -3132,6 +3209,7 @@ function formatVaultCallerActor(caller: BotvisCallerContext): string {
 }
 
 function sanitizeSecretMetadataForMcp(meta: SecretMetadata) {
+  const expiry = getSecretExpirationInfo(meta.expiresAt);
   return {
     id: meta.id,
     key: meta.key,
@@ -3143,6 +3221,16 @@ function sanitizeSecretMetadataForMcp(meta: SecretMetadata) {
     projectId: meta.projectId,
     allowedBotIds: meta.allowedBotIds,
     requireApproval: meta.requireApproval,
+    hasValue: meta.hasValue ?? true,
+    expiresAt: meta.expiresAt ?? null,
+    expirationStatus: expiry.status,
+    isExpired: expiry.isExpired,
+    daysRemaining: expiry.daysRemaining,
+    ...(expiry.isExpired && meta.expiresAt
+      ? {
+          expiredNotice: `This secret expired on ${meta.expiresAt.slice(0, 10)} and must be updated before use. Inform the user to renew it.`,
+        }
+      : {}),
     updatedAt: meta.updatedAt,
     lastUsedAt: meta.lastUsedAt,
   };
@@ -3234,6 +3322,8 @@ export function saveBotvisSecret(
     allowedBotIds: args.allowedBotIds ? [...args.allowedBotIds] : undefined,
     allowedSkillIds: args.allowedSkillIds ? [...args.allowedSkillIds] : undefined,
     requireApproval: args.requireApproval,
+    expiresAt: args.expiresAt,
+    expiresInDays: args.expiresInDays,
     overwrite: args.overwrite ?? true,
     actor: formatVaultCallerActor(caller),
   });
@@ -3285,10 +3375,23 @@ export function resolveBotvisSecret(
     actor: formatVaultCallerActor(caller),
   });
 
-  const usageHint =
+  const expiringSoonNotes = materialized.items
+    .map((item) => {
+      const info = getSecretExpirationInfo(item.expiresAt);
+      if (info.status !== "expiring_soon" || !item.expiresAt) return null;
+      return `${item.secretRef} expires on ${item.expiresAt.slice(0, 10)} (${info.daysRemaining}d left)`;
+    })
+    .filter((note): note is string => note !== null);
+
+  const baseUsageHint =
     materialized.format === "raw"
       ? `Read directly in your shell command without printing to stdout, e.g. SECRET="$(cat '${materialized.file}')" && rm -f '${materialized.file}'. Never echo or paste the secret value into chat.`
       : `Source inside a command subshell without printing values, e.g. (set -a; source '${materialized.file}'; set +a; rm -f '${materialized.file}'; <your-command>). Exposed env vars: ${materialized.items.map((i) => i.envName).join(", ")}. Never echo or paste secret values into chat.`;
+
+  const usageHint =
+    expiringSoonNotes.length > 0
+      ? `${baseUsageHint} Expiration notice: ${expiringSoonNotes.join("; ")}.`
+      : baseUsageHint;
 
   return {
     ...materialized,
@@ -3377,6 +3480,16 @@ const SAVE_SECRET_SCHEMA: JsonSchema.JsonSchema = {
       type: "boolean",
       description: "Whether runtime resolution requires explicit user approval (default false).",
     },
+    expiresAt: {
+      type: ["string", "null"],
+      description:
+        "Optional expiration ISO 8601 timestamp or YYYY-MM-DD date (default null = never expires). Pass null to clear an existing expiration. If request_secret returned an expiresAt chosen by the user, forward it here.",
+    },
+    expiresInDays: {
+      type: ["number", "null"],
+      description:
+        "Optional positive number of days from now until this secret expires (mutually exclusive with expiresAt). Pass null to clear expiration.",
+    },
     overwrite: {
       type: "boolean",
       description: "Update the secret if the key already exists (default true).",
@@ -3426,7 +3539,7 @@ const RESOLVE_SECRET_SCHEMA: JsonSchema.JsonSchema = {
 
 const BotvisListSecretsTool = Tool.dynamic("botvis_list_secrets", {
   description:
-    "List accessible encrypted secrets in Botvis Secret Vault (metadata only: key, secretRef, label, kind, scope; never returns plaintext values).",
+    "List accessible encrypted secrets in Botvis Secret Vault (metadata only: key, secretRef, label, kind, scope, expiresAt, expirationStatus, isExpired; never returns plaintext values). If isExpired is true, inform the user the secret has expired and needs renewal.",
   parameters: LIST_SECRETS_SCHEMA,
   success: McpSchema.CallToolResult,
   failure: OrchestratorMcpFailure,
@@ -3448,7 +3561,7 @@ const BotvisSaveSecretTool = Tool.dynamic("botvis_save_secret", {
 
 const BotvisResolveSecretTool = Tool.dynamic("botvis_resolve_secret", {
   description:
-    "Strict-mode runtime secret delivery: validates access, writes audit logs, and materializes one or more Botvis Vault secrets to an owner-only (0600) ephemeral file or POSIX env file so your command/script can read them without exposing plaintext to chat context.",
+    "Strict-mode runtime secret delivery: validates access and expiration, writes audit logs, and materializes one or more Botvis Vault secrets to an owner-only (0600) ephemeral file or POSIX env file so your command/script can read them without exposing plaintext to chat context. Rejects expired secrets with SECRET_EXPIRED so you can ask the user to update them.",
   parameters: RESOLVE_SECRET_SCHEMA,
   success: McpSchema.CallToolResult,
   failure: OrchestratorMcpFailure,
@@ -3669,7 +3782,6 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
             projectIds: Array.isArray(raw.projectIds)
               ? raw.projectIds.filter((item): item is string => typeof item === "string")
               : undefined,
-            conversationId: typeof raw.conversationId === "string" ? raw.conversationId : undefined,
           };
           return yield* dispatchBotvisBotTask(cp, args, invocation.thread?.threadId).pipe(
             Effect.match({
@@ -4171,6 +4283,14 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
                 : undefined,
               requireApproval:
                 typeof raw.requireApproval === "boolean" ? raw.requireApproval : undefined,
+              expiresAt:
+                typeof raw.expiresAt === "string" || raw.expiresAt === null
+                  ? raw.expiresAt
+                  : undefined,
+              expiresInDays:
+                typeof raw.expiresInDays === "number" || raw.expiresInDays === null
+                  ? raw.expiresInDays
+                  : undefined,
               overwrite: typeof raw.overwrite === "boolean" ? raw.overwrite : undefined,
             }),
           );

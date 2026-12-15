@@ -1263,6 +1263,7 @@ function ThreadRouteContent(
           botPendingActions={
             isBotThread && activeBot && (activeBot.needsAction > 0 || activeBot.approvals > 0) ? (
               <BotPendingActionsBanner
+                key={activeBot.id}
                 environmentId={selectedThread.environmentId}
                 botId={activeBot.id}
                 currentConversationId={botConversationId}

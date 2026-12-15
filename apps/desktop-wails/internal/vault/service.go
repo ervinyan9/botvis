@@ -116,6 +116,7 @@ type exportEntryPayload struct {
 	AllowedBotIDs   []string `json:"allowedBotIds"`
 	AllowedSkillIDs []string `json:"allowedSkillIds"`
 	RequireApproval bool     `json:"requireApproval"`
+	ExpiresAt       *string  `json:"expiresAt,omitempty"`
 	Value           string   `json:"value"`
 }
 
@@ -177,6 +178,12 @@ func (s *Service) IsInitialized() bool {
 
 // ListSecrets returns non-sensitive metadata for matching secrets (never plaintext values).
 func (s *Service) ListSecrets(ctx context.Context, filter domain.SecretFilter) ([]domain.SecretMetadata, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.listSecretsLocked(ctx, filter)
+}
+
+func (s *Service) listSecretsLocked(ctx context.Context, filter domain.SecretFilter) ([]domain.SecretMetadata, error) {
 	var clauses []string
 	var args []any
 	if sc := strings.TrimSpace(filter.Scope); sc != "" {
@@ -193,7 +200,7 @@ func (s *Service) ListSecrets(ctx context.Context, filter domain.SecretFilter) (
 	}
 
 	q := `SELECT id, key, secret_ref, label, kind, scope, bot_id, project_id,
-		allowed_bot_ids, allowed_skill_ids, require_approval, created_at, updated_at, last_used_at
+		allowed_bot_ids, allowed_skill_ids, require_approval, expires_at, created_at, updated_at, last_used_at
 		FROM secret_metadata`
 	if len(clauses) > 0 {
 		q += " WHERE " + strings.Join(clauses, " AND ")
@@ -206,11 +213,16 @@ func (s *Service) ListSecrets(ctx context.Context, filter domain.SecretFilter) (
 	}
 	defer rows.Close()
 
+	vf, vfErr := s.readVaultFileLocked()
+
 	out := []domain.SecretMetadata{}
 	for rows.Next() {
 		m, err := scanSecretMetadata(rows)
 		if err != nil {
 			return nil, err
+		}
+		if vfErr == nil {
+			m.HasValue = hasEncryptedEntry(vf, m.ID, m.Key)
 		}
 		out = append(out, m)
 	}
@@ -269,7 +281,12 @@ func (s *Service) CreateSecret(ctx context.Context, input domain.CreateSecretInp
 		return domain.SecretMetadata{}, domain.NewConflictError("secret with key %q already exists", key)
 	}
 
-	nowISO := s.now().UTC().Format(time.RFC3339Nano)
+	nowTime := s.now().UTC()
+	nowISO := nowTime.Format(time.RFC3339Nano)
+	expiresAt, _, err := resolveSecretExpiresAt(input.ExpiresAt, input.ExpiresInDays, false, nowTime)
+	if err != nil {
+		return domain.SecretMetadata{}, err
+	}
 	meta := domain.SecretMetadata{
 		ID:              newID("sec"),
 		Key:             key,
@@ -282,6 +299,8 @@ func (s *Service) CreateSecret(ctx context.Context, input domain.CreateSecretInp
 		AllowedBotIDs:   nonNilSlice(input.AllowedBotIDs),
 		AllowedSkillIDs: nonNilSlice(input.AllowedSkillIDs),
 		RequireApproval: input.RequireApproval,
+		HasValue:        true,
+		ExpiresAt:       expiresAt,
 		CreatedAt:       nowISO,
 		UpdatedAt:       nowISO,
 		LastUsedAt:      nil,
@@ -363,13 +382,22 @@ func (s *Service) UpdateSecret(ctx context.Context, secretID string, input domai
 		updated.RequireApproval = *input.RequireApproval
 	}
 
-	nowISO := s.now().UTC().Format(time.RFC3339Nano)
+	nowTime := s.now().UTC()
+	nowISO := nowTime.Format(time.RFC3339Nano)
+	if expiresAt, specified, err := resolveSecretExpiresAt(input.ExpiresAt, input.ExpiresInDays, input.ClearExpiresAt, nowTime); err != nil {
+		return domain.SecretMetadata{}, err
+	} else if specified {
+		updated.ExpiresAt = expiresAt
+	}
 	updated.UpdatedAt = nowISO
 
 	if input.Value != nil && *input.Value != "" {
 		if err := s.putEncryptedEntryLocked(ctx, updated.Key, updated.ID, *input.Value, nowISO); err != nil {
 			return domain.SecretMetadata{}, err
 		}
+		updated.HasValue = true
+	} else if vf, vfErr := s.readVaultFileLocked(); vfErr == nil {
+		updated.HasValue = hasEncryptedEntry(vf, updated.ID, updated.Key)
 	}
 
 	if err := s.st.InTx(ctx, func(tx *sql.Tx) error {
@@ -504,6 +532,15 @@ func (s *Service) ResolveSecret(ctx context.Context, input domain.ResolveSecretI
 		return deny(fmt.Sprintf("secret %q requires explicit approval before runtime resolution", meta.Key))
 	}
 
+	// Expiration check
+	if isSecretExpired(meta.ExpiresAt, s.now().UTC()) {
+		expiredDate := *meta.ExpiresAt
+		if len(expiredDate) >= 10 {
+			expiredDate = expiredDate[:10]
+		}
+		return deny(fmt.Sprintf("secret %q expired on %s and needs to be renewed before use", meta.Key, expiredDate))
+	}
+
 	val, found, err := s.getEncryptedEntryLocked(ctx, meta.ID, meta.Key)
 	if err != nil {
 		return ResolvedSecret{}, err
@@ -602,7 +639,7 @@ func (s *Service) ExportVault(ctx context.Context, passphrase string) (domain.Ex
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	metas, err := s.ListSecrets(ctx, domain.SecretFilter{})
+	metas, err := s.listSecretsLocked(ctx, domain.SecretFilter{})
 	if err != nil {
 		return domain.ExportVaultResult{}, err
 	}
@@ -626,6 +663,7 @@ func (s *Service) ExportVault(ctx context.Context, passphrase string) (domain.Ex
 			AllowedBotIDs:   nonNilSlice(m.AllowedBotIDs),
 			AllowedSkillIDs: nonNilSlice(m.AllowedSkillIDs),
 			RequireApproval: m.RequireApproval,
+			ExpiresAt:       m.ExpiresAt,
 			Value:           val,
 		})
 	}
@@ -695,7 +733,9 @@ func (s *Service) PreviewImportVault(ctx context.Context, input domain.ImportVau
 	}
 
 	strategy := normalizeStrategy(input.Strategy)
-	existingMap, err := s.existingKeyMap(ctx)
+	s.mu.Lock()
+	existingMap, err := s.existingKeyMapLocked(ctx)
+	s.mu.Unlock()
 	if err != nil {
 		return domain.VaultImportPreview{}, err
 	}
@@ -732,7 +772,7 @@ func (s *Service) importEntries(
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	existingMap, err := s.existingKeyMap(ctx)
+	existingMap, err := s.existingKeyMapLocked(ctx)
 	if err != nil {
 		return domain.VaultImportResult{}, err
 	}
@@ -763,6 +803,9 @@ func (s *Service) importEntries(
 			cur.Label = nonEmpty(src.Label, cur.Label)
 			cur.Kind = nonEmpty(src.Kind, cur.Kind)
 			cur.Scope = nonEmpty(src.Scope, cur.Scope)
+			if src.ExpiresAt != nil {
+				cur.ExpiresAt = cleanPtr(src.ExpiresAt)
+			}
 			cur.UpdatedAt = nowISO
 			if err := s.putEncryptedEntryLocked(ctx, cur.Key, cur.ID, src.Value, nowISO); err != nil {
 				return domain.VaultImportResult{}, err
@@ -799,6 +842,7 @@ func (s *Service) importEntries(
 				AllowedBotIDs:   nonNilSlice(src.AllowedBotIDs),
 				AllowedSkillIDs: nonNilSlice(src.AllowedSkillIDs),
 				RequireApproval: src.RequireApproval,
+				ExpiresAt:       cleanPtr(src.ExpiresAt),
 				CreatedAt:       nowISO,
 				UpdatedAt:       nowISO,
 			}
@@ -1009,6 +1053,30 @@ func (s *Service) putEncryptedEntryLocked(ctx context.Context, key, secretID, pl
 		}
 	}
 	return s.writeVaultFileLocked(vf)
+}
+
+func isValidEncryptedEntry(ent encryptedEntry) bool {
+	return strings.TrimSpace(ent.IVBase64) != "" &&
+		strings.TrimSpace(ent.AuthTagBase64) != "" &&
+		strings.TrimSpace(ent.CiphertextBase64) != ""
+}
+
+func hasEncryptedEntry(vf vaultFile, secretID, key string) bool {
+	if ent, ok := vf.Entries[key]; ok && isValidEncryptedEntry(ent) {
+		return true
+	}
+	if secretID != "" {
+		if ent, ok := vf.Records[secretID]; ok && isValidEncryptedEntry(ent) {
+			return true
+		}
+		if ent, ok := vf.Entries[secretID]; ok && isValidEncryptedEntry(ent) {
+			return true
+		}
+	}
+	if ent, ok := vf.Records[key]; ok && isValidEncryptedEntry(ent) {
+		return true
+	}
+	return false
 }
 
 func decryptVaultEntryWithAADs(mk []byte, ent encryptedEntry, aads [][]byte) (string, error) {
@@ -1327,7 +1395,13 @@ func buildImportPlan(
 }
 
 func (s *Service) existingKeyMap(ctx context.Context) (map[string]string, error) {
-	metas, err := s.ListSecrets(ctx, domain.SecretFilter{})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.existingKeyMapLocked(ctx)
+}
+
+func (s *Service) existingKeyMapLocked(ctx context.Context) (map[string]string, error) {
+	metas, err := s.listSecretsLocked(ctx, domain.SecretFilter{})
 	if err != nil {
 		return nil, err
 	}
@@ -1346,18 +1420,19 @@ type rowScanner interface {
 
 func scanSecretMetadata(row rowScanner) (domain.SecretMetadata, error) {
 	var m domain.SecretMetadata
-	var botID, projID, lastUsed sql.NullString
+	var botID, projID, expiresAt, lastUsed sql.NullString
 	var allowedBotsRaw, allowedSkillsRaw string
 	var reqApproval int
 	if err := row.Scan(
 		&m.ID, &m.Key, &m.SecretRef, &m.Label, &m.Kind, &m.Scope,
 		&botID, &projID, &allowedBotsRaw, &allowedSkillsRaw,
-		&reqApproval, &m.CreatedAt, &m.UpdatedAt, &lastUsed,
+		&reqApproval, &expiresAt, &m.CreatedAt, &m.UpdatedAt, &lastUsed,
 	); err != nil {
 		return domain.SecretMetadata{}, err
 	}
 	m.BotID = nullStrToPtr(botID)
 	m.ProjectID = nullStrToPtr(projID)
+	m.ExpiresAt = nullStrToPtr(expiresAt)
 	m.LastUsedAt = nullStrToPtr(lastUsed)
 	m.RequireApproval = reqApproval != 0
 	m.AllowedBotIDs = unmarshalStrings(allowedBotsRaw)
@@ -1369,7 +1444,7 @@ func (s *Service) getMetadataByKey(ctx context.Context, key string) (*domain.Sec
 	row := s.st.DB().QueryRowContext(
 		ctx,
 		`SELECT id, key, secret_ref, label, kind, scope, bot_id, project_id,
-		        allowed_bot_ids, allowed_skill_ids, require_approval, created_at, updated_at, last_used_at
+		        allowed_bot_ids, allowed_skill_ids, require_approval, expires_at, created_at, updated_at, last_used_at
 		 FROM secret_metadata WHERE key = ?`,
 		key,
 	)
@@ -1387,7 +1462,7 @@ func (s *Service) getMetadataByID(ctx context.Context, id string) (*domain.Secre
 	row := s.st.DB().QueryRowContext(
 		ctx,
 		`SELECT id, key, secret_ref, label, kind, scope, bot_id, project_id,
-		        allowed_bot_ids, allowed_skill_ids, require_approval, created_at, updated_at, last_used_at
+		        allowed_bot_ids, allowed_skill_ids, require_approval, expires_at, created_at, updated_at, last_used_at
 		 FROM secret_metadata WHERE id = ?`,
 		id,
 	)
@@ -1406,8 +1481,8 @@ func upsertSecretMetadataTx(ctx context.Context, tx *sql.Tx, m domain.SecretMeta
 		ctx,
 		`INSERT INTO secret_metadata (
 			id, key, secret_ref, label, kind, scope, bot_id, project_id,
-			allowed_bot_ids, allowed_skill_ids, require_approval, created_at, updated_at, last_used_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			allowed_bot_ids, allowed_skill_ids, require_approval, expires_at, created_at, updated_at, last_used_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			label = excluded.label,
 			kind = excluded.kind,
@@ -1417,14 +1492,68 @@ func upsertSecretMetadataTx(ctx context.Context, tx *sql.Tx, m domain.SecretMeta
 			allowed_bot_ids = excluded.allowed_bot_ids,
 			allowed_skill_ids = excluded.allowed_skill_ids,
 			require_approval = excluded.require_approval,
+			expires_at = excluded.expires_at,
 			updated_at = excluded.updated_at,
 			last_used_at = excluded.last_used_at`,
 		m.ID, m.Key, m.SecretRef, m.Label, m.Kind, m.Scope,
 		ptrToNull(m.BotID), ptrToNull(m.ProjectID),
 		marshalStrings(m.AllowedBotIDs), marshalStrings(m.AllowedSkillIDs),
-		boolToInt(m.RequireApproval), m.CreatedAt, m.UpdatedAt, ptrToNull(m.LastUsedAt),
+		boolToInt(m.RequireApproval), ptrToNull(m.ExpiresAt), m.CreatedAt, m.UpdatedAt, ptrToNull(m.LastUsedAt),
 	)
 	return err
+}
+
+func resolveSecretExpiresAt(rawExpiresAt *string, expiresInDays *int, clear bool, now time.Time) (*string, bool, error) {
+	hasDate := rawExpiresAt != nil && strings.TrimSpace(*rawExpiresAt) != ""
+	hasDays := expiresInDays != nil
+	if hasDate && hasDays {
+		return nil, false, domain.NewValidationError("provide either 'expiresAt' or 'expiresInDays', not both")
+	}
+	if hasDays {
+		days := *expiresInDays
+		if days <= 0 || days > 36500 {
+			return nil, false, domain.NewValidationError("invalid expiresInDays %d: expected positive integer up to 36500", days)
+		}
+		iso := now.UTC().Add(time.Duration(days) * 24 * time.Hour).Format(time.RFC3339Nano)
+		return &iso, true, nil
+	}
+	if hasDate {
+		trimmed := strings.TrimSpace(*rawExpiresAt)
+		if len(trimmed) == 10 {
+			if parsedDate, err := time.Parse("2006-01-02", trimmed); err == nil {
+				endOfDay := time.Date(parsedDate.Year(), parsedDate.Month(), parsedDate.Day(), 23, 59, 59, 999_000_000, time.UTC)
+				iso := endOfDay.Format(time.RFC3339Nano)
+				return &iso, true, nil
+			}
+		}
+		if parsed, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
+			iso := parsed.UTC().Format(time.RFC3339Nano)
+			return &iso, true, nil
+		}
+		if parsed, err := time.Parse(time.RFC3339, trimmed); err == nil {
+			iso := parsed.UTC().Format(time.RFC3339Nano)
+			return &iso, true, nil
+		}
+		return nil, false, domain.NewValidationError("invalid expiresAt %q: expected ISO 8601 timestamp or YYYY-MM-DD date", trimmed)
+	}
+	if clear || (rawExpiresAt != nil && strings.TrimSpace(*rawExpiresAt) == "") {
+		return nil, true, nil
+	}
+	return nil, false, nil
+}
+
+func isSecretExpired(expiresAt *string, now time.Time) bool {
+	if expiresAt == nil || strings.TrimSpace(*expiresAt) == "" {
+		return false
+	}
+	trimmed := strings.TrimSpace(*expiresAt)
+	if parsed, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
+		return !parsed.After(now)
+	}
+	if parsed, err := time.Parse(time.RFC3339, trimmed); err == nil {
+		return !parsed.After(now)
+	}
+	return false
 }
 
 func insertAccessLogTx(ctx context.Context, tx *sql.Tx, l domain.SecretAccessLog) error {

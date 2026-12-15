@@ -131,6 +131,45 @@ export interface CreateConversationInput {
   title: string;
   scope?: Conversation["scope"] | undefined;
   projectId?: string | null | undefined;
+  archivedAt?: string | null | undefined;
+  compactedAt?: string | null | undefined;
+  compactedSummary?: string | null | undefined;
+}
+
+export interface ListConversationsOptions {
+  readonly includeArchived?: boolean | undefined;
+  readonly botId?: string | undefined;
+  readonly projectId?: string | undefined;
+}
+
+export interface RunConversationMaintenanceOptions {
+  readonly trigger: "automatic" | "manual";
+  readonly scheduleAutoArchiveAfterDays: number | null;
+  readonly conversationAutoArchiveAfterDays: number | null;
+  readonly compactAfterDays: number | null;
+  readonly protectedConversationIds?: ReadonlySet<string> | undefined;
+  readonly summaryByConversationId?: ReadonlyMap<string, string> | undefined;
+  readonly now?: Date | undefined;
+  readonly allowFullVacuum?: boolean | undefined;
+}
+
+export interface RunConversationMaintenanceResult {
+  readonly archivedIds: string[];
+  readonly compactedIds: string[];
+  readonly purgedMessageCount: number;
+  readonly purgedOccurrenceCount: number;
+  readonly reclaimedBytes: number;
+  readonly databaseBytes: number;
+  readonly reclaimableBytes: number;
+}
+
+export interface ConversationMaintenanceStats {
+  readonly totalConversations: number;
+  readonly activeConversations: number;
+  readonly archivedConversations: number;
+  readonly compactedConversations: number;
+  readonly databaseBytes: number;
+  readonly reclaimableBytes: number;
 }
 
 export interface AddConversationMessageInput {
@@ -680,7 +719,38 @@ export class InboxStore {
             });
           } else {
             const nowIso = this.now().toISOString();
-            this.upsertTaskRow({ ...task, needsAction: false, updatedAt: nowIso });
+            const rawProposal =
+              task.metadata?.inboxProposal &&
+              typeof task.metadata.inboxProposal === "object" &&
+              !Array.isArray(task.metadata.inboxProposal)
+                ? (task.metadata.inboxProposal as Record<string, unknown>)
+                : null;
+            const shouldAcknowledgeProposal =
+              task.status === "idea" &&
+              rawProposal !== null &&
+              (rawProposal.resolution === null ||
+                rawProposal.resolution === undefined ||
+                rawProposal.resolution === "");
+            const nextStatus: TaskStatus = shouldAcknowledgeProposal ? "done" : task.status;
+            const nextMetadata = shouldAcknowledgeProposal
+              ? {
+                  ...task.metadata,
+                  inboxProposal: {
+                    ...rawProposal,
+                    resolution: "acknowledged",
+                    resolvedAt: nowIso,
+                    resolvedNote: input.reason?.trim() || null,
+                  },
+                }
+              : task.metadata;
+            this.upsertTaskRow({
+              ...task,
+              status: nextStatus,
+              needsAction: false,
+              metadata: nextMetadata,
+              updatedAt: nowIso,
+              completedAt: shouldAcknowledgeProposal ? nowIso : task.completedAt,
+            });
             this.upsertReadReceiptRow({ taskId, userId, readAt: nowIso });
             this.events.append(
               "task",
@@ -689,13 +759,13 @@ export class InboxStore {
               {
                 taskId,
                 from: task.status,
-                to: task.status,
+                to: nextStatus,
                 needsAction: false,
                 reason: input.reason ?? "dismiss_attention",
               },
               nowIso,
             );
-            items.push({ taskId, status: "succeeded", taskStatus: task.status });
+            items.push({ taskId, status: "succeeded", taskStatus: nextStatus });
           }
           continue;
         }
@@ -861,6 +931,21 @@ export class InboxStore {
     });
   }
 
+  private rowToConversation(r: Record<string, unknown>): Conversation {
+    return {
+      id: String(r.id),
+      botId: r.bot_id ? String(r.bot_id) : null,
+      title: String(r.title),
+      scope: String(r.scope) as Conversation["scope"],
+      projectId: r.project_id ? String(r.project_id) : null,
+      archivedAt: r.archived_at ? String(r.archived_at) : null,
+      compactedAt: r.compacted_at ? String(r.compacted_at) : null,
+      compactedSummary: r.compacted_summary ? String(r.compacted_summary) : null,
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
   createConversation(input: CreateConversationInput): Conversation {
     const nowIso = this.now().toISOString();
     const conv: Conversation = {
@@ -869,14 +954,23 @@ export class InboxStore {
       title: input.title.trim(),
       scope: input.scope ?? (input.projectId ? "project" : "global"),
       projectId: input.projectId ?? null,
+      archivedAt: input.archivedAt ?? null,
+      compactedAt: input.compactedAt ?? null,
+      compactedSummary: input.compactedSummary ?? null,
       createdAt: input.createdAt ?? nowIso,
       updatedAt: input.updatedAt ?? nowIso,
     };
     this.db
       .prepare(
-        `INSERT INTO conversations (id, bot_id, title, scope, project_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET title = excluded.title, bot_id = excluded.bot_id, updated_at = excluded.updated_at`,
+        `INSERT INTO conversations (id, bot_id, title, scope, project_id, archived_at, compacted_at, compacted_summary, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           title = excluded.title,
+           bot_id = excluded.bot_id,
+           archived_at = COALESCE(excluded.archived_at, conversations.archived_at),
+           compacted_at = COALESCE(excluded.compacted_at, conversations.compacted_at),
+           compacted_summary = COALESCE(excluded.compacted_summary, conversations.compacted_summary),
+           updated_at = excluded.updated_at`,
       )
       .run(
         conv.id,
@@ -884,25 +978,373 @@ export class InboxStore {
         conv.title,
         conv.scope,
         conv.projectId,
+        conv.archivedAt ?? null,
+        conv.compactedAt ?? null,
+        conv.compactedSummary ?? null,
         conv.createdAt,
         conv.updatedAt,
       );
-    return conv;
+    return this.getConversation(conv.id) ?? conv;
   }
 
-  listConversations(): Conversation[] {
+  getConversation(conversationId: string): Conversation | null {
+    const row = this.db.prepare("SELECT * FROM conversations WHERE id = ?").get(conversationId) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? this.rowToConversation(row) : null;
+  }
+
+  listConversations(options?: ListConversationsOptions): Conversation[] {
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+    if (options?.includeArchived === false) {
+      clauses.push("archived_at IS NULL");
+    }
+    if (options?.botId) {
+      clauses.push("bot_id = ?");
+      params.push(options.botId);
+    }
+    if (options?.projectId) {
+      clauses.push("project_id = ?");
+      params.push(options.projectId);
+    }
+    const where = clauses.length > 0 ? ` WHERE ${clauses.join(" AND ")}` : "";
     const rows = this.db
-      .prepare("SELECT * FROM conversations ORDER BY updated_at DESC")
-      .all() as Array<Record<string, unknown>>;
-    return rows.map((r) => ({
-      id: String(r.id),
-      botId: r.bot_id ? String(r.bot_id) : null,
-      title: String(r.title),
-      scope: String(r.scope) as Conversation["scope"],
-      projectId: r.project_id ? String(r.project_id) : null,
-      createdAt: String(r.created_at),
-      updatedAt: String(r.updated_at),
-    }));
+      .prepare(`SELECT * FROM conversations${where} ORDER BY updated_at DESC`)
+      .all(...(params as NodeSqlite.SQLInputValue[])) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.rowToConversation(r));
+  }
+
+  archiveConversation(conversationId: string, archivedAt?: string): Conversation | null {
+    const existing = this.getConversation(conversationId);
+    if (!existing) return null;
+    if (existing.archivedAt) return existing;
+    const timestamp = archivedAt ?? this.now().toISOString();
+    this.db
+      .prepare("UPDATE conversations SET archived_at = ? WHERE id = ? AND archived_at IS NULL")
+      .run(timestamp, conversationId);
+    return this.getConversation(conversationId);
+  }
+
+  unarchiveConversation(conversationId: string): Conversation | null {
+    const existing = this.getConversation(conversationId);
+    if (!existing) return null;
+    const nowIso = this.now().toISOString();
+    this.db
+      .prepare("UPDATE conversations SET archived_at = NULL, updated_at = ? WHERE id = ?")
+      .run(nowIso, conversationId);
+    return this.getConversation(conversationId);
+  }
+
+  archiveConversations(
+    conversationIds: ReadonlyArray<string>,
+    archivedAt?: string,
+  ): Conversation[] {
+    const uniqueIds = Array.from(new Set(conversationIds.map((c) => c.trim()).filter(Boolean)));
+    if (uniqueIds.length === 0) return [];
+    const timestamp = archivedAt ?? this.now().toISOString();
+    return this.database.transaction(() => {
+      const archived: Conversation[] = [];
+      const stmt = this.db.prepare(
+        "UPDATE conversations SET archived_at = ? WHERE id = ? AND archived_at IS NULL",
+      );
+      for (const convId of uniqueIds) {
+        const res = stmt.run(timestamp, convId);
+        if (Number(res.changes ?? 0) > 0) {
+          const updated = this.getConversation(convId);
+          if (updated) archived.push(updated);
+        }
+      }
+      return archived;
+    });
+  }
+
+  findPrimaryConversationIdsByBot(): ReadonlySet<string> {
+    const primaries = new Set<string>(["conv-default"]);
+    const rows = this.db
+      .prepare(
+        `SELECT id, bot_id, created_at
+         FROM conversations
+         WHERE id NOT LIKE 'conv_sched_%' AND bot_id IS NOT NULL
+         ORDER BY bot_id ASC, CASE WHEN id = 'conv-default' THEN 0 ELSE 1 END ASC, created_at ASC, rowid ASC`,
+      )
+      .all() as Array<{ id?: string; bot_id?: string }>;
+    const seenBots = new Set<string>();
+    for (const row of rows) {
+      if (!row.id || !row.bot_id) continue;
+      if (!seenBots.has(row.bot_id)) {
+        seenBots.add(row.bot_id);
+        primaries.add(row.id);
+      }
+    }
+    return primaries;
+  }
+
+  private findBusyConversationIds(): ReadonlySet<string> {
+    const busy = new Set<string>();
+    const pendingApprovalRows = this.db
+      .prepare(
+        "SELECT DISTINCT conversation_id FROM approvals WHERE status = 'pending' AND conversation_id IS NOT NULL",
+      )
+      .all() as Array<{ conversation_id?: string }>;
+    for (const row of pendingApprovalRows) {
+      if (row.conversation_id) busy.add(row.conversation_id);
+    }
+    const activeTaskRows = this.db
+      .prepare(
+        `SELECT DISTINCT t.source_conversation_id AS conv_id
+         FROM tasks t
+         WHERE t.source_conversation_id IS NOT NULL
+           AND t.archived_at IS NULL
+           AND (
+             t.needs_action = 1
+             OR t.status IN ('in_progress', 'needs_user', 'approval')
+             OR EXISTS (
+               SELECT 1 FROM runs r
+               WHERE r.task_id = t.id
+                 AND r.status IN ('queued', 'running', 'checkpointing', 'handoff')
+             )
+           )`,
+      )
+      .all() as Array<{ conv_id?: string }>;
+    for (const row of activeTaskRows) {
+      if (row.conv_id) busy.add(row.conv_id);
+    }
+    return busy;
+  }
+
+  private buildSummaryFromMessages(conv: Conversation): string {
+    const rows = this.db
+      .prepare(
+        `SELECT sender_type, kind, content
+         FROM conversation_messages
+         WHERE conversation_id = ?
+         ORDER BY sequence ASC`,
+      )
+      .all(conv.id) as Array<{ sender_type?: string; kind?: string; content?: string | null }>;
+
+    const cleanSnippet = (text: string, maxLen: number): string => {
+      const normalized = text.replace(/\s+/g, " ").trim();
+      if (normalized.length <= maxLen) return normalized;
+      return `${normalized.slice(0, Math.max(0, maxLen - 1)).trimEnd()}…`;
+    };
+
+    let firstUser = "";
+    let lastAssistant = "";
+    for (const row of rows) {
+      const text = typeof row.content === "string" ? row.content.trim() : "";
+      if (!text) continue;
+      if (row.sender_type === "user" && !firstUser) {
+        firstUser = cleanSnippet(text, 180);
+      } else if (row.sender_type === "bot" || row.sender_type === "system") {
+        lastAssistant = cleanSnippet(text, 360);
+      }
+    }
+
+    const parts: string[] = [];
+    if (firstUser) parts.push(`Request: ${firstUser}`);
+    if (lastAssistant) parts.push(`Summary: ${lastAssistant}`);
+    if (parts.length === 0) {
+      return cleanSnippet(conv.title, 200);
+    }
+    return cleanSnippet(parts.join("\n"), 700);
+  }
+
+  compactConversation(
+    conversationId: string,
+    options?: {
+      readonly summary?: string | null | undefined;
+      readonly compactedAt?: string | undefined;
+    },
+  ): { readonly conversation: Conversation; readonly purgedMessageCount: number } | null {
+    return this.database.transaction(() => {
+      const existing = this.getConversation(conversationId);
+      if (!existing) return null;
+      const compactedAt = options?.compactedAt ?? this.now().toISOString();
+      const summaryCandidate = options?.summary?.trim();
+      const compactedSummary =
+        summaryCandidate && summaryCandidate.length > 0
+          ? summaryCandidate.slice(0, 700)
+          : existing.compactedSummary?.trim() || this.buildSummaryFromMessages(existing);
+      const deleted = this.db
+        .prepare("DELETE FROM conversation_messages WHERE conversation_id = ?")
+        .run(conversationId);
+      const purgedMessageCount = Number(deleted.changes ?? 0);
+      this.db
+        .prepare(
+          `UPDATE conversations
+           SET archived_at = COALESCE(archived_at, ?),
+               compacted_at = COALESCE(compacted_at, ?),
+               compacted_summary = ?
+           WHERE id = ?`,
+        )
+        .run(compactedAt, compactedAt, compactedSummary, conversationId);
+      const updated = this.getConversation(conversationId);
+      if (!updated) return null;
+      return { conversation: updated, purgedMessageCount };
+    });
+  }
+
+  listCompactionCandidateIds(options: {
+    readonly scheduleAutoArchiveAfterDays: number | null;
+    readonly conversationAutoArchiveAfterDays: number | null;
+    readonly compactAfterDays: number | null;
+    readonly protectedConversationIds?: ReadonlySet<string> | undefined;
+    readonly now?: Date | undefined;
+  }): string[] {
+    if (options.compactAfterDays === null) return [];
+    const nowMs = (options.now ?? this.now()).getTime();
+    const compactCutoffIso = new Date(nowMs - options.compactAfterDays * 86_400_000).toISOString();
+    const schedCutoffIso =
+      options.scheduleAutoArchiveAfterDays !== null
+        ? new Date(nowMs - options.scheduleAutoArchiveAfterDays * 86_400_000).toISOString()
+        : null;
+    const convCutoffIso =
+      options.conversationAutoArchiveAfterDays !== null
+        ? new Date(nowMs - options.conversationAutoArchiveAfterDays * 86_400_000).toISOString()
+        : null;
+    const primaries = this.findPrimaryConversationIdsByBot();
+    const busy = this.findBusyConversationIds();
+    const protectedIds = options.protectedConversationIds;
+
+    const rows = this.listConversations();
+    const candidates: string[] = [];
+    for (const conv of rows) {
+      if (conv.compactedAt) continue;
+      if (primaries.has(conv.id) || busy.has(conv.id) || protectedIds?.has(conv.id)) continue;
+      const isSchedule = conv.id.startsWith("conv_sched_");
+      const wouldBeArchived =
+        Boolean(conv.archivedAt) ||
+        (isSchedule && schedCutoffIso !== null && conv.updatedAt <= schedCutoffIso) ||
+        (!isSchedule && convCutoffIso !== null && conv.updatedAt <= convCutoffIso);
+      if (!wouldBeArchived) continue;
+      if (conv.updatedAt <= compactCutoffIso) {
+        candidates.push(conv.id);
+      }
+    }
+    return candidates;
+  }
+
+  runConversationMaintenance(
+    options: RunConversationMaintenanceOptions,
+  ): RunConversationMaintenanceResult {
+    const nowDate = options.now ?? this.now();
+    const nowIso = nowDate.toISOString();
+    const nowMs = nowDate.getTime();
+    const schedCutoffIso =
+      options.scheduleAutoArchiveAfterDays !== null
+        ? new Date(nowMs - options.scheduleAutoArchiveAfterDays * 86_400_000).toISOString()
+        : null;
+    const convCutoffIso =
+      options.conversationAutoArchiveAfterDays !== null
+        ? new Date(nowMs - options.conversationAutoArchiveAfterDays * 86_400_000).toISOString()
+        : null;
+    const compactCutoffIso =
+      options.compactAfterDays !== null
+        ? new Date(nowMs - options.compactAfterDays * 86_400_000).toISOString()
+        : null;
+
+    const primaries = this.findPrimaryConversationIdsByBot();
+    const busy = this.findBusyConversationIds();
+    const protectedIds = options.protectedConversationIds;
+
+    const archivedIds: string[] = [];
+    const compactedIds: string[] = [];
+    let purgedMessageCount = 0;
+    let purgedOccurrenceCount = 0;
+
+    this.database.transaction(() => {
+      const conversations = this.listConversations();
+
+      // 1. Auto-archive idle conversations past retention threshold.
+      const toArchive: string[] = [];
+      for (const conv of conversations) {
+        if (conv.archivedAt) continue;
+        if (primaries.has(conv.id) || busy.has(conv.id) || protectedIds?.has(conv.id)) continue;
+        const isSchedule = conv.id.startsWith("conv_sched_");
+        if (isSchedule) {
+          if (schedCutoffIso !== null && conv.updatedAt <= schedCutoffIso) {
+            toArchive.push(conv.id);
+          }
+        } else if (convCutoffIso !== null && conv.updatedAt <= convCutoffIso) {
+          toArchive.push(conv.id);
+        }
+      }
+      if (toArchive.length > 0) {
+        const archived = this.archiveConversations(toArchive, nowIso);
+        for (const item of archived) archivedIds.push(item.id);
+      }
+
+      // 2. Compact archived cold conversations past compaction threshold (preserve summary, drop heavy messages).
+      if (compactCutoffIso !== null) {
+        const refreshed = this.listConversations();
+        for (const conv of refreshed) {
+          if (!conv.archivedAt || conv.compactedAt) continue;
+          if (primaries.has(conv.id) || busy.has(conv.id) || protectedIds?.has(conv.id)) continue;
+          if (conv.updatedAt > compactCutoffIso) continue;
+          const result = this.compactConversation(conv.id, {
+            summary: options.summaryByConversationId?.get(conv.id),
+            compactedAt: nowIso,
+          });
+          if (result) {
+            compactedIds.push(conv.id);
+            purgedMessageCount += result.purgedMessageCount;
+          }
+        }
+
+        // 3. Purge old terminal schedule occurrences beyond the compaction window.
+        const occRes = this.db
+          .prepare(
+            `DELETE FROM schedule_occurrences
+             WHERE status IN ('completed', 'failed', 'skipped', 'canceled')
+               AND COALESCE(completed_at, started_at, scheduled_at) <= ?`,
+          )
+          .run(compactCutoffIso);
+        purgedOccurrenceCount = Number(occRes.changes ?? 0);
+      }
+    });
+
+    const reclaim = this.database.reclaimSpace({
+      allowFullVacuum:
+        options.allowFullVacuum ||
+        options.trigger === "manual" ||
+        purgedMessageCount > 0 ||
+        purgedOccurrenceCount > 0,
+    });
+
+    return {
+      archivedIds,
+      compactedIds,
+      purgedMessageCount,
+      purgedOccurrenceCount,
+      reclaimedBytes: reclaim.reclaimedBytes,
+      databaseBytes: reclaim.afterBytes,
+      reclaimableBytes: reclaim.reclaimableBytes,
+    };
+  }
+
+  getConversationMaintenanceStats(): ConversationMaintenanceStats {
+    const row = this.db
+      .prepare(
+        `SELECT
+           COUNT(*) AS total,
+           SUM(CASE WHEN archived_at IS NULL THEN 1 ELSE 0 END) AS active,
+           SUM(CASE WHEN archived_at IS NOT NULL THEN 1 ELSE 0 END) AS archived,
+           SUM(CASE WHEN compacted_at IS NOT NULL THEN 1 ELSE 0 END) AS compacted
+         FROM conversations`,
+      )
+      .get() as
+      | { total?: number; active?: number; archived?: number; compacted?: number }
+      | undefined;
+    const storage = this.database.inspectStorage();
+    return {
+      totalConversations: Number(row?.total ?? 0),
+      activeConversations: Number(row?.active ?? 0),
+      archivedConversations: Number(row?.archived ?? 0),
+      compactedConversations: Number(row?.compacted ?? 0),
+      databaseBytes: storage.databaseBytes,
+      reclaimableBytes: storage.reclaimableBytes,
+    };
   }
 
   addConversationMessage(input: AddConversationMessageInput): ConversationMessage {

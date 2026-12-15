@@ -35,6 +35,12 @@ func (s *Server) registerTaskRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("GET "+botvisBasePath+"/conversations", s.handleListConversations)
 	mux.HandleFunc("POST "+botvisBasePath+"/conversations", s.handleCreateConversation)
+	mux.HandleFunc("POST "+botvisBasePath+"/conversations/bulk-archive", s.handleBulkArchiveConversations)
+	mux.HandleFunc("GET "+botvisBasePath+"/conversations/maintenance", s.handleGetConversationMaintenance)
+	mux.HandleFunc("POST "+botvisBasePath+"/conversations/maintenance", s.handleRunConversationMaintenance)
+	mux.HandleFunc("GET "+botvisBasePath+"/conversations/{conversationId}", s.handleGetConversation)
+	mux.HandleFunc("POST "+botvisBasePath+"/conversations/{conversationId}/archive", s.handleArchiveConversation)
+	mux.HandleFunc("POST "+botvisBasePath+"/conversations/{conversationId}/unarchive", s.handleUnarchiveConversation)
 	mux.HandleFunc("POST "+botvisBasePath+"/conversations/{conversationId}/messages", s.handleSendConversationMessage)
 	mux.HandleFunc("GET "+botvisBasePath+"/conversations/{conversationId}/timeline", s.handleGetConversationTimeline)
 
@@ -491,16 +497,147 @@ func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	q := r.URL.Query()
+	includeArchived := q.Get("includeArchived") == "true"
+	archivedOnly := q.Get("archived") == "only"
+	limit := 0
+	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
+		if parsed, err := strconv.Atoi(rawLimit); err == nil && parsed > 0 {
+			if parsed > 500 {
+				parsed = 500
+			}
+			limit = parsed
+		}
+	}
 	convs, err := s.cp.ListConversations(r.Context(), domain.ConversationFilter{
-		BotID:     q.Get("botId"),
-		ProjectID: q.Get("projectId"),
+		BotID:           q.Get("botId"),
+		ProjectID:       q.Get("projectId"),
+		IncludeArchived: includeArchived,
+		ArchivedOnly:    archivedOnly,
+		Q:               q.Get("q"),
+		Limit:           limit,
 	})
 	if err != nil {
 		writeDomainError(w, err)
 		return
 	}
+	archivedList, _ := s.cp.ListConversations(r.Context(), domain.ConversationFilter{
+		BotID:        q.Get("botId"),
+		ProjectID:    q.Get("projectId"),
+		ArchivedOnly: true,
+	})
+	archivedCountByBot := map[string]int{}
+	for _, c := range archivedList {
+		if c.BotID != nil && *c.BotID != "" {
+			archivedCountByBot[*c.BotID]++
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"conversations": nonNilSlice(convs),
+		"conversations":      nonNilSlice(convs),
+		"archivedCount":      len(archivedList),
+		"archivedCountByBot": archivedCountByBot,
+	})
+}
+
+func (s *Server) handleGetConversation(w http.ResponseWriter, r *http.Request) {
+	if !s.requireControlPlane(w) {
+		return
+	}
+	convID := strings.TrimSpace(r.PathValue("conversationId"))
+	if convID == "" {
+		writeDomainError(w, domain.NewValidationError("Missing route parameter ':conversationId'"))
+		return
+	}
+	conv, err := s.cp.GetConversation(r.Context(), convID)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"conversation": conv})
+}
+
+func (s *Server) handleArchiveConversation(w http.ResponseWriter, r *http.Request) {
+	if !s.requireControlPlane(w) {
+		return
+	}
+	convID := strings.TrimSpace(r.PathValue("conversationId"))
+	if convID == "" {
+		writeDomainError(w, domain.NewValidationError("Missing route parameter ':conversationId'"))
+		return
+	}
+	conv, err := s.cp.ArchiveConversation(r.Context(), convID)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"conversation": conv})
+}
+
+func (s *Server) handleUnarchiveConversation(w http.ResponseWriter, r *http.Request) {
+	if !s.requireControlPlane(w) {
+		return
+	}
+	convID := strings.TrimSpace(r.PathValue("conversationId"))
+	if convID == "" {
+		writeDomainError(w, domain.NewValidationError("Missing route parameter ':conversationId'"))
+		return
+	}
+	conv, err := s.cp.UnarchiveConversation(r.Context(), convID)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"conversation": conv})
+}
+
+func (s *Server) handleBulkArchiveConversations(w http.ResponseWriter, r *http.Request) {
+	if !s.requireControlPlane(w) {
+		return
+	}
+	var input domain.BulkArchiveConversationsInput
+	if !decodeJSONObject(w, r, &input) {
+		return
+	}
+	res, err := s.cp.BulkArchiveConversations(r.Context(), input)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	res.ArchivedIDs = nonNilSlice(res.ArchivedIDs)
+	res.Conversations = nonNilSlice(res.Conversations)
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleGetConversationMaintenance(w http.ResponseWriter, r *http.Request) {
+	if !s.requireControlPlane(w) {
+		return
+	}
+	status, err := s.cp.GetConversationMaintenanceStatus(r.Context())
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}
+
+func (s *Server) handleRunConversationMaintenance(w http.ResponseWriter, r *http.Request) {
+	if !s.requireControlPlane(w) {
+		return
+	}
+	report, err := s.cp.RunConversationMaintenance(r.Context(), domain.RunConversationMaintenanceInput{
+		Trigger: "manual",
+	})
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	status, err := s.cp.GetConversationMaintenanceStatus(r.Context())
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"report": report,
+		"status": status,
 	})
 }
 

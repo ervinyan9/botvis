@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { SparklesIcon } from "lucide-react";
+import { ArchiveIcon, ArchiveRestoreIcon, FileArchiveIcon, SparklesIcon } from "lucide-react";
 import { botConversationThreadId } from "@botvis/contracts";
 import type { BotStarterPrompt, Conversation, ProjectInstance } from "@botvis/contracts";
 import {
@@ -9,6 +9,7 @@ import {
   type RuntimeMode,
 } from "@t3tools/contracts";
 
+import { Button } from "~/components/ui/button";
 import ChatView, { type ChatViewBotModeConfig } from "~/components/ChatView";
 import { SessionErrorBoundary } from "~/components/SessionErrorBoundary";
 import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
@@ -48,6 +49,7 @@ export interface BotvisBotChatViewProps {
   readonly changedFilesOpen: boolean;
   readonly onChangedFilesOpenChange: (open: boolean) => void;
   readonly onConversationInteract?: (() => void) | undefined;
+  readonly onUnarchiveConversation?: ((conversationId: string) => void | Promise<void>) | undefined;
 }
 
 export function BotvisBotChatView({
@@ -63,6 +65,7 @@ export function BotvisBotChatView({
   changedFilesOpen,
   onChangedFilesOpenChange,
   onConversationInteract,
+  onUnarchiveConversation,
 }: BotvisBotChatViewProps) {
   const t = useBotvisText();
   const locale = useBotvisLocale();
@@ -91,6 +94,17 @@ export function BotvisBotChatView({
 
   const isDraft = isDraftConversation || !selectedConversationId;
   const effectiveConversationId = isDraft ? null : selectedConversationId;
+  const selectedConversation = useMemo(
+    () =>
+      effectiveConversationId
+        ? (conversations.find((c) => c.id === effectiveConversationId) ?? null)
+        : null,
+    [conversations, effectiveConversationId],
+  );
+  const isCompactedArchive = Boolean(
+    selectedConversation?.compactedAt && selectedConversation?.archivedAt,
+  );
+  const [restoringArchived, setRestoringArchived] = useState(false);
 
   const resolvedServerThreadId = useMemo(() => {
     if (!effectiveConversationId) return null;
@@ -102,7 +116,7 @@ export function BotvisBotChatView({
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- ensures selected Bot conversation has a materialized host ThreadId
   useEffect(() => {
-    if (!effectiveConversationId) return;
+    if (!effectiveConversationId || isCompactedArchive) return;
     if (ensuredThreadByConv[effectiveConversationId]) return;
     if (ensuringConvsRef.current.has(effectiveConversationId)) return;
     ensuringConvsRef.current.add(effectiveConversationId);
@@ -126,7 +140,7 @@ export function BotvisBotChatView({
     return () => {
       cancelled = true;
     };
-  }, [api, effectiveConversationId, ensuredThreadByConv]);
+  }, [api, effectiveConversationId, ensuredThreadByConv, isCompactedArchive]);
 
   const botProfileCacheKey = useMemo(() => {
     const visibleTags = (activeBot.tags ?? [])
@@ -495,30 +509,131 @@ export function BotvisBotChatView({
             botName={activeBot.name}
           />
         ) : null}
-        <SessionErrorBoundary
-          resetKeys={[
-            activeBot.id,
-            effectiveConversationId,
-            isDraft ? `draft:${draftId}` : `server:${activeThreadId}`,
-          ]}
-        >
-          {isDraft ? (
-            <ChatView
-              environmentId={primaryEnvId}
-              threadId={draftThreadId}
-              draftId={draftId}
-              routeKind="draft"
-              botMode={botModeConfig}
-            />
-          ) : (
-            <ChatView
-              environmentId={primaryEnvId}
-              threadId={activeThreadId}
-              routeKind="server"
-              botMode={botModeConfig}
-            />
-          )}
-        </SessionErrorBoundary>
+        {selectedConversation && !isCompactedArchive && selectedConversation.archivedAt ? (
+          <div className="flex items-center justify-between gap-3 border-b border-border/70 bg-muted/40 px-4 py-2 text-xs">
+            <div className="flex min-w-0 items-center gap-2 text-muted-foreground">
+              <ArchiveIcon className="size-3.5 shrink-0" />
+              <span className="truncate">
+                {t(
+                  "This conversation is archived.",
+                  "当前会话已归档，你仍可浏览历史记录或随时恢复。",
+                )}
+              </span>
+            </div>
+            {onUnarchiveConversation ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={restoringArchived}
+                onClick={() => {
+                  setRestoringArchived(true);
+                  void Promise.resolve(onUnarchiveConversation(selectedConversation.id)).finally(
+                    () => setRestoringArchived(false),
+                  );
+                }}
+              >
+                <ArchiveRestoreIcon className="size-3.5" />
+                <span>{t("Restore", "恢复会话")}</span>
+              </Button>
+            ) : null}
+          </div>
+        ) : selectedConversation &&
+          !selectedConversation.archivedAt &&
+          selectedConversation.compactedSummary ? (
+          <div className="flex items-start gap-2 border-b border-border/70 bg-amber-500/8 px-4 py-2 text-xs text-muted-foreground">
+            <FileArchiveIcon className="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <div className="font-medium text-foreground/90">
+                {t(
+                  "Compacted summary (earlier detail pruned)",
+                  "已压缩历史摘要（早期过程数据已清理）",
+                )}
+              </div>
+              <p className="whitespace-pre-line text-[11.5px] leading-relaxed">
+                {selectedConversation.compactedSummary}
+              </p>
+            </div>
+          </div>
+        ) : null}
+        {isCompactedArchive && selectedConversation ? (
+          <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto p-6 scrollbar-gutter-both">
+            <div className="w-full max-w-xl space-y-4 rounded-xl border border-border bg-card p-6">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-amber-500/12 text-amber-600 dark:text-amber-400">
+                    <FileArchiveIcon className="size-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="truncate text-sm font-semibold text-foreground">
+                      {selectedConversation.title}
+                    </h2>
+                    <p className="text-[11px] text-muted-foreground">
+                      {t(
+                        "Cold conversation compacted: intermediate logs and tool outputs were pruned to save space.",
+                        "冷数据已自动压缩：中间工具日志与原始消息已清理，仅保留下方核心摘要。",
+                      )}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-border/70 bg-background/70 p-3.5">
+                <div className="mb-1 text-[11px] font-medium text-muted-foreground">
+                  {t("Preserved Summary", "保留的摘要")}
+                </div>
+                <p className="whitespace-pre-line text-xs leading-relaxed text-foreground">
+                  {selectedConversation.compactedSummary?.trim() || selectedConversation.title}
+                </p>
+              </div>
+
+              {onUnarchiveConversation ? (
+                <div className="flex items-center justify-end gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={restoringArchived}
+                    onClick={() => {
+                      setRestoringArchived(true);
+                      void Promise.resolve(
+                        onUnarchiveConversation(selectedConversation.id),
+                      ).finally(() => setRestoringArchived(false));
+                    }}
+                  >
+                    <ArchiveRestoreIcon className="size-3.5" />
+                    <span>{t("Restore & Continue Chat", "恢复并继续对话")}</span>
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+          </div>
+        ) : (
+          <SessionErrorBoundary
+            resetKeys={[
+              activeBot.id,
+              effectiveConversationId,
+              isDraft ? `draft:${draftId}` : `server:${activeThreadId}`,
+            ]}
+          >
+            {isDraft ? (
+              <ChatView
+                environmentId={primaryEnvId}
+                threadId={draftThreadId}
+                draftId={draftId}
+                routeKind="draft"
+                botMode={botModeConfig}
+              />
+            ) : (
+              <ChatView
+                environmentId={primaryEnvId}
+                threadId={activeThreadId}
+                routeKind="server"
+                botMode={botModeConfig}
+              />
+            )}
+          </SessionErrorBoundary>
+        )}
       </div>
 
       <BotModeSidebarStatusPanel

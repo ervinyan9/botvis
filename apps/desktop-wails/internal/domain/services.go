@@ -191,8 +191,32 @@ type BotActivity struct {
 }
 
 type ConversationFilter struct {
-	BotID     string `json:"botId,omitempty"`
-	ProjectID string `json:"projectId,omitempty"`
+	BotID           string `json:"botId,omitempty"`
+	ProjectID       string `json:"projectId,omitempty"`
+	IncludeArchived bool   `json:"includeArchived,omitempty"`
+	ArchivedOnly    bool   `json:"archivedOnly,omitempty"`
+	Q               string `json:"q,omitempty"`
+	Limit           int    `json:"limit,omitempty"`
+}
+
+type BulkArchiveConversationsInput struct {
+	ConversationIDs        []string `json:"conversationIds,omitempty"`
+	BotID                  string   `json:"botId,omitempty"`
+	Scope                  string   `json:"scope,omitempty"`
+	ExcludeConversationIDs []string `json:"excludeConversationIds,omitempty"`
+}
+
+type BulkArchiveConversationsResult struct {
+	ArchivedCount int            `json:"archivedCount"`
+	ArchivedIDs   []string       `json:"archivedIds"`
+	Conversations []Conversation `json:"conversations"`
+}
+
+type RunConversationMaintenanceInput struct {
+	Trigger                            string `json:"trigger,omitempty"`
+	ScheduleAutoArchiveAfterDays       *int   `json:"scheduleAutoArchiveAfterDays,omitempty"`
+	ConversationAutoArchiveAfterDays   *int   `json:"conversationAutoArchiveAfterDays,omitempty"`
+	CompactAfterDays                   *int   `json:"compactAfterDays,omitempty"`
 }
 
 type CreateConversationInput struct {
@@ -684,6 +708,8 @@ type CreateSecretInput struct {
 	AllowedBotIDs   []string `json:"allowedBotIds,omitempty"`
 	AllowedSkillIDs []string `json:"allowedSkillIds,omitempty"`
 	RequireApproval bool     `json:"requireApproval,omitempty"`
+	ExpiresAt       *string  `json:"expiresAt,omitempty"`
+	ExpiresInDays   *int     `json:"expiresInDays,omitempty"`
 }
 
 type UpdateSecretInput struct {
@@ -696,6 +722,34 @@ type UpdateSecretInput struct {
 	AllowedBotIDs   []string `json:"allowedBotIds,omitempty"`
 	AllowedSkillIDs []string `json:"allowedSkillIds,omitempty"`
 	RequireApproval *bool    `json:"requireApproval,omitempty"`
+	ExpiresAt       *string  `json:"expiresAt,omitempty"`
+	ExpiresInDays   *int     `json:"expiresInDays,omitempty"`
+	ClearExpiresAt  bool     `json:"-"`
+}
+
+func (u *UpdateSecretInput) UnmarshalJSON(data []byte) error {
+	type Alias UpdateSecretInput
+	var alias Alias
+	if err := json.Unmarshal(data, &alias); err != nil {
+		return err
+	}
+	*u = UpdateSecretInput(alias)
+
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err == nil {
+		if field, ok := raw["expiresAt"]; ok {
+			trimmed := strings.TrimSpace(string(field))
+			if trimmed == "null" || trimmed == `""` {
+				u.ClearExpiresAt = true
+				u.ExpiresAt = nil
+			}
+		}
+		if field, ok := raw["expiresInDays"]; ok && strings.TrimSpace(string(field)) == "null" {
+			u.ClearExpiresAt = true
+			u.ExpiresInDays = nil
+		}
+	}
+	return nil
 }
 
 type ResolveSecretInput struct {
@@ -836,7 +890,13 @@ type RouterService interface {
 // InboxService owns conversations, messages, tasks, read receipts, and batch inbox actions.
 type InboxService interface {
 	ListConversations(ctx context.Context, filter ConversationFilter) ([]Conversation, error)
+	GetConversation(ctx context.Context, conversationID string) (Conversation, error)
 	CreateConversation(ctx context.Context, input CreateConversationInput) (Conversation, error)
+	ArchiveConversation(ctx context.Context, conversationID string) (Conversation, error)
+	UnarchiveConversation(ctx context.Context, conversationID string) (Conversation, error)
+	BulkArchiveConversations(ctx context.Context, input BulkArchiveConversationsInput) (BulkArchiveConversationsResult, error)
+	GetConversationMaintenanceStatus(ctx context.Context) (ConversationMaintenanceStatus, error)
+	RunConversationMaintenance(ctx context.Context, input RunConversationMaintenanceInput) (ConversationMaintenanceReport, error)
 	SendConversationMessage(ctx context.Context, conversationID string, input SendConversationMessageInput) (SendMessageResult, error)
 	GetConversationTimeline(ctx context.Context, conversationID string) (ConversationTimeline, error)
 	ListTasks(ctx context.Context, filter InboxFilter) ([]InboxTask, error)

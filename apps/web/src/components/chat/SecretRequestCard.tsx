@@ -1,5 +1,8 @@
+import * as DateTime from "effect/DateTime";
 import { pipe } from "effect/Function";
 import {
+  formatUtcDateInput,
+  resolveSecretExpirationChoice,
   SECRET_REQUEST_DEFAULT_PLACEHOLDER,
   secretRequestAnswerInput,
   secretRequestDisplay,
@@ -8,6 +11,7 @@ import {
   secretRequestPrivacyNote,
   secretRequestReference,
   secretRequestSources,
+  type SecretExpirationMode,
   type SecretRequestItem,
   type SecretRequestReply,
   type SecretRequestSource,
@@ -22,8 +26,15 @@ import type {
   SecretProviderId,
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
-import { T, useMessages, Var } from "gt-react";
-import { CheckIcon, ExternalLinkIcon, LockIcon, MinusIcon, ShieldCheckIcon } from "lucide-react";
+import { msg, T, useMessages, Var } from "gt-react";
+import {
+  CalendarClockIcon,
+  CheckIcon,
+  ExternalLinkIcon,
+  LockIcon,
+  MinusIcon,
+  ShieldCheckIcon,
+} from "lucide-react";
 import { useId, useRef, useState, type FormEvent } from "react";
 
 import { isSecretsFeatureEnabled } from "../../env";
@@ -74,6 +85,14 @@ function useSecretRequestSources(environmentId: EnvironmentId) {
     : NO_SOURCES;
 }
 
+const EXPIRATION_DAY_PRESETS = [7, 30, 90, 365] as const;
+
+function defaultExpirationDateInput(): string {
+  return formatUtcDateInput(
+    DateTime.toEpochMillis(DateTime.nowUnsafe()) + 30 * 24 * 60 * 60 * 1000,
+  );
+}
+
 function PendingSecretRequestForm(props: {
   readonly environmentId: EnvironmentId;
   readonly item: SecretRequestItem;
@@ -94,6 +113,9 @@ function PendingSecretRequestForm(props: {
   const source = sources.find((candidate) => candidate.id === sourceId) ?? null;
   const [secret, setSecret] = useState("");
   const [reference, setReference] = useState("");
+  const [expirationMode, setExpirationMode] = useState<SecretExpirationMode>("never");
+  const [expirationDays, setExpirationDays] = useState("90");
+  const [expirationDate, setExpirationDate] = useState(defaultExpirationDateInput);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Enter and click can both submit before a render.
@@ -125,17 +147,38 @@ function PendingSecretRequestForm(props: {
 
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    const expiry = resolveSecretExpirationChoice({
+      mode: expirationMode,
+      days: expirationDays,
+      date: expirationDate,
+    });
+    if (!expiry.ok) {
+      setError(
+        expiry.reason === "invalid_days"
+          ? messages(msg("Enter a valid number of days (1 to 36500)."))
+          : messages(msg("Choose a valid expiration date.")),
+      );
+      return;
+    }
     if (source === null) {
-      void send({ type: "save", secret });
+      void send({ type: "save", secret, expiresAt: expiry.expiresAt });
     } else if (secretRequestReference(source, reference) === undefined) {
       setError(source.invalidReferenceMessage);
     } else {
-      void send({ type: "reference", source, reference });
+      void send({ type: "reference", source, reference, expiresAt: expiry.expiresAt });
     }
   };
   const draft = source === null ? secret : reference;
   const link = secretRequestLink(item);
   const describedBy = error !== null ? `${privacyId} ${errorId}` : privacyId;
+  const daysPreview =
+    expirationMode === "days"
+      ? resolveSecretExpirationChoice({
+          mode: "days",
+          days: expirationDays,
+          date: expirationDate,
+        })
+      : null;
 
   return (
     <form
@@ -148,7 +191,7 @@ function PendingSecretRequestForm(props: {
       // leaves it alone so the reason can still be copied.
       onClick={(event) => {
         if (!(event.target instanceof Element)) return;
-        if (event.target.closest("input, button, a")) return;
+        if (event.target.closest("input, button, a, select, [data-secret-expiry-controls]")) return;
         if (window.getSelection()?.isCollapsed === false) return;
         document.getElementById(inputId)?.focus();
       }}
@@ -235,6 +278,110 @@ function PendingSecretRequestForm(props: {
         <Button type="submit" disabled={submitting || draft.trim().length === 0}>
           <T>Save securely</T>
         </Button>
+      </div>
+      <div
+        data-secret-expiry-controls=""
+        className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
+      >
+        <span className="inline-flex items-center gap-1 font-medium text-foreground/80">
+          <CalendarClockIcon className="size-3.5 shrink-0" aria-hidden />
+          <T>Validity</T>
+        </span>
+        <div
+          role="group"
+          aria-label={messages(msg("Secret validity"))}
+          className="inline-flex items-center rounded-md border border-border/70 bg-background/70 p-0.5"
+        >
+          {(["never", "days", "date"] as const).map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              disabled={submitting}
+              aria-pressed={expirationMode === mode}
+              onClick={() => {
+                setExpirationMode(mode);
+                setError(null);
+              }}
+              className={`rounded px-2 py-0.5 text-xs transition-colors ${
+                expirationMode === mode
+                  ? "bg-secondary font-medium text-foreground shadow-2xs"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {mode === "never" ? (
+                <T>Never expires</T>
+              ) : mode === "days" ? (
+                <T>Expires in days</T>
+              ) : (
+                <T>Specific date</T>
+              )}
+            </button>
+          ))}
+        </div>
+        {expirationMode === "days" ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Input
+              size="sm"
+              type="number"
+              inputMode="numeric"
+              min={1}
+              max={36500}
+              step={1}
+              disabled={submitting}
+              aria-label={messages(msg("Expiration days"))}
+              value={expirationDays}
+              onChange={(event) => {
+                setExpirationDays(event.currentTarget.value);
+                setError(null);
+              }}
+              className="w-20"
+            />
+            <span>
+              <T>days</T>
+            </span>
+            <div className="inline-flex items-center gap-1">
+              {EXPIRATION_DAY_PRESETS.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => {
+                    setExpirationDays(String(preset));
+                    setError(null);
+                  }}
+                  className={`rounded border px-1.5 py-0.5 text-2xs tabular-nums transition-colors ${
+                    expirationDays === String(preset)
+                      ? "border-foreground/30 bg-secondary text-foreground"
+                      : "border-border/70 bg-background/50 text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <T>
+                    <Var>{preset}</Var>d
+                  </T>
+                </button>
+              ))}
+            </div>
+            {daysPreview?.ok && daysPreview.expiresAt ? (
+              <span className="font-mono text-2xs tabular-nums text-muted-foreground">
+                → {daysPreview.expiresAt.slice(0, 10)}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+        {expirationMode === "date" ? (
+          <Input
+            size="sm"
+            type="date"
+            disabled={submitting}
+            aria-label={messages(msg("Expiration date"))}
+            value={expirationDate}
+            onChange={(event) => {
+              setExpirationDate(event.currentTarget.value);
+              setError(null);
+            }}
+            className="w-40"
+          />
+        ) : null}
       </div>
       {error !== null ? (
         <p id={errorId} role="alert" className="text-xs text-destructive">

@@ -1,5 +1,6 @@
 import { errorDisplayMessage } from "./errors/translatable.ts";
 import {
+  normalizeSecretExpiration,
   SecretReference,
   secretRequestPageUrl,
   type OrchestrationV2TurnItem,
@@ -9,6 +10,7 @@ import {
   type ServerSettings,
 } from "@t3tools/contracts";
 import { builtInSecretProviderDefinitions } from "@t3tools/secret-provider-definitions/registry";
+import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { mFallback, msg } from "gt-i18n";
@@ -100,7 +102,7 @@ const PENDING_DISPLAY: SecretRequestDisplay = { kind: "pending" };
  * thread (a fork) can only be answered where it was asked.
  */
 export function secretRequestDisplay(
-  item: Pick<SecretRequestItem, "secretStatus">,
+  item: Pick<SecretRequestItem, "secretStatus" | "expiresAt">,
   visibility: "local" | "inherited" | "synthetic",
   resolve: MFunctionType = mFallback,
 ): SecretRequestDisplay {
@@ -116,7 +118,9 @@ export function secretRequestDisplay(
       return {
         kind: "answered",
         outcome: "saved",
-        label: resolve(msg("Saved securely and kept private")),
+        label: item.expiresAt
+          ? resolve(msg("Saved securely · expires {date}", { date: item.expiresAt.slice(0, 10) }))
+          : resolve(msg("Saved securely and kept private")),
       };
     case "declined":
       return { kind: "answered", outcome: "declined", label: resolve(msg("Declined")) };
@@ -212,9 +216,67 @@ export function secretRequestReference(
     : undefined;
 }
 
+export type SecretExpirationMode = "never" | "days" | "date";
+
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+const MAX_EXPIRATION_DAYS = 36_500;
+const DATE_INPUT_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+export function formatUtcDateInput(epochMs: number): string {
+  const parsed = DateTime.make(epochMs);
+  return Option.isSome(parsed) ? DateTime.formatIso(parsed.value).slice(0, 10) : "";
+}
+
+export function resolveSecretExpirationChoice(
+  choice: {
+    readonly mode: SecretExpirationMode;
+    readonly days: string;
+    readonly date: string;
+  },
+  nowMs: number = DateTime.toEpochMillis(DateTime.nowUnsafe()),
+):
+  | { readonly ok: true; readonly expiresAt: string | undefined }
+  | { readonly ok: false; readonly reason: "invalid_days" | "invalid_date" } {
+  if (choice.mode === "never") {
+    return { ok: true, expiresAt: undefined };
+  }
+  if (choice.mode === "days") {
+    const trimmed = choice.days.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      return { ok: false, reason: "invalid_days" };
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isSafeInteger(parsed) || parsed <= 0 || parsed > MAX_EXPIRATION_DAYS) {
+      return { ok: false, reason: "invalid_days" };
+    }
+    const target = DateTime.make(nowMs + parsed * MS_PER_DAY);
+    if (Option.isNone(target)) {
+      return { ok: false, reason: "invalid_days" };
+    }
+    return {
+      ok: true,
+      expiresAt: DateTime.formatIso(target.value),
+    };
+  }
+  const trimmedDate = choice.date.trim();
+  if (!DATE_INPUT_PATTERN.test(trimmedDate)) {
+    return { ok: false, reason: "invalid_date" };
+  }
+  const normalized = normalizeSecretExpiration(trimmedDate);
+  if (normalized === null) {
+    return { ok: false, reason: "invalid_date" };
+  }
+  return { ok: true, expiresAt: normalized };
+}
+
 export type SecretRequestReply =
-  | { readonly type: "save"; readonly secret: string }
-  | { readonly type: "reference"; readonly source: SecretRequestSource; readonly reference: string }
+  | { readonly type: "save"; readonly secret: string; readonly expiresAt?: string | undefined }
+  | {
+      readonly type: "reference";
+      readonly source: SecretRequestSource;
+      readonly reference: string;
+      readonly expiresAt?: string | undefined;
+    }
   | { readonly type: "decline" };
 
 export function secretRequestAnswerInput(
@@ -224,15 +286,36 @@ export function secretRequestAnswerInput(
   if (answer.type === "decline") {
     return { threadId: item.threadId, turnItemId: item.id, answer: { type: "decline" } };
   }
+  const expiresAt =
+    answer.expiresAt === undefined ? undefined : normalizeSecretExpiration(answer.expiresAt);
+  if (answer.expiresAt !== undefined && expiresAt === null) {
+    return null;
+  }
   if (answer.type === "reference") {
     const reference = secretRequestReference(answer.source, answer.reference);
     return reference === undefined
       ? null
-      : { threadId: item.threadId, turnItemId: item.id, answer: { type: "reference", reference } };
+      : {
+          threadId: item.threadId,
+          turnItemId: item.id,
+          answer: {
+            type: "reference",
+            reference,
+            ...(expiresAt === undefined || expiresAt === null ? {} : { expiresAt }),
+          },
+        };
   }
   const secret = answer.secret.trim();
   if (secret.length === 0) return null;
-  return { threadId: item.threadId, turnItemId: item.id, answer: { type: "save", secret } };
+  return {
+    threadId: item.threadId,
+    turnItemId: item.id,
+    answer: {
+      type: "save",
+      secret,
+      ...(expiresAt === undefined || expiresAt === null ? {} : { expiresAt }),
+    },
+  };
 }
 
 const USER_FACING_FAILURE_TAGS = new Set(["SecretRequestError", "EnvironmentAuthorizationError"]);

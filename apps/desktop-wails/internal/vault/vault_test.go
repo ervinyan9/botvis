@@ -393,4 +393,75 @@ func TestVaultMigratesLegacyNodeSchemaAndReadsLegacyRecords(t *testing.T) {
 	if err != nil || goResolved.Value != "go_secret_value" {
 		t.Fatalf("expected new Go secret to resolve, got val=%q err=%v", goResolved.Value, err)
 	}
+
+	// Metadata-only row without an encrypted entry in secrets.vault.enc reports HasValue=false until populated.
+	if _, err := st.DB().ExecContext(ctx, `
+		INSERT INTO secret_metadata (id, key, secret_ref, label, kind, scope, created_at, updated_at)
+		VALUES ('sec_empty_go', 'missing/go-key', 'secret://missing/go-key', 'Missing Go Key', 'api_key', 'global', '2026-12-04T09:00:00Z', '2026-12-04T09:00:00Z')
+	`); err != nil {
+		t.Fatal(err)
+	}
+	listed, err := svc.ListSecrets(ctx, domain.SecretFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasByKey := map[string]bool{}
+	for _, m := range listed {
+		hasByKey[m.Key] = m.HasValue
+	}
+	if !hasByKey["legacy/api-key"] || !hasByKey["go/new-secret"] || hasByKey["missing/go-key"] {
+		t.Fatalf("unexpected HasValue map: %+v", hasByKey)
+	}
+	newVal := "restored_go_secret"
+	updated, err := svc.UpdateSecret(ctx, "sec_empty_go", domain.UpdateSecretInput{Value: &newVal})
+	if err != nil || !updated.HasValue {
+		t.Fatalf("expected UpdateSecret to set HasValue=true, got %+v err=%v", updated, err)
+	}
+
+	// Secret expiration lifecycle: default nil, expiresInDays, YYYY-MM-DD, expired rejection, and clear.
+	days := 30
+	expByDays, err := svc.CreateSecret(ctx, domain.CreateSecretInput{
+		Key:           "go/exp-days",
+		Value:         "days-val",
+		Scope:         "global",
+		ExpiresInDays: &days,
+	})
+	if err != nil || expByDays.ExpiresAt == nil || *expByDays.ExpiresAt == "" {
+		t.Fatalf("expected ExpiresAt from ExpiresInDays, got %+v err=%v", expByDays, err)
+	}
+
+	pastDate := "2020-01-15"
+	expiredSec, err := svc.CreateSecret(ctx, domain.CreateSecretInput{
+		Key:       "go/exp-past",
+		Value:     "expired-val",
+		Scope:     "global",
+		ExpiresAt: &pastDate,
+	})
+	if err != nil || expiredSec.ExpiresAt == nil || !strings.HasPrefix(*expiredSec.ExpiresAt, "2020-01-15T23:59:59.999") {
+		t.Fatalf("expected normalized end-of-day ExpiresAt, got %+v err=%v", expiredSec, err)
+	}
+	if _, err := svc.ResolveSecret(ctx, domain.ResolveSecretInput{SecretRef: expiredSec.SecretRef}); err == nil || !strings.Contains(err.Error(), "expired on 2020-01-15") {
+		t.Fatalf("expected expired secret resolution to fail with expiration notice, got err=%v", err)
+	}
+
+	var updateWithDateAndNullDays domain.UpdateSecretInput
+	if err := json.Unmarshal([]byte(`{"expiresAt":"2099-06-30","expiresInDays":null}`), &updateWithDateAndNullDays); err != nil {
+		t.Fatal(err)
+	}
+	renewed, err := svc.UpdateSecret(ctx, expiredSec.ID, updateWithDateAndNullDays)
+	if err != nil || renewed.ExpiresAt == nil || !strings.HasPrefix(*renewed.ExpiresAt, "2099-06-30") {
+		t.Fatalf("expected explicit expiresAt to win over null expiresInDays, got %+v err=%v", renewed, err)
+	}
+	if res, err := svc.ResolveSecret(ctx, domain.ResolveSecretInput{SecretRef: expiredSec.SecretRef}); err != nil || res.Value != "expired-val" {
+		t.Fatalf("expected renewed secret to resolve, got val=%q err=%v", res.Value, err)
+	}
+
+	var clearInput domain.UpdateSecretInput
+	if err := json.Unmarshal([]byte(`{"expiresAt":null}`), &clearInput); err != nil {
+		t.Fatal(err)
+	}
+	cleared, err := svc.UpdateSecret(ctx, expiredSec.ID, clearInput)
+	if err != nil || cleared.ExpiresAt != nil {
+		t.Fatalf("expected expiresAt:null to clear expiration, got %+v err=%v", cleared, err)
+	}
 }

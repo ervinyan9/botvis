@@ -33,6 +33,7 @@ import {
   ensureBotvisConversationThread,
   launchBotvisChatTurn,
   resolveBotRuntimeMode,
+  resolveDispatchedRuntimeMode,
   resolveScheduleRuntimeMode,
   launchBotvisScheduleOccurrence,
   makeBotWebhookHandler,
@@ -2612,6 +2613,63 @@ describe("Botvis chatBridge", () => {
     expect(resolveBotRuntimeMode("read_only", "full-access")).toBe("approval-required");
     expect(resolveBotRuntimeMode(undefined, "auto")).toBe("auto");
     expect(resolveBotRuntimeMode(null, "approval-required")).toBe("approval-required");
+  });
+
+  it("resolves dispatched runtime modes from caller choice, Bot override, and system default without escalating", () => {
+    // Target Bot follows default -> inherits caller's full-access even if system default is narrower.
+    expect(
+      resolveDispatchedRuntimeMode({
+        botPermissionMode: undefined,
+        callerRuntimeMode: "full-access",
+        systemDefaultRuntimeMode: "approval-required",
+      }),
+    ).toBe("full-access");
+    // Target Bot explicitly set to full + caller is full-access -> full-access.
+    expect(
+      resolveDispatchedRuntimeMode({
+        botPermissionMode: "full",
+        callerRuntimeMode: "full-access",
+        systemDefaultRuntimeMode: "approval-required",
+      }),
+    ).toBe("full-access");
+    // Target Bot explicitly restricted -> keeps restriction even when caller is full-access.
+    expect(
+      resolveDispatchedRuntimeMode({
+        botPermissionMode: "approval_required",
+        callerRuntimeMode: "full-access",
+        systemDefaultRuntimeMode: "full-access",
+      }),
+    ).toBe("approval-required");
+    expect(
+      resolveDispatchedRuntimeMode({
+        botPermissionMode: "workspace_write",
+        callerRuntimeMode: "full-access",
+        systemDefaultRuntimeMode: "full-access",
+      }),
+    ).toBe("auto-accept-edits");
+    // Caller chose a narrower permission -> never escalates even if target Bot is full.
+    expect(
+      resolveDispatchedRuntimeMode({
+        botPermissionMode: "full",
+        callerRuntimeMode: "approval-required",
+        systemDefaultRuntimeMode: "full-access",
+      }),
+    ).toBe("approval-required");
+    expect(
+      resolveDispatchedRuntimeMode({
+        botPermissionMode: undefined,
+        callerRuntimeMode: "auto-accept-edits",
+        systemDefaultRuntimeMode: "full-access",
+      }),
+    ).toBe("auto-accept-edits");
+    // No caller thread -> falls back to target Bot / system default.
+    expect(
+      resolveDispatchedRuntimeMode({
+        botPermissionMode: undefined,
+        callerRuntimeMode: null,
+        systemDefaultRuntimeMode: "full-access",
+      }),
+    ).toBe("full-access");
   });
 
   it("defaults scheduled runs to full-access unless inheritBotPermission or explicit mode is set", () => {

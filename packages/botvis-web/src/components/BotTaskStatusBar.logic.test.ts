@@ -38,6 +38,7 @@ import {
   subscribeBotRightPanelBridgeState,
   type BotRightPanelBridgeState,
 } from "./botRightPanelBridge.ts";
+import { resolveTaskStatusBadge } from "./StatusBadges.tsx";
 
 function makeTask(id: string, status: TaskStatus, updatedAt: string): InboxTask {
   return {
@@ -82,14 +83,16 @@ describe("BotTaskStatusBar logic", () => {
     const summary = partitionBotTasksForStatusBar(tasks, 1, 5);
     expect(summary.runningCount).toBe(7);
     expect(summary.needsConfirmCount).toBe(2); // 1 approval task + 1 pending proposal
+    expect(summary.pendingProposalCount).toBe(1);
     expect(summary.completedCount).toBe(8);
+    expect(summary.finishedCount).toBe(8);
     expect(summary.inProgressTasks).toHaveLength(8); // all 7 running + 1 approval
     expect(summary.recentFinishedTasks).toHaveLength(5);
     expect(summary.recentFinishedTasks[0]?.id).toBe("done-7");
     expect(summary.hiddenFinishedCount).toBe(3);
   });
 
-  it("places failed tasks with needsAction into pending confirmation and moves dismissed failed tasks to finished", () => {
+  it("places failed tasks with needsAction into pending confirmation and keeps finishedCount aligned with recent + hidden finished tasks", () => {
     const failedPending: InboxTask = {
       ...makeTask("fail-pending", "failed", "2026-12-05T15:20:00.000Z"),
       needsAction: true,
@@ -98,6 +101,10 @@ describe("BotTaskStatusBar logic", () => {
       ...makeTask("fail-dismissed", "failed", "2026-12-05T15:10:00.000Z"),
       needsAction: false,
     };
+    const cancelledTask = makeTask("cancel-1", "cancelled", "2026-12-05T15:09:00.000Z");
+    const doneTasks = Array.from({ length: 5 }, (_, i) =>
+      makeTask(`done-${i}`, "done", `2026-12-05T14:0${i}:00.000Z`),
+    );
 
     const pendingFinding: InboxTask = {
       ...makeTask("finding-pending", "idea", "2026-12-05T15:25:00.000Z"),
@@ -109,15 +116,61 @@ describe("BotTaskStatusBar logic", () => {
         },
       },
     };
+    const pendingProposedTask: InboxTask = {
+      ...makeTask("proposal-pending", "idea", "2026-12-05T15:24:00.000Z"),
+      needsAction: true,
+      metadata: {
+        inboxProposal: {
+          kind: "proposed_task",
+          resolution: null,
+        },
+      },
+    };
 
     const summary = partitionBotTasksForStatusBar(
-      [pendingFinding, failedPending, failedDismissed],
-      0,
+      [
+        pendingFinding,
+        pendingProposedTask,
+        failedPending,
+        failedDismissed,
+        cancelledTask,
+        ...doneTasks,
+      ],
+      1,
       5,
     );
-    expect(summary.needsConfirmCount).toBe(2);
-    expect(summary.pendingTasks.map((t) => t.id)).toEqual(["finding-pending", "fail-pending"]);
-    expect(summary.recentFinishedTasks.map((t) => t.id)).toEqual(["fail-dismissed"]);
+    expect(summary.needsConfirmCount).toBe(4); // 3 pending tasks + 1 chat proposal
+    expect(summary.pendingProposalCount).toBe(1);
+    expect(summary.pendingTasks.map((t) => t.id)).toEqual([
+      "finding-pending",
+      "proposal-pending",
+      "fail-pending",
+    ]);
+    expect(summary.completedCount).toBe(5);
+    expect(summary.finishedCount).toBe(7); // 5 done + 1 cancelled + 1 dismissed failed
+    expect(summary.recentFinishedTasks.length + summary.hiddenFinishedCount).toBe(
+      summary.finishedCount,
+    );
+    expect(summary.recentFinishedTasks[0]?.id).toBe("fail-dismissed");
+
+    // Pending inbox proposals resolve to confirmation/review badges instead of raw "idea".
+    expect(resolveTaskStatusBadge(pendingFinding.status, pendingFinding)).toEqual({
+      tone: "info",
+      labelEn: "Needs Review",
+      labelZh: "待查看",
+    });
+    expect(resolveTaskStatusBadge(pendingProposedTask.status, pendingProposedTask)).toEqual({
+      tone: "warning",
+      labelEn: "Action Needed",
+      labelZh: "待确认",
+    });
+    expect(
+      resolveTaskStatusBadge("idea", makeTask("plain-idea", "idea", "2026-12-05T15:00:00.000Z")),
+    ).toEqual({
+      tone: "neutral",
+      labelEn: "Idea",
+      labelZh: "想法",
+    });
   });
 
   it("prefers targetConversationId over threadId when resolving session targets", () => {

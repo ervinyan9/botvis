@@ -198,6 +198,9 @@ CREATE TABLE IF NOT EXISTS conversations (
   title TEXT NOT NULL,
   scope TEXT NOT NULL DEFAULT 'global',
   project_id TEXT,
+  archived_at TEXT,
+  compacted_at TEXT,
+  compacted_summary TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -667,6 +670,7 @@ CREATE TABLE IF NOT EXISTS secret_metadata (
   allowed_bot_ids TEXT NOT NULL DEFAULT '[]',
   allowed_skill_ids TEXT NOT NULL DEFAULT '[]',
   require_approval INTEGER NOT NULL DEFAULT 0,
+  expires_at TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   last_used_at TEXT
@@ -927,6 +931,13 @@ func migrate(ctx context.Context, db *sql.DB, dbPath, assetsDir, backupsDir stri
 			return fmt.Errorf("backfill secret_metadata.secret_ref: %w", err)
 		}
 	}
+	if hasExpiresAt, err := tableHasColumn(ctx, db, "secret_metadata", "expires_at"); err != nil {
+		return err
+	} else if !hasExpiresAt {
+		if _, err := db.ExecContext(ctx, "ALTER TABLE secret_metadata ADD COLUMN expires_at TEXT"); err != nil {
+			return fmt.Errorf("add secret_metadata.expires_at: %w", err)
+		}
+	}
 
 	if _, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_bot_memories_lookup ON bot_memories(bot_id, scope, project_id, status)`); err != nil {
 		return fmt.Errorf("create v2 indexes: %w", err)
@@ -971,6 +982,9 @@ func migrateV1ToV2(ctx context.Context, db *sql.DB) error {
 		{"schedule_occurrences", "resolved_project_ids", `ALTER TABLE schedule_occurrences ADD COLUMN resolved_project_ids TEXT NOT NULL DEFAULT '[]'`},
 		{"schedule_occurrences", "context_summary", "ALTER TABLE schedule_occurrences ADD COLUMN context_summary TEXT"},
 		{"runs", "executor_spec_json", "ALTER TABLE runs ADD COLUMN executor_spec_json TEXT"},
+		{"conversations", "archived_at", "ALTER TABLE conversations ADD COLUMN archived_at TEXT"},
+		{"conversations", "compacted_at", "ALTER TABLE conversations ADD COLUMN compacted_at TEXT"},
+		{"conversations", "compacted_summary", "ALTER TABLE conversations ADD COLUMN compacted_summary TEXT"},
 	}
 
 	for _, item := range alterColumns {

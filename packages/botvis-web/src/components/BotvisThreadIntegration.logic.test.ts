@@ -358,6 +358,32 @@ describe("BotvisThreadIntegration logic", () => {
       botId: "bot-ops",
       conversationId: "conv-ops-9",
     });
+
+    // Pending inbox proposals open their detail drawer for decision rather than jumping to source sessions.
+    const pendingProposalTask = makeTask({
+      id: "task-inbox-proposal",
+      status: "idea",
+      needsAction: true,
+      scope: "project",
+      assignedBotId: "bot-ops",
+      sourceConversationId: "conv-ops-1",
+      metadata: {
+        sourceThreadId: "botvis:task:task-img2url",
+        inboxProposal: {
+          kind: "proposed_task",
+          resolution: null,
+        },
+      },
+    });
+    expect(
+      resolveTaskNavigationTarget(pendingProposalTask, {
+        isBotMode: false,
+        threadId: "botvis:task:task-img2url",
+      }),
+    ).toEqual({
+      kind: "drawer",
+      taskId: "task-inbox-proposal",
+    });
   });
 
   it("hides project composer overlay when context has no tasks, proposals, or citations", () => {

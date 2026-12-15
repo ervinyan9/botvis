@@ -151,6 +151,9 @@ CREATE TABLE IF NOT EXISTS conversations (
   title TEXT NOT NULL,
   scope TEXT NOT NULL DEFAULT 'global',
   project_id TEXT,
+  archived_at TEXT,
+  compacted_at TEXT,
+  compacted_summary TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -438,6 +441,7 @@ CREATE TABLE IF NOT EXISTS secret_metadata (
   allowed_bot_ids TEXT NOT NULL DEFAULT '[]',
   allowed_skill_ids TEXT NOT NULL DEFAULT '[]',
   require_approval INTEGER NOT NULL DEFAULT 0,
+  expires_at TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   last_used_at TEXT
@@ -625,6 +629,14 @@ export class BotvisDatabase {
     this.handle.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.floor(busyTimeoutMs))};`);
     this.handle.exec("PRAGMA foreign_keys = ON;");
     if (!options.readOnly && dbPath !== ":memory:") {
+      // Enable incremental auto_vacuum on fresh databases before any tables exist so
+      // freed pages from compacted cold conversations can be returned to the OS online.
+      const pageCountRow = this.handle.prepare("PRAGMA page_count;").get() as
+        | { page_count?: number }
+        | undefined;
+      if ((pageCountRow?.page_count ?? 0) === 0) {
+        this.handle.exec("PRAGMA auto_vacuum = INCREMENTAL;");
+      }
       this.handle.exec("PRAGMA journal_mode = WAL;");
       this.handle.exec("PRAGMA synchronous = NORMAL;");
     }
@@ -717,8 +729,13 @@ export class BotvisDatabase {
 
     this.ensureColumn("runs", "executor_spec_json", "TEXT");
 
+    this.ensureColumn("conversations", "archived_at", "TEXT");
+    this.ensureColumn("conversations", "compacted_at", "TEXT");
+    this.ensureColumn("conversations", "compacted_summary", "TEXT");
+
     // Shared with Go desktop store (apps/desktop-wails/internal/store/sqlite.go), which requires secret_ref NOT NULL.
     this.ensureColumn("secret_metadata", "secret_ref", "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn("secret_metadata", "expires_at", "TEXT");
     this.handle.exec(
       "UPDATE secret_metadata SET secret_ref = 'secret://' || key WHERE secret_ref IS NULL OR secret_ref = ''",
     );
@@ -822,6 +839,7 @@ export class BotvisDatabase {
       CREATE INDEX IF NOT EXISTS idx_bot_memories_owner_scope ON bot_memories(owner_id, scope, status);
       CREATE INDEX IF NOT EXISTS idx_bot_memories_history_rules ON bot_memories(scope, project_id, bot_id)
         WHERE status = 'active' AND (category IN ('preference', 'constraint') OR user_locked = 1);
+      CREATE INDEX IF NOT EXISTS idx_conversations_bot_archive_updated ON conversations(bot_id, archived_at, updated_at DESC);
     `);
 
     const nowIso = new Date().toISOString();
@@ -837,6 +855,66 @@ export class BotvisDatabase {
       | { journal_mode?: string }
       | undefined;
     return row?.journal_mode ?? "unknown";
+  }
+
+  inspectStorage(): {
+    databaseBytes: number;
+    reclaimableBytes: number;
+    incrementalVacuumEnabled: boolean;
+  } {
+    const pages = this.handle.prepare("PRAGMA page_count;").get() as
+      | { page_count?: number }
+      | undefined;
+    const free = this.handle.prepare("PRAGMA freelist_count;").get() as
+      | { freelist_count?: number }
+      | undefined;
+    const size = this.handle.prepare("PRAGMA page_size;").get() as
+      | { page_size?: number }
+      | undefined;
+    const mode = this.handle.prepare("PRAGMA auto_vacuum;").get() as
+      | { auto_vacuum?: number }
+      | undefined;
+    const pageSize = Number(size?.page_size ?? 0);
+    return {
+      databaseBytes: Number(pages?.page_count ?? 0) * pageSize,
+      reclaimableBytes: Number(free?.freelist_count ?? 0) * pageSize,
+      incrementalVacuumEnabled: Number(mode?.auto_vacuum ?? 0) === 2,
+    };
+  }
+
+  reclaimSpace(options?: { readonly allowFullVacuum?: boolean | undefined }): {
+    beforeBytes: number;
+    afterBytes: number;
+    reclaimedBytes: number;
+    reclaimableBytes: number;
+  } {
+    const before = this.inspectStorage();
+    if (this.dbPath === ":memory:") {
+      return {
+        beforeBytes: before.databaseBytes,
+        afterBytes: before.databaseBytes,
+        reclaimedBytes: 0,
+        reclaimableBytes: before.reclaimableBytes,
+      };
+    }
+    if (before.incrementalVacuumEnabled) {
+      if (before.reclaimableBytes > 0) {
+        this.handle.exec("PRAGMA incremental_vacuum(512);");
+      }
+      this.handle.exec("PRAGMA wal_checkpoint(PASSIVE);");
+    } else if (options?.allowFullVacuum && before.reclaimableBytes > 0 && this.txDepth === 0) {
+      // One-time upgrade for legacy DBs created before incremental auto_vacuum.
+      this.handle.exec("PRAGMA auto_vacuum = INCREMENTAL;");
+      this.handle.exec("VACUUM;");
+      this.handle.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    }
+    const after = this.inspectStorage();
+    return {
+      beforeBytes: before.databaseBytes,
+      afterBytes: after.databaseBytes,
+      reclaimedBytes: Math.max(0, before.databaseBytes - after.databaseBytes),
+      reclaimableBytes: after.reclaimableBytes,
+    };
   }
 
   onMemoriesChanged(listener: (entries: readonly BotMemoryEntry[]) => void): () => void {

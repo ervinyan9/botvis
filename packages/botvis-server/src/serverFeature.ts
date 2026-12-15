@@ -13,6 +13,7 @@ import {
   watchBotvisHostThreads,
   watchCoreProjectMetadataUpdates,
 } from "./chatBridge.ts";
+import { watchBotvisConversationMaintenance } from "./conversationMaintenance.ts";
 import { BOTVIS_HTTP_ROUTE_CONTRIBUTIONS } from "./httpRoutes.ts";
 import { BotvisMcpToolsLive } from "./mcpTools.ts";
 import { BOTVIS_RPC_CONTRIBUTION } from "./rpc.ts";
@@ -51,6 +52,13 @@ const BotvisHostThreadWatcherLive = Layer.effectDiscard(
       watchCoreProjectMetadataUpdates(cp).pipe(
         Effect.catch((cause) =>
           Effect.logError("Botvis core project metadata watcher failed", { cause }),
+        ),
+      ),
+    );
+    yield* forkParked(
+      watchBotvisConversationMaintenance(cp).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logError("Botvis conversation maintenance watcher failed", { cause }),
         ),
       ),
     );

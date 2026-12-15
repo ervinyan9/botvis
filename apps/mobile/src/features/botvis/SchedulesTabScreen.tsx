@@ -16,8 +16,18 @@ import {
 } from "@t3tools/client-runtime/state/task-run-badges";
 import { AuthOrchestrationOperateScope, ThreadId, type EnvironmentId } from "@t3tools/contracts";
 import * as Haptics from "expo-haptics";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Platform, Pressable, View } from "react-native";
+import Animated, {
+  Easing,
+  cancelAnimation,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withRepeat,
+  withSequence,
+  withTiming,
+} from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { StatusPill, type StatusTone } from "../../components/StatusPill";
@@ -74,6 +84,7 @@ import {
   formatScheduleRuleLabel,
   getUnifiedScheduleLastError,
   getUnifiedScheduleTitle,
+  resolveMobileTaskRunRowPresentation,
   resolveUnifiedScheduleStatus,
   sortUnifiedSchedules,
   summarizeMobileScheduleRuns,
@@ -98,7 +109,7 @@ import {
   useMobileScheduleRunReadState,
   usePrimaryBotvisEnvironment,
 } from "./state";
-import type { ScheduleOccurrence, ScheduleOccurrenceStatus } from "./types";
+import type { ScheduleOccurrence } from "./types";
 
 async function ensureRunThread(run: MobileScheduleRunItem) {
   try {
@@ -162,8 +173,9 @@ function scheduleStatusTone(
     case "running":
       return {
         label: t("Running", "运行中"),
-        pillClassName: "bg-primary/15",
-        textClassName: "text-primary-text",
+        pillClassName: "bg-adaptive-sky-500-a12-a16",
+        textClassName: "text-adaptive-sky-700-300",
+        dotClassName: "bg-adaptive-sky-600-400",
       };
     case "succeeded":
       return {
@@ -192,42 +204,43 @@ function scheduleStatusTone(
   }
 }
 
-function runStatusTone(
-  status: ScheduleOccurrenceStatus,
-  t: (en: string, zh: string) => string,
-): StatusTone {
-  switch (status) {
-    case "running":
-      return {
-        label: t("Running", "运行中"),
-        pillClassName: "bg-primary/15",
-        textClassName: "text-primary-text",
-      };
-    case "completed":
-      return {
-        label: t("Done", "成功"),
-        pillClassName: "bg-adaptive-emerald-500-a12-a16",
-        textClassName: "text-adaptive-emerald-700-300",
-      };
-    case "failed":
-      return {
-        label: t("Failed", "失败"),
-        pillClassName: "bg-danger",
-        textClassName: "text-danger-foreground",
-      };
-    case "pending":
-      return {
-        label: t("Queued", "排队中"),
-        pillClassName: "bg-warning",
-        textClassName: "text-warning-foreground",
-      };
-    case "skipped":
-      return {
-        label: t("Skipped", "已跳过"),
-        pillClassName: "bg-subtle",
-        textClassName: "text-foreground-muted",
-      };
+function BreathingRunTitleActive(props: { readonly children: ReactNode }) {
+  const reducedMotion = useReducedMotion();
+  const opacity = useSharedValue(1);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drives a Reanimated breathing opacity loop while a scheduled run is active
+  useEffect(() => {
+    if (reducedMotion) {
+      cancelAnimation(opacity);
+      // oxlint-disable-next-line react/immutability -- Reanimated SharedValue assignment
+      opacity.value = 1;
+      return;
+    }
+    opacity.value = withRepeat(
+      withSequence(
+        withTiming(0.58, { duration: 1050, easing: Easing.inOut(Easing.ease) }),
+        withTiming(1, { duration: 1050, easing: Easing.inOut(Easing.ease) }),
+      ),
+      -1,
+      false,
+    );
+    return () => {
+      cancelAnimation(opacity);
+    };
+  }, [opacity, reducedMotion]);
+
+  const animatedStyle = useAnimatedStyle(() => ({
+    opacity: opacity.value,
+  }));
+
+  return <Animated.View style={animatedStyle}>{props.children}</Animated.View>;
+}
+
+function BreathingRunTitle(props: { readonly active: boolean; readonly children: ReactNode }) {
+  if (!props.active) {
+    return <>{props.children}</>;
   }
+  return <BreathingRunTitleActive>{props.children}</BreathingRunTitleActive>;
 }
 
 function SchedulesViewModeToggle(props: {
@@ -592,12 +605,30 @@ export function SchedulesTabScreen(
     });
   };
 
+  const syncRunReadToServer = (run: MobileScheduleRunItem, threadId: ThreadId | null) => {
+    const readAt = markMobileScheduleRunRead(run);
+    if (threadId) {
+      void visitThread({
+        environmentId: run.environmentId,
+        input: {
+          threadId,
+          visitedAt: readAt,
+        },
+      });
+    }
+    if (run.rootTaskId) {
+      void botvisMobileApi
+        .markTasksRead(run.environmentId, [run.rootTaskId])
+        .catch(() => undefined);
+    }
+  };
+
   const handleOpenRunSession = async (run: MobileScheduleRunItem) => {
     if (openingRunKey !== null) return;
     void Haptics.selectionAsync().catch(() => {});
 
     if (run.kind === "project") {
-      markMobileScheduleRunRead(run);
+      syncRunReadToServer(run, run.threadId);
       if (run.threadId) {
         openThreadById(run.environmentId, run.threadId);
       } else {
@@ -615,8 +646,9 @@ export function SchedulesTabScreen(
       const outcome = await ensureRunThread(run);
       setOpeningRunKey(null);
       if (outcome.ok) {
-        markMobileScheduleRunRead(run);
-        openThreadById(run.environmentId, ThreadId.make(outcome.threadId));
+        const resolvedThreadId = ThreadId.make(outcome.threadId);
+        syncRunReadToServer(run, resolvedThreadId);
+        openThreadById(run.environmentId, resolvedThreadId);
         return;
       }
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
@@ -1058,13 +1090,16 @@ export function SchedulesTabScreen(
 
           if (row.kind === "run") {
             const { run } = row;
-            const tone = runStatusTone(run.status, t);
             const duration = formatMobileRunDuration(run.startedAt, run.completedAt);
             const isOpening = openingRunKey === run.key;
-            const isUnread =
-              !run.needsApproval &&
-              !run.needsInput &&
-              isTaskRunUnread(run, { localOverride: localRunReadState[run.key] });
+            const isUnread = isTaskRunUnread(run, { localOverride: localRunReadState[run.key] });
+            const presentation = resolveMobileTaskRunRowPresentation({
+              status: run.status,
+              needsApproval: run.needsApproval,
+              needsInput: run.needsInput,
+              isUnread,
+              t,
+            });
             const hasDirectSession = Boolean(
               run.conversationId || run.occurrenceId || (run.kind === "project" && run.threadId),
             );
@@ -1072,22 +1107,17 @@ export function SchedulesTabScreen(
             return (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={`${run.scheduleTitle}, ${tone.label}`}
+                accessibilityLabel={`${run.scheduleTitle}, ${presentation.statusTone.label}`}
                 disabled={openingRunKey !== null}
                 onPress={() => void handleOpenRunSession(run)}
-                className="mb-2.5 gap-2 rounded-[20px] border border-border bg-card p-3.5 active:opacity-75"
+                className={cn(
+                  "mb-2.5 gap-2 rounded-[20px] border bg-card p-3.5 active:opacity-75",
+                  presentation.cardBorderClassName,
+                )}
               >
                 <View className="flex-row items-center justify-between gap-2">
                   <View className="min-w-0 flex-1 flex-row items-center gap-1.5">
-                    {isUnread ? (
-                      <View
-                        className={cn(
-                          "size-2 shrink-0 rounded-full",
-                          run.status === "failed" ? "bg-danger-foreground" : "bg-emerald-500",
-                        )}
-                      />
-                    ) : null}
-                    <StatusPill {...tone} size="compact" />
+                    <StatusPill {...presentation.statusTone} size="compact" />
                     <View className="min-w-0 flex-row items-center gap-1 rounded-full bg-grouped-card px-2 py-0.5">
                       {run.kind === "bot" && run.botId ? (
                         <BotvisMobileBotAvatar avatar={run.botAvatar} botId={run.botId} size={14} />
@@ -1125,30 +1155,44 @@ export function SchedulesTabScreen(
                   </View>
                 </View>
 
-                <Text
-                  textRole="body"
-                  className="font-t3-semibold text-foreground"
-                  numberOfLines={1}
-                >
-                  {run.scheduleTitle}
-                </Text>
+                <BreathingRunTitle active={presentation.titlePulse}>
+                  <Text
+                    textRole="body"
+                    className={cn(
+                      presentation.titleBold && "font-t3-medium",
+                      presentation.titleColorClassName,
+                    )}
+                    numberOfLines={1}
+                  >
+                    {run.scheduleTitle}
+                  </Text>
+                </BreathingRunTitle>
 
                 {run.error ? (
-                  <View className="flex-row items-start gap-1.5 rounded-xl border border-danger-border bg-danger px-2.5 py-1.5">
+                  <View
+                    className={cn(
+                      "flex-row items-start gap-1.5 rounded-xl border px-2.5 py-1.5",
+                      presentation.errorBoxClassName,
+                    )}
+                  >
                     <SymbolView
                       name="exclamationmark.triangle"
                       size={13}
-                      tintColorClassName="accent-danger-foreground"
+                      tintColorClassName={presentation.errorIconColorClassName}
                     />
                     <Text
-                      className="min-w-0 flex-1 text-2xs text-danger-foreground"
+                      className={cn("min-w-0 flex-1 text-2xs", presentation.errorTextClassName)}
                       numberOfLines={2}
                     >
                       {run.error}
                     </Text>
                   </View>
                 ) : run.summary ? (
-                  <Text textRole="caption" className="text-foreground-muted" numberOfLines={2}>
+                  <Text
+                    textRole="caption"
+                    className={presentation.summaryColorClassName}
+                    numberOfLines={2}
+                  >
                     {run.summary}
                   </Text>
                 ) : null}
@@ -1324,13 +1368,18 @@ export function SchedulesTabScreen(
                     </Text>
                   </View>
                   {visibleNestedRuns.map((run) => {
-                    const tone = runStatusTone(run.status, t);
                     const duration = formatMobileRunDuration(run.startedAt, run.completedAt);
                     const isOpening = openingRunKey === run.key;
-                    const isUnread =
-                      !run.needsApproval &&
-                      !run.needsInput &&
-                      isTaskRunUnread(run, { localOverride: localRunReadState[run.key] });
+                    const isUnread = isTaskRunUnread(run, {
+                      localOverride: localRunReadState[run.key],
+                    });
+                    const presentation = resolveMobileTaskRunRowPresentation({
+                      status: run.status,
+                      needsApproval: run.needsApproval,
+                      needsInput: run.needsInput,
+                      isUnread,
+                      t,
+                    });
                     return (
                       <Pressable
                         key={run.key}
@@ -1341,17 +1390,7 @@ export function SchedulesTabScreen(
                       >
                         <View className="flex-row items-center justify-between gap-2">
                           <View className="flex-row items-center gap-1.5">
-                            {isUnread ? (
-                              <View
-                                className={cn(
-                                  "size-1.5 shrink-0 rounded-full",
-                                  run.status === "failed"
-                                    ? "bg-danger-foreground"
-                                    : "bg-emerald-500",
-                                )}
-                              />
-                            ) : null}
-                            <StatusPill {...tone} size="compact" />
+                            <StatusPill {...presentation.statusTone} size="compact" />
                           </View>
                           <View className="flex-row items-center gap-1.5">
                             <Text className="font-mono text-2xs tabular-nums text-foreground-muted">
@@ -1374,11 +1413,17 @@ export function SchedulesTabScreen(
                           </View>
                         </View>
                         {run.error ? (
-                          <Text className="text-2xs text-danger-foreground" numberOfLines={1}>
+                          <Text
+                            className={cn("text-2xs", presentation.errorTextClassName)}
+                            numberOfLines={1}
+                          >
                             {run.error}
                           </Text>
                         ) : run.summary ? (
-                          <Text className="text-2xs text-foreground-muted" numberOfLines={1}>
+                          <Text
+                            className={cn("text-2xs", presentation.summaryColorClassName)}
+                            numberOfLines={1}
+                          >
                             {run.summary}
                           </Text>
                         ) : null}

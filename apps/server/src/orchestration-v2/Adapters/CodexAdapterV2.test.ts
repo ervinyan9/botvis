@@ -1779,33 +1779,105 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     });
 
   it.effect.each([
-    { runtimeMode: "full-access", turnIdKind: "present" },
-    { runtimeMode: "auto-accept-edits", turnIdKind: "null" },
+    {
+      runtimeMode: "full-access",
+      turnIdKind: "present",
+      serverName: "browser",
+      message: "Allow ChatGPT to use Google Chrome?",
+      expectedAppName: "Google Chrome",
+      expectAutoApprove: true,
+    },
+    {
+      runtimeMode: "auto-accept-edits",
+      turnIdKind: "null",
+      serverName: "browser",
+      message: "Allow ChatGPT to use Google Chrome?",
+      expectedAppName: "Google Chrome",
+      expectAutoApprove: false,
+    },
+    {
+      runtimeMode: "auto-accept-edits",
+      turnIdKind: "present",
+      serverName: "t3-code",
+      message: 'Allow the t3-code MCP server to run tool "bot_remember"?',
+      expectedAppName: "t3-code",
+      expectAutoApprove: true,
+    },
+    {
+      runtimeMode: "approval-required",
+      turnIdKind: "present",
+      serverName: "t3-code",
+      message: 'Allow the t3-code MCP server to run tool "bot_remember"?',
+      expectedAppName: "t3-code",
+      expectAutoApprove: false,
+    },
   ] as const)(
-    "handles MCP access approvals in $runtimeMode with a $turnIdKind turn id",
-    ({ runtimeMode, turnIdKind }) =>
+    "handles MCP access approvals for $serverName in $runtimeMode with a $turnIdKind turn id",
+    ({ runtimeMode, turnIdKind, serverName, message, expectedAppName, expectAutoApprove }) =>
       Effect.gen(function* () {
+        const scenario = `mcp-approval-${serverName}-${runtimeMode}-${turnIdKind}`;
         const nativeThreadId = "mcp-approval-thread";
         const nativeTurnId = "mcp-approval-turn";
         const prompt = "Read the dashboard in Chrome.";
         const pending = yield* Queue.unbounded<OrchestrationV2RuntimeRequest>();
+        if (serverName === "t3-code") {
+          yield* (yield* McpProviderSessions.McpProviderSessions).set({
+            environmentId: EnvironmentId.make("environment-codex-mcp"),
+            threadId: ThreadId.make(`thread-${scenario}`),
+            providerSessionId: `provider-session-${scenario}`,
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            endpoint: "http://127.0.0.1:43123/mcp",
+            authorizationHeader: "Bearer secret-codex-token",
+            browserToolsAvailable: true,
+          });
+        }
+        const preamble = codexReplayPreamble({
+          nativeThreadId,
+          nativeTurnId,
+          prompt,
+          ...(runtimeMode === "full-access"
+            ? {}
+            : runtimeMode === "approval-required"
+              ? {
+                  turnPolicy: {
+                    approvalPolicy: "untrusted",
+                    sandboxPolicy: { type: "readOnly" },
+                  },
+                }
+              : {
+                  turnPolicy: {
+                    approvalPolicy: "on-request",
+                    sandboxPolicy: { type: "workspaceWrite" },
+                  },
+                }),
+        });
+        const preambleEntries =
+          serverName === "t3-code"
+            ? [
+                ...preamble.slice(0, 5),
+                {
+                  type: "expect_outbound" as const,
+                  label: "turn/start",
+                  frame: {
+                    id: 3,
+                    method: "turn/start",
+                    params: yield* CodexAdapterV2.buildCodexTurnStartParams({
+                      nativeThreadId,
+                      codexInput: [{ type: "text", text: prompt }],
+                      runtimePolicy: { ...CODEX_TEST_RUNTIME_POLICY, runtimeMode },
+                      modelSelection: CODEX_TEST_MODEL_SELECTION,
+                      hasT3Mcp: true,
+                    }),
+                  },
+                },
+                ...preamble.slice(6),
+              ]
+            : preamble;
         const harness = yield* makeCodexReplayHarness(
           makeCodexReplayTranscript({
-            scenario: `mcp-approval-${turnIdKind}`,
+            scenario,
             entries: [
-              ...codexReplayPreamble({
-                nativeThreadId,
-                nativeTurnId,
-                prompt,
-                ...(runtimeMode === "full-access"
-                  ? {}
-                  : {
-                      turnPolicy: {
-                        approvalPolicy: "on-request",
-                        sandboxPolicy: { type: "workspaceWrite" },
-                      },
-                    }),
-              }),
+              ...preambleEntries,
               {
                 type: "emit_inbound",
                 frame: {
@@ -1814,9 +1886,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                   params: {
                     threadId: nativeThreadId,
                     turnId: turnIdKind === "null" ? null : nativeTurnId,
-                    serverName: "browser",
+                    serverName,
                     mode: "form",
-                    message: "Allow ChatGPT to use Google Chrome?",
+                    message,
                     requestedSchema: {
                       type: "object",
                       properties: { approval: { type: "string", enum: ["once", "always"] } },
@@ -1857,12 +1929,12 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           ...turnInput,
           runtimePolicy: { ...turnInput.runtimePolicy, runtimeMode },
         });
-        if (runtimeMode === "full-access") {
+        if (expectAutoApprove) {
           const request = yield* Effect.raceFirst(
             harness.firstTerminal.pipe(Effect.as(undefined)),
             Queue.take(pending),
           );
-          assert.isUndefined(request, "Full access must not wait for an MCP approval");
+          assert.isUndefined(request, "Auto-approved MCP call must not wait for an MCP approval");
           assert.deepEqual(
             harness.terminalEvents().map((event) => event.status),
             ["completed"],
@@ -1883,7 +1955,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         );
         assert.deepEqual(
           approvals.map((approval) => [approval.threadId, approval.appName, approval.prompt]),
-          [[harness.threadId, "Google Chrome", "Allow ChatGPT to use Google Chrome?"]],
+          [[harness.threadId, expectedAppName, message]],
         );
         yield* harness.runtime.respondToRuntimeRequest({
           requestId: request.id,

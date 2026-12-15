@@ -844,12 +844,20 @@ export const OrchestratorMcpRequestSecretResult = Schema.Union([
     secretRef: SecretRef.annotate({
       description: "One-use. Pass to a tool that accepts a secretRef. You never see the value.",
     }),
+    expiresAt: Schema.optional(Schema.String).annotate({
+      description:
+        "Optional ISO 8601 expiration timestamp chosen by the user (omitted if never expires). Forward to botvis_save_secret when saving to Botvis Secret Vault.",
+    }),
   }),
   Schema.Struct({
     status: Schema.Literal("saved").annotate({ description: "file holds the value." }),
     file: Schema.String.annotate({
       description:
         "Owner-only file with the value. Read it inside commands and never print it. Deleted after 24 hours.",
+    }),
+    expiresAt: Schema.optional(Schema.String).annotate({
+      description:
+        "Optional ISO 8601 expiration timestamp chosen by the user (omitted if never expires). Forward to botvis_save_secret when saving to Botvis Secret Vault.",
     }),
   }),
   Schema.Struct({

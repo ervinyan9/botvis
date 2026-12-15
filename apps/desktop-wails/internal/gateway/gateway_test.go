@@ -317,8 +317,33 @@ func (m *mockControlPlane) ListConversations(ctx context.Context, filter domain.
 	return []domain.Conversation{{ID: "conv-supervisor", Title: "Supervisor Command Center", Scope: "global"}}, nil
 }
 
+func (m *mockControlPlane) GetConversation(ctx context.Context, conversationID string) (domain.Conversation, error) {
+	return domain.Conversation{ID: conversationID, Title: "Supervisor Command Center", Scope: "global"}, nil
+}
+
 func (m *mockControlPlane) CreateConversation(ctx context.Context, input domain.CreateConversationInput) (domain.Conversation, error) {
 	return domain.Conversation{ID: "conv-new", Title: input.Title, Scope: "global", BotID: input.BotID, ProjectID: input.ProjectID}, nil
+}
+
+func (m *mockControlPlane) ArchiveConversation(ctx context.Context, conversationID string) (domain.Conversation, error) {
+	now := "2026-01-01T00:00:00Z"
+	return domain.Conversation{ID: conversationID, Title: "Archived", Scope: "global", ArchivedAt: &now}, nil
+}
+
+func (m *mockControlPlane) UnarchiveConversation(ctx context.Context, conversationID string) (domain.Conversation, error) {
+	return domain.Conversation{ID: conversationID, Title: "Restored", Scope: "global"}, nil
+}
+
+func (m *mockControlPlane) BulkArchiveConversations(ctx context.Context, input domain.BulkArchiveConversationsInput) (domain.BulkArchiveConversationsResult, error) {
+	return domain.BulkArchiveConversationsResult{ArchivedCount: 0, ArchivedIDs: []string{}, Conversations: []domain.Conversation{}}, nil
+}
+
+func (m *mockControlPlane) GetConversationMaintenanceStatus(ctx context.Context) (domain.ConversationMaintenanceStatus, error) {
+	return domain.ConversationMaintenanceStatus{}, nil
+}
+
+func (m *mockControlPlane) RunConversationMaintenance(ctx context.Context, input domain.RunConversationMaintenanceInput) (domain.ConversationMaintenanceReport, error) {
+	return domain.ConversationMaintenanceReport{Trigger: "manual"}, nil
 }
 
 func (m *mockControlPlane) SendConversationMessage(ctx context.Context, conversationID string, input domain.SendConversationMessageInput) (domain.SendMessageResult, error) {

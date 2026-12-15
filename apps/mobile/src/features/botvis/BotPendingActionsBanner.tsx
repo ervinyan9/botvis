@@ -67,7 +67,7 @@ export function BotPendingActionsBanner(props: BotPendingActionsBannerProps) {
     readonly approvals: BotApprovalRequest[];
   }>({ botId: null, tasks: [], approvals: [] });
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(true);
 
   const loadPendingItems = useCallback(async () => {
     if (!shouldLoad || botId === null) {

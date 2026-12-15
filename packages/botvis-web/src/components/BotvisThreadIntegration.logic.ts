@@ -20,6 +20,7 @@ import type {
 } from "~/product/WebFeature";
 
 import type { BotRosterItem } from "../api.ts";
+import { isPendingInboxProposal } from "../contracts.ts";
 import type { BotvisLocale } from "../i18n.ts";
 import { extractConversationIdFromHostThreadId } from "../scheduledTasksAdapter.ts";
 import { extractMessageProjectAction } from "./BotProjectActionDialog.tsx";
@@ -311,6 +312,9 @@ export function resolveTaskNavigationTarget(
   task: Task,
   current?: TaskNavigationOriginContext,
 ): ResolvedTaskNavigationTarget {
+  if (isPendingInboxProposal(task)) {
+    return { kind: "drawer", taskId: task.id };
+  }
   const sessionTarget = extractTaskSessionTarget(toInboxTask(task));
   const targetBotId = resolveTaskTargetBotId(task);
   const isSameBotConversation = (botId: string, conversationId: string | null) =>

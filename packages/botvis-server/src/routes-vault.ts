@@ -39,6 +39,8 @@ export const BOTVIS_VAULT_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       allowedBotIds?: string[];
       allowedSkillIds?: string[];
       requireApproval?: boolean;
+      expiresAt?: string | null;
+      expiresInDays?: number | null;
     }>();
     if (!body.key?.trim() || typeof body.value !== "string" || body.value.length === 0) {
       throw new ValidationError("Fields 'key' and non-empty 'value' are required");
@@ -46,23 +48,38 @@ export const BOTVIS_VAULT_ROUTES: ReadonlyArray<HttpRouteContribution> = [
     const key = body.key;
     const value = body.value;
     return runWithIdempotency(ctx, "vault.secret.create", async () => {
-      const secret = ctx.cp.vault.createSecret({
-        key,
-        label: body.label,
-        value,
-        kind: body.kind,
-        scope: body.scope,
-        botId: body.botId ?? null,
-        projectId: body.projectId ?? null,
-        allowedBotIds: Array.isArray(body.allowedBotIds)
-          ? body.allowedBotIds.map(String)
-          : undefined,
-        allowedSkillIds: Array.isArray(body.allowedSkillIds)
-          ? body.allowedSkillIds.map(String)
-          : undefined,
-        requireApproval: Boolean(body.requireApproval),
-      });
-      return { body: { secret }, status: 201, resourceType: "secret", resourceId: secret.id };
+      try {
+        const secret = ctx.cp.vault.createSecret({
+          key,
+          label: body.label,
+          value,
+          kind: body.kind,
+          scope: body.scope,
+          botId: body.botId ?? null,
+          projectId: body.projectId ?? null,
+          allowedBotIds: Array.isArray(body.allowedBotIds)
+            ? body.allowedBotIds.map(String)
+            : undefined,
+          allowedSkillIds: Array.isArray(body.allowedSkillIds)
+            ? body.allowedSkillIds.map(String)
+            : undefined,
+          requireApproval: Boolean(body.requireApproval),
+          expiresAt:
+            typeof body.expiresAt === "string" || body.expiresAt === null
+              ? body.expiresAt
+              : undefined,
+          expiresInDays:
+            typeof body.expiresInDays === "number" || body.expiresInDays === null
+              ? body.expiresInDays
+              : undefined,
+        });
+        return { body: { secret }, status: 201, resourceType: "secret", resourceId: secret.id };
+      } catch (err) {
+        if (err instanceof Error && /expiresAt|expiresInDays/i.test(err.message)) {
+          throw new ValidationError(err.message);
+        }
+        throw err;
+      }
     });
   }),
 
@@ -81,10 +98,19 @@ export const BOTVIS_VAULT_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       allowedBotIds?: string[];
       allowedSkillIds?: string[];
       requireApproval?: boolean;
+      expiresAt?: string | null;
+      expiresInDays?: number | null;
     }>();
     return runWithIdempotency(ctx, "vault.secret.update", async () => {
-      const secret = ctx.cp.vault.updateSecret(secretId, body);
-      return { body: { secret }, status: 200, resourceType: "secret", resourceId: secret.id };
+      try {
+        const secret = ctx.cp.vault.updateSecret(secretId, body);
+        return { body: { secret }, status: 200, resourceType: "secret", resourceId: secret.id };
+      } catch (err) {
+        if (err instanceof Error && /expiresAt|expiresInDays/i.test(err.message)) {
+          throw new ValidationError(err.message);
+        }
+        throw err;
+      }
     });
   }),
 

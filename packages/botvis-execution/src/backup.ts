@@ -245,6 +245,11 @@ export async function restoreBackup(
       title: conv.title,
       scope: conv.scope,
       projectId: conv.projectId,
+      archivedAt: conv.archivedAt ?? null,
+      compactedAt: conv.compactedAt ?? null,
+      compactedSummary: conv.compactedSummary ?? null,
+      createdAt: conv.createdAt,
+      updatedAt: conv.updatedAt,
     });
   }
   for (const msg of bundle.conversationMessages ?? []) {

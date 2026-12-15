@@ -26,6 +26,8 @@ import type {
   ConflictResolutionChoice,
   ContextConflict,
   Conversation,
+  ConversationMaintenanceReport,
+  ConversationMaintenanceStatus,
   ConversationMessage,
   ConversationScope,
   DomainEvent,
@@ -491,7 +493,6 @@ export interface DispatchThreadMentionInput {
   readonly prompt: string;
   readonly executionMode?: BotProjectExecutionMode | undefined;
   readonly requireConfirmation?: boolean | undefined;
-  readonly conversationId?: string | undefined;
 }
 
 export interface DispatchThreadMentionBotResponse {
@@ -1684,10 +1685,118 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
     async listConversations(filter?: {
       readonly botId?: string;
       readonly projectId?: string;
+      readonly includeArchived?: boolean;
+      readonly archived?: "only";
+      readonly q?: string;
+      readonly limit?: number;
     }): Promise<Conversation[]> {
-      const qs = toQueryString(filter);
+      const qs = toQueryString({
+        ...(filter?.botId ? { botId: filter.botId } : {}),
+        ...(filter?.projectId ? { projectId: filter.projectId } : {}),
+        ...(filter?.includeArchived ? { includeArchived: "true" } : {}),
+        ...(filter?.archived ? { archived: filter.archived } : {}),
+        ...(filter?.q ? { q: filter.q } : {}),
+        ...(filter?.limit ? { limit: String(filter.limit) } : {}),
+      });
       const raw = await request<unknown>(`${BOTVIS_HTTP_ROUTES.conversations}${qs}`);
       return unwrapArray<Conversation>(raw, "conversations");
+    },
+
+    async listConversationsWithMeta(filter?: {
+      readonly botId?: string;
+      readonly projectId?: string;
+      readonly includeArchived?: boolean;
+      readonly archived?: "only";
+      readonly q?: string;
+      readonly limit?: number;
+    }): Promise<{
+      readonly conversations: Conversation[];
+      readonly archivedCount: number;
+      readonly archivedCountByBot: Record<string, number>;
+    }> {
+      const qs = toQueryString({
+        ...(filter?.botId ? { botId: filter.botId } : {}),
+        ...(filter?.projectId ? { projectId: filter.projectId } : {}),
+        ...(filter?.includeArchived ? { includeArchived: "true" } : {}),
+        ...(filter?.archived ? { archived: filter.archived } : {}),
+        ...(filter?.q ? { q: filter.q } : {}),
+        ...(filter?.limit ? { limit: String(filter.limit) } : {}),
+      });
+      const raw = await request<Record<string, unknown>>(
+        `${BOTVIS_HTTP_ROUTES.conversations}${qs}`,
+      );
+      const rawByBot =
+        raw.archivedCountByBot && typeof raw.archivedCountByBot === "object"
+          ? (raw.archivedCountByBot as Record<string, unknown>)
+          : {};
+      const archivedCountByBot: Record<string, number> = {};
+      for (const [k, v] of Object.entries(rawByBot)) {
+        if (typeof v === "number") archivedCountByBot[k] = v;
+      }
+      return {
+        conversations: unwrapArray<Conversation>(raw, "conversations"),
+        archivedCount: typeof raw.archivedCount === "number" ? raw.archivedCount : 0,
+        archivedCountByBot,
+      };
+    },
+
+    async getConversation(conversationId: string): Promise<Conversation> {
+      const raw = await request<Record<string, unknown>>(
+        fillRoute(BOTVIS_HTTP_ROUTES.conversationById, { conversationId }),
+      );
+      return (raw.conversation ?? raw) as Conversation;
+    },
+
+    async archiveConversation(conversationId: string): Promise<Conversation> {
+      const raw = await request<Record<string, unknown>>(
+        fillRoute(BOTVIS_HTTP_ROUTES.conversationArchive, { conversationId }),
+        { method: "POST" },
+      );
+      return (raw.conversation ?? raw) as Conversation;
+    },
+
+    async unarchiveConversation(conversationId: string): Promise<Conversation> {
+      const raw = await request<Record<string, unknown>>(
+        fillRoute(BOTVIS_HTTP_ROUTES.conversationUnarchive, { conversationId }),
+        { method: "POST" },
+      );
+      return (raw.conversation ?? raw) as Conversation;
+    },
+
+    async bulkArchiveConversations(input: {
+      readonly conversationIds?: ReadonlyArray<string>;
+      readonly botId?: string;
+      readonly scope?: "read_idle" | "schedule_read_idle";
+      readonly excludeConversationIds?: ReadonlyArray<string>;
+    }): Promise<{
+      readonly archivedCount: number;
+      readonly archivedIds: string[];
+      readonly conversations: Conversation[];
+    }> {
+      return request<{
+        readonly archivedCount: number;
+        readonly archivedIds: string[];
+        readonly conversations: Conversation[];
+      }>(BOTVIS_HTTP_ROUTES.conversationsBulkArchive, {
+        method: "POST",
+        body: input,
+      });
+    },
+
+    async getConversationMaintenanceStatus(): Promise<ConversationMaintenanceStatus> {
+      return request<ConversationMaintenanceStatus>(BOTVIS_HTTP_ROUTES.conversationsMaintenance);
+    },
+
+    async runConversationMaintenance(): Promise<{
+      readonly report: ConversationMaintenanceReport;
+      readonly status: ConversationMaintenanceStatus;
+    }> {
+      return request<{
+        readonly report: ConversationMaintenanceReport;
+        readonly status: ConversationMaintenanceStatus;
+      }>(BOTVIS_HTTP_ROUTES.conversationsMaintenance, {
+        method: "POST",
+      });
     },
 
     async createConversation(
@@ -1859,7 +1968,6 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
             ...(input.requireConfirmation !== undefined
               ? { requireConfirmation: input.requireConfirmation }
               : {}),
-            ...(input.conversationId !== undefined ? { conversationId: input.conversationId } : {}),
           },
         },
       );
@@ -3023,6 +3131,8 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         readonly allowedBotIds?: string[] | undefined;
         readonly allowedSkillIds?: string[] | undefined;
         readonly requireApproval?: boolean | undefined;
+        readonly expiresAt?: string | null | undefined;
+        readonly expiresInDays?: number | null | undefined;
       },
       idempotencyKey?: string,
     ): Promise<SecretMetadata> {
@@ -3046,6 +3156,8 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         readonly allowedBotIds?: string[] | undefined;
         readonly allowedSkillIds?: string[] | undefined;
         readonly requireApproval?: boolean | undefined;
+        readonly expiresAt?: string | null | undefined;
+        readonly expiresInDays?: number | null | undefined;
       },
       idempotencyKey?: string,
     ): Promise<SecretMetadata> {

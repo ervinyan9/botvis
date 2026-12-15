@@ -31,6 +31,8 @@ export {
   latestActiveRun,
   ThreadManagementService,
 } from "./orchestration-v2/ThreadManagementService.ts";
+export { ProjectionMaintenanceV2 } from "./orchestration-v2/ProjectionMaintenance.ts";
+export { DatabaseStorage } from "./persistence/DatabaseStorage.ts";
 export { ProviderRegistry } from "./provider/ProviderRegistry.ts";
 export {
   namesOrchestrationTool,

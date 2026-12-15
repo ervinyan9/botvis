@@ -4,6 +4,7 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { isTaskRunUnread } from "@t3tools/client-runtime/state/task-run-badges";
 import { AuthOrchestrationOperateScope, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as Haptics from "expo-haptics";
 import { useState } from "react";
@@ -18,6 +19,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { RefreshControl } from "../../components/ui/RefreshControl";
+import { cn } from "../../lib/cn";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import {
   ScreenScrollView as ScrollView,
@@ -31,10 +33,12 @@ import { readEnvironmentScope } from "../../state/session";
 import {
   startOpeningEnvironmentThread,
   steadyNavigationThreadShellsAtom,
+  threadEnvironment,
 } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { ActionPillButton } from "./ActionPillButton";
+import { isThreadStatusRunning } from "./botsList.logic";
 import {
   formatRelativeTime,
   formatShortTime,
@@ -48,6 +52,7 @@ import {
   formatScheduleRuleLabel,
   getUnifiedSchedulePrompt,
   getUnifiedScheduleTitle,
+  resolveMobileTaskRunRowPresentation,
   resolveUnifiedScheduleStatus,
   toUnifiedBotScheduleItem,
   toUnifiedProjectScheduleItem,
@@ -56,7 +61,9 @@ import {
 import { botvisMobileApi } from "./api";
 import {
   bumpBotvisMobileRefresh,
+  markMobileScheduleRunRead,
   useBotvisWorkspaceSnapshot,
+  useMobileScheduleRunReadState,
   useScheduleOccurrences,
 } from "./state";
 import type { ScheduleOccurrence, ScheduleOccurrenceStatus } from "./types";
@@ -74,8 +81,9 @@ function scheduleStatusTone(
     case "running":
       return {
         label: t("Running", "运行中"),
-        pillClassName: "bg-primary/15",
-        textClassName: "text-primary-text",
+        pillClassName: "bg-adaptive-sky-500-a12-a16",
+        textClassName: "text-adaptive-sky-700-300",
+        dotClassName: "bg-adaptive-sky-600-400",
       };
     case "succeeded":
       return {
@@ -118,8 +126,9 @@ function occurrenceStatusTone(
     case "running":
       return {
         label: t("Running", "运行中"),
-        pillClassName: "bg-primary/15",
-        textClassName: "text-primary-text",
+        pillClassName: "bg-adaptive-sky-500-a12-a16",
+        textClassName: "text-adaptive-sky-700-300",
+        dotClassName: "bg-adaptive-sky-600-400",
       };
     case "failed":
       return {
@@ -199,6 +208,10 @@ export function ScheduleDetailRouteScreen({ route }: StaticScreenProps<ScheduleD
     label: "botvis mobile schedule detail toggle",
     reportFailure: false,
   });
+  const visitThread = useAtomCommand(threadEnvironment.visit, {
+    reportFailure: false,
+  });
+  const localRunReadState = useMobileScheduleRunReadState(envId);
 
   const [busyAction, setBusyAction] = useState<"trigger" | "toggle" | null>(null);
   const [openingId, setOpeningId] = useState<string | null>(null);
@@ -486,21 +499,59 @@ export function ScheduleDetailRouteScreen({ route }: StaticScreenProps<ScheduleD
     });
   };
 
+  const syncDetailRunRead = (input: {
+    readonly key: string;
+    readonly scheduledAt: string;
+    readonly startedAt: string | null;
+    readonly completedAt: string | null;
+    readonly threadId: ThreadId | null;
+    readonly rootTaskId?: string | null | undefined;
+  }) => {
+    const readAt = markMobileScheduleRunRead({
+      environmentId: envId,
+      key: input.key,
+      scheduledAt: input.scheduledAt,
+      startedAt: input.startedAt,
+      completedAt: input.completedAt,
+    });
+    if (input.threadId) {
+      void visitThread({
+        environmentId: envId,
+        input: {
+          threadId: input.threadId,
+          visitedAt: readAt,
+        },
+      });
+    }
+    if (input.rootTaskId) {
+      void botvisMobileApi.markTasksRead(envId, [input.rootTaskId]).catch(() => undefined);
+    }
+  };
+
   const openOccurrenceConversation = async (input: {
-    readonly occurrenceId: string;
+    readonly occurrence: ScheduleOccurrence;
     readonly conversationId: string | null;
     readonly directThreadId: ThreadId | null;
   }) => {
     if (openingId !== null) return;
     void Haptics.selectionAsync().catch(() => {});
+    const { occurrence } = input;
     if (!input.conversationId) {
       if (input.directThreadId) {
+        syncDetailRunRead({
+          key: `occ:${occurrence.id}`,
+          scheduledAt: occurrence.scheduledAt,
+          startedAt: occurrence.startedAt ?? null,
+          completedAt: occurrence.completedAt ?? null,
+          threadId: input.directThreadId,
+          rootTaskId: occurrence.rootTaskId?.trim() || null,
+        });
         openThreadById(input.directThreadId);
       }
       return;
     }
 
-    setOpeningId(input.occurrenceId);
+    setOpeningId(occurrence.id);
     let outcome:
       | { readonly ok: true; readonly threadId: string }
       | { readonly ok: false; readonly error: unknown };
@@ -519,7 +570,16 @@ export function ScheduleDetailRouteScreen({ route }: StaticScreenProps<ScheduleD
       );
       return;
     }
-    openThreadById(ThreadId.make(outcome.threadId));
+    const resolvedThreadId = ThreadId.make(outcome.threadId);
+    syncDetailRunRead({
+      key: `occ:${occurrence.id}`,
+      scheduledAt: occurrence.scheduledAt,
+      startedAt: occurrence.startedAt ?? null,
+      completedAt: occurrence.completedAt ?? null,
+      threadId: resolvedThreadId,
+      rootTaskId: occurrence.rootTaskId?.trim() || null,
+    });
+    openThreadById(resolvedThreadId);
   };
 
   const envThreads = allThreads.filter((thread) => thread.environmentId === envId);
@@ -770,17 +830,54 @@ export function ScheduleDetailRouteScreen({ route }: StaticScreenProps<ScheduleD
                           const occProjects = (occ.resolvedProjectIds ?? []).map(
                             (pid) => projectNameById.get(pid) ?? pid,
                           );
+                          let effectiveStatus: ScheduleOccurrenceStatus = occ.status;
+                          if (
+                            matchedThread &&
+                            isThreadStatusRunning(matchedThread.runtime?.status) &&
+                            occ.status !== "completed" &&
+                            occ.status !== "failed"
+                          ) {
+                            effectiveStatus = "running";
+                          }
+                          const needsApproval = Boolean(
+                            matchedThread?.hasPendingApprovals ||
+                            matchedThread?.pendingSubagentRequest === "approval",
+                          );
+                          const needsInput =
+                            !needsApproval &&
+                            Boolean(
+                              matchedThread?.hasPendingUserInput ||
+                              matchedThread?.pendingSubagentRequest === "user_input",
+                            );
+                          const occKey = `occ:${occ.id}`;
+                          const isUnread = isTaskRunUnread(
+                            {
+                              status: effectiveStatus,
+                              scheduledAt: occ.scheduledAt,
+                              startedAt: occ.startedAt ?? null,
+                              completedAt: occ.completedAt ?? null,
+                              threadLastVisitedAt: matchedThread?.lastVisitedAt ?? null,
+                            },
+                            { localOverride: localRunReadState[occKey] },
+                          );
+                          const presentation = resolveMobileTaskRunRowPresentation({
+                            status: effectiveStatus,
+                            needsApproval,
+                            needsInput,
+                            isUnread,
+                            t,
+                          });
 
                           return (
                             <View
                               key={occ.id}
-                              className="gap-2.5 rounded-[20px] border border-border bg-card p-4"
+                              className={cn(
+                                "gap-2.5 rounded-[20px] border bg-card p-4",
+                                presentation.cardBorderClassName,
+                              )}
                             >
                               <View className="flex-row flex-wrap items-center justify-between gap-2">
-                                <StatusPill
-                                  {...occurrenceStatusTone(occ.status, t)}
-                                  size="compact"
-                                />
+                                <StatusPill {...presentation.statusTone} size="compact" />
                                 <Text className="text-2xs tabular-nums text-foreground-muted">
                                   {occ.completedAt
                                     ? `${formatShortTime(occ.scheduledAt, locale)} -> ${formatShortTime(occ.completedAt, locale)}`
@@ -807,14 +904,25 @@ export function ScheduleDetailRouteScreen({ route }: StaticScreenProps<ScheduleD
                               ) : null}
 
                               {occ.contextSummary ? (
-                                <Text textRole="caption" className="text-foreground-secondary">
+                                <Text
+                                  textRole="caption"
+                                  className={presentation.summaryColorClassName}
+                                >
                                   {occ.contextSummary}
                                 </Text>
                               ) : null}
 
                               {occ.error ? (
-                                <View className="rounded-xl border border-danger-border bg-danger px-3 py-2">
-                                  <Text textRole="caption" className="text-danger-foreground">
+                                <View
+                                  className={cn(
+                                    "rounded-xl border px-3 py-2",
+                                    presentation.errorBoxClassName,
+                                  )}
+                                >
+                                  <Text
+                                    textRole="caption"
+                                    className={presentation.errorTextClassName}
+                                  >
                                     {occ.error}
                                   </Text>
                                 </View>
@@ -830,7 +938,7 @@ export function ScheduleDetailRouteScreen({ route }: StaticScreenProps<ScheduleD
                                     disabled={openingId !== null}
                                     onPress={() =>
                                       void openOccurrenceConversation({
-                                        occurrenceId: occ.id,
+                                        occurrence: occ,
                                         conversationId: resolvedConversationId,
                                         directThreadId: matchedThread?.id ?? null,
                                       })
@@ -892,34 +1000,94 @@ export function ScheduleDetailRouteScreen({ route }: StaticScreenProps<ScheduleD
                         </View>
 
                         {matchedProjectThreads.length > 0 ? (
-                          matchedProjectThreads.map((thread) => (
-                            <View
-                              key={`${thread.environmentId}:${thread.id}`}
-                              className="gap-2.5 rounded-[20px] border border-border bg-card p-4"
-                            >
-                              <View className="flex-row items-center justify-between gap-2">
+                          matchedProjectThreads.map((thread) => {
+                            const runtimeStatus = thread.runtime?.status ?? null;
+                            const threadStatus: ScheduleOccurrenceStatus = isThreadStatusRunning(
+                              runtimeStatus,
+                            )
+                              ? "running"
+                              : runtimeStatus === "failed" || thread.latestRun?.status === "failed"
+                                ? "failed"
+                                : thread.latestRun?.status === "interrupted" ||
+                                    thread.latestRun?.status === "cancelled"
+                                  ? "skipped"
+                                  : "completed";
+                            const needsApproval = Boolean(
+                              thread.hasPendingApprovals ||
+                              thread.pendingSubagentRequest === "approval",
+                            );
+                            const needsInput =
+                              !needsApproval &&
+                              Boolean(
+                                thread.hasPendingUserInput ||
+                                thread.pendingSubagentRequest === "user_input",
+                              );
+                            const runKey = `host-thread:${thread.id}`;
+                            const scheduledAt = thread.createdAt ?? thread.updatedAt;
+                            const isUnread = isTaskRunUnread(
+                              {
+                                status: threadStatus,
+                                scheduledAt,
+                                startedAt: thread.createdAt ?? null,
+                                completedAt: thread.latestRun?.completedAt ?? null,
+                                threadLastVisitedAt: thread.lastVisitedAt ?? null,
+                              },
+                              { localOverride: localRunReadState[runKey] },
+                            );
+                            const presentation = resolveMobileTaskRunRowPresentation({
+                              status: threadStatus,
+                              needsApproval,
+                              needsInput,
+                              isUnread,
+                              t,
+                            });
+
+                            return (
+                              <View
+                                key={`${thread.environmentId}:${thread.id}`}
+                                className={cn(
+                                  "gap-2.5 rounded-[20px] border bg-card p-4",
+                                  presentation.cardBorderClassName,
+                                )}
+                              >
+                                <View className="flex-row items-center justify-between gap-2">
+                                  <StatusPill {...presentation.statusTone} size="compact" />
+                                  <Text className="text-2xs tabular-nums text-foreground-muted">
+                                    {formatRelativeTime(thread.updatedAt, locale)}
+                                  </Text>
+                                </View>
+
                                 <Text
                                   textRole="body"
-                                  className="min-w-0 flex-1 font-t3-medium text-foreground"
+                                  className={cn(
+                                    presentation.titleBold && "font-t3-medium",
+                                    presentation.titleColorClassName,
+                                  )}
                                   numberOfLines={1}
                                 >
                                   {thread.title || t("Scheduled session", "定时执行会话")}
                                 </Text>
-                                <Text className="text-2xs tabular-nums text-foreground-muted">
-                                  {formatRelativeTime(thread.updatedAt, locale)}
-                                </Text>
-                              </View>
 
-                              <View className="flex-row">
-                                <ActionPillButton
-                                  tone="secondary"
-                                  icon="text.bubble"
-                                  label={t("Open execution session", "进入执行会话")}
-                                  onPress={() => openThreadById(thread.id)}
-                                />
+                                <View className="flex-row">
+                                  <ActionPillButton
+                                    tone="secondary"
+                                    icon="text.bubble"
+                                    label={t("Open execution session", "进入执行会话")}
+                                    onPress={() => {
+                                      syncDetailRunRead({
+                                        key: runKey,
+                                        scheduledAt,
+                                        startedAt: thread.createdAt ?? null,
+                                        completedAt: thread.latestRun?.completedAt ?? null,
+                                        threadId: thread.id,
+                                      });
+                                      openThreadById(thread.id);
+                                    }}
+                                  />
+                                </View>
                               </View>
-                            </View>
-                          ))
+                            );
+                          })
                         ) : unifiedItem.threadId === null ? (
                           <EmptyState
                             title={t("No execution sessions yet", "暂无关联执行会话")}

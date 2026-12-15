@@ -65,21 +65,21 @@ function triggerToneClassName(tone: VersionBadgeTone, onBackdrop: boolean): stri
   }
 }
 
-export const SidebarVersionBadge = memo(function SidebarVersionBadge({
+export const SidebarInboxButton = memo(function SidebarInboxButton({
   onBackdrop = false,
+  size = "xs",
 }: {
   readonly onBackdrop?: boolean;
+  readonly size?: "xs" | "sm" | "md";
 }) {
   const gt = useGT();
-  const resolveMessage = useMessages();
   const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
   const { isMobile, setOpenMobile } = useSidebar();
-  const updates = useSidebarUpdates();
   const pendingInboxCount = useSidebarInboxPendingCount();
-  const [open, setOpen] = useState(false);
-  const [historyOpen, setHistoryOpen] = useState(false);
   const isInboxOpen = pathname === "/inbox";
+
+  if (!hasBotvisFeature) return null;
 
   const handleToggleInbox = () => {
     if (isMobile) setOpenMobile(false);
@@ -95,6 +95,79 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
   };
 
   const inboxLabel = pendingInboxCount > 0 ? `${gt("Inbox")} (${pendingInboxCount})` : gt("Inbox");
+  const sizeClassName =
+    size === "md"
+      ? pendingInboxCount > 0
+        ? "h-8 px-2.5"
+        : "size-8 px-0"
+      : size === "sm"
+        ? pendingInboxCount > 0
+          ? "h-7 px-2"
+          : "size-7 px-0"
+        : pendingInboxCount > 0
+          ? "h-5 px-1.5"
+          : "h-5 w-5 px-0";
+  const iconClassName = size === "md" ? "size-4" : size === "sm" ? "size-3.5" : "size-3";
+  const countClassName = size === "xs" ? "text-3xs" : "text-2xs";
+
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            data-testid="sidebar-inbox-button"
+            data-active={isInboxOpen ? "true" : undefined}
+            aria-label={inboxLabel}
+            aria-pressed={isInboxOpen}
+            onClick={handleToggleInbox}
+            className={cn(
+              "inline-flex shrink-0 cursor-pointer items-center justify-center gap-1 rounded-full border transition-[background-color,border-color,color,transform] duration-150 outline-none [-webkit-app-region:no-drag] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              size !== "xs" && "active:scale-95",
+              sizeClassName,
+              isInboxOpen
+                ? onBackdrop
+                  ? "border-white/35 bg-white/20 text-white"
+                  : "border-sidebar-foreground/30 bg-sidebar-foreground/12 text-sidebar-foreground"
+                : pendingInboxCount > 0
+                  ? onBackdrop
+                    ? "border-warning/40 bg-warning/20 text-white hover:bg-warning/30"
+                    : "border-warning/30 bg-warning-surface text-warning-foreground hover:border-warning/45 hover:bg-warning/15"
+                  : onBackdrop
+                    ? "border-transparent text-white/75 hover:border-white/20 hover:bg-white/10 hover:text-white"
+                    : size === "xs"
+                      ? "border-sidebar-border/70 bg-sidebar-row-hover/45 text-sidebar-muted-foreground hover:border-sidebar-border hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                      : "border-sidebar-border/75 bg-sidebar-row-hover/55 text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
+            )}
+          />
+        }
+      >
+        <InboxIcon aria-hidden className={cn(iconClassName, "shrink-0")} />
+        {pendingInboxCount > 0 ? (
+          <span className={cn("font-mono leading-none font-semibold tabular-nums", countClassName)}>
+            {pendingInboxCount > 99 ? "99+" : pendingInboxCount}
+          </span>
+        ) : null}
+      </TooltipTrigger>
+      <TooltipPopup side="bottom">{inboxLabel}</TooltipPopup>
+    </Tooltip>
+  );
+});
+
+export const SidebarVersionBadge = memo(function SidebarVersionBadge({
+  onBackdrop = false,
+  showInbox = true,
+}: {
+  readonly onBackdrop?: boolean;
+  readonly showInbox?: boolean;
+}) {
+  const gt = useGT();
+  const resolveMessage = useMessages();
+  const navigate = useNavigate();
+  const { isMobile, setOpenMobile } = useSidebar();
+  const updates = useSidebarUpdates();
+  const [open, setOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
 
   const bridge = typeof window === "undefined" ? undefined : window.desktopBridge;
   const hasDesktopBridge = Boolean(bridge);
@@ -155,7 +228,7 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
 
   return (
     <>
-      <div className="pointer-events-auto inline-flex h-5 max-w-full min-w-0 items-center gap-2 [-webkit-app-region:no-drag] group-data-[sidebar-compact=true]/sidebar-wrapper:hidden">
+      <div className="pointer-events-auto inline-flex h-5 max-w-full min-w-0 items-center gap-1.5 [-webkit-app-region:no-drag] group-data-[sidebar-compact=true]/sidebar-wrapper:hidden">
         <T3Wordmark aria-hidden className="size-3.5 shrink-0 rounded-xs" />
         <Popover open={open} onOpenChange={setOpen}>
           <PopoverTrigger
@@ -166,7 +239,7 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
                 data-version-badge-tone={presentation.tone}
                 aria-label={triggerAriaLabel}
                 className={cn(
-                  "inline-flex h-5 max-w-full min-w-0 shrink-0 cursor-pointer items-center gap-1 rounded-full border px-1.5 text-2xs leading-none font-medium transition-colors outline-none",
+                  "inline-flex h-5 max-w-full min-w-0 shrink cursor-pointer items-center gap-1 overflow-hidden rounded-full border px-1.5 text-2xs leading-none font-medium transition-colors outline-none",
                   "focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                   triggerToneClassName(presentation.tone, onBackdrop),
                 )}
@@ -183,7 +256,7 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
               <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning" />
             ) : null}
 
-            <span className="shrink-0 font-mono whitespace-nowrap tabular-nums tracking-tight">
+            <span className="min-w-0 truncate font-mono whitespace-nowrap tabular-nums tracking-tight">
               {presentation.compactVersion}
             </span>
 
@@ -484,45 +557,7 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
           </PopoverPopup>
         </Popover>
 
-        {hasBotvisFeature ? (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <button
-                  type="button"
-                  data-testid="sidebar-inbox-button"
-                  data-active={isInboxOpen ? "true" : undefined}
-                  aria-label={inboxLabel}
-                  aria-pressed={isInboxOpen}
-                  onClick={handleToggleInbox}
-                  className={cn(
-                    "inline-flex h-5 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-full border transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                    pendingInboxCount > 0 ? "px-1.5" : "w-5 px-0",
-                    isInboxOpen
-                      ? onBackdrop
-                        ? "border-white/35 bg-white/20 text-white"
-                        : "border-sidebar-foreground/30 bg-sidebar-foreground/12 text-sidebar-foreground"
-                      : pendingInboxCount > 0
-                        ? onBackdrop
-                          ? "border-warning/40 bg-warning/20 text-white hover:bg-warning/30"
-                          : "border-warning/30 bg-warning-surface text-warning-foreground hover:border-warning/45 hover:bg-warning/15"
-                        : onBackdrop
-                          ? "border-transparent text-white/75 hover:border-white/20 hover:bg-white/10 hover:text-white"
-                          : "border-sidebar-border/70 bg-sidebar-row-hover/45 text-sidebar-muted-foreground hover:border-sidebar-border hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
-                  )}
-                />
-              }
-            >
-              <InboxIcon aria-hidden className="size-3 shrink-0" />
-              {pendingInboxCount > 0 ? (
-                <span className="font-mono text-3xs leading-none font-semibold tabular-nums">
-                  {pendingInboxCount > 99 ? "99+" : pendingInboxCount}
-                </span>
-              ) : null}
-            </TooltipTrigger>
-            <TooltipPopup side="bottom">{inboxLabel}</TooltipPopup>
-          </Tooltip>
-        ) : null}
+        {showInbox ? <SidebarInboxButton onBackdrop={onBackdrop} size="xs" /> : null}
       </div>
 
       <ReleaseHistoryDialog

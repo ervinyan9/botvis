@@ -1208,12 +1208,14 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
     });
 
     // Creating a new secret from Node must populate secret_ref NOT NULL and preserve existing entries/records.
+    const botId = "fvr-song-library";
     const saved = vault.upsertSecret({
       key: "fvr/song-library-local-secret",
       label: "FVR Song Library Secret",
       value: "fvr_secret_value_2026",
       kind: "api_key",
-      scope: "global",
+      scope: "bot",
+      botId,
     });
     expect(saved.created).toBe(true);
     expect(saved.secret.secretRef).toBe("secret://fvr/song-library-local-secret");
@@ -1230,9 +1232,9 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
     expect(vault.resolveSecretForRuntime({ secretRef: "secret://legacy/node-token" }).value).toBe(
       "legacy_node_secret",
     );
-    expect(
-      vault.resolveSecretForRuntime({ secretRef: "secret://fvr/song-library-local-secret" }).value,
-    ).toBe("fvr_secret_value_2026");
+    expect(vault.resolveSecretForRuntime({ secretRef: saved.secret.secretRef, botId }).value).toBe(
+      "fvr_secret_value_2026",
+    );
 
     // Verify canonical Go-compatible vault file structure (entries[key] + AAD=key).
     const parsedFile = JSON.parse(NodeFS.readFileSync(layout.vaultFilePath, "utf8")) as {
@@ -1262,6 +1264,192 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
       decipher.final(),
     ]).toString("utf8");
     expect(decryptedAsGo).toBe("fvr_secret_value_2026");
+
+    const { key, secretRef } = saved.secret;
+    const rotated = vault.upsertSecret({ key, value: "rotated-test-value" });
+    expect(rotated.updated).toBe(true);
+    expect(vault.listAccessibleSecrets({ botId, query: key })).toMatchObject([
+      { id: saved.secret.id, secretRef, scope: "bot", botId },
+    ]);
+    expect(vault.resolveSecretForRuntime({ secretRef, botId }).value).toBe("rotated-test-value");
+    for (const caller of [{ botId: "other-bot" }, {}]) {
+      expect(vault.listAccessibleSecrets({ ...caller, query: key })).toEqual([]);
+      expect(() => vault.resolveSecretForRuntime({ ...caller, secretRef })).toThrow(
+        SecretAccessDeniedError,
+      );
+    }
+
+    // Metadata-only secret missing from secrets.vault.enc reports hasValue=false until populated.
+    store.database.handle
+      .prepare(
+        `INSERT INTO secret_metadata
+          (id, key, secret_ref, label, kind, scope, created_at, updated_at)
+         VALUES ('sec_missing_val', 'missing/key', 'secret://missing/key', 'Missing Key', 'api_key', 'global', '2026-12-04T09:00:00.000Z', '2026-12-04T09:00:00.000Z')`,
+      )
+      .run();
+    const listed = vault.listSecrets();
+    expect(listed.find((s) => s.key === "fvr/song-library-local-secret")?.hasValue).toBe(true);
+    expect(listed.find((s) => s.key === "legacy/node-token")?.hasValue).toBe(true);
+    expect(listed.find((s) => s.key === "missing/key")?.hasValue).toBe(false);
+
+    const restored = vault.updateSecret("sec_missing_val", { value: "restored_val_123" });
+    expect(restored.hasValue).toBe(true);
+    expect(vault.getSecretMetadata("missing/key")?.hasValue).toBe(true);
+
+    // Expiration support: default null, expiresInDays, explicit YYYY-MM-DD, expired rejection, clear.
+    const defaultNoExpiry = vault.createSecret({
+      key: "exp/default",
+      value: "val-default",
+    });
+    expect(defaultNoExpiry.expiresAt).toBeNull();
+
+    const byDays = vault.createSecret({
+      key: "exp/by-days",
+      value: "val-days",
+      expiresInDays: 30,
+    });
+    expect(byDays.expiresAt).toBeTruthy();
+
+    const expiredSecret = vault.createSecret({
+      key: "exp/already-expired",
+      value: "val-expired",
+      expiresAt: "2020-01-15",
+    });
+    expect(expiredSecret.expiresAt).toBe("2020-01-15T23:59:59.999Z");
+    try {
+      vault.resolveSecretForRuntime({ secretRef: expiredSecret.secretRef });
+      throw new Error("expected expired secret resolution to fail");
+    } catch (err) {
+      expect(err).toBeInstanceOf(SecretAccessDeniedError);
+      expect((err as SecretAccessDeniedError).code).toBe("SECRET_EXPIRED");
+      expect((err as SecretAccessDeniedError).message).toContain("2020-01-15");
+    }
+
+    // Explicit date takes precedence over sibling null, and null clears expiration.
+    const renewed = vault.updateSecret(expiredSecret.id, {
+      expiresAt: "2099-06-30",
+      expiresInDays: null,
+    });
+    expect(renewed.expiresAt).toBe("2099-06-30T23:59:59.999Z");
+    expect(vault.resolveSecretForRuntime({ secretRef: expiredSecret.secretRef }).value).toBe(
+      "val-expired",
+    );
+
+    const cleared = vault.updateSecret(expiredSecret.id, { expiresAt: null });
+    expect(cleared.expiresAt).toBeNull();
+
+    store.close();
+  });
+
+  it("archives, unarchives, auto-archives scheduled runs after 7d, and compacts cold conversations after 15d keeping summaries", () => {
+    const dir = makeTempDir("conv-maintenance-");
+    const now = new Date("2026-12-15T12:00:00.000Z");
+    const store = new BotvisProjectionsStore({
+      dbPath: NodePath.join(dir, "botvis.sqlite"),
+      now: () => now,
+    });
+
+    const daysAgo = (days: number) => new Date(now.getTime() - days * 86_400_000).toISOString();
+
+    // Primary bot conversation (even if 30 days old, must never be auto-archived or compacted).
+    store.inbox.createConversation({
+      id: "conv-bot-main",
+      botId: "bot-ops",
+      title: "Ops Bot Main",
+      createdAt: daysAgo(30),
+      updatedAt: daysAgo(30),
+    });
+    // Recent scheduled conversation (2 days old -> stays active).
+    store.inbox.createConversation({
+      id: "conv_sched_recent",
+      botId: "bot-ops",
+      title: "Daily Digest (2d ago)",
+      createdAt: daysAgo(2),
+      updatedAt: daysAgo(2),
+    });
+    // 10-day-old scheduled conversation -> auto-archived, NOT yet compacted (< 15d).
+    store.inbox.createConversation({
+      id: "conv_sched_10d",
+      botId: "bot-ops",
+      title: "Daily Digest (10d ago)",
+      createdAt: daysAgo(10),
+      updatedAt: daysAgo(10),
+    });
+    // 20-day-old scheduled conversation with messages -> auto-archived AND compacted with summary!
+    store.inbox.createConversation({
+      id: "conv_sched_20d",
+      botId: "bot-ops",
+      title: "Daily Digest (20d ago)",
+      createdAt: daysAgo(20),
+      updatedAt: daysAgo(20),
+    });
+    store.inbox.addConversationMessage({
+      conversationId: "conv_sched_20d",
+      senderType: "user",
+      senderId: "local-user",
+      content: "Generate morning metrics report for YouTube channel",
+    });
+    store.inbox.addConversationMessage({
+      conversationId: "conv_sched_20d",
+      senderType: "bot",
+      senderId: "bot-ops",
+      content: "Published 3 videos; total views +18% week-over-week.",
+    });
+    // Reset updated_at to 20d ago after adding fixture messages.
+    store.database.handle
+      .prepare("UPDATE conversations SET updated_at = ? WHERE id = ?")
+      .run(daysAgo(20), "conv_sched_20d");
+
+    // Protected unread scheduled conversation (20d old) must be skipped.
+    store.inbox.createConversation({
+      id: "conv_sched_unread_20d",
+      botId: "bot-ops",
+      title: "Unread Scheduled Run",
+      createdAt: daysAgo(20),
+      updatedAt: daysAgo(20),
+    });
+
+    const result = store.inbox.runConversationMaintenance({
+      trigger: "manual",
+      scheduleAutoArchiveAfterDays: 7,
+      conversationAutoArchiveAfterDays: null,
+      compactAfterDays: 15,
+      protectedConversationIds: new Set(["conv_sched_unread_20d"]),
+      now,
+    });
+
+    expect(result.archivedIds.sort()).toEqual(["conv_sched_10d", "conv_sched_20d"]);
+    expect(result.compactedIds).toEqual(["conv_sched_20d"]);
+    expect(result.purgedMessageCount).toBe(2);
+
+    expect(store.inbox.getConversation("conv-bot-main")?.archivedAt).toBeNull();
+    expect(store.inbox.getConversation("conv_sched_recent")?.archivedAt).toBeNull();
+    expect(store.inbox.getConversation("conv_sched_unread_20d")?.archivedAt).toBeNull();
+
+    const archived10d = store.inbox.getConversation("conv_sched_10d");
+    expect(archived10d?.archivedAt).toBeTruthy();
+    expect(archived10d?.compactedAt).toBeNull();
+
+    const compacted20d = store.inbox.getConversation("conv_sched_20d");
+    expect(compacted20d?.archivedAt).toBeTruthy();
+    expect(compacted20d?.compactedAt).toBeTruthy();
+    expect(compacted20d?.compactedSummary).toContain("morning metrics report");
+    expect(compacted20d?.compactedSummary).toContain("Published 3 videos");
+
+    const remainingMsgs = store.database.handle
+      .prepare("SELECT COUNT(*) AS c FROM conversation_messages WHERE conversation_id = ?")
+      .get("conv_sched_20d") as { c: number };
+    expect(remainingMsgs.c).toBe(0);
+
+    // Unarchive restores archived conversation and preserves compactedSummary.
+    const restored = store.inbox.unarchiveConversation("conv_sched_10d");
+    expect(restored?.archivedAt).toBeNull();
+
+    const stats = store.inbox.getConversationMaintenanceStats();
+    expect(stats.totalConversations).toBe(5);
+    expect(stats.archivedConversations).toBe(1);
+    expect(stats.compactedConversations).toBe(1);
+    expect(stats.databaseBytes).toBeGreaterThan(0);
 
     store.close();
   });

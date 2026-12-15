@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -676,6 +677,35 @@ func TestResolveTaskProposal(t *testing.T) {
 		t.Fatalf("unexpected task state after reopen: %+v", reopened.Task)
 	}
 
+	batchDismiss, err := svc.BatchTaskAction(ctx, domain.BatchTaskActionInput{
+		Action:  "dismiss_attention",
+		TaskIDs: []string{"task_finding_1"},
+		Reason:  "mobile_user_confirmed",
+	})
+	if err != nil {
+		t.Fatalf("batch dismiss_attention on idea proposal: %v", err)
+	}
+	if batchDismiss.Succeeded != 1 || len(batchDismiss.Items) != 1 || batchDismiss.Items[0].TaskStatus == nil || *batchDismiss.Items[0].TaskStatus != "done" {
+		t.Fatalf("unexpected batch dismiss result: %+v", batchDismiss)
+	}
+	detailAfterBatch, err := svc.GetTaskDetail(ctx, "task_finding_1")
+	if err != nil {
+		t.Fatalf("get task detail after dismiss_attention: %v", err)
+	}
+	if detailAfterBatch.Task.Status != "done" || detailAfterBatch.Task.NeedsAction {
+		t.Fatalf("unexpected task state after batch dismiss_attention: %+v", detailAfterBatch.Task)
+	}
+	propAfterBatch, ok := detailAfterBatch.Task.Metadata["inboxProposal"].(map[string]any)
+	if !ok || propAfterBatch["resolution"] != "acknowledged" || propAfterBatch["resolvedNote"] != "mobile_user_confirmed" {
+		t.Fatalf("unexpected inboxProposal after batch dismiss_attention: %+v", detailAfterBatch.Task.Metadata)
+	}
+
+	if _, err := svc.ResolveTaskProposal(ctx, "task_finding_1", domain.ResolveTaskProposalInput{
+		Decision: "reopen",
+	}); err != nil {
+		t.Fatalf("reopen before dismiss: %v", err)
+	}
+
 	dismissed, err := svc.ResolveTaskProposal(ctx, "task_finding_1", domain.ResolveTaskProposalInput{
 		Decision: "dismiss",
 	})
@@ -684,6 +714,82 @@ func TestResolveTaskProposal(t *testing.T) {
 	}
 	if dismissed.Task.Status != "cancelled" || dismissed.Task.NeedsAction {
 		t.Fatalf("unexpected task state after dismiss: %+v", dismissed.Task)
+	}
+}
+
+func TestConversationArchiveAndMaintenance(t *testing.T) {
+	ctx := context.Background()
+	st := openInboxTestStore(t)
+
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	svc := NewService(st, WithClock(func() time.Time { return now }))
+
+	botID := "bot-maint"
+	primary, err := svc.CreateConversation(ctx, domain.CreateConversationInput{
+		ID:    "conv-maint-main",
+		BotID: &botID,
+		Title: "Main Chat",
+	})
+	if err != nil {
+		t.Fatalf("create primary: %v", err)
+	}
+	oldSched, err := svc.CreateConversation(ctx, domain.CreateConversationInput{
+		ID:    "conv_sched_old_go",
+		BotID: &botID,
+		Title: "Old Scheduled Digest",
+	})
+	if err != nil {
+		t.Fatalf("create sched: %v", err)
+	}
+	oldISO := now.Add(-20 * 24 * time.Hour).Format(time.RFC3339Nano)
+	_, err = st.DB().ExecContext(
+		ctx,
+		`INSERT INTO conversation_messages (id, conversation_id, sequence, sender_type, sender_id, kind, content_ref, content, metadata, created_at)
+		 VALUES ('msg_old_1', ?, 1, 'bot', ?, 'text', '', 'Digest summary: 12 items checked.', '{}', ?)`,
+		oldSched.ID,
+		botID,
+		oldISO,
+	)
+	if err != nil {
+		t.Fatalf("insert message: %v", err)
+	}
+	if _, err := st.DB().ExecContext(ctx, "UPDATE conversations SET created_at = ?, updated_at = ? WHERE id IN (?, ?)", oldISO, oldISO, primary.ID, oldSched.ID); err != nil {
+		t.Fatalf("backdate conversations: %v", err)
+	}
+
+	report, err := svc.RunConversationMaintenance(ctx, domain.RunConversationMaintenanceInput{
+		Trigger: "manual",
+	})
+	if err != nil {
+		t.Fatalf("RunConversationMaintenance: %v", err)
+	}
+	if report.ArchivedCount != 1 || report.CompactedCount != 1 || report.PurgedMessageCount != 1 {
+		t.Fatalf("unexpected maintenance report: %+v", report)
+	}
+
+	gotPrimary, err := svc.GetConversation(ctx, primary.ID)
+	if err != nil || gotPrimary.ArchivedAt != nil {
+		t.Fatalf("primary conversation should never be auto-archived: %+v err=%v", gotPrimary, err)
+	}
+	gotSched, err := svc.GetConversation(ctx, oldSched.ID)
+	if err != nil || gotSched.ArchivedAt == nil || gotSched.CompactedAt == nil || gotSched.CompactedSummary == nil || !strings.Contains(*gotSched.CompactedSummary, "Digest summary") {
+		t.Fatalf("unexpected compacted sched conversation: %+v err=%v", gotSched, err)
+	}
+
+	// Default ListConversations hides archived; IncludeArchived shows it.
+	activeList, err := svc.ListConversations(ctx, domain.ConversationFilter{BotID: botID})
+	if err != nil || len(activeList) != 1 || activeList[0].ID != primary.ID {
+		t.Fatalf("unexpected active list: %+v err=%v", activeList, err)
+	}
+	allList, err := svc.ListConversations(ctx, domain.ConversationFilter{BotID: botID, IncludeArchived: true})
+	if err != nil || len(allList) != 2 {
+		t.Fatalf("unexpected all list: %+v err=%v", allList, err)
+	}
+
+	// Unarchive restores archived conversation.
+	restored, err := svc.UnarchiveConversation(ctx, oldSched.ID)
+	if err != nil || restored.ArchivedAt != nil {
+		t.Fatalf("unexpected restored conversation: %+v err=%v", restored, err)
 	}
 }
 

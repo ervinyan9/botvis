@@ -24,6 +24,7 @@ import { useSavedRemoteConnections } from "../../state/use-remote-environment-re
 import { useSettingsEnvironmentFilter } from "../settings/settings-environment-filter";
 import { useDefaultAgentSummaryValue } from "../settings/SettingsDefaultAgentRouteScreen";
 import { useAppUpdateStatus } from "../updates/useAppUpdateStatus";
+import { useNativeAppUpdate } from "../updates/useNativeAppUpdate";
 import { useBotvisMobileText } from "./i18n";
 import {
   closeQuickSettingsDrawer,
@@ -81,11 +82,19 @@ function DrawerRow(props: { readonly item: QuickSettingItem; readonly isLast: bo
 
 function VersionFooter({ onPress }: { readonly onPress: () => void }) {
   const { versionLabel, status, statusLabel } = useAppUpdateStatus();
+  const nativeUpdate = useNativeAppUpdate();
   const t = useBotvisMobileText();
+  const nativeAvailable = nativeUpdate.available;
+  const footerStatusLabel = nativeAvailable
+    ? t(
+        `App update v${nativeAvailable.latestVersion} available`,
+        `发现新版安装包 v${nativeAvailable.latestVersion}`,
+      )
+    : statusLabel;
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`${t("About Botvis", "关于 Botvis")}, ${versionLabel}, ${statusLabel}`}
+      accessibilityLabel={`${t("About Botvis", "关于 Botvis")}, ${versionLabel}, ${footerStatusLabel}`}
       onPress={onPress}
       className="flex-row items-center gap-3 border-t border-border-subtle px-5 py-3 active:opacity-70"
     >
@@ -94,15 +103,27 @@ function VersionFooter({ onPress }: { readonly onPress: () => void }) {
           Botvis {versionLabel}
         </Text>
         <View className="flex-row items-center gap-1.5">
-          {status === "current" ? (
+          {nativeAvailable ? (
+            <SymbolView
+              name="arrow.up.circle"
+              size={14}
+              tintColorClassName="accent-warning-foreground"
+            />
+          ) : status === "current" ? (
             <SymbolView
               name="checkmark.circle.fill"
               size={14}
               tintColorClassName="accent-adaptive-emerald-600-400"
             />
           ) : null}
-          <Text textRole="caption" className="shrink text-foreground-muted">
-            {statusLabel}
+          <Text
+            textRole="caption"
+            className={cn(
+              "shrink",
+              nativeAvailable ? "font-t3-medium text-warning-foreground" : "text-foreground-muted",
+            )}
+          >
+            {footerStatusLabel}
           </Text>
         </View>
       </View>

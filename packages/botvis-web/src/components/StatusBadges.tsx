@@ -7,17 +7,28 @@ import type {
   RiskLevel,
   RunStatus,
   ScheduleOccurrenceStatus,
+  Task,
   TaskStatus,
 } from "@botvis/contracts";
 
+import { isPendingInboxProposal, readInboxProposal } from "../contracts.ts";
 import { useBotvisLocale } from "../i18n.ts";
 
-type StatusTone = "signal" | "error" | "warning" | "active" | "success" | "neutral" | "role";
+export type StatusTone =
+  | "signal"
+  | "error"
+  | "warning"
+  | "info"
+  | "active"
+  | "success"
+  | "neutral"
+  | "role";
 
 const TONE_SURFACE: Readonly<Record<StatusTone, string>> = {
   signal: "border-border bg-card text-foreground",
   error: "border-destructive/30 bg-card text-destructive-foreground",
   warning: "border-border bg-card text-warning-foreground",
+  info: "border-sky-500/30 bg-card text-sky-700 dark:text-sky-300",
   active: "border-border bg-card text-foreground",
   success: "border-border bg-card text-foreground",
   neutral: "border-border bg-muted/60 text-muted-foreground",
@@ -28,6 +39,7 @@ const TONE_DOT: Readonly<Record<Exclude<StatusTone, "role">, string>> = {
   signal: "bg-[var(--botvis-signal,#e54826)]",
   error: "bg-destructive",
   warning: "bg-amber-500",
+  info: "bg-sky-500",
   active: "bg-foreground",
   success: "bg-emerald-600 dark:bg-emerald-500",
   neutral: "bg-muted-foreground/55",
@@ -78,12 +90,70 @@ const TASK_STATUS_TONE: Readonly<Record<TaskStatus, StatusTone>> = {
   cancelled: "neutral",
 };
 
-export function TaskStatusBadge({ status }: { readonly status: TaskStatus }) {
-  const locale = useBotvisLocale();
+export type TaskStatusBadgeTask = Pick<Task, "status"> & {
+  readonly needsAction?: boolean | undefined;
+  readonly metadata?: Task["metadata"] | undefined;
+  readonly archivedAt?: Task["archivedAt"] | undefined;
+};
+
+export interface ResolvedTaskStatusBadge {
+  readonly tone: StatusTone;
+  readonly labelEn: string;
+  readonly labelZh: string;
+}
+
+export function resolveTaskStatusBadge(
+  status: TaskStatus,
+  task?: TaskStatusBadgeTask | null,
+): ResolvedTaskStatusBadge {
+  if (task) {
+    const proposal = readInboxProposal(task);
+    if (proposal) {
+      if (
+        task.needsAction !== undefined &&
+        isPendingInboxProposal({
+          status: task.status,
+          needsAction: task.needsAction,
+          metadata: task.metadata,
+          archivedAt: task.archivedAt ?? null,
+        })
+      ) {
+        return proposal.kind === "finding"
+          ? { tone: "info", labelEn: "Needs Review", labelZh: "待查看" }
+          : { tone: "warning", labelEn: "Action Needed", labelZh: "待确认" };
+      }
+      if (proposal.resolution && status === "idea") {
+        if (proposal.resolution === "acknowledged") {
+          return { tone: "success", labelEn: "Acknowledged", labelZh: "已知悉" };
+        }
+        if (proposal.resolution === "accepted") {
+          return { tone: "success", labelEn: "Accepted", labelZh: "已接受" };
+        }
+        return { tone: "neutral", labelEn: "Dismissed", labelZh: "已忽略" };
+      }
+    }
+  }
+
   const label = TASK_STATUS_LABEL[status];
+  return {
+    tone: TASK_STATUS_TONE[status] ?? "neutral",
+    labelEn: label ? label[0] : status,
+    labelZh: label ? label[1] : status,
+  };
+}
+
+export function TaskStatusBadge({
+  status,
+  task,
+}: {
+  readonly status: TaskStatus;
+  readonly task?: TaskStatusBadgeTask | null | undefined;
+}) {
+  const locale = useBotvisLocale();
+  const resolved = resolveTaskStatusBadge(status, task);
   return (
-    <TactileStatusBadge tone={TASK_STATUS_TONE[status] ?? "neutral"}>
-      {label ? (locale === "zh" ? label[1] : label[0]) : status}
+    <TactileStatusBadge tone={resolved.tone}>
+      {locale === "zh" ? resolved.labelZh : resolved.labelEn}
     </TactileStatusBadge>
   );
 }
