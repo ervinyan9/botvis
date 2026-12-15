@@ -89,7 +89,9 @@ function readExistingManifest(filePath) {
 }
 
 export function buildMobileNativeManifest({
-  existing = null,
+  existing = /** @type {{schemaVersion?: number, ios?: Record<string, unknown>, android?: Record<string, unknown>} | null} */ (
+    null
+  ),
   version = "",
   releaseUrl = "",
   artifactsDir = "",

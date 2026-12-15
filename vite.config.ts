@@ -45,10 +45,8 @@ const TEST_EXCLUDE = [
   "**/.{idea,git,cache,output,temp}/**",
 ];
 
-// Directories whose tests belong to a package's own test config. desktop also
-// owns the kde-snap-shot tests through its `include`.
+// Directories whose tests belong to a package's own test config.
 const TEST_CONFIG_PACKAGES = [
-  "apps/desktop",
   "apps/mobile",
   "apps/server",
   "apps/web",

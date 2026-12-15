@@ -4,6 +4,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -170,7 +171,10 @@ it.effect("installs from R2 mirror without invoking npm", () =>
     expect(commands.every((cmd) => cmd !== "npm" && cmd !== "pnpm")).toBe(true);
     expect(yield* isDeviceHubInstalled(baseDir)).toBe(true);
     expect(yield* fs.exists(paths.entryPath)).toBe(true);
-  }).pipe(Effect.scoped, Effect.provide(ProcessRunner.layer), Effect.provide(NodeServices.layer)),
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(NodeServices.layer))),
+  ),
 );
 
 it.effect("falls back to npm install when R2 mirror fails SHA-256 verification", () =>

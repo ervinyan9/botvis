@@ -9,11 +9,9 @@ import * as NodePath from "node:path";
 
 import { MOBILE_SKIPPED, mobileDepsInstalled } from "./lib/mobile-app.ts";
 
-// Desktop only depends on gt-i18n, so the gt CLI hides `generate` there; its script adds it back.
 const GENERATE: Record<string, readonly [string, ...string[]]> = {
   "apps/web": ["node_modules/.bin/gt", "generate"],
   "apps/mobile": ["node_modules/.bin/gt", "generate"],
-  "apps/desktop": [process.execPath, "scripts/i18n-generate.mjs"],
 };
 
 // JSX entries (`<T>`) are arrays and objects, so values compare by their JSON text.

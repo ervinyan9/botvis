@@ -894,6 +894,7 @@ it("readThread and sendToThread reach threads in other projects", async () => {
               tasks: [
                 {
                   id: "task-foreign",
+                  schedule: { type: "interval", everyMs: 3_600_000 },
                   projectId: foreignProjectId,
                   runtimeMode: "approval-required",
                   interactionMode: "default",

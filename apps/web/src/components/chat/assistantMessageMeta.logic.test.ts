@@ -22,7 +22,6 @@ describe("assistantMessageMeta.logic", () => {
     const provider: ServerProvider = {
       instanceId,
       driver: ProviderDriverKind.make("antigravity"),
-      provider: "antigravity",
       displayName: "Antigravity (dichtlulla@gmail.com)",
       enabled: true,
       installed: true,
@@ -48,7 +47,6 @@ describe("assistantMessageMeta.logic", () => {
         providerInstanceId: instanceId,
         modelSelection: {
           instanceId,
-          provider: "antigravity",
           model: "gemini-4-neon",
           options: [{ id: "reasoningEffort", value: "medium" }],
         },

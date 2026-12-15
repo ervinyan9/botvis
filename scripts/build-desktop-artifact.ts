@@ -35,8 +35,6 @@ import {
   UPCOMPUTER_SUPPORT_EMAIL,
 } from "@t3tools/shared/upcomputerIdentity";
 import rootPackageJson from "../package.json" with { type: "json" };
-import desktopPackageJson from "../apps/desktop/package.json" with { type: "json" };
-import gnomeCaptureBundle from "../apps/desktop/gnome-extension/bundle.json" with { type: "json" };
 import serverPackageJson from "../apps/server/package.json" with { type: "json" };
 
 import {
@@ -1121,6 +1119,12 @@ export const DESKTOP_EXTRA_RESOURCES = [
     to: "resource-monitor",
   },
 ] as const;
+// Shared CLI packaging imports this module without the legacy Electron workspace.
+const legacyRequire = NodeModule.createRequire(import.meta.url);
+function gnomeCaptureFiles(): string[] {
+  return legacyRequire("../apps/desktop/gnome-extension/bundle.json").files;
+}
+
 export const LINUX_CAPTURE_EXTRA_RESOURCES = [
   {
     from: "apps/desktop/prod-resources/hyprland-capture",
@@ -1133,7 +1137,9 @@ export const LINUX_CAPTURE_EXTRA_RESOURCES = [
   {
     from: "apps/desktop/gnome-extension",
     to: "gnome-extension",
-    filter: gnomeCaptureBundle.files,
+    get filter() {
+      return gnomeCaptureFiles();
+    },
   },
 ] as const;
 export const LINUX_BROWSER_SECRET_EXTRA_RESOURCES = [
@@ -2853,7 +2859,7 @@ export function resolveDesktopProductName(version: string): string {
   if (localBuild) return localBuild.appName;
   return resolveDesktopUpdateChannel(version) === "nightly"
     ? UPCOMPUTER_NIGHTLY_DESKTOP_PRODUCT_NAME
-    : (desktopPackageJson.productName ?? UPCOMPUTER_DESKTOP_PRODUCT_NAME);
+    : UPCOMPUTER_DESKTOP_PRODUCT_NAME;
 }
 
 // Electron finds its helper apps by the raw CFBundleName, so that stays the
@@ -3784,6 +3790,8 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     });
   }
 
+  const desktopPackageJson: { dependencies: Record<string, string> & { electron: string } } =
+    legacyRequire("../apps/desktop/package.json");
   const electronVersion = desktopPackageJson.dependencies.electron;
 
   const serverDependencies = serverPackageJson.dependencies;
@@ -3930,7 +3938,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   if (options.platform === "linux") {
     const extensionDir = path.join(stageAppDir, "apps/desktop/gnome-extension");
     yield* fs.makeDirectory(extensionDir, { recursive: true });
-    for (const file of gnomeCaptureBundle.files) {
+    for (const file of gnomeCaptureFiles()) {
       yield* fs.copyFile(
         path.join(repoRoot, "apps/desktop/gnome-extension", file),
         path.join(extensionDir, file),

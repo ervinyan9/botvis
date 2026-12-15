@@ -384,7 +384,7 @@ it("applies configured model_reasoning_effort when the model supports it", () =>
   const reasoning = applied[0]?.capabilities?.optionDescriptors?.find(
     (option) => option.id === "reasoningEffort",
   );
-  assert.strictEqual(reasoning?.type, "select");
+  assert(reasoning?.type === "select");
   assert.strictEqual(reasoning.currentValue, "high");
   assert.deepStrictEqual(
     reasoning.options.filter((option) => option.isDefault).map((option) => option.id),
@@ -395,6 +395,6 @@ it("applies configured model_reasoning_effort when the model supports it", () =>
   const unchanged = unsupported[0]?.capabilities?.optionDescriptors?.find(
     (option) => option.id === "reasoningEffort",
   );
-  assert.strictEqual(unchanged?.type, "select");
+  assert(unchanged?.type === "select");
   assert.strictEqual(unchanged.currentValue, "medium");
 });

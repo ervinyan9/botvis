@@ -993,6 +993,7 @@ describe("feature search groups", () => {
   it("shows root feature groups before actions and replaces them with full search groups when querying", () => {
     const bot1 = {
       kind: "action" as const,
+      icon: null,
       value: "botvis:bot:bot-1",
       title: "Ops Bot",
       searchTerms: ["Ops Bot", "bot"],
@@ -1000,6 +1001,7 @@ describe("feature search groups", () => {
     };
     const bot2 = {
       kind: "action" as const,
+      icon: null,
       value: "botvis:bot:bot-2",
       title: "Release Bot",
       searchTerms: ["Release Bot", "bot", "deploy"],
@@ -1007,6 +1009,7 @@ describe("feature search groups", () => {
     };
     const actionItem = {
       kind: "action" as const,
+      icon: null,
       value: "action:settings",
       title: "Open settings",
       searchTerms: ["settings"],

@@ -669,19 +669,15 @@ describe("withMessageSenderNote", () => {
     [
       thread,
       "Hi",
-      '[Up.computer: the agent in Up.computer thread "t" sent this message, not the user.]\n\nHi',
+      '[Botvis: the agent in Botvis thread "t" sent this message, not the user.]\n\nHi',
     ],
-    [
-      thread,
-      "",
-      '[Up.computer: the agent in Up.computer thread "t" sent this message, not the user.]',
-    ],
+    [thread, "", '[Botvis: the agent in Botvis thread "t" sent this message, not the user.]'],
     [thread, " /git/review staged", " /git/review staged"],
     [thread, "$deploy ship it", "$deploy ship it"],
     [
       thread,
       "$25 left",
-      '[Up.computer: the agent in Up.computer thread "t" sent this message, not the user.]\n\n$25 left',
+      '[Botvis: the agent in Botvis thread "t" sent this message, not the user.]\n\n$25 left',
     ],
     [
       {
@@ -694,17 +690,17 @@ describe("withMessageSenderNote", () => {
         },
       },
       "Hi",
-      '[Up.computer: the agent in Up.computer thread "r" on linked environment "e" sent this message, not the user.]\n\nHi',
+      '[Botvis: the agent in Botvis thread "r" on linked environment "e" sent this message, not the user.]\n\nHi',
     ],
     [
       { createdBy: "user", creationSource: "web", scheduledTaskId: ScheduledTaskId.make("s") },
       "Hi",
-      '[Up.computer: scheduled task "s" sent this prompt, not the user typing in this chat.]\n\nHi',
+      '[Botvis: scheduled task "s" sent this prompt, not the user typing in this chat.]\n\nHi',
     ],
     [
       { createdBy: "agent", creationSource: "mcp" },
       "Hi",
-      "[Up.computer: this message came through Up.computer's tools, not from the user typing in this chat.]\n\nHi",
+      "[Botvis: this message came through Botvis's tools, not from the user typing in this chat.]\n\nHi",
     ],
     [{ createdBy: "user", creationSource: "web" }, "Hi", "Hi"],
     [{ createdBy: "agent", creationSource: "server" }, "Hi", "Hi"],

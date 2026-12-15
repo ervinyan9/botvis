@@ -569,8 +569,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         undefined,
       );
 
-      // Up.computer: the executable and WM class are `upcomputer` (docs/branding.md).
-      assert.nestedPropertyVal(linux, "linux.desktop.entry.StartupWMClass", "upcomputer");
+      assert.nestedPropertyVal(linux, "linux.desktop.entry.StartupWMClass", "botvis");
     }),
   );
 
@@ -1457,15 +1456,22 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     ),
   );
 
-  it.effect("packages the macOS preview's PR bundle as untrusted", () =>
+  it.effect("keeps untrusted PR bundles out of trusted release builds", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const workflow = yield* fs.readFileString(
-        yield* path.fromFileUrl(
-          new URL("../.github/workflows/desktop-macos-preview-publish.yml", import.meta.url),
-        ),
-      );
+      const workflows = yield* path.fromFileUrl(new URL("../.github/workflows/", import.meta.url));
+      const preview = path.join(workflows, "desktop-macos-preview-publish.yml");
+      if (!(yield* fs.exists(preview))) {
+        const release = yield* fs.readFileString(path.join(workflows, "release-botvis.yml"));
+        const { on } = yield* Schema.decodeEffect(
+          fromYaml(Schema.Struct({ on: Schema.Record(Schema.String, Schema.Unknown) })),
+        )(release);
+        assert.sameMembers(Object.keys(on), ["push", "workflow_dispatch"]);
+        assert.deepEqual(on.push, { tags: ["v*", "nightly-*"] });
+        return;
+      }
+      const workflow = yield* fs.readFileString(preview);
       const { jobs } = yield* Schema.decodeEffect(
         fromYaml(
           Schema.Struct({
@@ -1578,7 +1584,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     });
 
     assert.deepStrictEqual(configuration, {
-      appId: "computer.up.upcomputer",
+      appId: "dev.botvis.desktop",
       teamId: "ABC1234567",
       rpDomains: ["example.clerk.accounts.dev"],
       provisioningProfilePath: "/tmp/t3code.provisionprofile",
@@ -1601,7 +1607,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       "clerk.example.com",
       "example.clerk.accounts.dev",
     ]);
-    assert.include(entitlements, "<string>ABC1234567.computer.up.upcomputer</string>");
+    assert.include(entitlements, "<string>ABC1234567.dev.botvis.desktop</string>");
     assert.include(entitlements, "<string>webcredentials:clerk.example.com</string>");
     assert.include(entitlements, "<string>webcredentials:example.clerk.accounts.dev</string>");
     assert.include(entitlements, "<key>com.apple.security.cs.allow-jit</key>");
@@ -1776,7 +1782,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         "Example Dev (ABCDE12345)",
       );
       const localTestMac = localTest.mac as Record<string, unknown>;
-      assert.equal(localTest.appId, "computer.up.upcomputer.localtest");
+      assert.equal(localTest.appId, "dev.botvis.desktop.localtest");
       assert.match(String(localTestMac.sign), /[\\/]scripts[\\/]sign-macos\.ts$/);
       assert.equal(localTestMac.identity, "Example Dev (ABCDE12345)");
       assert.isFalse(localTestMac.notarize);

@@ -157,6 +157,10 @@ export function isDisallowedUntrackedFile(filePath, sizeBytes = 0) {
   return { disallowed: false, reason: "" };
 }
 
+/**
+ * @param {string[]} files
+ * @param {(file: string) => number} getFileSizeBytes
+ */
 export function partitionUntrackedFiles(files, getFileSizeBytes) {
   const safe = [];
   const skipped = [];
