@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/yaakua/botvis/apps/desktop-wails/assets"
 )
 
 type recordedTrayEntry struct {
@@ -403,6 +405,16 @@ func TestResolveTrayStatusAndCountOnlyBadgeLabel(t *testing.T) {
 }
 
 func TestTintedTrayIconsPreserveAlphaAndApplyStatusColors(t *testing.T) {
+	baseImg, err := png.Decode(bytes.NewReader(assets.TrayIcon))
+	if err != nil {
+		t.Fatalf("decode base TrayIcon: %v", err)
+	}
+	baseBounds := baseImg.Bounds()
+	if baseBounds.Dx() < 64 || baseBounds.Dy() < 64 {
+		t.Fatalf("expected high-DPI tray icon >= 64x64 for crisp macOS Retina scaling, got %dx%d",
+			baseBounds.Dx(), baseBounds.Dy())
+	}
+
 	cases := []struct {
 		status   trayIconStatus
 		darkMode bool
@@ -425,6 +437,7 @@ func TestTintedTrayIconsPreserveAlphaAndApplyStatusColors(t *testing.T) {
 		b := img.Bounds()
 		foundTinted := false
 		foundWhiteEye := false
+		foundSmoothOuterAA := false
 		for y := b.Min.Y; y < b.Max.Y; y++ {
 			for x := b.Min.X; x < b.Max.X; x++ {
 				nrgba := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
@@ -437,6 +450,13 @@ func TestTintedTrayIconsPreserveAlphaAndApplyStatusColors(t *testing.T) {
 				if nrgba.R == 255 && nrgba.G == 255 && nrgba.B == 255 && nrgba.A == 255 {
 					foundWhiteEye = true
 				}
+				// Outer anti-aliased silhouette pixels with mid-high base alpha (128..249)
+				// must stay semi-transparent rather than snapping to opaque white-blended pixels.
+				_, _, _, baseA16 := baseImg.At(x, y).RGBA()
+				baseA := uint8(baseA16 >> 8)
+				if baseA >= 140 && baseA <= 220 && nrgba.A < 255 && nrgba.A > 120 {
+					foundSmoothOuterAA = true
+				}
 			}
 		}
 		if !foundTinted {
@@ -445,6 +465,9 @@ func TestTintedTrayIconsPreserveAlphaAndApplyStatusColors(t *testing.T) {
 		}
 		if !foundWhiteEye {
 			t.Fatalf("expected crisp white eye pixels for status %s (dark=%v)", tc.status, tc.darkMode)
+		}
+		if !foundSmoothOuterAA {
+			t.Fatalf("expected smooth semi-transparent anti-aliased outer edge pixels for status %s (dark=%v)", tc.status, tc.darkMode)
 		}
 	}
 }

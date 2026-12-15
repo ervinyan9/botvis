@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -56,7 +57,7 @@ var (
 	tintedTrayIconsDark  map[trayIconStatus][]byte
 )
 
-func renderTintedTrayIcon(basePNG []byte, tint color.NRGBA) []byte {
+func renderTintedTrayIcon(basePNG []byte, tint color.NRGBA, shadowOpacity float64) []byte {
 	src, err := png.Decode(bytes.NewReader(basePNG))
 	if err != nil {
 		return basePNG
@@ -71,9 +72,11 @@ func renderTintedTrayIcon(basePNG []byte, tint color.NRGBA) []byte {
 		}
 	}
 
-	// Flood-fill from the outer border to identify exterior transparent pixels.
-	// Any non-exterior transparent/semi-transparent pixels are interior eye cutouts,
-	// which we back with crisp white so the Botvis eyes stay legible over any wallpaper.
+	// Flood-fill from the outer border through all non-solid pixels (alpha < 250)
+	// so every anti-aliased outer silhouette pixel stays classified as exterior
+	// (preserving smooth alpha coverage instead of being flattened to opaque white),
+	// while fully enclosed interior eye cutouts stay !exterior and get backed with
+	// crisp white for contrast on any wallpaper.
 	exterior := make([]bool, w*h)
 	queue := make([]int, 0, w*2+h*2)
 	enqueue := func(x, y int) {
@@ -81,7 +84,7 @@ func renderTintedTrayIcon(basePNG []byte, tint color.NRGBA) []byte {
 			return
 		}
 		idx := y*w + x
-		if exterior[idx] || alphas[idx] >= 128 {
+		if exterior[idx] || alphas[idx] >= 250 {
 			return
 		}
 		exterior[idx] = true
@@ -104,13 +107,74 @@ func renderTintedTrayIcon(basePNG []byte, tint color.NRGBA) []byte {
 		enqueue(x, y+1)
 	}
 
+	// Build a continuous foreground silhouette coverage mask (1.0 across body and
+	// white eyes, smooth alpha/255 along the outer edge) and convolve with a
+	// resolution-scaled separable Gaussian kernel for a smooth, subtle contrast
+	// micro-shadow composited behind the icon with Porter-Duff source-over.
+	fgCov := make([]float64, w*h)
+	for i := range alphas {
+		if exterior[i] {
+			fgCov[i] = float64(alphas[i]) / 255.0
+		} else {
+			fgCov[i] = 1.0
+		}
+	}
+
+	maxDim := w
+	if h > maxDim {
+		maxDim = h
+	}
+	scale := float64(maxDim) / 44.0
+	sigma := math.Max(0.75, 0.85*scale)
+	radius := int(math.Ceil(sigma * 2.5))
+	kernel := make([]float64, radius*2+1)
+	var ksum float64
+	for i := -radius; i <= radius; i++ {
+		v := math.Exp(-float64(i*i) / (2.0 * sigma * sigma))
+		kernel[i+radius] = v
+		ksum += v
+	}
+	for i := range kernel {
+		kernel[i] /= ksum
+	}
+
+	tmp := make([]float64, w*h)
+	for y := 0; y < h; y++ {
+		row := y * w
+		for x := 0; x < w; x++ {
+			var acc float64
+			for k := -radius; k <= radius; k++ {
+				nx := x + k
+				if nx >= 0 && nx < w {
+					acc += fgCov[row+nx] * kernel[k+radius]
+				}
+			}
+			tmp[row+x] = acc
+		}
+	}
+
+	dyOffset := int(math.Round(0.2 * scale))
+	shadow := make([]float64, w*h)
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			var acc float64
+			for k := -radius; k <= radius; k++ {
+				ny := y + k - dyOffset
+				if ny >= 0 && ny < h {
+					acc += tmp[ny*w+x] * kernel[k+radius]
+				}
+			}
+			shadow[y*w+x] = acc
+		}
+	}
+
 	dst := image.NewNRGBA(image.Rect(0, 0, w, h))
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
 			idx := y*w + x
 			alpha := alphas[idx]
 			if !exterior[idx] {
-				// Interior capsule or eye cutout: composite tinted capsule over pure white eyes.
+				// Interior body or eye cutout: smoothly composite tint over pure white eyes.
 				a := float64(alpha) / 255.0
 				r := uint8(float64(tint.R)*a + 255.0*(1.0-a) + 0.5)
 				g := uint8(float64(tint.G)*a + 255.0*(1.0-a) + 0.5)
@@ -118,35 +182,19 @@ func renderTintedTrayIcon(basePNG []byte, tint color.NRGBA) []byte {
 				dst.SetNRGBA(x, y, color.NRGBA{R: r, G: g, B: bl, A: 255})
 				continue
 			}
-			if alpha > 0 {
-				dst.SetNRGBA(x, y, color.NRGBA{R: tint.R, G: tint.G, B: tint.B, A: alpha})
+
+			fa := float64(alpha) / 255.0
+			ba := math.Min(1.0, shadow[idx]*shadowOpacity)
+			outA := fa + ba*(1.0-fa)
+			if outA <= 1e-4 {
 				continue
 			}
-			// Add a subtle dark 1px outer rim around the silhouette for crisp contrast on
-			// light, bright, or same-hue translucent menu bars.
-			var maxNeighbor uint8
-			for dy := -1; dy <= 1; dy++ {
-				ny := y + dy
-				if ny < 0 || ny >= h {
-					continue
-				}
-				for dx := -1; dx <= 1; dx++ {
-					if dx == 0 && dy == 0 {
-						continue
-					}
-					nx := x + dx
-					if nx < 0 || nx >= w {
-						continue
-					}
-					if na := alphas[ny*w+nx]; na > maxNeighbor {
-						maxNeighbor = na
-					}
-				}
-			}
-			if maxNeighbor >= 96 {
-				rimAlpha := uint8(float64(maxNeighbor) * 0.32)
-				dst.SetNRGBA(x, y, color.NRGBA{R: 0, G: 0, B: 0, A: rimAlpha})
-			}
+			// Porter-Duff source-over: anti-aliased tint(fa) over black micro-shadow(ba).
+			r := uint8(math.Min(255.0, (float64(tint.R)*fa)/outA+0.5))
+			g := uint8(math.Min(255.0, (float64(tint.G)*fa)/outA+0.5))
+			bl := uint8(math.Min(255.0, (float64(tint.B)*fa)/outA+0.5))
+			a := uint8(math.Min(255.0, outA*255.0+0.5))
+			dst.SetNRGBA(x, y, color.NRGBA{R: r, G: g, B: bl, A: a})
 		}
 	}
 	var buf bytes.Buffer
@@ -158,15 +206,19 @@ func renderTintedTrayIcon(basePNG []byte, tint color.NRGBA) []byte {
 
 func tintedTrayIconForStatus(status trayIconStatus, darkMode bool) []byte {
 	tintedTrayIconsOnce.Do(func() {
+		const (
+			lightShadowOpacity = 0.28
+			darkShadowOpacity  = 0.24
+		)
 		tintedTrayIconsLight = map[trayIconStatus][]byte{
-			trayStatusRunning:   renderTintedTrayIcon(assets.TrayIcon, trayColorRunningLight),
-			trayStatusFailed:    renderTintedTrayIcon(assets.TrayIcon, trayColorFailedLight),
-			trayStatusCompleted: renderTintedTrayIcon(assets.TrayIcon, trayColorCompletedLight),
+			trayStatusRunning:   renderTintedTrayIcon(assets.TrayIcon, trayColorRunningLight, lightShadowOpacity),
+			trayStatusFailed:    renderTintedTrayIcon(assets.TrayIcon, trayColorFailedLight, lightShadowOpacity),
+			trayStatusCompleted: renderTintedTrayIcon(assets.TrayIcon, trayColorCompletedLight, lightShadowOpacity),
 		}
 		tintedTrayIconsDark = map[trayIconStatus][]byte{
-			trayStatusRunning:   renderTintedTrayIcon(assets.TrayIcon, trayColorRunningDark),
-			trayStatusFailed:    renderTintedTrayIcon(assets.TrayIcon, trayColorFailedDark),
-			trayStatusCompleted: renderTintedTrayIcon(assets.TrayIcon, trayColorCompletedDark),
+			trayStatusRunning:   renderTintedTrayIcon(assets.TrayIcon, trayColorRunningDark, darkShadowOpacity),
+			trayStatusFailed:    renderTintedTrayIcon(assets.TrayIcon, trayColorFailedDark, darkShadowOpacity),
+			trayStatusCompleted: renderTintedTrayIcon(assets.TrayIcon, trayColorCompletedDark, darkShadowOpacity),
 		}
 	})
 	palette := tintedTrayIconsLight
