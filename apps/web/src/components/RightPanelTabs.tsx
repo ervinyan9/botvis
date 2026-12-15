@@ -47,6 +47,7 @@ import {
   ChevronLeft,
   ChevronRight,
   FileDiff,
+  NetworkIcon,
   Users,
   Files,
   Globe2,
@@ -657,6 +658,8 @@ function surfaceTitle(
   switch (surface.kind) {
     case "diff":
       return resolve(msg("Diff"));
+    case "fleet":
+      return resolve(msg("Fleet Board"));
     case "swarm":
       return resolve(msg("Swarm Board"));
     case "files":
@@ -750,6 +753,8 @@ function SurfaceIcon({
       return <PreviewFavicon capturedUrl={previewCapturedUrl} url={previewUrl} />;
     case "diff":
       return <FileDiff className="size-4 shrink-0" />;
+    case "fleet":
+      return <NetworkIcon className="size-4 shrink-0" />;
     case "swarm":
       return <Users className="size-4 shrink-0" />;
     case "files":

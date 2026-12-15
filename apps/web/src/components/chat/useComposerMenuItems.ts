@@ -66,6 +66,7 @@ const EMPTY_PULL_REQUEST_LIST_TARGETS: ReadonlyArray<EnvironmentQueryTarget<Pull
 /** Builds the @, /, $ and # suggestion lists, running the searches each trigger needs. */
 export function useComposerMenuItems({
   composerTrigger,
+  isBotMode,
   environmentId,
   linkedEnvironments,
   gitCwd,
@@ -87,6 +88,7 @@ export function useComposerMenuItems({
   disableWorkspacePathSearch = false,
 }: {
   readonly composerTrigger: ComposerTrigger | null;
+  readonly isBotMode: boolean;
   readonly environmentId: EnvironmentId;
   readonly linkedEnvironments: ReadonlyMap<EnvironmentId, string>;
   readonly gitCwd: string | null;
@@ -272,6 +274,19 @@ export function useComposerMenuItems({
           label: "/model",
           description: gt("Switch response model for this thread"),
         },
+        {
+          id: "slash:fleet",
+          type: "slash-command",
+          command: "fleet",
+          label: "/fleet",
+          description: isBotMode
+            ? gt(
+                "Enter a goal after /fleet. Botvis finds projects and splits the work among 2–6 agents. Track progress in Fleet Board. Code changes use separate worktrees and merge locally after verification. Full access is required for edits.",
+              )
+            : gt(
+                "Enter a goal after /fleet to run 2–6 agents in this project. Track progress in this chat's Fleet Board. Edits require Full access and use separate worktrees. Verified changes merge into this thread's local branch.",
+              ),
+        },
         ...(sideChatAvailable
           ? ([
               {
@@ -332,6 +347,7 @@ export function useComposerMenuItems({
       // T3's `/clear` replaces the provider's, which would clear a session T3 still treats as live.
       const visibleProviderSlashCommandItems = providerSlashCommandItems.filter(
         (item) =>
+          item.command.name.trim().toLowerCase() !== "fleet" &&
           (item.command.name !== "compact" || compactSlashCommandAvailable) &&
           (item.command.name !== "clear" || !freshSessionAvailable),
       );

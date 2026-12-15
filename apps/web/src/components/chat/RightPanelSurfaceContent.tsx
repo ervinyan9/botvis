@@ -34,6 +34,9 @@ const PreviewPanel = lazy(() =>
   import("../preview/PreviewPanel").then((module) => ({ default: module.PreviewPanel })),
 );
 const DiffPanel = lazy(() => import("../DiffPanel"));
+const FleetBoardPanel = lazy(() =>
+  import("./FleetBoard").then((module) => ({ default: module.FleetBoardPanel })),
+);
 const SwarmBoardPanel = lazy(() =>
   import("./SwarmBoardPanel").then((module) => ({ default: module.SwarmBoardPanel })),
 );
@@ -127,6 +130,12 @@ export function RightPanelSurfaceContent(props: {
             workspaceMutationId={props.workspaceMutationId}
             visible={visible}
           />
+        </Suspense>
+      );
+    case "fleet":
+      return (
+        <Suspense fallback={null}>
+          <FleetBoardPanel threadRef={threadRef} />
         </Suspense>
       );
     case "swarm":

@@ -19,6 +19,7 @@ import {
   BlocksIcon,
   FolderIcon,
   MessagesSquareIcon,
+  NetworkIcon,
   PackageIcon,
   SettingsIcon,
   UserRoundIcon,
@@ -214,6 +215,7 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
   const m = useMessages();
   const skillSourceKind =
     props.item.type === "skill" ? resolveProviderSkillSourceKind(props.item.skill) : null;
+  const isFleet = props.item.type === "slash-command" && props.item.command === "fleet";
   const isSlashSkill =
     props.triggerKind === "slash-command" && props.item.type === "skill" ? props.item.skill : null;
   const pullRequestPresentation =
@@ -290,7 +292,13 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
           className={cn("size-4 shrink-0", pullRequestPresentation.toneClassName)}
         />
       ) : null}
-      <span className="flex min-w-0 flex-1 items-center gap-2">
+      {isFleet && <NetworkIcon aria-hidden="true" className="size-4 shrink-0 text-info" />}
+      <span
+        className={cn(
+          "flex min-w-0 flex-1",
+          isFleet ? "flex-col items-start gap-1" : "items-center gap-2",
+        )}
+      >
         <span className="min-w-0 max-w-[45%] shrink-0 truncate font-sans text-xs font-medium">
           {isSlashSkill ? (
             <>
@@ -307,7 +315,10 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
             render={
               <span
                 ref={descriptionRef}
-                className="min-w-0 flex-1 truncate text-left text-secondary-label text-xs"
+                className={cn(
+                  "min-w-0 flex-1 text-left text-secondary-label text-xs",
+                  isFleet ? "whitespace-normal leading-relaxed" : "truncate",
+                )}
               />
             }
           >

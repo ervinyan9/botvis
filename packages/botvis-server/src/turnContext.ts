@@ -431,6 +431,12 @@ export const resolveBotvisThreadTarget = Effect.fn("BotvisTurnContext.resolveTar
   } satisfies ResolvedBotvisThreadTarget;
 });
 
+const fleetGuidance = [
+  "Botvis Fleet: /fleet followed by a goal requests parallel execution with local integration. For an actionable request with multiple clearly independent deliverables, automatically use botvis_swarm when concurrent work saves time. Skip for questions, simple or sequential changes, plan mode, child assignments, explicit opt-outs or requests forbidding commits or merges. Leave other slash commands to their provider, including /swarm and /team. Never infer permission for external actions.",
+  "Identify the goal and acceptance checks. Use only relevant projects, clarify ambiguous targets. Split into 2-6 self-contained, non-overlapping tasks per wave, each with a short title, scope, tests and constraints. Set research:true for read-only work. Call botvis_swarm once with goal and tasks instead of spawning native agents. Do not edit their targets in parallel.",
+  "Follow next. On each completion wake call botvis_swarm with only swarmId. It checks the whole wave, starts integration agents to resolve conflicts and verify, then fast-forwards clean targets. Report blockers, partial results and verification honestly. Never bypass a failed check. Start dependent work only after complete.",
+].join("\n");
+
 function buildProjectViewBasePrompt(input: {
   readonly project: ProjectInstance | null;
   readonly projectId: string;
@@ -446,6 +452,7 @@ function buildProjectViewBasePrompt(input: {
     "[Botvis Project Memory, Ontology & Cross-Project Dispatch]",
     locationLine,
     "Botvis tools available in this session:",
+    "- `botvis_swarm`: run Fleet in this project thread. Omit projectId to use this thread's checkout and integrate into its local branch. Only target other projects when the user asks for work there.",
     "- `botvis_list_projects`: discover registered local workspace projects across this environment.",
     "- `botvis_list_bots`: discover enabled Bots you can collaborate with or delegate specialized work to.",
     "- `botvis_dispatch_project_task`: dispatch or propose cross-project work to one or more registered projects.",
@@ -797,6 +804,20 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
 
   const allBots = cp.store.listBots();
   const allProjects = cp.store.listProjects();
+  const explicitFleet =
+    input.createdBy === "user" &&
+    input.interactionMode !== "plan" &&
+    /^\/fleet(?:\s|$)/iu.test(input.text.trimStart());
+  const dynamicSections: string[] = [];
+  if (explicitFleet) {
+    const scope =
+      target.kind === "project"
+        ? "For tasks in this thread's checkout, omit projectId. Stay on the current project unless the user requests work elsewhere."
+        : "Select a managed projectId for each task via botvis_list_projects.";
+    dynamicSections.push(
+      `[Botvis Fleet requested for this turn] Use botvis_swarm for the following goal. ${scope} If the goal is missing ask for it. If it cannot be split safely, explain why.`,
+    );
+  }
 
   if (target.kind === "bot") {
     const activeProjects = allProjects.filter((p) => p.status === "active");
@@ -829,7 +850,10 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
       proposalIds,
     });
 
-    const stableSections: string[] = [];
+    const stableSections: string[] = [
+      fleetGuidance,
+      "In Bot chat, select a managed projectId for each Fleet task via botvis_list_projects.",
+    ];
     const instructions = target.bot?.instructions?.trim();
     if (instructions) {
       stableSections.push(`[Role: ${target.bot?.name ?? "Bot"}]\n${instructions}`);
@@ -842,7 +866,6 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
     }
 
     if (rendered.stableText) stableSections.push(rendered.stableText);
-    const dynamicSections: string[] = [];
     if (rendered.dynamicText) dynamicSections.push(rendered.dynamicText);
     const vaultIndexSection = formatVaultSecretsContextSection(cp, {
       botId: target.bot?.id ?? null,
@@ -916,8 +939,7 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
     workspaceRoot: target.workspaceRoot,
   });
 
-  const stableText = [baseText, rendered.stableText].filter(Boolean).join("\n\n");
-  const dynamicSections: string[] = [];
+  const stableText = [baseText, fleetGuidance, rendered.stableText].filter(Boolean).join("\n\n");
   if (rendered.dynamicText) dynamicSections.push(rendered.dynamicText);
   const projectVaultIndexSection = formatVaultSecretsContextSection(cp, {
     botId: null,

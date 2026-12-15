@@ -710,6 +710,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
       return command.threadId;
     case "delegated_task.request":
     case "delegated_task.remote.request":
+    case "swarm.outcome":
     case "delegated_task.remote.complete":
     case "delegated_task.remote.stop":
     case "delegated_task.wake-policy":
@@ -974,7 +975,10 @@ function delegatedCompletionWakeDetail(
       const task = tasks.find((candidate) => candidate.id === taskId);
       // A follow-up gets a fresh task id; the child thread links it to the task delegate_task returned.
       const thread = task?.childThreadId == null ? "" : ` in child thread ${task.childThreadId}`;
-      const label = `Delegated task ${taskId}${task?.title == null ? "" : ` (${task.title})`}${thread}${task === undefined ? " reached a terminal state" : ` [${task.status}]`}`;
+      const advance = task?.swarm
+        ? `Call botvis_swarm with only swarmId="${task.swarm.id}" to advance this batch before reporting completion. `
+        : "";
+      const label = `${advance}Delegated task ${taskId}${task?.title == null ? "" : ` (${task.title})`}${thread}${task === undefined ? " reached a terminal state" : ` [${task.status}]`}`;
       if (task?.result != null) {
         const detail = `${label}:\n${task.result}`;
         const bytes = Buffer.byteLength(detail);
@@ -10124,7 +10128,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
-        ...(command.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
+        ...(command.swarm ? { projectId: command.swarm.projectId } : {}),
+        ...(command.workspaceStrategy ||
+        (command.swarm && command.swarm.projectId !== parentProjection.thread.projectId)
+          ? { branch: null, worktreePath: null }
+          : {}),
       };
       const task: OrchestrationV2Subagent = {
         id: taskNodeId,
@@ -10138,6 +10146,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         providerThreadId: null,
         childThreadId,
         nativeTaskRef: null,
+        ...(command.swarm ? { swarm: command.swarm } : {}),
         prompt: command.task,
         title: command.title ?? null,
         model: command.modelSelection.model,
@@ -16120,6 +16129,46 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "delegated_task.request":
         yield* dispatchDelegatedTaskRequest(command, events, effects);
         break;
+      case "swarm.outcome": {
+        const { subagents } = yield* projectionStore
+          .getThreadRecords(command.parentThreadId, ["subagents"], {
+            subagentIds: [command.taskId],
+          })
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new OrchestratorProjectionError({ threadId: command.parentThreadId, cause }),
+            ),
+          );
+        const task = subagents.find((item) => item.id === command.taskId);
+        if (
+          !task?.swarm ||
+          task.swarm.outcome?.status === "merged" ||
+          (command.outcome.status === "merged" &&
+            (task.swarm.role !== "integration" || task.status !== "completed"))
+        ) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "Invalid Swarm outcome",
+          });
+        }
+        const now = yield* DateTime.now;
+        yield* emit(
+          events,
+          command,
+        )({
+          type: "subagent.updated",
+          threadId: command.parentThreadId,
+          ...(task.runId === null ? {} : { runId: task.runId }),
+          nodeId: task.id,
+          driver: task.driver,
+          providerInstanceId: task.providerInstanceId,
+          occurredAt: now,
+          payload: { ...task, updatedAt: now, swarm: { ...task.swarm, outcome: command.outcome } },
+        });
+        break;
+      }
       case "delegated_task.remote.request":
         yield* dispatchRemoteDelegatedTaskRequest(command, events);
         break;

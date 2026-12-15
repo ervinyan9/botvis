@@ -186,6 +186,7 @@ export interface OrchestratorMcpServiceShape {
   readonly delegateTask: (
     scope: McpInvocationScope,
     input: OrchestratorMcpDelegateTaskInput,
+    swarm?: OrchestrationV2Subagent["swarm"],
   ) => Effect.Effect<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure>;
   readonly taskStatus: (
     scope: McpInvocationScope,
@@ -2916,14 +2917,14 @@ const make = Effect.gen(function* () {
         },
       };
     }),
-    delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, input) {
+    delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (ctx, input, swarm) {
       const environmentId =
         input.target === undefined
           ? undefined
-          : PeerForwarding.remoteTarget(callerScope, input.target.environmentId);
+          : PeerForwarding.remoteTarget(ctx, input.target.environmentId);
       if (input.target !== undefined && environmentId !== undefined) {
-        yield* requireCapability(callerScope);
-        const scope = yield* requireThreadScope(callerScope, "delegate_task");
+        yield* requireCapability(ctx);
+        const scope = yield* requireThreadScope(ctx, "delegate_task");
         // The task's child runs as an ordinary thread there; this thread keeps the task.
         const { taskId } = yield* remoteDelegation.delegate(scope, {
           ...input,
@@ -2933,7 +2934,7 @@ const make = Effect.gen(function* () {
           ? awaitTask(scope, taskId, taskId, input.timeoutMs)
           : readTask(scope, taskId, false, true);
       }
-      const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
+      const { scope, parent } = yield* loadThreadCaller(ctx, "delegate_task");
       if (
         input.target?.projectId !== undefined &&
         input.target.projectId !== parent.thread.projectId
@@ -2956,6 +2957,10 @@ const make = Effect.gen(function* () {
           "This agent's turn already ended, so it can't start new work now. Send it a message to continue.",
         );
       }
+      const destination =
+        swarm && swarm.projectId !== parent.thread.projectId
+          ? yield* requireProject(swarm.projectId)
+          : undefined;
       const providers = yield* loadProviders;
       const key = yield* requestKey(input.clientRequestId);
       const commandId = stableCommandId({
@@ -2968,7 +2973,7 @@ const make = Effect.gen(function* () {
         parent,
         target: input.target,
         providers,
-        cwd: yield* parentWorkspaceCwd(parent),
+        cwd: destination?.workspaceRoot ?? (yield* parentWorkspaceCwd(parent)),
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
       });
       const runtimeMode = yield* resolveRuntimeMode(
@@ -2982,11 +2987,11 @@ const make = Effect.gen(function* () {
       );
       let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
       if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation) {
-        const project = yield* requireProject(parent.thread.projectId);
+        const project = destination ?? (yield* requireProject(parent.thread.projectId));
         const base = yield* gitDriver
           .resolveCommit({
-            cwd: parent.thread.worktreePath ?? project.workspaceRoot,
-            revision: "HEAD",
+            cwd: destination?.workspaceRoot ?? parent.thread.worktreePath ?? project.workspaceRoot,
+            revision: swarm?.base ?? "HEAD",
           })
           .pipe(
             Effect.mapError(() =>
@@ -3026,6 +3031,7 @@ const make = Effect.gen(function* () {
           parentRunId: parentRun.id,
           parentNodeId: parentRun.rootNodeId,
           task: taskPrompt(input),
+          ...(swarm ? { swarm } : {}),
           ...(input.title === undefined ? {} : { title: input.title }),
           modelSelection: target.modelSelection,
           runtimeMode,

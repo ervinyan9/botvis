@@ -393,6 +393,7 @@ export interface ChatComposerHandle {
 }
 
 export interface ChatComposerProps {
+  isBotMode: boolean;
   composerDraftTarget: ScopedThreadRef | DraftId;
   environmentId: EnvironmentId;
   canOperateThread: boolean;
@@ -1237,6 +1238,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     emptyState: composerMenuEmptyState,
   } = useComposerMenuItems({
     composerTrigger,
+    isBotMode: props.isBotMode,
     environmentId,
     linkedEnvironments,
     gitCwd,
@@ -2091,8 +2093,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         }
         return;
       }
-      if (item.command === "side" || item.command === "btw") {
-        if (props.sideChatDisabledReason) return;
+      if (item.command === "side" || item.command === "btw" || item.command === "fleet") {
+        if ((item.command === "side" || item.command === "btw") && props.sideChatDisabledReason)
+          return;
         const applied = applyPromptReplacement(
           trigger.rangeStart,
           trigger.rangeEnd,

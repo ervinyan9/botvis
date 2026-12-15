@@ -15,6 +15,7 @@ import {
 } from "./chatBridge.ts";
 import { watchBotvisConversationMaintenance } from "./conversationMaintenance.ts";
 import { BOTVIS_HTTP_ROUTE_CONTRIBUTIONS } from "./httpRoutes.ts";
+import * as OrchestratorMcpService from "../../../apps/server/src/mcp/OrchestratorMcpService.ts";
 import { BotvisMcpToolsLive } from "./mcpTools.ts";
 import { BOTVIS_RPC_CONTRIBUTION } from "./rpc.ts";
 import { BotvisControlPlaneLive, BotvisControlPlaneService } from "./runtime.ts";
@@ -99,7 +100,9 @@ export const BOTVIS_SERVER_FEATURE = defineExperimentalServerFeature({
       id: "botvis-mcp-tools",
       ownerId: BOTVIS_EXTENSION_OWNER_ID,
       version: 1,
-      layer: eraseExperimentalServerLayer(BotvisMcpToolsLive),
+      layer: eraseExperimentalServerLayer(
+        BotvisMcpToolsLive.pipe(Layer.provide(OrchestratorMcpService.layer)),
+      ),
     },
   ],
   httpRoutes: BOTVIS_HTTP_ROUTE_CONTRIBUTIONS,

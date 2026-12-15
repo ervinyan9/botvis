@@ -5,11 +5,14 @@ import {
   IssueTrackerKind,
   NodeId,
   ORCHESTRATION_V2_WS_METHODS,
+  ProviderDriverKind,
+  ProviderInstanceId,
   ProviderSessionId,
   RuntimeRequestId,
   RunId,
   ThreadId,
   WS_METHODS,
+  type OrchestrationV2Subagent,
   type IssueDetail,
   type IssueRef,
   type ThreadIssueLink,
@@ -224,6 +227,7 @@ it("opens a linked Linear issue from an inactive thread's sidebar badge", async 
     // AppRoot brings its own router.
     router: false,
   });
+  await page.getByRole("tab", { name: "Projects", exact: true }).click();
   const badge = page.getByRole("button", {
     name: `Issue ${issue.displayKey}: ${issue.title}, Open`,
   });
@@ -809,8 +813,8 @@ it("a shortcut conditioned on rightPanelOpen sees the thread's open right panel"
   using _environment = installFakeEnvironment([thread], {
     keybindings: mergeWithDefaultKeybindings(
       compileResolvedKeybindingsConfig([
-        { key: "ctrl+t", command: "rightPanel.new", when: "rightPanelOpen && !terminalFocus" },
-        { key: "ctrl+t", command: "rightPanel.toggle", when: "!rightPanelOpen" },
+        { key: "mod+t", command: "rightPanel.new", when: "rightPanelOpen && !terminalFocus" },
+        { key: "mod+t", command: "rightPanel.toggle", when: "!rightPanelOpen" },
       ]),
     ),
   });
@@ -836,7 +840,7 @@ it("a shortcut conditioned on rightPanelOpen sees the thread's open right panel"
   await expect.element(collapseToggle).toHaveAttribute("aria-pressed", "true");
   await expect.element(filesRailButton).toHaveAttribute("aria-pressed", "true");
   await composer.click();
-  await userEvent.keyboard("{Control>}t{/Control}");
+  await userEvent.keyboard("{ControlOrMeta>}t{/ControlOrMeta}");
   await expect.element(page.getByRole("menuitem", { name: /Files/ })).toBeVisible();
   await expect.element(collapseToggle).toHaveAttribute("aria-pressed", "true");
   await userEvent.keyboard("{Escape}");
@@ -891,6 +895,80 @@ it("selecting a side-chat tab focuses that side chat's composer", async () => {
   await userEvent.click(screen.getByRole("button", { name: side.title, exact: true }));
   await expect.element(sideEditor).toHaveFocus();
   await expect.element(mainEditor).toHaveTextContent("main draft");
+});
+
+it("selecting /fleet in a project keeps the goal in the current thread", async () => {
+  await page.viewport(1400, 900);
+  const thread = threadWithHistory("project-fleet", 1);
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  const editor = page.getByTestId("composer-editor");
+  await editor.click();
+  await insertText("/");
+  await page.getByText("/fleet", { exact: true }).click();
+  await expect.element(editor).toHaveFocus();
+  await insertText("Add import and export");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() =>
+    expect(dispatchedCommands()).toContainEqual(
+      expect.objectContaining({
+        type: "message.dispatch",
+        threadId: thread.id,
+        text: "/fleet Add import and export",
+      }),
+    ),
+  );
+  const worker = {
+    id: NodeId.make("fleet-worker"),
+    runId: thread.runs[0]!.id,
+    parentNodeId: NodeId.make("parent"),
+    driver: ProviderDriverKind.make("codex"),
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    providerThreadId: null,
+    nativeTaskRef: null,
+    model: null,
+    createdBy: "agent",
+    childThreadId: null,
+    result: null,
+    startedAt: null,
+    completedAt: null,
+    updatedAt: thread.runs[0]!.requestedAt,
+    threadId: thread.id,
+    title: "Implement CSV import",
+    prompt: "Add import",
+    status: "running",
+    origin: "app_owned",
+    swarm: {
+      id: "batch",
+      index: 0,
+      count: 2,
+      projectId: PROJECT_ID,
+      projectName: "demo",
+      goal: "Add import and export",
+      role: "worker",
+      branch: "refs/heads/main",
+      base: "abc123",
+      checkoutKey: "local",
+    },
+  } satisfies OrchestrationV2Subagent;
+  await act(() => emitThreadEvent(thread.id, { type: "subagent.updated", payload: worker }));
+  const banner = page.getByRole("button", { name: /Fleet Board.*0\/2/ });
+  await banner.click();
+  await expect.element(page.getByText(worker.title, { exact: true }).last()).toBeVisible();
+  await expect.element(banner).toHaveAttribute("aria-expanded", "true");
+  await userEvent.keyboard("{Alt>}s{/Alt}");
+  await expect.element(banner).toHaveAttribute("aria-expanded", "false");
 });
 
 it("/side sends the draft's attachments and context, and keeps them when it does not start", async () => {

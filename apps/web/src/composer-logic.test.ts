@@ -593,15 +593,16 @@ describe("extendReplacementRangeForTrailingSpace", () => {
   });
 });
 
-describe("side chat slash commands", () => {
-  it("are not offered after the start of a message", () => {
-    const items = (["side", "btw", "clear", "model"] as const).map((command) => ({
+describe("built-in slash commands", () => {
+  it("offers Fleet at the start of a message and only the model picker mid-message", () => {
+    const items = (["side", "btw", "clear", "fleet", "model"] as const).map((command) => ({
       id: `slash:${command}`,
       type: "slash-command" as const,
       command,
       label: `/${command}`,
       description: "",
     }));
+    expect(slashCommandItemsForPromptPosition(items, true)).toEqual(items);
     expect(slashCommandItemsForPromptPosition(items, false).map((item) => item.id)).toEqual([
       "slash:model",
     ]);

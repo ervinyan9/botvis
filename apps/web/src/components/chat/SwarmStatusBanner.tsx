@@ -5,16 +5,20 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { CheckCircle2Icon, ClockIcon, Loader2Icon, PanelRightOpenIcon } from "lucide-react";
+import {
+  NetworkIcon,
+  CheckCircle2Icon,
+  ClockIcon,
+  Loader2Icon,
+  PanelRightOpenIcon,
+} from "lucide-react";
 import { useEffect } from "react";
 
 import { cn } from "~/lib/utils";
-import {
-  selectActiveRightPanelSurface,
-  selectThreadPanelOpen,
-  useRightPanelStore,
-} from "../../rightPanelStore";
+import { selectActiveRightPanel, useRightPanelStore } from "../../rightPanelStore";
 import { Button } from "../ui/button";
+import { useQuietThreadProjection } from "../../state/entities";
+import { swarmBatches, swarmColors, swarmLabels } from "./fleet";
 import { hasActiveSwarmMembers, useSwarmState } from "./useSwarmState";
 
 export function SwarmStatusBanner(props: {
@@ -103,27 +107,29 @@ export function ThreadSwarmStatusBar(props: {
   readonly enabled: boolean;
 }) {
   const { environmentId, threadId, threadRef, enabled } = props;
-  const panelOpen = useRightPanelStore((state) =>
-    selectThreadPanelOpen(state.threadPanelVisibilityByThreadKey, threadRef, "inline"),
+  const gt = useGT();
+  const tasks = useQuietThreadProjection(threadRef)?.projection.subagents;
+  const batch = tasks ? swarmBatches(tasks)[0] : undefined;
+  const activePanel = useRightPanelStore((state) =>
+    selectActiveRightPanel(state.byThreadKey, threadRef),
   );
-  const activeSurface = useRightPanelStore((state) =>
-    selectActiveRightPanelSurface(state.byThreadKey, threadRef),
-  );
-  const boardOpen = panelOpen && activeSurface?.kind === "swarm";
+  const nativeOpen = activePanel === "swarm";
   const { swarm } = useSwarmState({
     environmentId,
     threadId,
     enabled,
-    active: boardOpen,
+    active: nativeOpen,
   });
 
+  const boardKind = batch && !hasActiveSwarmMembers(swarm) ? "fleet" : "swarm";
+  const boardOpen = activePanel === boardKind;
   const onToggleBoard = () => {
-    useRightPanelStore.getState().toggle(threadRef, "swarm");
+    useRightPanelStore.getState().toggle(threadRef, boardKind);
   };
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Registers the Alt+S window keyboard listener while a swarm is active.
   useEffect(() => {
-    if (!swarm) return;
+    if (!swarm && !batch) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (
         event.altKey &&
@@ -133,12 +139,33 @@ export function ThreadSwarmStatusBar(props: {
         event.code === "KeyS"
       ) {
         event.preventDefault();
-        useRightPanelStore.getState().toggle(threadRef, "swarm");
+        useRightPanelStore.getState().toggle(threadRef, boardKind);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [swarm, threadRef]);
+  }, [swarm, batch, threadRef, boardKind]);
+
+  if (batch && boardKind === "fleet") {
+    return (
+      <button
+        type="button"
+        onClick={onToggleBoard}
+        aria-expanded={boardOpen}
+        className="mx-auto mb-2 flex w-full max-w-3xl items-center gap-2 rounded-xl border border-update/25 bg-linear-to-r from-update/10 to-info/5 px-3 py-2 text-xs hover:border-update/60"
+      >
+        <NetworkIcon className="size-4 shrink-0 text-update" />
+        <span className="shrink-0 font-medium">{gt("Fleet Board")}</span>
+        <span className="min-w-0 flex-1 truncate text-left text-muted-foreground">
+          {batch.goal}
+        </span>
+        <span className={cn("shrink-0 tabular-nums", swarmColors[batch.phase])}>
+          {swarmLabels(gt)[batch.phase]} · {batch.done}/{batch.count}
+        </span>
+        <PanelRightOpenIcon className="size-3.5 shrink-0" />
+      </button>
+    );
+  }
 
   if (!swarm || (!hasActiveSwarmMembers(swarm) && !boardOpen)) return null;
   return <SwarmStatusBanner swarm={swarm} boardOpen={boardOpen} onToggleBoard={onToggleBoard} />;

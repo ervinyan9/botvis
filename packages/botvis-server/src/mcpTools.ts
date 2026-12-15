@@ -42,6 +42,8 @@ import { ScheduledTaskService } from "../../../apps/server/src/scheduledTasks/Sc
 import { OrchestratorMcpFailure, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import { runSwarm, SwarmInput } from "./swarm.ts";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 import type * as JsonSchema from "effect/JsonSchema";
 
@@ -2826,6 +2828,18 @@ const BotvisSearchMemoriesTool = Tool.dynamic("botvis_search_memories", {
   .addDependency(McpInvocationContext)
   .addDependency(BotvisControlPlaneService);
 
+const BotvisSwarmTool = Tool.dynamic("botvis_swarm", {
+  description:
+    "Launch a batch with goal and 2-6 independent tasks. In project threads omit projectId to use the thread's current checkout. For other projects or Bot chat use projectId from botvis_list_projects. Use research:true only for non-editing tasks. Edits get isolated worktrees, verification and local merge. On completion wakes pass only swarmId to advance.",
+  parameters: Schema.toJsonSchemaDocument(SwarmInput).schema,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients)
+  .annotate(Tool.Readonly, false)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
 const BotvisListProjectsTool = Tool.dynamic("botvis_list_projects", {
   description:
     "Query available Botvis workspace projects on demand (supports keyword, tag, and Bot scope filtering). Call only when the task genuinely needs local project info.",
@@ -3577,6 +3591,7 @@ export const BotvisMcpToolkit = Toolkit.make(
   relatedMemories,
   BotvisSearchMemoriesTool,
   BotvisListProjectsTool,
+  BotvisSwarmTool,
   BotvisDispatchProjectTaskTool,
   BotvisListBotsTool,
   BotvisDispatchBotTaskTool,
@@ -3732,6 +3747,25 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
           return new McpSchema.CallToolResult({
             content: [{ type: "text", text: JSON.stringify({ items }) }],
           });
+        }),
+      ),
+      botvis_swarm: McpToolAccess.actsAsCaller((args: unknown) =>
+        Effect.gen(function* () {
+          const scope = yield* McpInvocationContext;
+          const caller = yield* resolveCallerContext(cp, scope.thread?.threadId);
+          return yield* runSwarm(cp, scope, caller, args).pipe(
+            Effect.match({
+              onSuccess: (result) =>
+                new McpSchema.CallToolResult({
+                  content: [{ type: "text", text: JSON.stringify(result) }],
+                }),
+              onFailure: (error) =>
+                new McpSchema.CallToolResult({
+                  isError: true,
+                  content: [{ type: "text", text: error.message }],
+                }),
+            }),
+          );
         }),
       ),
       botvis_list_projects: McpToolAccess.reads((rawArgs: unknown) =>

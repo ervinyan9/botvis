@@ -975,6 +975,25 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
 });
 export type OrchestrationV2RemoteTaskChild = typeof OrchestrationV2RemoteTaskChild.Type;
 
+const SwarmOutcome = Schema.Struct({
+  status: Schema.Literals(["merged", "blocked"]),
+  detail: Schema.String,
+});
+
+const SwarmAssignment = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  goal: TrimmedNonEmptyString,
+  count: NonNegativeInt,
+  index: NonNegativeInt,
+  projectId: ProjectId,
+  projectName: TrimmedNonEmptyString,
+  role: Schema.Literals(["research", "worker", "integration"]),
+  base: Schema.String,
+  branch: Schema.String,
+  checkoutKey: Schema.String,
+  outcome: Schema.optional(SwarmOutcome),
+});
+
 export const OrchestrationV2Subagent = Schema.Struct({
   id: NodeId,
   threadId: ThreadId,
@@ -1008,6 +1027,7 @@ export const OrchestrationV2Subagent = Schema.Struct({
     "interrupted",
   ]),
   progress: Schema.optional(Schema.String),
+  swarm: Schema.optional(SwarmAssignment),
   workflow: Schema.optional(OrchestrationV2SubagentWorkflow),
   result: Schema.NullOr(Schema.String),
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
@@ -1018,6 +1038,13 @@ export const OrchestrationV2Subagent = Schema.Struct({
   resultOmitted: DedupedBodyMarker,
 });
 export type OrchestrationV2Subagent = typeof OrchestrationV2Subagent.Type;
+
+export function swarmVerifiedResult(task: OrchestrationV2Subagent): string | null {
+  if (!task.swarm || task.status !== "completed") return null;
+  const line = task.result?.trim().split("\n").at(-1)?.trim();
+  if (task.swarm.role === "research") return line === "SWARM_OK" ? line : null;
+  return /^SWARM_OK ([0-9a-f]{40}|[0-9a-f]{64})$/u.exec(line ?? "")?.[1] ?? null;
+}
 
 export function isOrchestrationV2WorkActive(
   status: OrchestrationV2ExecutionNode["status"],
@@ -3712,6 +3739,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("delegated_task.request"),
+    swarm: Schema.optional(SwarmAssignment),
     ...OrchestrationV2CreationFields,
     commandId: CommandId,
     parentThreadId: ThreadId,
@@ -3768,6 +3796,13 @@ export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
 
 // Excluded from dispatchCommand so only the server can send these.
 const OrchestrationV2InternalCommand = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("swarm.outcome"),
+    commandId: CommandId,
+    parentThreadId: ThreadId,
+    taskId: NodeId,
+    outcome: SwarmOutcome,
+  }),
   // Guest share commands the server issues after checking Botvis Connect and the guest token.
   Schema.Struct({
     type: Schema.Literal("thread.guest-share.open"),

@@ -17,6 +17,30 @@ helper" or "Research assistant", and say in the instructions what the job covers
 - By asking: tell a bot or any chat to create a bot, such as "make me a release helper bot".
   The agent creates it with the same settings, and can also change bots when you ask.
 
+## Run parallel tasks with Fleet
+
+In a Bot or project chat, type `/fleet` followed by a goal, for example
+`/fleet Add CSV export to the API and build a download button in the dashboard`.
+Type `/` to see the Fleet command and its instructions. Antigravity keeps its native `/swarm` command.
+A coordinating agent with Botvis tools can also choose Fleet for independent deliverables.
+Say “work alone” to opt out.
+
+In a project chat, Fleet uses the current project without requiring a Bot or a project name.
+If the chat is in a worktree, workers start from its latest commit and verified changes merge
+back into that worktree’s local branch. Uncommitted changes are not copied to workers.
+Name another project only when you want tasks there too.
+
+In a Bot chat, the agent picks projects within the Bot’s scope. Each batch starts two to six independent tasks.
+Each child uses the parent’s model and can incur usage charges. Open **Fleet Board** above the
+composer or press **Alt+S** to inspect assignments, results and blockers.
+
+Research tasks share the checkout and are instructed to leave it unchanged. Code changes require
+Full access and a Git branch. Each worker gets a separate worktree from the same committed base.
+An integration agent per project combines commits, resolves conflicts where possible and runs checks.
+Botvis fast-forwards the local branch only if the verified commits are included and the checkout is
+clean and still on the original branch and base. It never pushes automatically. If local edits block
+the merge, save them and ask the coordinator to retry the batch. Ambiguous conflicts need review.
+
 ## One permanent chat
 
 Each bot has exactly one conversation. Click the bot's row under **Bots** to open it. The chat is

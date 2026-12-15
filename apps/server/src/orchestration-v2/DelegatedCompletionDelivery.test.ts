@@ -338,6 +338,13 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const sink = yield* EventSink.EventSinkV2;
         const now = yield* DateTime.now;
+        const projects = yield* ProjectService.ProjectService;
+        yield* projects.create({
+          commandId: CommandId.make("swarm-target:create"),
+          projectId: ProjectId.make("swarm-target"),
+          title: "Target",
+          workspaceRoot: "/workspace/swarm-target",
+        });
         const threadId = ThreadId.make("stop-wake-parent");
         const originRunId = RunId.make("stop-wake-origin");
         const incomingTaskId = NodeId.make("stop-wake-incoming");
@@ -392,6 +399,18 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
           parentRunId: wake.id,
           parentNodeId: wake.rootNodeId!,
           task: "Do the next round",
+          swarm: {
+            id: "next-round",
+            checkoutKey: "target",
+            goal: "Research",
+            role: "research",
+            count: 2,
+            index: 0,
+            projectId: ProjectId.make("swarm-target"),
+            projectName: "Target",
+            base: "",
+            branch: "",
+          },
           modelSelection,
           runtimeMode: "full-access",
           interactionMode: "default",
@@ -400,6 +419,10 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
         const delegated = (yield* orchestrator.getThreadProjection(threadId)).subagents.find(
           (task) => task.runId === wake.id,
         )!;
+        assert.equal(delegated.swarm?.id, "next-round");
+        const child = yield* orchestrator.getThreadProjection(delegated.childThreadId!);
+        assert.equal(child.thread.projectId, "swarm-target");
+        assert.isNull(child.thread.worktreePath);
         yield* orchestrator.dispatch({
           type: "run.interrupt",
           commandId: CommandId.make("stop-wake-interrupt"),
@@ -470,6 +493,7 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
         const finished = yield* orchestrator.getThreadProjection(threadId);
         const lateTask = finished.subagents.find((task) => task.id === delegated.id)!;
         assert.equal(lateTask.status, "completed");
+        assert.equal(lateTask.swarm?.id, "next-round");
         assert.isNotNull(lateTask.result);
         assert.equal(lateTask.completionDelivery?.state, "disposed");
         assert.deepEqual(finished.runs, newer.runs);

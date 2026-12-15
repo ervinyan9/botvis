@@ -29,6 +29,7 @@ import type { ChatFileAttachment } from "./types";
 
 const RIGHT_PANEL_KINDS = [
   "diff",
+  "fleet",
   "swarm",
   "files",
   "file",
@@ -65,6 +66,7 @@ export type RightPanelSurface =
       splitDirection?: "horizontal" | "vertical";
     }
   | { id: "diff"; kind: "diff" }
+  | { id: "fleet"; kind: "fleet" }
   | { id: "swarm"; kind: "swarm" }
   | {
       id: "files";
@@ -295,6 +297,8 @@ const singletonSurface = (
   switch (kind) {
     case "diff":
       return { id: "diff", kind };
+    case "fleet":
+      return { id: "fleet", kind };
     case "swarm":
       return { id: "swarm", kind };
     case "files":

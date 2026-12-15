@@ -191,6 +191,31 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
           );
           expect(second.update).toBe("");
 
+          const swarm = yield* resolveBotvisTurnContext(
+            cp,
+            makeTurnInput({
+              threadId: ThreadId.make(`botvis:conv:${conv.id}`),
+              projectId: ProjectId.make("botvis-chat-project"),
+              messageId: MessageId.make("user-swarm"),
+              text: "/fleet Compare both projects",
+              deliveredMarker: first.marker,
+            }),
+          );
+          expect(swarm.update).toContain("botvis_swarm");
+          for (const command of ["/swarm", "/team", "/fleetwide"]) {
+            const other = yield* resolveBotvisTurnContext(
+              cp,
+              makeTurnInput({
+                threadId: ThreadId.make(`botvis:conv:${conv.id}`),
+                projectId: ProjectId.make("botvis-chat-project"),
+                messageId: MessageId.make("other-" + command.slice(1)),
+                text: command + " Compare both projects",
+                deliveredMarker: first.marker,
+              }),
+            );
+            expect(other.update ?? "").not.toContain("Fleet requested");
+          }
+
           // Changing @Project hint emits dynamic delta without repeating [Role: ...]
           const third = yield* resolveBotvisTurnContext(
             cp,
@@ -597,6 +622,22 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
           );
           expect(second.marker).toBe(first.marker);
           expect(second.update).toBe("");
+
+          const fleet = yield* resolveBotvisTurnContext(
+            cp,
+            makeTurnInput({
+              threadId,
+              projectId: externalProjectId,
+              messageId: MessageId.make("proj-fleet"),
+              text: "/fleet 增加批量导入，补充导出测试",
+              deliveredMarker: first.marker,
+            }),
+            projectStoreOpt,
+            threadsOpt,
+          );
+          expect(fleet.update).toContain("botvis_swarm");
+          expect(fleet.update).toContain("omit projectId");
+          expect(fleet.update).not.toContain("botvis_list_projects");
 
           // Mentioning an enabled Bot injects [Mentioned Bot Context] so the active agent decides whether to sync/delegate
           const seoBot = cp.createBot({
