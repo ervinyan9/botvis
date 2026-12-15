@@ -10,8 +10,9 @@ import {
   summarizeProviderAccountQuotaWindows,
   type ProviderAccountQuotaSummary,
 } from "@t3tools/shared/providerAccountSwitch";
+import { formatResetsIn } from "@t3tools/shared/usageLimitsCopy";
 import { useNavigate } from "@tanstack/react-router";
-import { T, useGT } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import { CheckIcon, ChevronDownIcon, RefreshCwIcon, Settings2Icon } from "lucide-react";
 import { memo, useRef, useState } from "react";
 
@@ -41,14 +42,42 @@ import {
   type ModelPickerProviderGroup,
 } from "./modelPickerGroups";
 
-function accountStatusDotClass(input: {
-  readonly ready: boolean;
-  readonly exhausted: boolean;
-  readonly status: ProviderInstanceEntry["status"];
-}): string {
-  if (!input.ready || input.status === "error") return "bg-muted-foreground/45";
-  if (input.exhausted || input.status === "warning") return "bg-warning";
-  return "bg-emerald-500";
+type AccountStatusIndicatorState =
+  | "ready"
+  | "quota_exhausted"
+  | "rate_limited"
+  | "warning"
+  | "error"
+  | "not_ready";
+
+interface AccountStatusIndicator {
+  readonly state: AccountStatusIndicatorState;
+  readonly dotClass: string;
+  readonly tooltip: string;
+}
+
+function AccountStatusDot(props: { readonly indicator: AccountStatusIndicator }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <span
+            aria-label={props.indicator.tooltip}
+            data-account-status={props.indicator.state}
+            className="inline-flex size-3 shrink-0 items-center justify-center"
+          >
+            <span
+              aria-hidden="true"
+              className={cn("size-1.5 rounded-full", props.indicator.dotClass)}
+            />
+          </span>
+        }
+      />
+      <TooltipPopup side="top" sideOffset={6}>
+        {props.indicator.tooltip}
+      </TooltipPopup>
+    </Tooltip>
+  );
 }
 
 function AccountQuotaWindows(props: {
@@ -104,6 +133,7 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
   readonly onRequestClose?: (() => void) | undefined;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const navigate = useNavigate();
   const [openGroupKey, setOpenGroupKey] = useState<string | null>(null);
   const isMultiAccount = props.group.entries.length > 1;
@@ -131,6 +161,98 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
   const [isRefreshingQuota, setIsRefreshingQuota] = useState(false);
   const refreshingQuotaRef = useRef(false);
 
+  const latestCheckedAtMs = props.group.entries.reduce((latest, entry) => {
+    const providerMs = Date.parse(entry.snapshot.checkedAt);
+    const usageMs = entry.snapshot.usageLimits
+      ? Date.parse(entry.snapshot.usageLimits.checkedAt)
+      : Number.NaN;
+    return Math.max(
+      latest,
+      Number.isFinite(providerMs) ? providerMs : 0,
+      Number.isFinite(usageMs) ? usageMs : 0,
+    );
+  }, 0);
+  const effectiveNow = Math.max(now, latestCheckedAtMs);
+
+  const resolveAccountStatusIndicator = (input: {
+    readonly entry: ProviderInstanceEntry;
+    readonly ready: boolean;
+    readonly quotaWindows: ReadonlyArray<ProviderAccountQuotaSummary>;
+  }): AccountStatusIndicator => {
+    if (input.entry.status === "error") {
+      return {
+        state: "error",
+        dotClass: "bg-destructive",
+        tooltip: input.entry.snapshot.message?.trim() || gt("Unavailable"),
+      };
+    }
+    if (!input.ready) {
+      return {
+        state: "not_ready",
+        dotClass: "bg-muted-foreground/45",
+        tooltip: input.entry.snapshot.message?.trim() || gt("Not ready"),
+      };
+    }
+    const exhaustedWindow = input.quotaWindows.find((window) => window.exhausted);
+    if (exhaustedWindow) {
+      const windowTag = formatQuotaWindowTag(exhaustedWindow);
+      const resetsIn = exhaustedWindow.resetsAt
+        ? formatResetsIn(
+            {
+              id: exhaustedWindow.windowKind,
+              kind: exhaustedWindow.windowKind,
+              label: exhaustedWindow.windowLabel,
+              usedPercent: exhaustedWindow.usedPercent,
+              resetsAt: exhaustedWindow.resetsAt,
+            },
+            effectiveNow,
+            m,
+          )
+        : null;
+      return {
+        state: "quota_exhausted",
+        dotClass: "bg-warning",
+        tooltip: resetsIn
+          ? gt("{window} quota exhausted · {resetsIn}", { window: windowTag, resetsIn })
+          : gt("{window} quota exhausted", { window: windowTag }),
+      };
+    }
+    if (isProviderRateLimited(input.entry.snapshot, effectiveNow)) {
+      const resetsIn = input.entry.snapshot.rateLimitedUntil
+        ? formatResetsIn(
+            {
+              id: "rate_limit",
+              kind: "session",
+              label: "",
+              usedPercent: 100,
+              resetsAt: input.entry.snapshot.rateLimitedUntil,
+            },
+            effectiveNow,
+            m,
+          )
+        : null;
+      return {
+        state: "rate_limited",
+        dotClass: "bg-warning",
+        tooltip: resetsIn
+          ? gt("Temporarily rate-limited · {resetsIn}", { resetsIn })
+          : gt("Temporarily rate-limited"),
+      };
+    }
+    if (input.entry.status === "warning") {
+      return {
+        state: "warning",
+        dotClass: "bg-warning",
+        tooltip: input.entry.snapshot.message?.trim() || gt("Needs attention"),
+      };
+    }
+    return {
+      state: "ready",
+      dotClass: "bg-emerald-500",
+      tooltip: gt("Available"),
+    };
+  };
+
   const selectedEntry =
     props.group.entries.find((entry) => entry.instanceId === props.selectedInstanceId) ??
     props.group.representative;
@@ -139,14 +261,20 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
     selectedEntry.snapshot,
     providerInstances[selectedEntry.instanceId],
   );
-  const selectedQuotaWindows = summarizeProviderAccountQuotaWindows(selectedEntry.snapshot, now);
-  const selectedExhausted =
-    selectedQuotaWindows.some((window) => window.exhausted) ||
-    isProviderRateLimited(selectedEntry.snapshot, now);
+  const selectedQuotaWindows = summarizeProviderAccountQuotaWindows(
+    selectedEntry.snapshot,
+    effectiveNow,
+  );
   const selectedReady = isProviderInstancePickerReady(selectedEntry);
+  const selectedStatus = resolveAccountStatusIndicator({
+    entry: selectedEntry,
+    ready: selectedReady,
+    quotaWindows: selectedQuotaWindows,
+  });
 
   const toggleOpen = () => {
     if (!isMultiAccount) return;
+    setNow(Date.now());
     setOpenGroupKey((current) => (current === props.group.key ? null : props.group.key));
   };
 
@@ -192,17 +320,7 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
           <T context="short badge indicating automatic account failover is on">Auto</T>
         </Badge>
       ) : null}
-      <span
-        aria-hidden="true"
-        className={cn(
-          "size-1.5 shrink-0 rounded-full",
-          accountStatusDotClass({
-            ready: selectedReady,
-            exhausted: selectedExhausted,
-            status: selectedEntry.status,
-          }),
-        )}
-      />
+      <AccountStatusDot indicator={selectedStatus} />
       <span
         className={cn(
           "min-w-0 flex-1 truncate text-xs",
@@ -211,6 +329,13 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
       >
         {selectedLabel}
       </span>
+      {selectedStatus.state === "rate_limited" ? (
+        <Badge variant="warning" size="sm">
+          <T context="short badge indicating an account is temporarily in rate-limit cooldown">
+            Cooldown
+          </T>
+        </Badge>
+      ) : null}
       {selectedPlanBadge ? (
         <Badge variant="secondary" size="sm">
           {selectedPlanBadge}
@@ -317,7 +442,7 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
                         currentInstanceId: props.selectedInstanceId,
                         disabledInstanceIds: props.disabledInstanceIds,
                         selectableUnavailableInstanceIds: props.selectableUnavailableInstanceIds,
-                        now,
+                        now: effectiveNow,
                       });
                       if (isControlledMode) {
                         props.onAccountSelectionModeChange?.("auto", bestInstanceId);
@@ -369,21 +494,26 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
                   props.disabledInstanceIds,
                   props.selectableUnavailableInstanceIds,
                 );
-                const quotaWindows = summarizeProviderAccountQuotaWindows(entry.snapshot, now);
+                const quotaWindows = summarizeProviderAccountQuotaWindows(
+                  entry.snapshot,
+                  effectiveNow,
+                );
                 const weeklyQuotaWindow = quotaWindows.find(
                   (window) => window.windowKind === "weekly",
                 );
                 const trailingQuotaWindows = weeklyQuotaWindow
                   ? quotaWindows.filter((window) => window !== weeklyQuotaWindow)
                   : quotaWindows;
-                const exhausted =
-                  quotaWindows.some((window) => window.exhausted) ||
-                  isProviderRateLimited(entry.snapshot, now);
+                const statusIndicator = resolveAccountStatusIndicator({
+                  entry,
+                  ready,
+                  quotaWindows,
+                });
                 const instanceConfig = providerInstances[entry.instanceId];
                 const planBadge = resolveProviderPlanBadge(entry.snapshot, instanceConfig);
                 const subscriptionExpiry = resolveProviderSubscriptionExpiry(
                   instanceConfig?.subscriptionExpiresAt,
-                  now,
+                  effectiveNow,
                 );
                 const primaryLabel = formatAccountShortLabel(entry, props.group.label);
                 const secondaryLabel = formatAccountSecondaryLabel(entry, primaryLabel);
@@ -414,22 +544,19 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
                       !selectable && "cursor-not-allowed opacity-50 hover:bg-transparent",
                     )}
                   >
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        "size-1.5 shrink-0 rounded-full",
-                        accountStatusDotClass({
-                          ready,
-                          exhausted,
-                          status: entry.status,
-                        }),
-                      )}
-                    />
+                    <AccountStatusDot indicator={statusIndicator} />
                     <div className="min-w-0 flex-1">
                       <div className="flex min-w-0 items-center gap-1.5">
                         <span className="min-w-0 truncate text-xs font-medium text-foreground">
                           {primaryLabel}
                         </span>
+                        {statusIndicator.state === "rate_limited" ? (
+                          <Badge variant="warning" size="sm">
+                            <T context="short badge indicating an account is temporarily in rate-limit cooldown">
+                              Cooldown
+                            </T>
+                          </Badge>
+                        ) : null}
                         {isAutoSelected && isAccountActive ? (
                           <Badge variant="outline" size="sm">
                             <T context="badge indicating the account currently active under automatic switching">
@@ -501,7 +628,13 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
                 onClick={() => {
                   closeMenu();
                   props.onRequestClose?.();
-                  void navigate({ to: "/settings/providers" });
+                  void navigate({
+                    to: "/settings/providers",
+                    search: {
+                      ...(props.environmentId ? { environmentId: props.environmentId } : {}),
+                      driver: props.group.driverKind,
+                    },
+                  });
                 }}
                 className="flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground"
               >

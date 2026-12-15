@@ -9,6 +9,7 @@ import {
   type ServerProvider,
   type ServerProviderUpdateState,
 } from "@t3tools/contracts";
+import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -56,6 +57,10 @@ import type { ProviderSnapshotSource } from "./builtInProviderCatalog.ts";
 
 export type ProviderMaintenanceActionKind = "update";
 
+export interface ProviderRefreshOptions {
+  readonly clearStaleRateLimit?: boolean | undefined;
+}
+
 export class ProviderRegistry extends Context.Service<
   ProviderRegistry,
   {
@@ -63,16 +68,19 @@ export class ProviderRegistry extends Context.Service<
 
     readonly refresh: (
       provider?: ProviderDriverKind,
+      options?: ProviderRefreshOptions,
     ) => Effect.Effect<ReadonlyArray<ServerProvider>>;
 
     /** Unknown instance ids return the cached list without error. */
     readonly refreshInstance: (
       instanceId: ProviderInstanceId,
+      options?: ProviderRefreshOptions,
     ) => Effect.Effect<ReadonlyArray<ServerProvider>>;
 
     /** Re-reads secret-backed environments first, so a fixed secret applies without a restart. */
     readonly reloadSecretsAndRefresh: (
       instanceId?: ProviderInstanceId,
+      options?: ProviderRefreshOptions,
     ) => Effect.Effect<ReadonlyArray<ServerProvider>>;
 
     /** Rebuilds and refreshes only the instances that read a secret, with the value the caller just read. */
@@ -434,6 +442,25 @@ const correlateSnapshotWithSource = (
   return Effect.succeed(snapshot);
 };
 
+function hasHealthyUsageWindows(provider: ServerProvider, nowMs: number): boolean {
+  const limits = provider.usageLimits;
+  if (!limits || limits.unavailable !== undefined || limits.windows.length === 0) {
+    return false;
+  }
+  const { rateLimitedUntil: _ignored, ...withoutRateLimit } = provider;
+  return exhaustedUsageWindow(withoutRateLimit, nowMs) === undefined;
+}
+
+function hasExhaustedUsageWindow(provider: ServerProvider | undefined, nowMs: number): boolean {
+  if (!provider) return false;
+  const limits = provider.usageLimits;
+  if (!limits || limits.unavailable !== undefined || limits.windows.length === 0) {
+    return false;
+  }
+  const { rateLimitedUntil: _ignored, ...withoutRateLimit } = provider;
+  return exhaustedUsageWindow(withoutRateLimit, nowMs) !== undefined;
+}
+
 const snapshotInstanceKey = (provider: ServerProvider): ProviderInstanceId => {
   return provider.instanceId;
 };
@@ -599,14 +626,23 @@ export const layer = Layer.effect(
 
     const applyProviderUpdateState = Effect.fn("applyProviderUpdateState")(function* (
       provider: ServerProvider,
+      options?: {
+        readonly clearStaleRateLimit?: boolean | undefined;
+        readonly previousProvider?: ServerProvider | undefined;
+      },
     ) {
       const maintenanceActionStates = yield* Ref.get(maintenanceActionStatesRef);
       const updateState = maintenanceActionStates.get(provider.instanceId)?.update;
       const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
       const rateLimitedUntilMap = yield* Ref.get(rateLimitedUntilByInstanceRef);
       const trackedUntilMs = rateLimitedUntilMap.get(provider.instanceId);
+      const quotaRecovered =
+        trackedUntilMs !== undefined &&
+        hasHealthyUsageWindows(provider, nowMs) &&
+        (options?.clearStaleRateLimit === true ||
+          hasExhaustedUsageWindow(options?.previousProvider, nowMs));
       let activeRateLimitedUntil: IsoDateTime | undefined;
-      if (provider.auth.status === "unauthenticated") {
+      if (provider.auth.status === "unauthenticated" || quotaRecovered) {
         if (trackedUntilMs !== undefined) {
           yield* Ref.update(rateLimitedUntilByInstanceRef, (previous) => {
             if (!previous.has(provider.instanceId)) return previous;
@@ -645,12 +681,22 @@ export const layer = Layer.effect(
         readonly publish?: boolean;
         readonly persist?: boolean;
         readonly replace?: boolean;
+        readonly clearStaleRateLimit?: boolean | undefined;
       },
     ) {
       const manifest = yield* manifestService.current;
+      const previousByKey = new Map(
+        (yield* Ref.get(providersRef)).map(
+          (provider) => [snapshotInstanceKey(provider), provider] as const,
+        ),
+      );
       const nextProvidersWithUpdateState = yield* Effect.forEach(
         nextProviders,
-        applyProviderUpdateState,
+        (provider) =>
+          applyProviderUpdateState(provider, {
+            clearStaleRateLimit: options?.clearStaleRateLimit,
+            previousProvider: previousByKey.get(snapshotInstanceKey(provider)),
+          }),
         {
           concurrency: "unbounded",
         },
@@ -717,6 +763,7 @@ export const layer = Layer.effect(
       provider: ServerProvider,
       options?: {
         readonly publish?: boolean;
+        readonly clearStaleRateLimit?: boolean | undefined;
       },
     ) {
       // Latest-version status cannot resolve a failed recommended-version install.
@@ -812,7 +859,10 @@ export const layer = Layer.effect(
         .getInstance(instance.instanceId)
         .pipe(Effect.map((current) => current === instance));
 
-    const refreshOneSource = Effect.fn("refreshOneSource")(function* (instance: ProviderInstance) {
+    const refreshOneSource = Effect.fn("refreshOneSource")(function* (
+      instance: ProviderInstance,
+      options?: ProviderRefreshOptions,
+    ) {
       const providerSource = buildSnapshotSource(instance);
       // Enrichment can publish a newer snapshot before refresh returns its pre-enrichment probe.
       const probe = yield* providerSource.refresh.pipe(
@@ -825,7 +875,12 @@ export const layer = Layer.effect(
       }
       const nextProvider = yield* probe;
       return yield* correlateSnapshotWithSource(providerSource, nextProvider).pipe(
-        Effect.flatMap(syncProvider),
+        Effect.flatMap((provider) =>
+          syncProvider(
+            provider,
+            options?.clearStaleRateLimit === true ? { clearStaleRateLimit: true } : undefined,
+          ),
+        ),
       );
     });
 
@@ -856,7 +911,7 @@ export const layer = Layer.effect(
     // What the last full pass could see; a later manifest fetch does not reach providers by itself.
     const probedManifestUpdatedAt = yield* Ref.make(initialManifest.updatedAt);
 
-    const refreshAll = Effect.fn("refreshAll")(function* () {
+    const refreshAll = Effect.fn("refreshAll")(function* (options?: ProviderRefreshOptions) {
       yield* refreshHostPath;
       const claimed = yield* Ref.modify(
         refreshAllInFlightRef,
@@ -881,10 +936,14 @@ export const layer = Layer.effect(
             syncLiveSourcesAndContinue.pipe(
               Effect.andThen(Ref.get(liveSubsRef)),
               Effect.flatMap((instances) =>
-                Effect.forEach(instances.values(), (instance) => refreshOneSource(instance), {
-                  concurrency: "unbounded",
-                  discard: true,
-                }),
+                Effect.forEach(
+                  instances.values(),
+                  (instance) => refreshOneSource(instance, options),
+                  {
+                    concurrency: "unbounded",
+                    discard: true,
+                  },
+                ),
               ),
               Effect.andThen(Ref.get(providersRef)),
               Effect.tap(() => Ref.set(probedManifestUpdatedAt, updatedAt)),
@@ -901,15 +960,19 @@ export const layer = Layer.effect(
       return yield* Deferred.await(claimed.completion);
     });
 
-    const refresh = Effect.fn("refresh")(function* (provider?: ProviderDriverKind) {
+    const refresh = Effect.fn("refresh")(function* (
+      provider?: ProviderDriverKind,
+      options?: ProviderRefreshOptions,
+    ) {
       if (provider === undefined) {
-        return yield* refreshAll();
+        return yield* refreshAll(options);
       }
-      return yield* refreshInstance(defaultInstanceIdForDriver(provider));
+      return yield* refreshInstance(defaultInstanceIdForDriver(provider), options);
     });
 
     const refreshInstance = Effect.fn("refreshInstance")(function* (
       instanceId: ProviderInstanceId,
+      options?: ProviderRefreshOptions,
     ) {
       yield* refreshHostPath;
       yield* syncLiveSourcesAndContinue;
@@ -917,14 +980,17 @@ export const layer = Layer.effect(
       if (!instance) {
         return yield* Ref.get(providersRef);
       }
-      return yield* refreshOneSource(instance);
+      return yield* refreshOneSource(instance, options);
     });
 
     const reloadSecretsAndRefresh = Effect.fn("reloadSecretsAndRefresh")(function* (
       instanceId?: ProviderInstanceId,
+      options?: ProviderRefreshOptions,
     ) {
       yield* instanceRegistryMutator.reloadSecrets(instanceId);
-      return yield* instanceId === undefined ? refresh() : refreshInstance(instanceId);
+      return yield* instanceId === undefined
+        ? refresh(undefined, options)
+        : refreshInstance(instanceId, options);
     });
 
     const applySecretAndRefresh = Effect.fn("applySecretAndRefresh")(function* (
@@ -932,7 +998,9 @@ export const layer = Layer.effect(
       value: string,
     ) {
       const instanceIds = yield* instanceRegistryMutator.applySecret(reference, value);
-      yield* Effect.forEach(instanceIds, refreshInstance, { discard: true });
+      yield* Effect.forEach(instanceIds, (instanceId) => refreshInstance(instanceId), {
+        discard: true,
+      });
       return yield* Ref.get(providersRef);
     });
 
@@ -1411,12 +1479,15 @@ export const layer = Layer.effect(
 
     return {
       getProviders: Ref.get(providersRef),
-      refresh: (provider?: ProviderDriverKind) =>
-        refresh(provider).pipe(Effect.catchCause(recoverRefreshFailure)),
-      refreshInstance: (instanceId: ProviderInstanceId) =>
-        refreshInstance(instanceId).pipe(Effect.catchCause(recoverRefreshFailure)),
-      reloadSecretsAndRefresh: (instanceId?: ProviderInstanceId) =>
-        reloadSecretsAndRefresh(instanceId).pipe(Effect.catchCause(recoverRefreshFailure)),
+      refresh: (provider?: ProviderDriverKind, options?: ProviderRefreshOptions) =>
+        refresh(provider, options).pipe(Effect.catchCause(recoverRefreshFailure)),
+      refreshInstance: (instanceId: ProviderInstanceId, options?: ProviderRefreshOptions) =>
+        refreshInstance(instanceId, options).pipe(Effect.catchCause(recoverRefreshFailure)),
+      reloadSecretsAndRefresh: (
+        instanceId?: ProviderInstanceId,
+        options?: ProviderRefreshOptions,
+      ) =>
+        reloadSecretsAndRefresh(instanceId, options).pipe(Effect.catchCause(recoverRefreshFailure)),
       applySecretAndRefresh: (reference: SecretReference, value: string) =>
         applySecretAndRefresh(reference, value).pipe(Effect.catchCause(recoverRefreshFailure)),
       refreshWorkspaceSnapshot: (input) =>

@@ -49,7 +49,10 @@ import {
   getBackgroundActivityPresetSettings,
   resolveServerBackgroundActivitySettings,
 } from "@t3tools/shared/backgroundActivitySettings";
-import { summarizeProviderAccountQuota } from "@t3tools/shared/providerAccountSwitch";
+import {
+  isProviderRateLimited,
+  summarizeProviderAccountQuota,
+} from "@t3tools/shared/providerAccountSwitch";
 import * as Arr from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Result from "effect/Result";
@@ -69,13 +72,13 @@ import { m as resolveNow, type MessageResolver } from "../../i18n/messages";
 
 import { isDesktopLocalConnectionTarget } from "../../connection/desktopLocal";
 import {
-  getProviderSummary,
   getProviderStatusKey,
   isManagedOpenCodeBinaryPath,
   PROVIDER_STATUS_STYLES,
   providerRowCanUpdateAll,
   withoutManagedOpenCodeNote,
 } from "./providerStatus";
+import { ProviderAccountQuotaPanel } from "./ProviderAccountQuotaPanel";
 import {
   useEnvironmentSettings,
   usePersistEnvironmentProviderInstanceMutation,
@@ -1006,6 +1009,16 @@ export function EnvironmentProviderSettings({
   const liveProviderByInstanceId = new Map(
     serverProviders.map((provider) => [provider.instanceId, provider] as const),
   );
+  const latestProviderCheckedAtMs = serverProviders.reduce((latest, provider) => {
+    const providerMs = Date.parse(provider.checkedAt);
+    const usageMs = provider.usageLimits ? Date.parse(provider.usageLimits.checkedAt) : Number.NaN;
+    return Math.max(
+      latest,
+      Number.isFinite(providerMs) ? providerMs : 0,
+      Number.isFinite(usageMs) ? usageMs : 0,
+    );
+  }, 0);
+  const effectiveQuotaNow = Math.max(quotaNow, latestProviderCheckedAtMs);
   const accountsSummary = summarizeProviderAccounts(
     rows.map((row) => {
       const instance = row.explicitInstance ?? { driver: row.driver };
@@ -1285,7 +1298,11 @@ export function EnvironmentProviderSettings({
 
   const selectInstance = useStableCallback(
     (instanceId: ProviderInstanceId, driver: ProviderDriverKind) => {
-      navigateView({ kind: "instance", instanceId, driver });
+      navigateView(
+        currentView.kind === "category"
+          ? { kind: "instance", instanceId, driver }
+          : { kind: "instance", instanceId },
+      );
     },
   );
   const selectDetailSection = useStableCallback(
@@ -1294,7 +1311,13 @@ export function EnvironmentProviderSettings({
       driver: ProviderDriverKind,
       section: ProviderDetailSection,
     ) => {
-      navigateView({ kind: "instance", instanceId, driver, section });
+      const returnDriver = currentView.kind === "instance" ? currentView.driver : driver;
+      navigateView({
+        kind: "instance",
+        instanceId,
+        ...(returnDriver !== undefined ? { driver: returnDriver } : {}),
+        section,
+      });
     },
   );
 
@@ -1344,7 +1367,7 @@ export function EnvironmentProviderSettings({
         isUpdateDispatching={updatingProviderInstanceIds.has(row.instanceId)}
         isRefreshing={isRefreshingProviders || refreshingInstanceIds.has(row.instanceId)}
         canRefresh={canRefreshProviders}
-        quotaNow={quotaNow}
+        quotaNow={effectiveQuotaNow}
         settings={settings}
         platformOs={platformOs}
         canUpdateAll={providerRowCanUpdateAll(rawLiveProvider, serverProviders)}
@@ -1522,7 +1545,7 @@ export function EnvironmentProviderSettings({
         : resolveProviderInstanceEnabled(instance);
       if (!enabled) continue;
       const liveProvider = liveProviderByInstanceId.get(row.instanceId);
-      const summary = summarizeProviderAccountQuota(liveProvider, quotaNow);
+      const summary = summarizeProviderAccountQuota(liveProvider, effectiveQuotaNow);
       if (!summary) continue;
       if (summary.exhausted) quotaExhaustedCount += 1;
       else quotaAvailableCount += 1;
@@ -1696,27 +1719,32 @@ export function EnvironmentProviderSettings({
   }
 
   if (currentView.kind === "instance") {
-    const parentDriver = selectedRow?.driver ?? currentView.driver;
-    const parentDriverRowsCount =
-      parentDriver !== undefined ? rows.filter((row) => row.driver === parentDriver).length : 0;
-    const hasMultiAccountCategory = parentDriver !== undefined && parentDriverRowsCount > 1;
-    const parentDriverLabel = parentDriver
-      ? (providerClients.get(parentDriver)?.label ?? String(parentDriver))
+    const returnToCategoryDriver =
+      currentView.driver !== undefined &&
+      rows.filter((row) => row.driver === currentView.driver).length > 1
+        ? currentView.driver
+        : undefined;
+    const returnToCategoryLabel = returnToCategoryDriver
+      ? (providerClients.get(returnToCategoryDriver)?.label ?? String(returnToCategoryDriver))
       : null;
     const instanceDisplayName = selectedRow
       ? providerInstanceName(selectedRow.explicitInstance ?? { driver: selectedRow.driver })
       : null;
     const backTarget: ProviderSettingsView =
       currentView.section !== undefined && selectedRow !== null
-        ? { kind: "instance", instanceId: selectedRow.instanceId, driver: selectedRow.driver }
-        : hasMultiAccountCategory && parentDriver !== undefined
-          ? { kind: "category", driver: parentDriver }
+        ? {
+            kind: "instance",
+            instanceId: selectedRow.instanceId,
+            ...(currentView.driver !== undefined ? { driver: currentView.driver } : {}),
+          }
+        : returnToCategoryDriver !== undefined
+          ? { kind: "category", driver: returnToCategoryDriver }
           : { kind: "overview" };
     const backLabel =
       currentView.section !== undefined && instanceDisplayName !== null
         ? gt("Back to {provider}", { provider: instanceDisplayName })
-        : hasMultiAccountCategory && parentDriverLabel !== null
-          ? gt("Back to {provider}", { provider: parentDriverLabel })
+        : returnToCategoryLabel !== null
+          ? gt("Back to {provider}", { provider: returnToCategoryLabel })
           : gt("Back to Providers");
 
     return (
@@ -2060,27 +2088,78 @@ export function EnvironmentProviderSettings({
                 ? PROVIDER_STATUS_STYLES.warning.dot
                 : undefined;
               const singleItem = group.items.length === 1 ? group.items[0] : undefined;
+              const singleInstance = singleItem
+                ? (singleItem.explicitInstance ?? { driver: singleItem.driver })
+                : undefined;
+              const singleEnabled = singleItem
+                ? showProjectOverride
+                  ? resolveProjectProviderInstanceEnabled(
+                      settings,
+                      representativeProjectId,
+                      singleItem.instanceId,
+                    )
+                  : resolveProviderInstanceEnabled(singleInstance!)
+                : false;
               const singleLiveProvider = singleItem
                 ? liveProviderByInstanceId.get(singleItem.instanceId)
                 : undefined;
               const singleDescriptor = singleItem
                 ? resolveProviderAccountDescriptor({
-                    instance: singleItem.explicitInstance ?? { driver: singleItem.driver },
+                    instance: singleInstance!,
                     liveProvider: singleLiveProvider,
                   })
                 : null;
-              const singleQuota = singleItem
-                ? summarizeProviderAccountQuota(singleLiveProvider, quotaNow)
-                : null;
+              const singleHasDetailedQuota =
+                singleEnabled &&
+                (isProviderRateLimited(singleLiveProvider, effectiveQuotaNow) ||
+                  (singleLiveProvider?.usageLimits !== undefined &&
+                    (singleLiveProvider.usageLimits.windows.length > 0 ||
+                      singleLiveProvider.usageLimits.unavailable?.reason === "probeFailed")));
+              const singleQuota =
+                singleItem && !singleHasDetailedQuota
+                  ? summarizeProviderAccountQuota(singleLiveProvider, effectiveQuotaNow)
+                  : null;
               const singleQuotaText = singleQuota
-                ? singleQuota.exhausted
-                  ? gt("Limit reached")
-                  : gt("{remaining}% left", { remaining: singleQuota.remainingPercent })
+                ? singleQuota.rateLimited
+                  ? gt("Rate-limited")
+                  : singleQuota.exhausted
+                    ? gt("Limit reached")
+                    : gt("{remaining}% left", { remaining: singleQuota.remainingPercent })
                 : null;
-              const summaryLine = gt("{enabled} enabled · {authenticated} signed in", {
-                enabled: enabledCount,
-                authenticated: authenticatedCount,
-              });
+              let groupQuotaAvailableCount = 0;
+              let groupQuotaExhaustedCount = 0;
+              for (const row of group.items) {
+                const instance = row.explicitInstance ?? { driver: row.driver };
+                const enabled = showProjectOverride
+                  ? resolveProjectProviderInstanceEnabled(
+                      settings,
+                      representativeProjectId,
+                      row.instanceId,
+                    )
+                  : resolveProviderInstanceEnabled(instance);
+                if (!enabled) continue;
+                const summary = summarizeProviderAccountQuota(
+                  liveProviderByInstanceId.get(row.instanceId),
+                  effectiveQuotaNow,
+                );
+                if (!summary) continue;
+                if (summary.exhausted) groupQuotaExhaustedCount += 1;
+                else groupQuotaAvailableCount += 1;
+              }
+              const isRefreshingGroup =
+                isRefreshingProviders ||
+                group.items.some((row) => refreshingInstanceIds.has(row.instanceId));
+              const summaryLine =
+                group.items.length > 1 && groupQuotaAvailableCount + groupQuotaExhaustedCount > 0
+                  ? gt("{enabled} enabled · {available} with quota · {exhausted} limit reached", {
+                      enabled: enabledCount,
+                      available: groupQuotaAvailableCount,
+                      exhausted: groupQuotaExhaustedCount,
+                    })
+                  : gt("{enabled} enabled · {authenticated} signed in", {
+                      enabled: enabledCount,
+                      authenticated: authenticatedCount,
+                    });
               const singleSubtitleParts = [
                 singleDescriptor?.value,
                 summaryLine,
@@ -2132,7 +2211,6 @@ export function EnvironmentProviderSettings({
                           ? navigateView({
                               kind: "instance",
                               instanceId: singleItem.instanceId,
-                              driver: group.driver,
                             })
                           : navigateView({ kind: "category", driver: group.driver })
                       }
@@ -2241,6 +2319,33 @@ export function EnvironmentProviderSettings({
                           {isGroupUpdating ? gt("Updating…") : gt("Update CLI")}
                         </Button>
                       ) : null}
+                      {canRefreshProviders && enabledCount > 0 && group.items.length > 1 ? (
+                        <Tooltip>
+                          <TooltipTrigger
+                            render={
+                              <Button
+                                type="button"
+                                size="icon-micro"
+                                variant="ghost-muted"
+                                disabled={isRefreshingGroup}
+                                aria-busy={isRefreshingGroup}
+                                aria-label={gt("Refresh {provider} quota", {
+                                  provider: groupLabel,
+                                })}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  void refreshCategoryQuota(group.items);
+                                }}
+                              >
+                                <RefreshIcon refreshing={isRefreshingGroup} />
+                              </Button>
+                            }
+                          />
+                          <TooltipPopup side="top">
+                            {isRefreshingGroup ? gt("Refreshing…") : gt("Refresh quota")}
+                          </TooltipPopup>
+                        </Tooltip>
+                      ) : null}
                       {canAddProvider ? (
                         <Tooltip>
                           <TooltipTrigger
@@ -2273,89 +2378,18 @@ export function EnvironmentProviderSettings({
                     </div>
                   </div>
                   {group.items.length > 1 ? (
-                    <div className="divide-y divide-border/40 border-t border-border/40 bg-muted/15">
-                      {group.items.map((item) => {
-                        const instance = item.explicitInstance ?? { driver: item.driver };
-                        const itemEnabled = showProjectOverride
-                          ? resolveProjectProviderInstanceEnabled(
-                              settings,
-                              representativeProjectId,
-                              item.instanceId,
-                            )
-                          : resolveProviderInstanceEnabled(instance);
-                        const itemProvider = liveProviderByInstanceId.get(item.instanceId);
-                        const itemStatusKey = getProviderStatusKey(
-                          itemProvider ? { ...itemProvider, enabled: itemEnabled } : undefined,
-                          itemEnabled,
-                        );
-                        const itemDotClass = PROVIDER_STATUS_STYLES[itemStatusKey].dot;
-                        const itemName = providerInstanceName(instance);
-                        const itemDescriptor = resolveProviderAccountDescriptor({
-                          instance,
-                          liveProvider: itemProvider,
-                        });
-                        const itemQuota = itemEnabled
-                          ? summarizeProviderAccountQuota(itemProvider, quotaNow)
-                          : null;
-                        return (
-                          <button
-                            key={item.instanceId}
-                            type="button"
-                            onClick={() =>
-                              navigateView({
-                                kind: "instance",
-                                instanceId: item.instanceId,
-                                driver: group.driver,
-                              })
-                            }
-                            className="flex w-full cursor-pointer items-center justify-between gap-3 py-2 pr-3 pl-12 text-left text-xs transition-colors outline-none hover:bg-muted/30 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:pr-4 sm:pl-13"
-                          >
-                            <span className="flex min-w-0 items-center gap-2">
-                              <span
-                                aria-hidden
-                                className={cn("size-1.5 shrink-0 rounded-full", itemDotClass)}
-                              />
-                              <span
-                                className={cn(
-                                  "truncate font-medium",
-                                  itemEnabled ? "text-foreground" : "text-muted-foreground",
-                                )}
-                              >
-                                {itemName}
-                              </span>
-                              {itemDescriptor && itemDescriptor.value !== itemName ? (
-                                <span className="truncate text-muted-foreground">
-                                  {itemDescriptor.value}
-                                </span>
-                              ) : null}
-                            </span>
-                            <span className="flex shrink-0 items-center gap-2 tabular-nums text-muted-foreground">
-                              {!itemEnabled ? (
-                                <span>{gt("Disabled", { $context: "provider status" })}</span>
-                              ) : itemProvider?.auth.status === "unauthenticated" ? (
-                                <span className="text-warning">
-                                  {getProviderSummary(itemProvider, m).headline}
-                                </span>
-                              ) : itemQuota ? (
-                                <span
-                                  className={cn(
-                                    itemQuota.exhausted || itemQuota.remainingPercent <= 20
-                                      ? "text-warning"
-                                      : "text-muted-foreground",
-                                  )}
-                                >
-                                  {itemQuota.exhausted
-                                    ? gt("Limit reached")
-                                    : gt("{remaining}% left", {
-                                        remaining: itemQuota.remainingPercent,
-                                      })}
-                                </span>
-                              ) : null}
-                              <ChevronRightIcon aria-hidden className="size-3.5 shrink-0" />
-                            </span>
-                          </button>
-                        );
-                      })}
+                    <div className="divide-y divide-border/40 border-t border-border/40 bg-muted/10 ps-3 sm:ps-5">
+                      {group.items.map((item) => renderProviderInstance(item, "list"))}
+                    </div>
+                  ) : singleItem && singleHasDetailedQuota ? (
+                    <div className="px-3 pb-3 sm:px-4">
+                      <ProviderAccountQuotaPanel
+                        driver={singleItem.driver}
+                        accentColor={singleInstance?.accentColor}
+                        usageLimits={singleLiveProvider?.usageLimits}
+                        rateLimitedUntil={singleLiveProvider?.rateLimitedUntil}
+                        now={effectiveQuotaNow}
+                      />
                     </div>
                   ) : null}
                 </div>

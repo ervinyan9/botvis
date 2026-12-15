@@ -316,3 +316,134 @@ it("shows 5h/7d remaining quota and refresh button for a single-account provider
     });
   });
 });
+
+it("explains status dots for quota exhaustion, runtime cooldown, and errors, and deep-links Manage accounts", async () => {
+  mockState.autoSwitch = true;
+  mockState.canWriteSettings = true;
+  mockState.canReadOrchestration = true;
+
+  const nowIso = "2026-12-15T12:00:00.000Z";
+  const futureReset = "2026-12-15T14:00:00.000Z";
+  const futureCooldown = "2026-12-15T12:25:00.000Z";
+  using _now = vi.spyOn(Date, "now").mockReturnValue(Date.parse(nowIso));
+
+  const exhaustedId = ProviderInstanceId.make("codex_exhausted");
+  const cooldownId = ProviderInstanceId.make("codex_cooldown");
+  const errorId = ProviderInstanceId.make("codex_error");
+
+  const entries = deriveProviderInstanceEntries([
+    {
+      instanceId: exhaustedId,
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Codex - exhausted@example.com",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated", email: "exhausted@example.com" },
+      checkedAt: nowIso,
+      models: [{ slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, capabilities: {} }],
+      slashCommands: [],
+      skills: [],
+      usageLimits: {
+        checkedAt: nowIso,
+        windows: [
+          {
+            id: "primary",
+            kind: "session",
+            label: "Session",
+            usedPercent: 100,
+            windowDurationMins: 300,
+            resetsAt: futureReset,
+          },
+          {
+            id: "secondary",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 69,
+            windowDurationMins: 10080,
+          },
+        ],
+      },
+    },
+    {
+      instanceId: cooldownId,
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Codex - cooldown@example.com",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated", email: "cooldown@example.com" },
+      checkedAt: nowIso,
+      rateLimitedUntil: futureCooldown,
+      models: [{ slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, capabilities: {} }],
+      slashCommands: [],
+      skills: [],
+      usageLimits: {
+        checkedAt: nowIso,
+        windows: [
+          {
+            id: "primary",
+            kind: "session",
+            label: "Session",
+            usedPercent: 1,
+            windowDurationMins: 300,
+          },
+          {
+            id: "secondary",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 8,
+            windowDurationMins: 10080,
+          },
+        ],
+      },
+    },
+    {
+      instanceId: errorId,
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Codex - broken@example.com",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "error",
+      message: "Codex quit while starting.",
+      auth: { status: "unknown" },
+      checkedAt: nowIso,
+      models: [],
+      slashCommands: [],
+      skills: [],
+    },
+  ]);
+  const group = groupModelPickerInstances(entries)[0]!;
+
+  await using screen = await render(
+    <ModelPickerAccountSwitcher
+      environmentId={ENV_ID}
+      group={group}
+      selectedInstanceId={cooldownId}
+      onSelectAccount={vi.fn()}
+    />,
+  );
+
+  const trigger = screen.getByRole("button", { name: "Switch account for Codex" });
+  await expect.element(trigger.getByText("Cooldown")).toBeVisible();
+  await trigger.click();
+
+  const exhaustedOption = page.getByRole("option", { name: /exhausted@example\.com/ });
+  const exhaustedDot = exhaustedOption.element().querySelector("[data-account-status]");
+  expect(exhaustedDot?.getAttribute("data-account-status")).toBe("quota_exhausted");
+  expect(exhaustedDot?.getAttribute("aria-label")).toContain("5h quota exhausted");
+
+  const cooldownOption = page.getByRole("option", { name: /cooldown@example\.com/ });
+  const cooldownDot = cooldownOption.element().querySelector("[data-account-status]");
+  expect(cooldownDot?.getAttribute("data-account-status")).toBe("rate_limited");
+  expect(cooldownDot?.getAttribute("aria-label")).toContain("Temporarily rate-limited");
+  await expect.element(cooldownOption.getByText("Cooldown")).toBeVisible();
+
+  const errorOption = page.getByRole("option", { name: /broken@example\.com/ });
+  const errorDot = errorOption.element().querySelector("[data-account-status]");
+  expect(errorDot?.getAttribute("data-account-status")).toBe("error");
+  expect(errorDot?.getAttribute("aria-label")).toBe("Codex quit while starting.");
+});

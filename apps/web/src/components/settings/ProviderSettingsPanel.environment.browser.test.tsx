@@ -729,11 +729,25 @@ describe("EnvironmentProviderSettings instance removal", () => {
     ]);
 
     await using screen = await render(panel());
-    await userEvent.click(screen.getByRole("button", { name: "Open Antigravity" }));
-
+    // Overview shows 5h and 7d remaining quota bars inline for multi-account providers.
     await expect.element(screen.getByText("96% left")).toBeVisible();
     await expect.element(screen.getByText("75% left")).toBeVisible();
     await expect.element(screen.getByText("Limit reached")).toBeVisible();
+
+    // Entering an account directly from overview returns to overview on Back.
+    await userEvent.click(screen.getByRole("button", { name: "Select Antigravity Primary" }));
+    await expect.element(screen.getByRole("button", { name: "Back to Providers" })).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Back to Providers" }));
+
+    // Entering the category page and drilling into an account returns to the category page on Back.
+    await userEvent.click(screen.getByRole("button", { name: "Open Antigravity" }));
+    await expect.element(screen.getByText("96% left")).toBeVisible();
+    await expect.element(screen.getByText("75% left")).toBeVisible();
+    await expect.element(screen.getByText("Limit reached")).toBeVisible();
+
+    await userEvent.click(screen.getByRole("button", { name: "Select Antigravity Primary" }));
+    await expect.element(screen.getByRole("button", { name: "Back to Antigravity" })).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Back to Antigravity" }));
 
     await userEvent.click(screen.getByRole("button", { name: "Refresh quota" }));
     expect(state.refresh).toHaveBeenCalledWith({

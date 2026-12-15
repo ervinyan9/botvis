@@ -4045,6 +4045,83 @@ it.layer(
       );
     });
 
+    describe("rateLimitedUntil across refreshes", () => {
+      const instanceId = ProviderInstanceId.make("codex");
+
+      const withQuota = (usedPercent: number, resetsAt: string): ServerProvider => ({
+        ...codexUpdateSnapshot("current"),
+        usageLimits: {
+          checkedAt: "1970-01-01T00:00:00.000Z",
+          windows: [
+            {
+              id: "primary",
+              kind: "session",
+              label: "Session",
+              usedPercent,
+              windowDurationMins: 300,
+              resetsAt,
+            },
+          ],
+        },
+      });
+
+      it.effect(
+        "preserves capacity cooldown on background refresh but clears it on manual refresh when quota is healthy",
+        () =>
+          Effect.gen(function* () {
+            const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+            const resetsAt = DateTime.formatIso(DateTime.makeUnsafe(nowMs + 5 * 60 * 60 * 1000));
+            const rateLimitedUntil = DateTime.formatIso(
+              DateTime.makeUnsafe(nowMs + 30 * 60 * 1000),
+            );
+            const snapshot = yield* Ref.make<ServerProvider>(withQuota(1, resetsAt));
+            const runtimeServices = yield* buildRegistryOverSnapshot(snapshot);
+
+            yield* Effect.gen(function* () {
+              const registry = yield* ProviderRegistry.ProviderRegistry;
+              yield* registry.setProviderRateLimitedUntil!({
+                instanceId,
+                rateLimitedUntil,
+              });
+
+              const [afterBackground] = yield* registry.refreshInstance(instanceId);
+              expect(afterBackground?.rateLimitedUntil).toBe(rateLimitedUntil);
+
+              const [afterManual] = yield* registry.refreshInstance(instanceId, {
+                clearStaleRateLimit: true,
+              });
+              expect(afterManual?.rateLimitedUntil).toBeUndefined();
+            }).pipe(Effect.provide(runtimeServices));
+          }),
+      );
+
+      it.effect(
+        "clears rateLimitedUntil automatically when a previously exhausted quota window recovers",
+        () =>
+          Effect.gen(function* () {
+            const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+            const resetsAt = DateTime.formatIso(DateTime.makeUnsafe(nowMs + 5 * 60 * 60 * 1000));
+            const rateLimitedUntil = DateTime.formatIso(
+              DateTime.makeUnsafe(nowMs + 30 * 60 * 1000),
+            );
+            const snapshot = yield* Ref.make<ServerProvider>(withQuota(100, resetsAt));
+            const runtimeServices = yield* buildRegistryOverSnapshot(snapshot);
+
+            yield* Effect.gen(function* () {
+              const registry = yield* ProviderRegistry.ProviderRegistry;
+              yield* registry.setProviderRateLimitedUntil!({
+                instanceId,
+                rateLimitedUntil,
+              });
+
+              yield* Ref.set(snapshot, withQuota(1, resetsAt));
+              const [afterRecovery] = yield* registry.refreshInstance(instanceId);
+              expect(afterRecovery?.rateLimitedUntil).toBeUndefined();
+            }).pipe(Effect.provide(runtimeServices));
+          }),
+      );
+    });
+
     it.effect("re-probes when settings change the codex binaryPath", () =>
       Effect.gen(function* () {
         const firstMissing = `t3code_codex_first_`;

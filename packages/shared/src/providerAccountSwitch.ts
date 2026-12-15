@@ -22,6 +22,8 @@ export { isProviderRateLimited } from "./usageLimits.ts";
 
 export interface ProviderAccountQuotaSummary {
   readonly exhausted: boolean;
+  /** True when blocked only by a runtime rate-limit cooldown (`rateLimitedUntil`) rather than an exhausted quota window. */
+  readonly rateLimited?: boolean | undefined;
   readonly usedPercent: number;
   readonly remainingPercent: number;
   readonly windowKind: ServerProviderUsageWindow["kind"];
@@ -162,6 +164,7 @@ export function summarizeProviderAccountQuota(
   if (exhausted !== undefined) {
     return {
       exhausted: true,
+      ...(exhausted.id === "rate_limit" ? { rateLimited: true } : {}),
       usedPercent: Math.min(100, Math.max(0, Math.round(exhausted.usedPercent))),
       remainingPercent: 0,
       windowKind: exhausted.kind,

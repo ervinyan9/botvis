@@ -549,6 +549,7 @@ describe("summarizeProviderAccountQuotaWindows", () => {
 
     expect(summarizeProviderAccountQuota(rateLimited, NOW, "gemini-4-neon")).toMatchObject({
       exhausted: true,
+      rateLimited: true,
       usedPercent: 100,
       remainingPercent: 0,
       resetsAt: "2026-12-04T16:08:24.000Z",

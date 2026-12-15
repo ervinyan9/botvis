@@ -98,7 +98,10 @@ import {
   providerCompatibilityRowHint,
   type ProviderStatusKey,
 } from "./providerStatus";
-import { summarizeProviderAccountQuota } from "@t3tools/shared/providerAccountSwitch";
+import {
+  isProviderRateLimited,
+  summarizeProviderAccountQuota,
+} from "@t3tools/shared/providerAccountSwitch";
 import {
   PROVIDER_SUBSCRIPTION_PLAN_OPTIONS,
   type ProviderDetailSection,
@@ -882,11 +885,13 @@ export function ProviderInstanceCard({
   const quotaSummary = liveProvider
     ? summarizeProviderAccountQuota(liveProvider, effectiveQuotaNow)
     : null;
+  const hasActiveRateLimit = enabled && isProviderRateLimited(liveProvider, effectiveQuotaNow);
   const hasDetailedQuota =
     enabled &&
-    liveProvider?.usageLimits !== undefined &&
-    (liveProvider.usageLimits.windows.length > 0 ||
-      liveProvider.usageLimits.unavailable?.reason === "probeFailed");
+    (hasActiveRateLimit ||
+      (liveProvider?.usageLimits !== undefined &&
+        (liveProvider.usageLimits.windows.length > 0 ||
+          liveProvider.usageLimits.unavailable?.reason === "probeFailed")));
   const isAuthenticated = enabled && liveProvider?.auth.status === "authenticated";
   const authLabel =
     enabled && liveProvider?.auth.status === "authenticated"
@@ -1352,11 +1357,13 @@ export function ProviderInstanceCard({
                         {needsAttention && inlineStatusDetail ? ` · ${inlineStatusDetail}` : null}
                         {!needsAttention && !hasDetailedQuota && quotaSummary
                           ? ` · ${
-                              quotaSummary.exhausted
-                                ? gt("Limit reached")
-                                : gt("{remaining}% left", {
-                                    remaining: quotaSummary.remainingPercent,
-                                  })
+                              quotaSummary.rateLimited
+                                ? gt("Rate-limited")
+                                : quotaSummary.exhausted
+                                  ? gt("Limit reached")
+                                  : gt("{remaining}% left", {
+                                      remaining: quotaSummary.remainingPercent,
+                                    })
                             }`
                           : null}
                       </>
@@ -1450,6 +1457,7 @@ export function ProviderInstanceCard({
               driver={instance.driver}
               accentColor={accentColor}
               usageLimits={liveProvider?.usageLimits}
+              rateLimitedUntil={liveProvider?.rateLimitedUntil}
               now={effectiveQuotaNow}
             />
           </div>
@@ -1778,7 +1786,7 @@ export function ProviderInstanceCard({
     detailSection === "runtime" || detailSection === "environment" || detailSection === "sessions";
   const isAdvancedOpen = advancedExpanded || isAdvancedForcedBySection;
   const showQuotaSection =
-    enabled && Boolean(liveProvider?.usageLimits) && (hasDetailedQuota || isAuthenticated);
+    enabled && (hasDetailedQuota || (Boolean(liveProvider?.usageLimits) && isAuthenticated));
 
   return (
     <>
@@ -1811,7 +1819,7 @@ export function ProviderInstanceCard({
             ))}
           </div>
         ) : null}
-        {showQuotaSection && liveProvider?.usageLimits ? (
+        {showQuotaSection ? (
           <SettingsRow
             title={gt("Usage quota")}
             control={
@@ -1834,7 +1842,8 @@ export function ProviderInstanceCard({
               <ProviderAccountQuotaPanel
                 driver={instance.driver}
                 accentColor={accentColor}
-                usageLimits={liveProvider.usageLimits}
+                usageLimits={liveProvider?.usageLimits}
+                rateLimitedUntil={liveProvider?.rateLimitedUntil}
                 now={effectiveQuotaNow}
                 showUnsupportedNotice={isAuthenticated}
               />

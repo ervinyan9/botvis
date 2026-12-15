@@ -127,6 +127,7 @@ export function ProviderAccountQuotaPanel({
   driver,
   accentColor,
   usageLimits,
+  rateLimitedUntil,
   now,
   showUnsupportedNotice = false,
   className,
@@ -134,6 +135,7 @@ export function ProviderAccountQuotaPanel({
   readonly driver: ProviderDriverKind;
   readonly accentColor?: string | undefined;
   readonly usageLimits: ServerProviderUsageLimits | undefined;
+  readonly rateLimitedUntil?: string | undefined;
   readonly now: number;
   readonly showUnsupportedNotice?: boolean;
   readonly className?: string;
@@ -142,10 +144,49 @@ export function ProviderAccountQuotaPanel({
   const m = useMessages();
   const formatHorizon = useFormatHorizonLabel();
 
-  if (!usageLimits) return null;
+  const rateLimitUntilMs =
+    rateLimitedUntil !== undefined ? Date.parse(rateLimitedUntil) : Number.NaN;
+  const hasActiveRateLimitCooldown = Number.isFinite(rateLimitUntilMs) && rateLimitUntilMs > now;
+  const rateLimitResetsIn = hasActiveRateLimitCooldown
+    ? formatResetsIn(
+        {
+          id: "rate_limit",
+          kind: "session",
+          label: "",
+          usedPercent: 100,
+          resetsAt: rateLimitedUntil,
+        },
+        now,
+        m,
+      )
+    : null;
 
-  const windows = orderProviderUsageWindows(driver, usageLimits.windows);
+  if (!usageLimits && !hasActiveRateLimitCooldown) return null;
+
+  const windows = usageLimits ? orderProviderUsageWindows(driver, usageLimits.windows) : [];
   if (windows.length === 0) {
+    if (hasActiveRateLimitCooldown) {
+      return (
+        <div
+          data-slot="provider-account-quota"
+          className={cn(
+            "flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2 text-xs",
+            className,
+          )}
+        >
+          <span className="inline-flex items-center gap-1.5 text-warning">
+            <span className="shrink-0 rounded bg-warning/15 px-1.5 py-0.5 text-2xs font-medium text-warning">
+              {gt("Cooldown")}
+            </span>
+            <span>{gt("Temporarily rate-limited")}</span>
+          </span>
+          {rateLimitResetsIn ? (
+            <span className="text-2xs tabular-nums text-muted-foreground">{rateLimitResetsIn}</span>
+          ) : null}
+        </div>
+      );
+    }
+    if (!usageLimits) return null;
     if (usageLimits.unavailable?.reason === "unsupported" && !showUnsupportedNotice) {
       return null;
     }
@@ -154,6 +195,8 @@ export function ProviderAccountQuotaPanel({
     return <p className={cn("text-xs text-muted-foreground", className)}>{notice}</p>;
   }
 
+  const showRateLimitCooldownBanner =
+    hasActiveRateLimitCooldown && windows.every((window) => remainingPercent(window) > 0);
   const color = normalizeProviderAccentColor(accentColor) ?? barColor(driver);
 
   return (
@@ -206,6 +249,19 @@ export function ProviderAccountQuotaPanel({
           </div>
         );
       })}
+      {showRateLimitCooldownBanner ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-1.5 text-xs">
+          <span className="inline-flex items-center gap-1.5 text-warning">
+            <span className="shrink-0 rounded bg-warning/15 px-1.5 py-0.5 text-2xs font-medium text-warning">
+              {gt("Cooldown")}
+            </span>
+            <span>{gt("Temporarily rate-limited")}</span>
+          </span>
+          {rateLimitResetsIn ? (
+            <span className="text-2xs tabular-nums text-muted-foreground">{rateLimitResetsIn}</span>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }

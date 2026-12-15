@@ -2615,10 +2615,14 @@ export const layerWsRpc = (
               : machineCatalogOnly
                 ? providerRegistry.getProviders
                 : input.reloadSecrets === true
-                  ? providerRegistry.reloadSecretsAndRefresh(input.instanceId)
+                  ? providerRegistry.reloadSecretsAndRefresh(input.instanceId, {
+                      clearStaleRateLimit: true,
+                    })
                   : input.instanceId !== undefined
-                    ? providerRegistry.refreshInstance(input.instanceId)
-                    : providerRegistry.refresh();
+                    ? providerRegistry.refreshInstance(input.instanceId, {
+                        clearStaleRateLimit: true,
+                      })
+                    : providerRegistry.refresh(undefined, { clearStaleRateLimit: true });
             if (input.refreshModels) {
               const instances = yield* providerInstances.listInstances;
               const providersById = new Map(
