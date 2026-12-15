@@ -1,3 +1,4 @@
+import { peekEnvironmentThreadProjection } from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
@@ -43,7 +44,7 @@ import { cn } from "../../lib/cn";
 import { MOBILE_PRESS_SCALE } from "../../lib/designTokens";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { useThreadShells } from "../../state/entities";
-import { environmentThreadDetails } from "../../state/threads";
+import { environmentThreads } from "../../state/threads";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import type { WorkspaceListHeaderProps } from "../layout/workspace/WorkspaceListHeader.types";
@@ -90,7 +91,7 @@ import {
   useBotvisMobileLocale,
   useBotvisMobileText,
 } from "./i18n";
-import { isBotConversationThreadId } from "./projectIdentity";
+import { isBotConversationThread } from "./projectIdentity";
 import {
   bumpBotvisMobileRefresh,
   markBotvisMobileBotReadOptimistic,
@@ -1307,15 +1308,12 @@ export function BotsTabScreen(
     for (const thread of threadShells) {
       if (primaryEnv.environmentId && thread.environmentId !== primaryEnv.environmentId) continue;
       if (thread.archivedAt !== null || thread.deletedAt !== null) continue;
-      if (!isBotConversationThreadId(thread.id)) continue;
+      if (!isBotConversationThread(thread)) continue;
 
-      const projection =
-        appAtomRegistry.get(
-          environmentThreadDetails.quietThreadAtom({
-            environmentId: thread.environmentId,
-            threadId: thread.id,
-          }),
-        )?.projection ?? null;
+      const projection = peekEnvironmentThreadProjection(
+        appAtomRegistry,
+        environmentThreads.stateAtom(thread.environmentId, thread.id),
+      );
       if (!projection) continue;
 
       const threadKey = `${thread.environmentId}:${thread.id}`;

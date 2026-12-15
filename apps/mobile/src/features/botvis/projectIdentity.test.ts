@@ -2,9 +2,12 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   applyProjectMentionsToMessage,
+  extractBotConversationIdFromThread,
   extractBotConversationIdFromThreadId,
+  isBotConversationThread,
   isBotConversationThreadId,
   isInternalBotvisChatProject,
+  isLegacyBotForkId,
   selectCoreProjectTags,
 } from "./projectIdentity";
 
@@ -78,6 +81,62 @@ describe("bot conversation thread id helpers", () => {
     expect(extractBotConversationIdFromThreadId("botvis:task:task-1")).toBeNull();
     expect(extractBotConversationIdFromThreadId("botvis:conv:")).toBeNull();
     expect(extractBotConversationIdFromThreadId("botvis:conv::r1")).toBeNull();
+  });
+
+  it("recognizes legacy UUID and MCP forked bot threads while excluding side chats and regular project threads", () => {
+    const forkUuid = "41e15f43-db84-4e7c-833a-2a179e6ff8b2";
+    const mcpForkId = `mcp:${forkUuid}:fork`;
+    expect(isLegacyBotForkId(forkUuid)).toBe(true);
+    expect(isLegacyBotForkId(mcpForkId)).toBe(true);
+    expect(isLegacyBotForkId("thread-1")).toBe(false);
+
+    expect(
+      extractBotConversationIdFromThread({
+        id: forkUuid,
+        projectId: "botvis-chat-project",
+        lineage: {
+          relationshipToParent: "fork",
+          rootThreadId: "botvis:conv:conv-root",
+          parentThreadId: "botvis:conv:conv-root",
+        },
+      }),
+    ).toBe(forkUuid);
+
+    expect(
+      isBotConversationThread({
+        id: mcpForkId,
+        projectId: "other-project",
+        lineage: {
+          relationshipToParent: "fork",
+          rootThreadId: "botvis:conv:conv-root",
+        },
+      }),
+    ).toBe(true);
+
+    // Side chats in botvis-chat are not standalone bot conversations.
+    expect(
+      extractBotConversationIdFromThread({
+        id: forkUuid,
+        projectId: "botvis-chat-project",
+        lineage: {
+          relationshipToParent: "fork",
+          sideChat: true,
+          rootThreadId: "botvis:conv:conv-root",
+        },
+      }),
+    ).toBeNull();
+
+    // Regular project threads with UUID ids must not be treated as bot conversations.
+    expect(
+      extractBotConversationIdFromThread({
+        id: forkUuid,
+        projectId: "project-regular",
+        lineage: {
+          relationshipToParent: "fork",
+          rootThreadId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        },
+      }),
+    ).toBeNull();
   });
 });
 

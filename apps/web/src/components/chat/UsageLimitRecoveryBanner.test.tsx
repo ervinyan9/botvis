@@ -36,4 +36,24 @@ describe("usageLimitRecoveryBannerItem", () => {
       "Resets tomorrow at 17:30",
     );
   });
+
+  it("notes when auto-switch is off and exposes account-switch actions even without a reset time", () => {
+    const item = usageLimitRecoveryBannerItem({
+      runId: RunId.make("run-1"),
+      errorCode: null,
+      resetAt: null,
+      stoppedAt: stoppedAt.toISOString(),
+      settled: false,
+      requestPending: false,
+      snoozedUntil: null,
+      recovery: null,
+      timestampFormat: "24-hour",
+      autoSwitchEnabled: false,
+      onSwitchAccountAndContinue: async () => {},
+      onChooseAccount: () => {},
+      onChange: async () => {},
+    });
+    expect(item.description).toContain("Auto-switch is off.");
+    expect(item.actions).not.toBeNull();
+  });
 });

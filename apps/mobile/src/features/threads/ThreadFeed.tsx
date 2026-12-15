@@ -3991,6 +3991,12 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     },
     [],
   );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- ensures a populated feed never stays hidden at opacity 0 if LegendList.onReady stalls
+  useEffect(() => {
+    if (!settling) return;
+    const timer = setTimeout(() => setLandedListKey(feedThreadKey), 1500);
+    return () => clearTimeout(timer);
+  }, [settling, feedThreadKey]);
   const [workGroupScrollPositions] = useState(
     () => new Map<string, ThreadWorkGroupScrollPosition>(),
   );
@@ -4537,6 +4543,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
               setLoadedListKey(feedThreadKey);
               reportMetrics(true);
               // Never leave the feed hidden if end following stalls short of the end.
+              if (landingFallback.current !== null) clearTimeout(landingFallback.current);
               landingFallback.current = setTimeout(() => setLandedListKey(feedThreadKey), 1000);
             }}
             onLayout={handleMetricsChange}

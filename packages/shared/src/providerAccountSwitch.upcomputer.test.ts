@@ -8,6 +8,7 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  hasOtherSameDriverProviderAccounts,
   resolveNewThreadModelSelectionWithAutoSwitch,
   selectAutoSwitchSiblingAccount,
   summarizeProviderAccountQuota,
@@ -586,5 +587,30 @@ describe("summarizeProviderAccountQuotaWindows", () => {
         "gemini-4-neon",
       ),
     ).toBeNull();
+  });
+
+  it("detects when another enabled same-driver account exists even if it is currently rate-limited", () => {
+    const primary = makeProvider({
+      instanceId: ProviderInstanceId.make("antigravity"),
+      driver: ProviderDriverKind.make("antigravity"),
+      rateLimitedUntil: "2026-12-04T16:08:24.000Z",
+    });
+    const backup = makeProvider({
+      instanceId: ProviderInstanceId.make("antigravity_backup"),
+      driver: ProviderDriverKind.make("antigravity"),
+      rateLimitedUntil: "2026-12-04T16:08:24.000Z",
+    });
+    expect(
+      hasOtherSameDriverProviderAccounts({
+        currentInstanceId: primary.instanceId,
+        providers: [primary, backup],
+      }),
+    ).toBe(true);
+    expect(
+      hasOtherSameDriverProviderAccounts({
+        currentInstanceId: primary.instanceId,
+        providers: [primary],
+      }),
+    ).toBe(false);
   });
 });

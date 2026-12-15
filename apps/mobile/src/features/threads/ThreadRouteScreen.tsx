@@ -132,8 +132,10 @@ import { BotPendingActionsBanner } from "../botvis/BotPendingActionsBanner";
 import type { BotPendingTaskSessionTarget } from "../botvis/botPendingActions.logic";
 import { ProjectSessionsDrawer } from "../botvis/ProjectSessionsDrawer";
 import {
+  extractBotConversationIdFromThread,
   extractBotConversationIdFromThreadId,
-  isBotConversationThreadId,
+  isBotConversationThread,
+  isLegacyBotForkId,
 } from "../botvis/projectIdentity";
 import { useBotvisWorkspaceSnapshot, useOpenBotConversation } from "../botvis/state";
 import { resumeThread } from "./resume-thread";
@@ -401,7 +403,19 @@ function ThreadRouteContent(
   const [botConversationsVisible, setBotConversationsVisible] = useState(false);
   const [projectSessionsVisible, setProjectSessionsVisible] = useState(false);
   const allThreadShells = useAtomValue(steadyNavigationThreadShellsAtom);
-  const botConversationId = extractBotConversationIdFromThreadId(selectedThread?.id);
+  const directBotConversationId = extractBotConversationIdFromThread(
+    selectedThread,
+    selectedThreadProject,
+  );
+  const botWorkspace = useBotvisWorkspaceSnapshot(selectedThread?.environmentId ?? null);
+  const matchedBotConversation =
+    selectedThread === null
+      ? null
+      : (botWorkspace.conversations.find(
+          (item) => item.id === directBotConversationId || item.id === String(selectedThread.id),
+        ) ?? null);
+  const botConversationId =
+    directBotConversationId ?? (matchedBotConversation?.botId ? matchedBotConversation.id : null);
   const isBotThread = botConversationId !== null;
   const projectThreads =
     !isBotThread && selectedThreadProject
@@ -409,7 +423,7 @@ function ThreadRouteContent(
           (thread) =>
             thread.deletedAt === null &&
             thread.archivedAt === null &&
-            !isBotConversationThreadId(thread.id) &&
+            !isBotConversationThread(thread) &&
             thread.environmentId === selectedThreadProject.environmentId &&
             (thread.projectId === selectedThreadProject.id ||
               (thread.linkedProjectIds?.includes(selectedThreadProject.id) ?? false)),
@@ -436,14 +450,23 @@ function ThreadRouteContent(
       }),
     );
   };
-  const botWorkspace = useBotvisWorkspaceSnapshot(
-    isBotThread ? (selectedThread?.environmentId ?? null) : null,
-  );
   const openBotConversation = useOpenBotConversation();
-  const activeBotConversation =
-    botConversationId === null
+  const fallbackLineageConvId =
+    selectedThread === null
       ? null
-      : (botWorkspace.conversations.find((item) => item.id === botConversationId) ?? null);
+      : (extractBotConversationIdFromThreadId(selectedThread.lineage?.parentThreadId) ??
+        extractBotConversationIdFromThreadId(selectedThread.lineage?.rootThreadId) ??
+        (isLegacyBotForkId(selectedThread.lineage?.parentThreadId)
+          ? String(selectedThread.lineage?.parentThreadId)
+          : null) ??
+        (isLegacyBotForkId(selectedThread.lineage?.rootThreadId)
+          ? String(selectedThread.lineage?.rootThreadId)
+          : null));
+  const activeBotConversation =
+    matchedBotConversation ??
+    (fallbackLineageConvId
+      ? (botWorkspace.conversations.find((item) => item.id === fallbackLineageConvId) ?? null)
+      : null);
   const activeBot =
     activeBotConversation !== null
       ? (botWorkspace.bots.find((item) => item.id === activeBotConversation.botId) ?? null)

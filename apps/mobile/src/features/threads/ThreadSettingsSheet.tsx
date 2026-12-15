@@ -703,18 +703,6 @@ function ThreadSettingsSessionProvider(
   };
 
   const selectAccount = (agentKey: string, providerKey: string) => {
-    const agent = agentGroups.find((candidate) => candidate.key === agentKey) ?? null;
-    if (
-      props.environmentId &&
-      canWriteSettings &&
-      autoSwitchEnabled &&
-      agentSupportsAutoSwitch(agent)
-    ) {
-      void saveSettings({
-        environmentId: props.environmentId,
-        input: { patch: { autoSwitchProviderAccounts: false } },
-      });
-    }
     switchAccountSelection(agentKey, providerKey);
   };
 

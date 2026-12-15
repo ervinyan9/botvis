@@ -357,11 +357,11 @@ export function MultiProjectComposerBar(props: MultiProjectComposerBarProps) {
   }, [props.threadId, threadKey]);
 
   const resolvedBot = useMemo<BotRosterItem | null>(() => {
-    const convId =
-      props.conversationId ?? extractBotConversationIdFromThreadId(String(props.threadId));
-    const matchedConv = convId
-      ? snapshot.conversations.find((candidate) => candidate.id === convId)
-      : undefined;
+    const rawThreadId = String(props.threadId);
+    const convId = props.conversationId ?? extractBotConversationIdFromThreadId(rawThreadId);
+    const matchedConv = snapshot.conversations.find(
+      (candidate) => (convId !== null && candidate.id === convId) || candidate.id === rawThreadId,
+    );
     const effectiveBotId = props.botId ?? matchedConv?.botId ?? null;
     if (!effectiveBotId) return null;
     return snapshot.bots.find((bot) => bot.id === effectiveBotId) ?? null;

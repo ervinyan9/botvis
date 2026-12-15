@@ -4,7 +4,12 @@ import { useGT, useMessages } from "gt-react";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
-import { resolveNewThreadModelSelectionWithAutoSwitch } from "@t3tools/shared/providerAccountSwitch";
+import {
+  ACCOUNT_SWITCH_CONTINUATION_PROMPT,
+  hasOtherSameDriverProviderAccounts,
+  resolveNewThreadModelSelectionWithAutoSwitch,
+  selectAutoSwitchSiblingAccount,
+} from "@t3tools/shared/providerAccountSwitch";
 import { queuedRunEditBlockedReason } from "@t3tools/client-runtime/queued-run-edit";
 import { ScrollToEndButton, WorkspaceFileDropOverlay } from "./chat/TimelineOverlays";
 import { usePasteToFocusComposer } from "./chat/usePasteToFocusComposer";
@@ -2813,6 +2818,35 @@ export default function ChatView(props: ChatViewProps) {
     );
     return item ? [item] : [];
   });
+  const [limitRecoveryNow] = useState(() => Date.now());
+  const openModelPickerForLimitRecoveryStable = useStableCallback(() => {
+    composerRef.current?.openModelPicker();
+  });
+  const canSwitchLimitRecoveryAccount =
+    canOperateThread &&
+    supportsProviderSwitchingViaHandoff &&
+    activeThreadShell !== null &&
+    activeThreadShell.settledOverride !== "settled";
+  const limitRecoverySiblingAccount =
+    limitRecoveryRun !== null && canSwitchLimitRecoveryAccount
+      ? selectAutoSwitchSiblingAccount({
+          currentInstanceId: activeThreadShell.modelSelection.instanceId,
+          model: activeThreadShell.modelSelection.model,
+          providers: providerStatuses,
+          now: limitRecoveryNow,
+          settings,
+          projectId: activeThreadShell.projectId,
+        })
+      : null;
+  const limitRecoveryHasOtherAccounts =
+    limitRecoveryRun !== null &&
+    canSwitchLimitRecoveryAccount &&
+    hasOtherSameDriverProviderAccounts({
+      currentInstanceId: activeThreadShell.modelSelection.instanceId,
+      providers: providerStatuses,
+      settings,
+      projectId: activeThreadShell.projectId,
+    });
   const limitRecoveryBanner =
     limitRecoveryRun !== null && activeThreadShell !== null
       ? usageLimitRecoveryBannerItem(
@@ -2826,6 +2860,40 @@ export default function ChatView(props: ChatViewProps) {
             recovery: activeThreadShell.limitRecovery ?? null,
             snoozedUntil: activeThreadShell.snoozedUntil,
             timestampFormat,
+            autoSwitchEnabled: settings.autoSwitchProviderAccounts,
+            onSwitchAccountAndContinue: limitRecoverySiblingAccount
+              ? async () => {
+                  const nextSelection = {
+                    ...activeThreadShell.modelSelection,
+                    instanceId: limitRecoverySiblingAccount.instanceId,
+                    model: limitRecoverySiblingAccount.model,
+                  };
+                  // Omit manualContinuationOfRunId so ACP providers start a fresh session with context handoff.
+                  const result = await startThreadTurn({
+                    environmentId,
+                    input: {
+                      threadId: activeThreadShell.id,
+                      modelSelection: nextSelection,
+                      message: {
+                        messageId: newMessageId(),
+                        role: "user",
+                        text: ACCOUNT_SWITCH_CONTINUATION_PROMPT,
+                        attachments: [],
+                      },
+                      runtimeMode: activeThreadShell.runtimeMode,
+                      interactionMode: activeThreadShell.interactionMode,
+                      dispatchMode: "start",
+                    },
+                  });
+                  if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+                  useComposerDraftStore
+                    .getState()
+                    .setModelSelection(routeThreadRef, nextSelection, { explicit: true });
+                }
+              : null,
+            onChooseAccount: limitRecoveryHasOtherAccounts
+              ? openModelPickerForLimitRecoveryStable
+              : null,
             onChange: async (limitRecovery) => {
               const result = await updateThreadMetadata({
                 environmentId,

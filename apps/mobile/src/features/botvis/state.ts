@@ -43,7 +43,7 @@ import {
 } from "./botsList.logic";
 import { useBotvisMobileLocale, type BotvisMobileLocale } from "./i18n";
 import {
-  isBotConversationThreadId,
+  isBotConversationThread,
   isInternalBotvisChatProject,
   normalizeProjectRootPath,
 } from "./projectIdentity";
@@ -1069,7 +1069,7 @@ export function useBotvisWorkspaceSnapshot(
     }
     const parts: string[] = [];
     for (const thread of liveThreadShells) {
-      if (thread.environmentId !== environmentId || !isBotConversationThreadId(thread.id)) {
+      if (thread.environmentId !== environmentId || !isBotConversationThread(thread)) {
         continue;
       }
       parts.push(
@@ -1164,7 +1164,7 @@ export function useBotvisWorkspaceSnapshot(
         thread.environmentId === environmentId &&
         thread.archivedAt === null &&
         thread.deletedAt === null &&
-        isBotConversationThreadId(thread.id) &&
+        isBotConversationThread(thread) &&
         isThreadStatusRunning(thread.runtime?.status),
     );
   }, [environmentId, liveThreadShells, sharedView.data.bots, sharedView.data.environmentId]);

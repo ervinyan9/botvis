@@ -23,9 +23,20 @@ export function useMobileBotvisComposerRecipients(input: {
   const locale = useBotvisMobileLocale();
   const [now] = useState(() => Date.now());
   const rawThreadId = input.threadId ? String(input.threadId) : null;
-  const isBotMode = isBotModeThreadId(rawThreadId);
-
   const snapshot = useBotvisWorkspaceSnapshot(input.environmentId);
+  const convId = extractBotConversationIdFromThreadId(rawThreadId);
+  const matchedConv = useMemo(
+    () =>
+      rawThreadId
+        ? snapshot.conversations.find(
+            (candidate) =>
+              (convId !== null && candidate.id === convId) || candidate.id === rawThreadId,
+          )
+        : undefined,
+    [convId, rawThreadId, snapshot.conversations],
+  );
+  const isBotMode = isBotModeThreadId(rawThreadId) || Boolean(matchedConv?.botId);
+
   const allWorkspaceProjects = useProjects();
   const environmentWorkspaceProjects = useMemo(
     () =>
@@ -40,14 +51,10 @@ export function useMobileBotvisComposerRecipients(input: {
     const draftBotId = rawThreadId.startsWith("botvis:draft:")
       ? rawThreadId.slice("botvis:draft:".length).trim()
       : null;
-    const convId = extractBotConversationIdFromThreadId(rawThreadId);
-    const matchedConv = convId
-      ? snapshot.conversations.find((candidate) => candidate.id === convId)
-      : undefined;
     const effectiveBotId = draftBotId || matchedConv?.botId || null;
     if (!effectiveBotId) return null;
     return snapshot.bots.find((bot) => bot.id === effectiveBotId) ?? null;
-  }, [isBotMode, rawThreadId, snapshot.bots, snapshot.conversations]);
+  }, [isBotMode, matchedConv?.botId, rawThreadId, snapshot.bots]);
 
   const { projects: managedProjects } = useBotManagedProjects(
     isBotMode ? input.environmentId : null,

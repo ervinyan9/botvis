@@ -16,7 +16,9 @@ import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entitie
 import { createThreadVisitTracker } from "@t3tools/client-runtime/state/thread-visits";
 import { useChildThreadInputs, useThreadReportedModelSelection } from "../../state/entities";
 import { UsageLimitRecoveryCard } from "./UsageLimitRecoveryCard";
-import { useFocusEffect, useNavigation } from "@react-navigation/native";
+import type { ExistingThreadSettingsRouteParams } from "./ThreadSettingsSheet";
+import { StackActions, useFocusEffect, useNavigation } from "@react-navigation/native";
+import { updateComposerDraftSettings } from "../../state/use-composer-drafts";
 import {
   effectiveSnoozed,
   threadWokeAt,
@@ -1723,6 +1725,26 @@ function ThreadDetailBody(
                       key={props.selectedThread.latestRun?.runId}
                       thread={props.selectedThread}
                       environmentId={props.environmentId}
+                      serverConfig={props.serverConfig}
+                      canSwitchAccount={
+                        props.canOperateThread &&
+                        props.canSwitchThreadProvider &&
+                        !props.activePendingApproval &&
+                        !props.activePendingUserInput
+                      }
+                      onChooseAccount={() => {
+                        Keyboard.dismiss();
+                        navigation.dispatch(
+                          StackActions.push("ThreadSettingsSheet", {
+                            environmentId: props.environmentId,
+                            threadId: props.selectedThread.id,
+                            draftKey: props.composerDraftKey ?? selectedThreadKey,
+                          } satisfies ExistingThreadSettingsRouteParams),
+                        );
+                      }}
+                      onAccountSwitched={(modelSelection) =>
+                        updateComposerDraftSettings(selectedThreadKey, { modelSelection })
+                      }
                     />
                     <ChildThreadApprovals
                       threadRef={props.selectedThreadDetailRef}

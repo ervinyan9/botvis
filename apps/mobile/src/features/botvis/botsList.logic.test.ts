@@ -767,4 +767,44 @@ describe("selectPreferredBotConversation & findCachedHostThreadForConversation",
     });
     expect(matched?.id).toBe("botvis:conv:conv-1:r2");
   });
+
+  it("matches forked Bot conversations whose host thread ID is a raw UUID", () => {
+    const forkId = "41e15f43-db84-4e7c-833a-2a179e6ff8b2";
+    const forkThread = makeBotThread({
+      id: forkId,
+      title: "Forked Bot thread",
+      updatedAt: "2026-12-15T17:55:00.000Z",
+      lineage: {
+        relationshipToParent: "fork",
+        parentThreadId: "botvis:conv:conv-root" as ThreadId,
+        rootThreadId: "botvis:conv:conv-root" as ThreadId,
+        sideChat: false,
+      },
+    });
+    const matched = findCachedHostThreadForConversation({
+      environmentId: envId,
+      conversationId: forkId,
+      threads: [forkThread],
+    });
+    expect(matched?.id).toBe(forkId);
+
+    const selected = selectPreferredBotConversation({
+      environmentId: envId,
+      conversations: [
+        {
+          id: "conv-root",
+          updatedAt: "2026-12-15T10:00:00.000Z",
+          createdAt: "2026-12-15T09:00:00.000Z",
+        },
+        {
+          id: forkId,
+          updatedAt: "2026-12-15T17:00:00.000Z",
+          createdAt: "2026-12-15T17:00:00.000Z",
+        },
+      ],
+      threads: [forkThread],
+    });
+    expect(selected?.conversation.id).toBe(forkId);
+    expect(selected?.cachedThread?.id).toBe(forkId);
+  });
 });

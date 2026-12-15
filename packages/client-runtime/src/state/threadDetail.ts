@@ -7,7 +7,7 @@ import {
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { AsyncResult, Atom } from "effect/reactivity";
+import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 
 import {
   deriveThreadQueueWorkflowState,
@@ -647,4 +647,26 @@ export function createEnvironmentThreadDetailAtoms<E>(
     errorAtom: (ref: ScopedThreadRef) => errorAtomFamily(threadKey(ref)),
     historyAtom: (ref: ScopedThreadRef) => historyAtomFamily(threadKey(ref)),
   };
+}
+
+/**
+ * Reads the currently loaded projection from an already-mounted thread state atom
+ * without creating or mounting an atom node. Calling `registry.get()` on an unmounted
+ * thread state atom starts a snapshot load and live stream subscription, which must not
+ * happen when scanning thread lists.
+ */
+export function peekEnvironmentThreadProjection<E>(
+  registry: Pick<AtomRegistry.AtomRegistry, "getNodes">,
+  stateAtom: Atom.Atom<AsyncResult.AsyncResult<EnvironmentThreadState, E>>,
+): OrchestrationV2ThreadProjection | null {
+  const node = registry.getNodes().get(stateAtom);
+  if (node === undefined) return null;
+  const result = node.valueOption() as Option.Option<
+    AsyncResult.AsyncResult<EnvironmentThreadState, E>
+  >;
+  return Option.getOrNull(
+    Option.flatMap(result, (asyncResult) =>
+      Option.flatMap(AsyncResult.value(asyncResult), (state) => state.data),
+    ),
+  );
 }

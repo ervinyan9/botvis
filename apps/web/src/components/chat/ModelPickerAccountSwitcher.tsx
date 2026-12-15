@@ -533,9 +533,6 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
                         props.onAccountSelectionModeChange?.("manual", entry.instanceId);
                         return;
                       }
-                      if (isAutoSelected && canWriteSettings) {
-                        void updateSettings({ autoSwitchProviderAccounts: false });
-                      }
                       props.onSelectAccount(entry.instanceId);
                     }}
                     className={cn(

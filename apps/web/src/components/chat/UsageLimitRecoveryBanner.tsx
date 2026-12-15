@@ -35,6 +35,9 @@ type RecoveryProps = {
   recovery: OrchestrationV2LimitRecovery | null;
   timestampFormat: TimestampFormat;
   onChange: (recovery: OrchestrationV2LimitRecoveryUpdate) => Promise<void>;
+  autoSwitchEnabled?: boolean;
+  onSwitchAccountAndContinue?: (() => Promise<void>) | null;
+  onChooseAccount?: (() => void) | null;
 };
 
 export function usageLimitRecoveryBannerItem(
@@ -51,22 +54,35 @@ export function usageLimitRecoveryBannerItem(
     recovery,
     snoozedUntil,
     timestampFormat,
+    autoSwitchEnabled = true,
+    onSwitchAccountAndContinue,
+    onChooseAccount,
   } = props;
   // The server refuses recovery changes while a request is pending.
   const canSchedule =
     !settled && !requestPending && resetAt !== null && Date.parse(resetAt) > Date.parse(stoppedAt);
+  const canSwitchAccount = !settled && !requestPending;
+  const switchAccountAction = canSwitchAccount ? (onSwitchAccountAndContinue ?? null) : null;
+  const chooseAccountAction = canSwitchAccount ? (onChooseAccount ?? null) : null;
+  const hasAnyAction = canSchedule || switchAccountAction !== null || chooseAccountAction !== null;
   const resumes =
     canSchedule && recovery?.runId === runId && recovery.resetAt === resetAt && recovery.autoResume;
   const workspaceLimit = errorCode === CHATGPT_WORKSPACE_USAGE_LIMIT_CODE;
   const chatGptLimit = workspaceLimit || errorCode === CHATGPT_USAGE_LIMIT_CODE;
-  const recoveryActions = canSchedule ? (
-    <RecoveryActions key={`${runId}:${resetAt}`} {...props} />
+  const recoveryActions = hasAnyAction ? (
+    <RecoveryActions
+      key={`${runId}:${resetAt ?? "none"}`}
+      {...props}
+      canSchedule={canSchedule}
+      onSwitchAccountAndContinue={switchAccountAction}
+      onChooseAccount={chooseAccountAction}
+    />
   ) : null;
   const displayAt =
     resumes && resetAt && snoozedUntil && Date.parse(snoozedUntil) > Date.parse(resetAt)
       ? snoozedUntil
       : resetAt;
-  const resetDescription = displayAt
+  const baseResetDescription = displayAt
     ? resumes
       ? resolve(
           msg("Resumes {time}", {
@@ -91,6 +107,11 @@ export function usageLimitRecoveryBannerItem(
           }),
         )
     : resolve(msg("Reset time unavailable; retry manually"));
+  const autoSwitchOffNote =
+    !autoSwitchEnabled && switchAccountAction !== null ? resolve(msg("Auto-switch is off.")) : null;
+  const resetDescription = autoSwitchOffNote
+    ? `${baseResetDescription} · ${autoSwitchOffNote}`
+    : baseResetDescription;
   if (!chatGptLimit) {
     return {
       id: `usage-limit-recovery:${runId}`,
@@ -129,9 +150,23 @@ export function usageLimitRecoveryBannerItem(
   };
 }
 
-function RecoveryActions({ runId, resetAt, recovery, snoozedUntil, onChange }: RecoveryProps) {
+function RecoveryActions({
+  runId,
+  resetAt,
+  recovery,
+  snoozedUntil,
+  canSchedule,
+  onChange,
+  onSwitchAccountAndContinue,
+  onChooseAccount,
+}: RecoveryProps & {
+  canSchedule: boolean;
+  onSwitchAccountAndContinue: (() => Promise<void>) | null;
+  onChooseAccount: (() => void) | null;
+}) {
   const gt = useGT();
   const [pending, setPending] = useState(false);
+  const [switchingAccount, setSwitchingAccount] = useState(false);
 
   const scheduled =
     recovery?.runId === runId && recovery.resetAt === resetAt && recovery.autoResume;
@@ -171,19 +206,59 @@ function RecoveryActions({ runId, resetAt, recovery, snoozedUntil, onChange }: R
     }
     setPending(false);
   }
+  async function switchAccount() {
+    if (!onSwitchAccountAndContinue || switchingAccount) return;
+    setSwitchingAccount(true);
+    try {
+      await onSwitchAccountAndContinue();
+    } catch (cause) {
+      toastManager.add({
+        type: "error",
+        title: m(msg("Could not switch account")),
+        description: errorToastDescription(cause),
+      });
+    }
+    setSwitchingAccount(false);
+  }
   // Inline errors would widen the actions column and crush the title.
   return (
     <span className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1">
-      <InlineButton touchTarget="padded" disabled={pending} onClick={() => void toggle("resume")}>
-        {pending ? gt("Saving...") : scheduled ? gt("Cancel auto-resume") : gt("Resume at reset")}
-      </InlineButton>
-      <InlineButton
-        touchTarget="padded"
-        disabled={pending || (!snoozed && resetPassed)}
-        onClick={() => void toggle("snooze")}
-      >
-        {pending ? gt("Saving...") : snoozed ? gt("Wake now") : gt("Snooze until reset")}
-      </InlineButton>
+      {onSwitchAccountAndContinue ? (
+        <InlineButton
+          touchTarget="padded"
+          disabled={switchingAccount || pending}
+          onClick={() => void switchAccount()}
+        >
+          {switchingAccount ? gt("Switching...") : gt("Switch account & continue")}
+        </InlineButton>
+      ) : null}
+      {onChooseAccount ? (
+        <InlineButton touchTarget="padded" disabled={switchingAccount} onClick={onChooseAccount}>
+          {gt("Choose account")}
+        </InlineButton>
+      ) : null}
+      {canSchedule ? (
+        <>
+          <InlineButton
+            touchTarget="padded"
+            disabled={pending || switchingAccount}
+            onClick={() => void toggle("resume")}
+          >
+            {pending
+              ? gt("Saving...")
+              : scheduled
+                ? gt("Cancel auto-resume")
+                : gt("Resume at reset")}
+          </InlineButton>
+          <InlineButton
+            touchTarget="padded"
+            disabled={pending || switchingAccount || (!snoozed && resetPassed)}
+            onClick={() => void toggle("snooze")}
+          >
+            {pending ? gt("Saving...") : snoozed ? gt("Wake now") : gt("Snooze until reset")}
+          </InlineButton>
+        </>
+      ) : null}
     </span>
   );
 }

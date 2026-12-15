@@ -3,7 +3,17 @@ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { AsyncResult } from "effect/reactivity";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { limitRecoveryOwnsSnooze } from "@t3tools/client-runtime/state/thread-execution";
-import type { EnvironmentId } from "@t3tools/contracts";
+import {
+  MessageId,
+  type EnvironmentId,
+  type ModelSelection,
+  type ServerConfig,
+} from "@t3tools/contracts";
+import {
+  ACCOUNT_SWITCH_CONTINUATION_PROMPT,
+  hasOtherSameDriverProviderAccounts,
+  selectAutoSwitchSiblingAccount,
+} from "@t3tools/shared/providerAccountSwitch";
 import {
   CHATGPT_USAGE_LIMIT_CODE,
   CHATGPT_USAGE_URL,
@@ -18,20 +28,32 @@ import { Linking, Pressable, View } from "react-native";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useDeadlinePassed } from "../../lib/clock";
+import { uuidv4 } from "../../lib/uuid";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 
 export function UsageLimitRecoveryCard({
   thread,
   environmentId,
+  serverConfig,
+  canSwitchAccount = false,
+  onChooseAccount,
+  onAccountSwitched,
 }: {
   thread: EnvironmentThreadShell;
   environmentId: EnvironmentId;
+  serverConfig?: ServerConfig | null;
+  canSwitchAccount?: boolean;
+  onChooseAccount?: () => void;
+  onAccountSwitched?: (selection: ModelSelection) => void;
 }) {
   const gt = useGT();
   const updateMetadata = useAtomCommand(threadEnvironment.updateMetadata);
+  const startTurn = useAtomCommand(threadEnvironment.startTurn);
   const [pending, setPending] = useState(false);
+  const [switchingAccount, setSwitchingAccount] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [now] = useState(() => Date.now());
   const resetAt = thread.runtime?.usageLimitResetAt ?? null;
   const canSchedule =
     thread.settledOverride !== "settled" &&
@@ -63,6 +85,37 @@ export function UsageLimitRecoveryCard({
     !runId
   )
     return null;
+
+  const providers = serverConfig?.providers ?? [];
+  const settings = serverConfig?.settings;
+  const autoSwitchEnabled = settings?.autoSwitchProviderAccounts ?? true;
+  const allowAccountSwitch =
+    canSwitchAccount && thread.settledOverride !== "settled" && thread.modelSelection !== undefined;
+  const siblingAccount =
+    allowAccountSwitch && providers.length > 0
+      ? selectAutoSwitchSiblingAccount({
+          currentInstanceId: thread.modelSelection.instanceId,
+          model: thread.modelSelection.model,
+          providers,
+          now,
+          settings,
+          projectId: thread.projectId,
+        })
+      : null;
+  const hasOtherAccounts =
+    allowAccountSwitch &&
+    providers.length > 0 &&
+    hasOtherSameDriverProviderAccounts({
+      currentInstanceId: thread.modelSelection.instanceId,
+      providers,
+      settings,
+      projectId: thread.projectId,
+    });
+  const showChooseAccount = hasOtherAccounts && onChooseAccount !== undefined;
+  const hasSwitchAction = siblingAccount !== null || showChooseAccount;
+  const autoSwitchOffNote =
+    !autoSwitchEnabled && siblingAccount !== null ? gt("Auto-switch is off.") : null;
+
   const resetDate = displayAt
     ? new Date(displayAt).toLocaleString(undefined, {
         month: "short",
@@ -110,6 +163,41 @@ export function UsageLimitRecoveryCard({
       setError(errorDisplayMessage(cause, m) ?? gt("Could not change limit recovery."));
     }
   }
+  async function switchAccountAndContinue() {
+    if (!siblingAccount || switchingAccount) return;
+    const nextSelection: ModelSelection = {
+      ...thread.modelSelection,
+      instanceId: siblingAccount.instanceId,
+      model: siblingAccount.model,
+    };
+    setSwitchingAccount(true);
+    setError(null);
+    // Omit manualContinuationOfRunId so ACP providers start a fresh session with context handoff.
+    const result = await startTurn({
+      environmentId,
+      input: {
+        creationSource: "mobile",
+        threadId: thread.id,
+        modelSelection: nextSelection,
+        message: {
+          messageId: MessageId.make(uuidv4()),
+          role: "user",
+          text: ACCOUNT_SWITCH_CONTINUATION_PROMPT,
+          attachments: [],
+        },
+        runtimeMode: thread.runtimeMode,
+        interactionMode: thread.interactionMode,
+        dispatchMode: "start",
+      },
+    });
+    setSwitchingAccount(false);
+    if (AsyncResult.isFailure(result)) {
+      const cause = squashAtomCommandFailure(result);
+      setError(errorDisplayMessage(cause, m) ?? gt("Could not switch account."));
+      return;
+    }
+    onAccountSwitched?.(nextSelection);
+  }
   const action = workspaceLimit
     ? {
         label: gt("Copy request for admin"),
@@ -139,6 +227,21 @@ export function UsageLimitRecoveryCard({
             .finally(() => setActionPending(false));
         },
       };
+  const bodyMessage = workspaceLimit
+    ? copied
+      ? gt("Request copied. Send it to your workspace admin.")
+      : gt(
+          "You've reached your workspace's limit for using your ChatGPT plan in other apps. Copy a request to ask your workspace admin for increased usage limits.",
+        )
+    : chatGptLimit
+      ? (resetText ?? gt("Review your usage settings in ChatGPT."))
+      : resetDate !== null
+        ? resumes
+          ? gt("Usage limit reached. Resumes {date}.", { date: resetDate })
+          : gt("Usage limit reached. Resets {date}.", { date: resetDate })
+        : gt(
+            "Usage limit reached. The provider did not report a reset time. Retry manually when your limit is available.",
+          );
   return (
     <View
       accessibilityRole={chatGptLimit ? "alert" : undefined}
@@ -160,25 +263,25 @@ export function UsageLimitRecoveryCard({
             chatGptLimit ? "text-sm text-foreground-muted" : "text-sm text-warning-foreground"
           }
         >
-          {workspaceLimit
-            ? copied
-              ? gt("Request copied. Send it to your workspace admin.")
-              : gt(
-                  "You've reached your workspace's limit for using your ChatGPT plan in other apps. Copy a request to ask your workspace admin for increased usage limits.",
-                )
-            : chatGptLimit
-              ? (resetText ?? gt("Review your usage settings in ChatGPT."))
-              : resetDate !== null
-                ? resumes
-                  ? gt("Usage limit reached. Resumes {date}.", { date: resetDate })
-                  : gt("Usage limit reached. Resets {date}.", { date: resetDate })
-                : gt(
-                    "Usage limit reached. The provider did not report a reset time. Retry manually when your limit is available.",
-                  )}
+          {autoSwitchOffNote ? `${bodyMessage} ${autoSwitchOffNote}` : bodyMessage}
         </Text>
-        {chatGptLimit || canSchedule ? (
+        {chatGptLimit || canSchedule || hasSwitchAction ? (
           // The margins cancel the 44pt touch height so the links sit 8pt under the text.
           <View className="-mb-3 -mt-2 flex-row flex-wrap gap-x-4">
+            {siblingAccount !== null ? (
+              <RecoveryAction
+                label={switchingAccount ? gt("Switching...") : gt("Switch account & continue")}
+                disabled={switchingAccount || pending}
+                onPress={() => void switchAccountAndContinue()}
+              />
+            ) : null}
+            {showChooseAccount ? (
+              <RecoveryAction
+                label={gt("Choose account")}
+                disabled={switchingAccount}
+                onPress={onChooseAccount}
+              />
+            ) : null}
             {chatGptLimit ? (
               <RecoveryAction
                 label={action.label}
@@ -191,12 +294,12 @@ export function UsageLimitRecoveryCard({
               <>
                 <RecoveryAction
                   label={scheduled ? gt("Cancel auto-resume") : gt("Resume at reset")}
-                  disabled={pending}
+                  disabled={pending || switchingAccount}
                   onPress={() => void toggle("resume")}
                 />
                 <RecoveryAction
                   label={snoozed ? gt("Wake now") : gt("Snooze until reset")}
-                  disabled={pending || (!snoozed && resetPassed)}
+                  disabled={pending || switchingAccount || (!snoozed && resetPassed)}
                   onPress={() => void toggle("snooze")}
                 />
               </>

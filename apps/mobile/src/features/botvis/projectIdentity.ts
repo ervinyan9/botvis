@@ -91,6 +91,7 @@ const FRAMEWORK_PRIORITY_INDEX = new Map<string, number>(
 
 const BOTVIS_CHAT_PROJECT_ID = "botvis-chat-project";
 const BOTVIS_CONV_PREFIX = "botvis:conv:";
+const LEGACY_BOT_FORK_UUID_RE = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu;
 const QUOTED_MENTION_RE = /(?:^|[^A-Za-z0-9_.+-])@"((?:\\.|[^"\\])+)"/gu;
 const UNQUOTED_MENTION_RE = /(?:^|[^A-Za-z0-9_.+-])@([^\s,，。；;！!？?()（）[\]{}"']+)/gu;
 const MENTION_NEEDS_QUOTES_RE = /[\s,，。；;！!？?()（）[\]{}"']/u;
@@ -133,6 +134,28 @@ export function isInternalBotvisChatProject(input: InternalBotvisChatProjectInpu
   return name === "botvis" || parent.includes("botvis");
 }
 
+export function isLegacyBotForkId(id: string | null | undefined): boolean {
+  if (!id) {
+    return false;
+  }
+  const raw = id.startsWith("mcp:") && id.endsWith(":fork") ? id.slice(4, -5) : id;
+  return LEGACY_BOT_FORK_UUID_RE.test(raw);
+}
+
+export interface BotConversationThreadLike {
+  readonly id: string;
+  readonly projectId?: string | null | undefined;
+  readonly lineage?:
+    | {
+        readonly relationshipToParent?: string | null | undefined;
+        readonly sideChat?: boolean | null | undefined;
+        readonly parentThreadId?: string | null | undefined;
+        readonly rootThreadId?: string | null | undefined;
+      }
+    | null
+    | undefined;
+}
+
 export function extractBotConversationIdFromThreadId(
   threadId: string | null | undefined,
 ): string | null {
@@ -150,6 +173,44 @@ export function extractBotConversationIdFromThreadId(
 
 export function isBotConversationThreadId(threadId: string | null | undefined): boolean {
   return extractBotConversationIdFromThreadId(threadId) !== null;
+}
+
+/**
+ * Resolves the Bot conversation ID for a host thread, including forked Bot conversations
+ * whose thread ID is a raw UUID (or `mcp:<uuid>:fork`) rather than `botvis:conv:*`.
+ */
+export function extractBotConversationIdFromThread(
+  thread: BotConversationThreadLike | null | undefined,
+  project?: InternalBotvisChatProjectInput | null,
+): string | null {
+  if (!thread) {
+    return null;
+  }
+  const fromPrefix = extractBotConversationIdFromThreadId(thread.id);
+  if (fromPrefix) {
+    return fromPrefix;
+  }
+  if (!isLegacyBotForkId(thread.id) || thread.lineage?.sideChat) {
+    return null;
+  }
+  const isFork = thread.lineage?.relationshipToParent === "fork";
+  const hasBotRoot =
+    Boolean(thread.lineage?.rootThreadId?.startsWith(BOTVIS_CONV_PREFIX)) ||
+    Boolean(thread.lineage?.parentThreadId?.startsWith(BOTVIS_CONV_PREFIX));
+  const isBotHostProject =
+    isInternalBotvisChatProject({ id: thread.projectId }) ||
+    (project ? isInternalBotvisChatProject(project) : false);
+  if ((isFork && hasBotRoot) || isBotHostProject) {
+    return thread.id;
+  }
+  return null;
+}
+
+export function isBotConversationThread(
+  thread: BotConversationThreadLike | null | undefined,
+  project?: InternalBotvisChatProjectInput | null,
+): boolean {
+  return extractBotConversationIdFromThread(thread, project) !== null;
 }
 
 export function selectCoreProjectTags(

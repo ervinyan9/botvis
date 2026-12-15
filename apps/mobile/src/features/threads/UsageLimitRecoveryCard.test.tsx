@@ -1,5 +1,12 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import type { EnvironmentId } from "@t3tools/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type EnvironmentId,
+  type ServerConfig,
+} from "@t3tools/contracts";
+import { AsyncResult } from "effect/reactivity";
 import {
   CHATGPT_USAGE_LIMIT_CODE,
   CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
@@ -22,6 +29,7 @@ vi.mock("react-native", () => ({
   View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn() }));
+vi.mock("../../lib/uuid", () => ({ uuidv4: () => "uuid-1" }));
 vi.mock("../../components/ProviderIcon", () => ({ ProviderIcon: () => null }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children: ReactNode }) => <span>{children}</span>,
@@ -33,8 +41,17 @@ vi.mock("../../components/ui/Button", () => ({
     </button>
   ),
 }));
-vi.mock("../../state/threads", () => ({ threadEnvironment: { updateMetadata: {} } }));
-vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => vi.fn() }));
+const mockState = {
+  updateMetadata: vi.fn(),
+  startTurn: vi.fn(),
+};
+vi.mock("../../state/threads", () => ({
+  threadEnvironment: { updateMetadata: "updateMetadata", startTurn: "startTurn" },
+}));
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: (cmd: string) =>
+    cmd === "startTurn" ? mockState.startTurn : mockState.updateMetadata,
+}));
 
 import { UsageLimitRecoveryCard } from "./UsageLimitRecoveryCard";
 
@@ -154,5 +171,101 @@ describe("UsageLimitRecoveryCard", () => {
     act(() => vi.advanceTimersByTime(30 * DAY_MS));
 
     expect(snooze()?.disabled).toBe(true);
+  });
+
+  it("offers switching to a healthy sibling account and notes when auto-switch is off", async () => {
+    mockState.startTurn.mockReset().mockResolvedValue(AsyncResult.success(undefined));
+    const onChooseAccount = vi.fn();
+    const onAccountSwitched = vi.fn();
+    const exhaustedId = ProviderInstanceId.make("antigravity");
+    const healthyId = ProviderInstanceId.make("antigravity_backup");
+    const serverConfig = {
+      providers: [
+        {
+          instanceId: exhaustedId,
+          driver: ProviderDriverKind.make("antigravity"),
+          enabled: true,
+          installed: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          rateLimitedUntil: new Date(DAY_MS).toISOString(),
+          models: [{ slug: "gemini-4-neon", name: "4 Neon", isDefault: true, isCustom: false }],
+        },
+        {
+          instanceId: healthyId,
+          driver: ProviderDriverKind.make("antigravity"),
+          enabled: true,
+          installed: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          models: [{ slug: "gemini-4-neon", name: "4 Neon", isDefault: true, isCustom: false }],
+        },
+      ],
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        autoSwitchProviderAccounts: false,
+        providerInstances: {
+          ...DEFAULT_SERVER_SETTINGS.providerInstances,
+          [exhaustedId]: {
+            driver: ProviderDriverKind.make("antigravity"),
+            enabled: true,
+          },
+          [healthyId]: {
+            driver: ProviderDriverKind.make("antigravity"),
+            enabled: true,
+          },
+        },
+      },
+    } as unknown as ServerConfig;
+    const thread = {
+      ...failedThread(new Date(DAY_MS).toISOString()),
+      projectId: "proj-1",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      modelSelection: { instanceId: exhaustedId, model: "gemini-4-neon" },
+    } as unknown as EnvironmentThreadShell;
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+    act(() =>
+      root.render(
+        <UsageLimitRecoveryCard
+          thread={thread}
+          environmentId={"env-1" as EnvironmentId}
+          serverConfig={serverConfig}
+          canSwitchAccount
+          onChooseAccount={onChooseAccount}
+          onAccountSwitched={onAccountSwitched}
+        />,
+      ),
+    );
+
+    expect(container.textContent).toContain("Auto-switch is off.");
+    const buttons = [...container.querySelectorAll("button")];
+    expect(buttons.map((button) => button.textContent)).toEqual([
+      "Switch account & continue",
+      "Choose account",
+      "Resume at reset",
+      "Snooze until reset",
+    ]);
+
+    await act(async () => buttons[0]!.click());
+    expect(mockState.startTurn).toHaveBeenCalledTimes(1);
+    expect(mockState.startTurn.mock.calls[0]?.[0]).toMatchObject({
+      environmentId: "env-1",
+      input: {
+        threadId: "thread-1",
+        modelSelection: { instanceId: healthyId, model: "gemini-4-neon" },
+        dispatchMode: "start",
+      },
+    });
+    expect(onAccountSwitched).toHaveBeenCalledWith({
+      instanceId: healthyId,
+      model: "gemini-4-neon",
+    });
+
+    act(() => buttons[1]!.click());
+    expect(onChooseAccount).toHaveBeenCalledTimes(1);
   });
 });

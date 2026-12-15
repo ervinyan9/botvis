@@ -16,8 +16,8 @@ import {
   type ThreadRowTitlePresentation,
 } from "../threads/thread-row-emphasis";
 import {
-  extractBotConversationIdFromThreadId,
-  isBotConversationThreadId,
+  extractBotConversationIdFromThread,
+  isBotConversationThread,
   isInternalBotvisChatProject,
 } from "./projectIdentity";
 import type { BotRosterItem, Conversation } from "./types";
@@ -384,7 +384,7 @@ export function resolveThreadBotBadge(input: {
   readonly conversations: ReadonlyArray<Pick<Conversation, "id" | "botId">>;
 }): ThreadBotBadgeInfo | null {
   const isBotThread =
-    isBotConversationThreadId(input.thread.id) ||
+    isBotConversationThread(input.thread, input.project) ||
     isInternalBotvisChatProject({
       id: input.project?.id ?? input.thread.projectId,
       title: input.project?.title,
@@ -393,7 +393,7 @@ export function resolveThreadBotBadge(input: {
   if (!isBotThread) {
     return null;
   }
-  const convId = extractBotConversationIdFromThreadId(input.thread.id);
+  const convId = extractBotConversationIdFromThread(input.thread, input.project);
   if (convId) {
     const conv = input.conversations.find((item) => item.id === convId);
     if (conv?.botId) {

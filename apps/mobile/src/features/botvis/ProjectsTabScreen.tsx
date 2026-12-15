@@ -47,7 +47,7 @@ import {
 import { enableBotvisDemoMode } from "./demoWorkspace";
 import { formatRelativeTime, useBotvisMobileLocale, useBotvisMobileText } from "./i18n";
 import {
-  isBotConversationThreadId,
+  isBotConversationThread,
   isInternalBotvisChatProject,
   normalizeProjectRootPath,
   selectCoreProjectTags,
@@ -100,9 +100,7 @@ function buildProjectCardEntries(input: {
 
   const visibleThreads = input.threads.filter(
     (thread) =>
-      thread.deletedAt === null &&
-      thread.archivedAt === null &&
-      !isBotConversationThreadId(thread.id),
+      thread.deletedAt === null && thread.archivedAt === null && !isBotConversationThread(thread),
   );
 
   const entries: ProjectCardEntry[] = [];

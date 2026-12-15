@@ -1,10 +1,11 @@
 import { useMemo } from "react";
 import { botConversationThreadId } from "@botvis/contracts";
+import { peekEnvironmentThreadProjection } from "@t3tools/client-runtime/state/threads";
 import { ThreadId } from "@t3tools/contracts";
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useQuietThreadProjection, useThreadShells } from "~/state/entities";
-import { environmentThreadDetails } from "~/state/threads";
+import { environmentThreads } from "~/state/threads";
 
 import { useBotvisEnvironmentId, useBotvisStore } from "../context/BotvisContext.tsx";
 import {
@@ -53,12 +54,10 @@ export function useLiveBotRoster() {
         activeSelectedThreadRef.threadId === thread.id;
       const projection = isSelected
         ? activeProjection
-        : (appAtomRegistry.get(
-            environmentThreadDetails.quietThreadAtom({
-              environmentId: thread.environmentId,
-              threadId: thread.id,
-            }),
-          )?.projection ?? null);
+        : peekEnvironmentThreadProjection(
+            appAtomRegistry,
+            environmentThreads.stateAtom(thread.environmentId, thread.id),
+          );
       if (!projection) continue;
       const preview = extractLiveTurnProgressPreview({
         turnItems: projection.turnItems,

@@ -7,7 +7,7 @@ import type { EnvironmentId, OrchestrationV2TurnItem } from "@t3tools/contracts"
 import * as DateTime from "effect/DateTime";
 
 import type { BotMobileCharacterState } from "./BotvisMobileBotAvatar";
-import { extractBotConversationIdFromThreadId } from "./projectIdentity";
+import { extractBotConversationIdFromThread } from "./projectIdentity";
 import type {
   BotRosterItem,
   BotSidebarGroup,
@@ -374,7 +374,7 @@ export function mergeBotsWithLiveThreads(
   for (const thread of threads) {
     if (environmentId && thread.environmentId !== environmentId) continue;
     if (!isListedBotHostThread(thread)) continue;
-    const convId = extractBotConversationIdFromThreadId(thread.id);
+    const convId = extractBotConversationIdFromThread(thread);
     if (!convId) continue;
     const botId = botIdByConvId.get(convId);
     if (!botId) continue;
@@ -1154,7 +1154,7 @@ export function findCachedHostThreadForConversation(input: {
   for (const thread of input.threads) {
     if (thread.environmentId !== input.environmentId) continue;
     if (!isListedBotHostThread(thread)) continue;
-    if (extractBotConversationIdFromThreadId(thread.id) !== input.conversationId) continue;
+    if (extractBotConversationIdFromThread(thread) !== input.conversationId) continue;
     if (best === null || compareThreadsForConversation(thread, best) < 0) {
       best = thread;
     }
@@ -1192,7 +1192,7 @@ export function botConversationsByActivity<T extends BotConversationSummary>(
   for (const thread of input.threads) {
     if (thread.environmentId !== input.environmentId) continue;
     if (!isListedBotHostThread(thread)) continue;
-    const convId = extractBotConversationIdFromThreadId(thread.id);
+    const convId = extractBotConversationIdFromThread(thread);
     if (!convId) continue;
     const existing = threadByConvId.get(convId);
     if (!existing || compareThreadsForConversation(thread, existing) < 0) {

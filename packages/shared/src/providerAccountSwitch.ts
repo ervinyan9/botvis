@@ -20,6 +20,9 @@ import {
 
 export { isProviderRateLimited } from "./usageLimits.ts";
 
+/** Synthetic continuation prompt sent when switching accounts after a usage limit failure. */
+export const ACCOUNT_SWITCH_CONTINUATION_PROMPT = "Continue and complete the previous request.";
+
 export interface ProviderAccountQuotaSummary {
   readonly exhausted: boolean;
   /** True when blocked only by a runtime rate-limit cooldown (`rateLimitedUntil`) rather than an exhausted quota window. */
@@ -57,6 +60,43 @@ export interface AutoSwitchSiblingAccountMatch {
  */
 export function isAutoSwitchableDriver(driver: ProviderDriverKind): boolean {
   return driver !== "acpRegistry" && driver !== "openaiCompatible";
+}
+
+export function hasOtherSameDriverProviderAccounts(input: {
+  readonly currentInstanceId: ProviderInstanceId;
+  readonly providers: ReadonlyArray<ServerProvider>;
+  readonly settings?:
+    | Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides">
+    | undefined;
+  readonly projectId?: ProjectId | null | undefined;
+}): boolean {
+  const current = input.providers.find((entry) => entry.instanceId === input.currentInstanceId);
+  if (!current || !isAutoSwitchableDriver(current.driver)) return false;
+
+  return input.providers.some((candidate) => {
+    if (candidate.instanceId === input.currentInstanceId) return false;
+    if (candidate.driver !== current.driver) return false;
+    if (
+      !candidate.enabled ||
+      !candidate.installed ||
+      !isProviderAvailable(candidate) ||
+      candidate.auth.status === "unauthenticated" ||
+      candidate.status === "error"
+    ) {
+      return false;
+    }
+    if (
+      input.settings &&
+      !resolveProjectProviderInstanceEnabled(
+        input.settings,
+        input.projectId ?? null,
+        candidate.instanceId,
+      )
+    ) {
+      return false;
+    }
+    return true;
+  });
 }
 
 function isWindowActiveForModel(

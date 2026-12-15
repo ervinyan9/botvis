@@ -25,6 +25,7 @@ import type { ThreadStructureVisibleTurnItem } from "./models.ts";
 import {
   createEnvironmentThreadDetailAtoms,
   deriveWorkspaceMutationId,
+  peekEnvironmentThreadProjection,
   sameThreadStructure,
 } from "./threadDetail.ts";
 import { mergeOlderHistoryIntoProjection } from "./threadHistoryMerge.ts";
@@ -550,5 +551,37 @@ describe("deriveWorkspaceMutationId", () => {
     expect(deriveWorkspaceMutationId([item("reply", "assistant_message", "completed")], null)).toBe(
       null,
     );
+  });
+});
+
+describe("peekEnvironmentThreadProjection", () => {
+  it("returns null without mounting unmounted thread state atoms, and reads mounted ones", () => {
+    const envId = EnvironmentId.make("env-1");
+    const ref = { environmentId: envId, threadId: v2ThreadId };
+    const projection = v2Projection;
+    let reads = 0;
+    const stateAtom = Atom.make(() => {
+      reads += 1;
+      return AsyncResult.success({
+        ...EMPTY_ENVIRONMENT_THREAD_STATE,
+        status: "live" as const,
+        data: Option.some(projection),
+      });
+    }).pipe(Atom.setIdleTTL(0));
+
+    const details = createEnvironmentThreadDetailAtoms(() => stateAtom);
+    const registry = AtomRegistry.make();
+
+    expect(peekEnvironmentThreadProjection(registry, stateAtom)).toBeNull();
+    expect(reads).toBe(0);
+    expect(registry.getNodes().size).toBe(0);
+
+    const unmount = registry.mount(details.quietThreadAtom(ref));
+    try {
+      expect(reads).toBe(1);
+      expect(peekEnvironmentThreadProjection(registry, stateAtom)).toBe(projection);
+    } finally {
+      unmount();
+    }
   });
 });

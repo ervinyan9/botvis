@@ -160,9 +160,9 @@ it("shows Auto as a selectable option and distinguishes auto mode from a pinned 
   await expect.element(alphaOption.getByText("Active")).toBeVisible();
   await expect.element(betaOption).toHaveAttribute("aria-selected", "false");
 
-  // Selecting a specific account pins it and turns auto-switch off.
+  // Selecting a specific account switches the current selection without turning global auto-switch off.
   await betaOption.click();
-  expect(mockState.updateSettings).toHaveBeenCalledWith({ autoSwitchProviderAccounts: false });
+  expect(mockState.updateSettings).not.toHaveBeenCalled();
   expect(onSelectAccount).toHaveBeenCalledWith(codexBackup);
 
   mockState.autoSwitch = false;
