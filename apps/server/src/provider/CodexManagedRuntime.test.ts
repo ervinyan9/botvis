@@ -44,7 +44,15 @@ it.live.each(
       const path = yield* Path.Path;
       const sharedHome = yield* fs.makeTempDirectoryScoped({ prefix: "codex-shared-home-" });
       yield* fs.writeFileString(path.join(sharedHome, "auth.json"), "native-auth-unchanged");
-      yield* fs.writeFileString(path.join(sharedHome, "config.toml"), "# shared config\n");
+      yield* fs.writeFileString(
+        path.join(sharedHome, "config.toml"),
+        [
+          'service_tier = "fast"',
+          "model_context_window = 512000",
+          "model_auto_compact_token_limit = 486400",
+          "",
+        ].join("\n"),
+      );
       const data = new Map<string, Uint8Array>();
       let renewals = 0;
       const secrets = ServerSecretStore.ServerSecretStore.of({
@@ -196,6 +204,9 @@ it.live.each(
             assert.equal(refused.stdout, "");
             assert.isFalse(yield* fs.exists(ambient.T3CODE_HOME));
           }
+          assert.include(args, 'service_tier=""');
+          assert.include(args, "model_context_window=128000");
+          assert.include(args, "model_auto_compact_token_limit=110000");
           assert.include(args, "features.api_key_model_discovery=true");
           assert.include(args, "features.multi_agent=false");
           assert.include(args, "features.multi_agent_v2=false");
