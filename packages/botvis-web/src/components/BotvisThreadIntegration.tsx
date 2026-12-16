@@ -116,6 +116,7 @@ import {
   BotProjectActionInlineCard,
   extractMessageProjectAction,
 } from "./BotProjectActionDialog.tsx";
+import { resolveOpenSessionBotId } from "./BotTaskStatusBar.logic.ts";
 import { BotTaskStatusBar } from "./BotTaskStatusBar.tsx";
 import {
   clearBotRightPanelBridgeState,
@@ -950,8 +951,17 @@ export function BotModeSidebarStatusPanel(props: {
         ownerLabel: activeBotProfile?.name || "Bot",
       };
       if (target.kind === "conversation") {
-        pushSessionNavOrigin(origin, makeBotSessionNavKey(props.botId, target.conversationId));
-        selectBotvisConversation(props.botId, target.conversationId);
+        const targetBotId = resolveOpenSessionBotId({
+          target,
+          currentBotId: props.botId,
+          conversations: [...(props.conversations ?? []), ...botStore.conversations],
+        });
+        pushSessionNavOrigin(origin, makeBotSessionNavKey(targetBotId, target.conversationId));
+        if (targetBotId !== props.botId) {
+          selectBotvisBot(targetBotId);
+        }
+        setBotvisDraftConversation(targetBotId, false);
+        selectBotvisConversation(targetBotId, target.conversationId);
         return;
       }
       pushSessionNavOrigin(origin, makeThreadSessionNavKey(props.environmentId, target.threadId));
@@ -962,6 +972,7 @@ export function BotModeSidebarStatusPanel(props: {
     },
     [
       activeBotProfile?.name,
+      botStore.conversations,
       navigate,
       props.botId,
       props.conversationId,

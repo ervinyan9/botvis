@@ -722,7 +722,7 @@ export function BotvisTasksSidebarSection() {
           const detail = await api.getTaskDetail(run.rootTaskId);
           const sessionTarget = extractTaskSessionTarget(detail.task);
           if (sessionTarget?.kind === "conversation") {
-            const targetBotId = detail.task.assignedBotId ?? run.botId;
+            const targetBotId = sessionTarget.botId ?? detail.task.assignedBotId ?? run.botId;
             if (targetBotId) {
               setBotvisSettingsOpen(false);
               setBotvisWorkspaceMode("bot");

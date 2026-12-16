@@ -27,6 +27,7 @@ import {
   partitionBotTasksForStatusBar,
   resetDismissedScheduleAlertKeysCache,
   resolveActivityRailAction,
+  resolveOpenSessionBotId,
   subscribeDismissedScheduleAlertKeys,
   summarizeBotQuickCommandsStatus,
   summarizeBotSchedulesForStatusBar,
@@ -186,6 +187,27 @@ describe("BotTaskStatusBar logic", () => {
     expect(extractTaskSessionTarget(combinedTask)).toEqual({
       kind: "conversation",
       conversationId: "conv-new",
+      botId: "bot-1",
+    });
+
+    const crossBotDispatchedTask: InboxTask = {
+      ...makeTask("cross-bot-1", "in_progress", "2026-12-05T15:00:00.000Z"),
+      scope: "bot",
+      primaryProjectId: null,
+      assignedBotId: "bot-reviewer",
+      sourceConversationId: "conv-reviewer-1",
+      metadata: {
+        dispatchedByAi: true,
+        targetBotId: "bot-reviewer",
+        targetConversationId: "conv-reviewer-1",
+        threadId: "botvis:conv:conv-reviewer-1",
+        sourceThreadId: "botvis:conv:conv-caller-1",
+      },
+    };
+    expect(extractTaskSessionTarget(crossBotDispatchedTask)).toEqual({
+      kind: "conversation",
+      conversationId: "conv-reviewer-1",
+      botId: "bot-reviewer",
     });
 
     const projectTask: InboxTask = {
@@ -219,6 +241,25 @@ describe("BotTaskStatusBar logic", () => {
     expect(extractTaskSessionTarget(findingFromConv)).toEqual({
       kind: "conversation",
       conversationId: "conv-sched-1",
+      botId: "bot-1",
+    });
+
+    const pendingProposalToOtherBot: InboxTask = {
+      ...makeTask("proposal-pending-other", "idea", "2026-12-05T15:00:00.000Z"),
+      assignedBotId: "bot-origin",
+      sourceConversationId: "conv-origin-1",
+      metadata: {
+        inboxProposal: {
+          kind: "proposed_task",
+          resolution: null,
+          targetBotId: "bot-other",
+        },
+      },
+    };
+    expect(extractTaskSessionTarget(pendingProposalToOtherBot)).toEqual({
+      kind: "conversation",
+      conversationId: "conv-origin-1",
+      botId: "bot-origin",
     });
 
     const findingFromThreadOnly: InboxTask = {
@@ -244,6 +285,7 @@ describe("BotTaskStatusBar logic", () => {
         inboxProposal: {
           kind: "proposed_task",
           resolution: "accepted",
+          targetBotId: "bot-target",
           dispatchedConversationId: "conv-dispatched",
         },
       },
@@ -251,7 +293,36 @@ describe("BotTaskStatusBar logic", () => {
     expect(extractTaskSessionTarget(acceptedProposal)).toEqual({
       kind: "conversation",
       conversationId: "conv-dispatched",
+      botId: "bot-target",
     });
+  });
+
+  it("resolves target botId when opening a conversation session from another bot's panel", () => {
+    expect(
+      resolveOpenSessionBotId({
+        target: { kind: "conversation", conversationId: "conv-reviewer-1", botId: "bot-reviewer" },
+        currentBotId: "bot-caller",
+      }),
+    ).toBe("bot-reviewer");
+
+    expect(
+      resolveOpenSessionBotId({
+        target: { kind: "conversation", conversationId: "conv-reviewer-2" },
+        currentBotId: "bot-caller",
+        conversations: [
+          { id: "conv-caller-1", botId: "bot-caller" },
+          { id: "conv-reviewer-2", botId: "bot-reviewer" },
+        ],
+      }),
+    ).toBe("bot-reviewer");
+
+    expect(
+      resolveOpenSessionBotId({
+        target: { kind: "conversation", conversationId: "conv-unknown" },
+        currentBotId: "bot-caller",
+        conversations: [{ id: "conv-caller-1", botId: "bot-caller" }],
+      }),
+    ).toBe("bot-caller");
   });
 
   it("orders enabled schedules first by nextRunAt and caps recent occurrences newest-first", () => {

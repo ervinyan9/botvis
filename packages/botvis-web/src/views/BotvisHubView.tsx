@@ -1358,10 +1358,14 @@ function BotvisHubViewContent() {
                     tasks={tasks}
                     conversations={conversations}
                     projects={projects}
-                    onOpenConversation={(convId) => {
+                    onOpenConversation={(convId, targetBotId) => {
+                      const nextBotId = targetBotId ?? activeBot.id;
                       reopenConversationTab(convId);
-                      setBotvisDraftConversation(activeBot.id, false);
-                      selectBotvisConversation(activeBot.id, convId);
+                      if (nextBotId !== activeBot.id) {
+                        selectBotvisBot(nextBotId);
+                      }
+                      setBotvisDraftConversation(nextBotId, false);
+                      selectBotvisConversation(nextBotId, convId);
                       setBotvisSettingsOpen(false);
                     }}
                   />
