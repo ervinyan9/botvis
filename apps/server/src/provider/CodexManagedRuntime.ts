@@ -19,11 +19,18 @@ export interface CodexEffectiveRuntime {
   readonly revision: string;
 }
 const decodeSettings = Schema.decodeSync(CodexSettings);
+// Stateless /v1/responses token sharing rejects histories past ~120k-128k tokens with an
+// unrecoverable `code: null` 400, and rejects ambient `service_tier` values from shared config.toml.
+const MANAGED_TOKEN_SHARING_CONTEXT_WINDOW = 128_000;
+const MANAGED_TOKEN_SHARING_AUTO_COMPACT_TOKEN_LIMIT = 110_000;
 const managedCodexLaunchArgs = (command: string, args: ReadonlyArray<string>) =>
   [
     'model_provider="openai_token_sharing"',
     // Codex persists this provider ID in rollouts and needs it unchanged to resume.
     `model_providers.openai_token_sharing={name="OpenAI Token Sharing",base_url="https://api.openai.com/v1",model_catalog_url="https://api.openai.com/v1/models",wire_api="responses",requires_openai_auth=false,supports_websockets=false,auth={command=${JSON.stringify(command)},args=${JSON.stringify(args)},timeout_ms=${COMMAND_TIMEOUT_MS},refresh_interval_ms=0}}`,
+    'service_tier=""',
+    `model_context_window=${MANAGED_TOKEN_SHARING_CONTEXT_WINDOW}`,
+    `model_auto_compact_token_limit=${MANAGED_TOKEN_SHARING_AUTO_COMPACT_TOKEN_LIMIT}`,
     "features.api_key_model_discovery=true",
     "features.multi_agent=false",
     "features.multi_agent_v2=false",
