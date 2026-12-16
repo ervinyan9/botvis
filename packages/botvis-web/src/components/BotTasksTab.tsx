@@ -45,7 +45,7 @@ export interface BotTasksTabProps {
   readonly tasks: ReadonlyArray<InboxTask>;
   readonly conversations: ReadonlyArray<Conversation>;
   readonly projects: ReadonlyArray<ProjectInstance>;
-  readonly onOpenConversation?: (conversationId: string) => void;
+  readonly onOpenConversation?: (conversationId: string, botId?: string) => void;
 }
 
 export function BotTasksTab({
@@ -277,11 +277,12 @@ export function BotTasksTab({
                         ownerLabel: bot.name,
                       };
                       if (sessionTarget.kind === "conversation") {
+                        const targetBotId = sessionTarget.botId ?? bot.id;
                         pushSessionNavOrigin(
                           origin,
-                          makeBotSessionNavKey(bot.id, sessionTarget.conversationId),
+                          makeBotSessionNavKey(targetBotId, sessionTarget.conversationId),
                         );
-                        onOpenConversation?.(sessionTarget.conversationId);
+                        onOpenConversation?.(sessionTarget.conversationId, targetBotId);
                         return;
                       }
                       if (!primaryEnvironment?.environmentId) return;

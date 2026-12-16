@@ -316,7 +316,9 @@ export function resolveTaskNavigationTarget(
     return { kind: "drawer", taskId: task.id };
   }
   const sessionTarget = extractTaskSessionTarget(toInboxTask(task));
-  const targetBotId = resolveTaskTargetBotId(task);
+  const targetBotId =
+    (sessionTarget?.kind === "conversation" ? sessionTarget.botId : null) ??
+    resolveTaskTargetBotId(task);
   const isSameBotConversation = (botId: string, conversationId: string | null) =>
     Boolean(
       current?.isBotMode &&

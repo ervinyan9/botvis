@@ -291,7 +291,7 @@ export function TaskDetailDrawer() {
   const handleOpenTaskSession = () => {
     if (!detail || !taskSessionTarget) return;
     if (taskSessionTarget.kind === "conversation") {
-      const targetBotId = resolveTaskTargetBotId(detail.task);
+      const targetBotId = taskSessionTarget.botId ?? resolveTaskTargetBotId(detail.task);
       if (targetBotId) {
         selectBotvisBot(targetBotId);
         setBotvisDraftConversation(targetBotId, false);

@@ -1,4 +1,5 @@
 import type {
+  Conversation,
   InboxTask,
   QuickCommand,
   QuickCommandProposal,
@@ -117,25 +118,35 @@ export function paginateTasks<T>(tasks: ReadonlyArray<T>, limit: number): Pagina
 }
 
 export type TaskSessionTarget =
-  | { readonly kind: "conversation"; readonly conversationId: string }
+  | {
+      readonly kind: "conversation";
+      readonly conversationId: string;
+      readonly botId?: string | undefined;
+    }
   | { readonly kind: "thread"; readonly threadId: string };
 
+function readNonEmptyString(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+}
+
 export function extractTaskThreadId(task: InboxTask | undefined | null): string | null {
-  const raw = task?.metadata?.threadId;
-  return typeof raw === "string" && raw.trim().length > 0 ? raw.trim() : null;
+  return readNonEmptyString(task?.metadata?.threadId);
 }
 
 export function extractTaskConversationId(task: InboxTask | undefined | null): string | null {
-  const raw = task?.metadata?.targetConversationId;
-  return typeof raw === "string" && raw.trim().length > 0 ? raw.trim() : null;
+  return readNonEmptyString(task?.metadata?.targetConversationId);
 }
 
 export function extractTaskSessionTarget(
   task: InboxTask | undefined | null,
 ): TaskSessionTarget | null {
+  const metadataTargetBotId = readNonEmptyString(task?.metadata?.targetBotId);
+  const assignedBotId = readNonEmptyString(task?.assignedBotId);
+
   const conversationId = extractTaskConversationId(task);
   if (conversationId) {
-    return { kind: "conversation", conversationId };
+    const botId = metadataTargetBotId ?? assignedBotId;
+    return { kind: "conversation", conversationId, ...(botId ? { botId } : {}) };
   }
   const threadId = extractTaskThreadId(task);
   if (threadId) {
@@ -144,28 +155,44 @@ export function extractTaskSessionTarget(
   const proposal = readInboxProposal(task);
   if (proposal) {
     if (proposal.dispatchedConversationId) {
-      return { kind: "conversation", conversationId: proposal.dispatchedConversationId };
+      const botId =
+        readNonEmptyString(proposal.targetBotId) ?? metadataTargetBotId ?? assignedBotId;
+      return {
+        kind: "conversation",
+        conversationId: proposal.dispatchedConversationId,
+        ...(botId ? { botId } : {}),
+      };
     }
     if (proposal.dispatchedThreadId) {
       return { kind: "thread", threadId: proposal.dispatchedThreadId };
     }
-    const sourceConversationId =
-      typeof task?.sourceConversationId === "string" && task.sourceConversationId.trim().length > 0
-        ? task.sourceConversationId.trim()
-        : null;
+    const sourceConversationId = readNonEmptyString(task?.sourceConversationId);
     if (sourceConversationId) {
-      return { kind: "conversation", conversationId: sourceConversationId };
+      return {
+        kind: "conversation",
+        conversationId: sourceConversationId,
+        ...(assignedBotId ? { botId: assignedBotId } : {}),
+      };
     }
-    const sourceThreadId =
-      typeof task?.metadata?.sourceThreadId === "string" &&
-      task.metadata.sourceThreadId.trim().length > 0
-        ? task.metadata.sourceThreadId.trim()
-        : null;
+    const sourceThreadId = readNonEmptyString(task?.metadata?.sourceThreadId);
     if (sourceThreadId) {
       return { kind: "thread", threadId: sourceThreadId };
     }
   }
   return null;
+}
+
+export function resolveOpenSessionBotId(input: {
+  readonly target: Extract<TaskSessionTarget, { readonly kind: "conversation" }>;
+  readonly currentBotId: string;
+  readonly conversations?: ReadonlyArray<Pick<Conversation, "id" | "botId">> | undefined;
+}): string {
+  const explicit = readNonEmptyString(input.target.botId);
+  if (explicit) return explicit;
+  const matched = input.conversations?.find((c) => c.id === input.target.conversationId);
+  const fromConversation = readNonEmptyString(matched?.botId);
+  if (fromConversation) return fromConversation;
+  return input.currentBotId;
 }
 
 export interface BotTaskStatusSummary {
