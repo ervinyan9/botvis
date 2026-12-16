@@ -68,10 +68,13 @@ async function fetchMediaBlob(src: string): Promise<Blob> {
   );
 }
 
-async function readMediaBlob(src: string): Promise<Blob> {
+async function readUrlBlob(
+  src: string,
+  options?: { readonly rejectHtml?: boolean },
+): Promise<Blob> {
   if (/^data:/i.test(src)) return readDataUrlBlob(src);
   const blob = await fetchMediaBlob(src);
-  if (blob.type.split(";", 1)[0] === "text/html") {
+  if (options?.rejectHtml === true && blob.type.split(";", 1)[0] === "text/html") {
     throw new Error(
       m(msg("This link returned a web page instead of media. Open the original URL.")),
     );
@@ -79,16 +82,82 @@ async function readMediaBlob(src: string): Promise<Blob> {
   return blob;
 }
 
-export async function downloadMedia(src: string, name: string): Promise<void> {
-  const url = URL.createObjectURL(await readMediaBlob(src));
+async function readMediaBlob(src: string): Promise<Blob> {
+  return readUrlBlob(src, { rejectHtml: true });
+}
+
+const MIME_EXTENSION_MAP: Readonly<Record<string, string>> = {
+  "image/png": ".png",
+  "image/jpeg": ".jpg",
+  "image/webp": ".webp",
+  "image/gif": ".gif",
+  "image/svg+xml": ".svg",
+  "image/avif": ".avif",
+  "image/bmp": ".bmp",
+  "image/x-icon": ".ico",
+  "video/mp4": ".mp4",
+  "video/webm": ".webm",
+  "video/quicktime": ".mov",
+  "video/ogg": ".ogv",
+  "audio/mpeg": ".mp3",
+  "audio/wav": ".wav",
+  "audio/ogg": ".ogg",
+  "audio/mp4": ".m4a",
+  "audio/flac": ".flac",
+  "audio/webm": ".weba",
+  "application/pdf": ".pdf",
+};
+
+export function ensureMediaFileNameExtension(name: string, mimeType?: string): string {
+  const trimmed = name.trim() || "media";
+  if (/\.[a-z0-9]{1,8}$/i.test(trimmed)) return trimmed;
+  const normalizedMime = mimeType?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  const extension = MIME_EXTENSION_MAP[normalizedMime];
+  return extension ? `${trimmed}${extension}` : trimmed;
+}
+
+export async function saveBlobToFile(
+  blob: Blob,
+  name: string,
+  options?: { readonly inferExtension?: boolean },
+): Promise<void> {
+  const fileName =
+    options?.inferExtension === true
+      ? ensureMediaFileNameExtension(name, blob.type)
+      : name.trim() || "file";
+  const desktop = typeof window === "undefined" ? undefined : window.desktopBridge;
+  if (desktop?.saveMedia) {
+    const data = new Uint8Array(await blob.arrayBuffer());
+    await desktop.saveMedia({
+      name: fileName,
+      data,
+      ...(blob.type ? { mimeType: blob.type } : {}),
+    });
+    return;
+  }
+  const url = URL.createObjectURL(blob);
   try {
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = name;
+    anchor.download = fileName;
+    anchor.rel = "noopener";
+    anchor.style.display = "none";
+    document.body?.append(anchor);
     anchor.click();
+    anchor.remove();
   } finally {
     setTimeout(() => URL.revokeObjectURL(url), 30_000);
   }
+}
+
+export async function downloadMedia(src: string, name: string): Promise<void> {
+  const blob = await readMediaBlob(src);
+  await saveBlobToFile(blob, name, { inferExtension: true });
+}
+
+export async function downloadFile(src: string, name: string): Promise<void> {
+  const blob = await readUrlBlob(src, { rejectHtml: false });
+  await saveBlobToFile(blob, name, { inferExtension: false });
 }
 
 export async function readMediaPng(src: string): Promise<Blob> {

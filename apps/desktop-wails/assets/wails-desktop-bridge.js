@@ -56,12 +56,28 @@
 
   let updateEventSource = null;
 
+  function shouldSkipWailsUpdateSSE() {
+    if (clientPlatform !== "win32") return false;
+    try {
+      const host =
+        typeof window !== "undefined" &&
+        window.location &&
+        typeof window.location.hostname === "string"
+          ? window.location.hostname.toLowerCase()
+          : "";
+      return host === "wails.localhost";
+    } catch {
+      return false;
+    }
+  }
+
   function ensureUpdateEventSource() {
     if (
       updateEventSource !== null ||
       !bridgeNonce ||
       typeof window === "undefined" ||
-      typeof window.EventSource !== "function"
+      typeof window.EventSource !== "function" ||
+      shouldSkipWailsUpdateSSE()
     ) {
       return;
     }
@@ -196,6 +212,24 @@
       bytes[i] = bin.charCodeAt(i);
     }
     return bytes;
+  }
+
+  function encodeBytesToBase64(input) {
+    const bytes =
+      input instanceof Uint8Array
+        ? input
+        : ArrayBuffer.isView(input)
+          ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
+          : input instanceof ArrayBuffer
+            ? new Uint8Array(input)
+            : new Uint8Array(0);
+    if (bytes.length === 0) return "";
+    const chunkSize = 0x8000;
+    const chunks = [];
+    for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+      chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + chunkSize)));
+    }
+    return btoa(chunks.join(""));
   }
 
   function showDomContextMenu(items, position) {
@@ -583,6 +617,20 @@
         status: Number(res.status || 0),
         mimeType: String(res.mimeType || ""),
         data: decodeBase64ToBytes(res.dataBase64 || ""),
+      };
+    },
+    saveMedia: async (input) => {
+      const name =
+        input && typeof input.name === "string" && input.name.trim() ? input.name.trim() : "media";
+      const mimeType = input && typeof input.mimeType === "string" ? input.mimeType.trim() : "";
+      const res = await ipcPost("saveMedia", {
+        name,
+        mimeType,
+        dataBase64: encodeBytesToBase64(input && input.data),
+      });
+      return {
+        saved: Boolean(res && res.saved),
+        path: res && typeof res.path === "string" ? res.path : null,
       };
     },
     openSystemSettings: (pane) => ipcPost("openSystemSettings", { pane }).then(Boolean),
@@ -1379,6 +1427,11 @@
     emitWebLink: (url) => {
       if (typeof url === "string" && url) {
         emit(listeners.webLinkOpen, url);
+      }
+    },
+    emitUpdateState: (state) => {
+      if (state && typeof state === "object") {
+        emit(listeners.updateState, state);
       }
     },
   };

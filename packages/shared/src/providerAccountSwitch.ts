@@ -46,6 +46,39 @@ export interface SelectAutoSwitchSiblingAccountInput {
   readonly projectId?: ProjectId | null | undefined;
   readonly excludedInstanceIds?: ReadonlySet<ProviderInstanceId> | undefined;
   readonly cooldownUntilByInstance?: ReadonlyMap<ProviderInstanceId, number> | undefined;
+  /**
+   * When true, only consider sibling accounts that advertise `model` (by slug or alias) or have
+   * not finished loading their catalog yet, instead of falling back to another model.
+   */
+  readonly requireExactModel?: boolean | undefined;
+}
+
+const GENERIC_MODEL_ALIASES = new Set(["default", "auto", "antigravity-default"]);
+
+/**
+ * Whether `provider`'s loaded model catalog explicitly includes `model` by slug or alias.
+ */
+function providerCatalogIncludesModel(
+  provider: Pick<ServerProvider, "models"> | undefined,
+  model: string | undefined,
+): boolean {
+  const slug = model?.trim() ?? "";
+  if (!provider || slug.length === 0 || provider.models.length === 0) return false;
+  return provider.models.some((entry) => entry.slug === slug || entry.aliases?.includes(slug));
+}
+
+/**
+ * Whether `provider` is known from its loaded model catalog not to offer `model`.
+ * Returns `false` when the catalog is empty or pending, or for generic aliases (`default`, `auto`).
+ */
+function isModelUnavailableOnProvider(
+  provider: Pick<ServerProvider, "models" | "modelsPending"> | undefined,
+  model: string | undefined,
+): boolean {
+  const slug = model?.trim() ?? "";
+  if (!provider || slug.length === 0 || GENERIC_MODEL_ALIASES.has(slug)) return false;
+  if (provider.modelsPending === true || provider.models.length === 0) return false;
+  return !providerCatalogIncludesModel(provider, slug);
 }
 
 export interface AutoSwitchSiblingAccountMatch {
@@ -250,15 +283,31 @@ export function summarizeProviderAccountQuota(
   };
 }
 
-function resolveCandidateModel(provider: ServerProvider, requestedModel: string): string | null {
-  if (provider.models.length === 0) return requestedModel;
-  const exact = provider.models.find((m) => m.slug === requestedModel);
-  if (exact) return exact.slug;
+function resolveCandidateModel(
+  provider: ServerProvider,
+  requestedModel: string,
+  requireExactModel: boolean,
+): {
+  readonly model: string;
+  readonly exactModelMatch: boolean;
+  readonly catalogConfirmed: boolean;
+} | null {
+  const slug = requestedModel.trim();
+  if (provider.models.length === 0 || provider.modelsPending === true) {
+    return { model: requestedModel, exactModelMatch: true, catalogConfirmed: false };
+  }
+  const exact = provider.models.find((m) => m.slug === slug || m.aliases?.includes(slug));
+  if (exact) {
+    return { model: exact.slug, exactModelMatch: true, catalogConfirmed: true };
+  }
+  if (requireExactModel && slug.length > 0 && !GENERIC_MODEL_ALIASES.has(slug)) {
+    return null;
+  }
   const fallback =
     provider.models.find((m) => m.isDefault && !m.isCustom) ??
     provider.models.find((m) => !m.isCustom) ??
     provider.models[0];
-  return fallback?.slug ?? null;
+  return fallback ? { model: fallback.slug, exactModelMatch: false, catalogConfirmed: true } : null;
 }
 
 function candidateRemainingScore(provider: ServerProvider, now: number, model: string): number {
@@ -284,11 +333,13 @@ export function selectAutoSwitchSiblingAccount(
   const current = input.providers.find((entry) => entry.instanceId === input.currentInstanceId);
   if (!current || !isAutoSwitchableDriver(current.driver)) return null;
 
+  const requireExactModel = input.requireExactModel === true;
   const defaultId = defaultInstanceIdForDriver(current.driver);
   const candidates: Array<{
     readonly provider: ServerProvider;
     readonly model: string;
     readonly exactModelMatch: boolean;
+    readonly catalogConfirmed: boolean;
     readonly isReady: boolean;
     readonly remainingScore: number;
     readonly isDefault: boolean;
@@ -320,16 +371,17 @@ export function selectAutoSwitchSiblingAccount(
     ) {
       continue;
     }
-    const targetModel = resolveCandidateModel(candidate, input.model);
-    if (targetModel === null) continue;
-    if (exhaustedUsageWindow(candidate, input.now, targetModel) !== undefined) continue;
+    const resolved = resolveCandidateModel(candidate, input.model, requireExactModel);
+    if (resolved === null) continue;
+    if (exhaustedUsageWindow(candidate, input.now, resolved.model) !== undefined) continue;
 
     candidates.push({
       provider: candidate,
-      model: targetModel,
-      exactModelMatch: targetModel === input.model,
+      model: resolved.model,
+      exactModelMatch: resolved.exactModelMatch,
+      catalogConfirmed: resolved.catalogConfirmed,
       isReady: candidate.status === "ready",
-      remainingScore: candidateRemainingScore(candidate, input.now, targetModel),
+      remainingScore: candidateRemainingScore(candidate, input.now, resolved.model),
       isDefault: candidate.instanceId === defaultId,
       order,
     });
@@ -340,6 +392,7 @@ export function selectAutoSwitchSiblingAccount(
   candidates.sort(
     (left, right) =>
       Number(right.exactModelMatch) - Number(left.exactModelMatch) ||
+      Number(right.catalogConfirmed) - Number(left.catalogConfirmed) ||
       Number(right.isReady) - Number(left.isReady) ||
       right.remainingScore - left.remainingScore ||
       Number(right.isDefault) - Number(left.isDefault) ||
@@ -371,7 +424,8 @@ export function resolveNewThreadModelSelectionWithAutoSwitch(input: {
   ) {
     const provider = input.providers.find((entry) => entry.instanceId === selection.instanceId);
     const window = exhaustedUsageWindow(provider, input.now, selection.model);
-    if (provider && window) {
+    const modelUnavailable = isModelUnavailableOnProvider(provider, selection.model);
+    if (provider && (window || modelUnavailable)) {
       const sibling = selectAutoSwitchSiblingAccount({
         currentInstanceId: selection.instanceId,
         model: selection.model,
@@ -379,6 +433,7 @@ export function resolveNewThreadModelSelectionWithAutoSwitch(input: {
         now: input.now,
         settings: input.settings,
         projectId: input.projectId ?? null,
+        requireExactModel: modelUnavailable && !window,
       });
       if (sibling) {
         return {
@@ -387,7 +442,7 @@ export function resolveNewThreadModelSelectionWithAutoSwitch(input: {
             instanceId: sibling.instanceId,
             model: sibling.model,
           },
-          fallback: { provider, resetsAt: window.resetsAt ?? null },
+          fallback: { provider, resetsAt: window?.resetsAt ?? null },
         };
       }
     }

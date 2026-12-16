@@ -186,6 +186,19 @@ export function setBotvisSchedulesSnapshot(next: {
 
 export function upsertBotvisScheduleOccurrence(occurrence: ScheduleOccurrence): void {
   const idx = currentSchedulesSnapshot.occurrences.findIndex((occ) => occ.id === occurrence.id);
+  if (idx >= 0) {
+    const existing = currentSchedulesSnapshot.occurrences[idx];
+    if (
+      existing &&
+      existing.status === occurrence.status &&
+      existing.startedAt === occurrence.startedAt &&
+      existing.completedAt === occurrence.completedAt &&
+      existing.error === occurrence.error &&
+      existing.rootTaskId === occurrence.rootTaskId
+    ) {
+      return;
+    }
+  }
   const nextOccurrences =
     idx >= 0
       ? currentSchedulesSnapshot.occurrences.map((occ, i) => (i === idx ? occurrence : occ))

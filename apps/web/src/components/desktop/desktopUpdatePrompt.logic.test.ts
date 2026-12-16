@@ -2,6 +2,7 @@ import type { DesktopUpdateState } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  resolveDesktopUpdatePrompt,
   shouldPromptDownloadedUpdate,
   shouldReportUserActivity,
   UPDATE_PROMPT_SNOOZE_MS,
@@ -80,6 +81,45 @@ describe("desktopUpdatePrompt.logic", () => {
         nowMs: 1_000,
       }),
     ).toBe(false);
+  });
+
+  it("prompts to download when autoDownload is disabled or background download failed", () => {
+    expect(
+      resolveDesktopUpdatePrompt({
+        state: makeUpdateState({
+          status: "available",
+          downloadedVersion: null,
+          autoDownload: false,
+        }),
+        snooze: null,
+        nowMs: 1_000,
+      }),
+    ).toEqual({ mode: "download", version: "0.2.0", failedDownload: false });
+
+    expect(
+      resolveDesktopUpdatePrompt({
+        state: makeUpdateState({
+          status: "available",
+          downloadedVersion: null,
+          autoDownload: true,
+        }),
+        snooze: null,
+        nowMs: 1_000,
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveDesktopUpdatePrompt({
+        state: makeUpdateState({
+          status: "error",
+          errorContext: "download",
+          downloadedVersion: null,
+          autoDownload: true,
+        }),
+        snooze: null,
+        nowMs: 1_000,
+      }),
+    ).toEqual({ mode: "download", version: "0.2.0", failedDownload: true });
   });
 
   it("throttles user activity reporting to the configured interval", () => {

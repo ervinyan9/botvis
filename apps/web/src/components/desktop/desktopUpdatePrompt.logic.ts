@@ -35,7 +35,7 @@ export function readUpdatePromptSnooze(
 
 export function writeUpdatePromptSnooze(
   version: string,
-  nowMs: number,
+  nowMs: number = Date.now(),
   storage: Pick<Storage, "setItem"> | undefined = typeof window !== "undefined"
     ? window.localStorage
     : undefined,
@@ -52,26 +52,60 @@ export function writeUpdatePromptSnooze(
   return entry;
 }
 
+export type DesktopUpdatePromptTarget =
+  | { readonly mode: "install"; readonly version: string }
+  | { readonly mode: "download"; readonly version: string; readonly failedDownload: boolean };
+
+function isPromptSnoozed(
+  version: string,
+  snooze: UpdatePromptSnooze | null,
+  nowMs: number,
+): boolean {
+  return Boolean(snooze && snooze.version === version && nowMs < snooze.untilMs);
+}
+
+export function resolveDesktopUpdatePrompt(input: {
+  readonly state: DesktopUpdateState | null;
+  readonly snooze: UpdatePromptSnooze | null;
+  readonly nowMs: number;
+}): DesktopUpdatePromptTarget | null {
+  const { state, snooze, nowMs } = input;
+  if (!state || !state.enabled) return null;
+
+  if (state.status === "downloaded" && state.downloadedVersion && !state.installPendingIdle) {
+    if (isPromptSnoozed(state.downloadedVersion, snooze, nowMs)) {
+      return null;
+    }
+    return { mode: "install", version: state.downloadedVersion };
+  }
+
+  if (
+    state.availableVersion &&
+    ((state.status === "available" && !state.autoDownload) ||
+      (state.status === "error" && state.errorContext === "download"))
+  ) {
+    if (isPromptSnoozed(state.availableVersion, snooze, nowMs)) {
+      return null;
+    }
+    return {
+      mode: "download",
+      version: state.availableVersion,
+      failedDownload: state.status === "error",
+    };
+  }
+
+  return null;
+}
+
 export function shouldPromptDownloadedUpdate(input: {
   readonly state: DesktopUpdateState | null;
   readonly snooze: UpdatePromptSnooze | null;
   readonly nowMs: number;
 }): boolean {
-  const { state, snooze, nowMs } = input;
-  if (!state || !state.enabled) return false;
-  if (state.status !== "downloaded") return false;
-  if (!state.downloadedVersion) return false;
-  if (state.installPendingIdle) return false;
-  if (snooze && snooze.version === state.downloadedVersion && nowMs < snooze.untilMs) {
-    return false;
-  }
-  return true;
+  return resolveDesktopUpdatePrompt(input)?.mode === "install";
 }
 
-export function shouldReportUserActivity(
-  lastReportedAtMs: number | null,
-  nowMs: number,
-): boolean {
+export function shouldReportUserActivity(lastReportedAtMs: number | null, nowMs: number): boolean {
   if (lastReportedAtMs === null) return true;
   return nowMs - lastReportedAtMs >= USER_ACTIVITY_REPORT_INTERVAL_MS;
 }

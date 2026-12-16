@@ -43,10 +43,12 @@ const (
 	// BridgeNonceHeader carries the per-process secret required for all desktop IPC actions.
 	BridgeNonceHeader = "X-Botvis-Bridge-Nonce"
 
-	maxIPCBodyBytes         = 4 * 1024 * 1024
-	maxThemeFileBytes       = 256 * 1024
-	maxReadMediaBytes       = 32 * 1024 * 1024
-	maxDroppedFileReadBytes = 64 * 1024 * 1024
+	maxIPCBodyBytes          = 4 * 1024 * 1024
+	maxThemeFileBytes        = 256 * 1024
+	maxReadMediaBytes        = 32 * 1024 * 1024
+	maxSaveMediaBytes        = 64 * 1024 * 1024
+	maxSaveMediaIPCBodyBytes = 96 * 1024 * 1024
+	maxDroppedFileReadBytes  = 64 * 1024 * 1024
 	droppedBatchTTL         = 2 * time.Minute
 	maxDroppedBatches       = 16
 	primaryEnvironmentID    = "primary"
@@ -97,6 +99,7 @@ type NativeShellHooks struct {
 	PickFolder            func(ctx context.Context, initialPath string) (string, error)
 	PickProjectFavicon    func(ctx context.Context, initialPath string) (string, error)
 	PickThemeFiles        func(ctx context.Context) ([]string, error)
+	SaveFile              func(ctx context.Context, defaultFilename string, defaultDirectory string) (string, error)
 	RevealWindow          func()
 	ToggleWindowMaximise  func()
 	SetTheme                      func(theme string)
@@ -960,6 +963,11 @@ func (h *AssetHandler) serveIPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if action == "saveMedia" {
+		h.serveSaveMedia(w, r)
+		return
+	}
+
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxIPCBodyBytes+1))
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "failed to read IPC request body")
@@ -1709,6 +1717,133 @@ func (h *AssetHandler) fetchMedia(ctx context.Context, rawURL string) any {
 		"mimeType":   mimeType,
 		"dataBase64": base64.StdEncoding.EncodeToString(raw),
 	}
+}
+
+func (h *AssetHandler) serveSaveMedia(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxSaveMediaIPCBodyBytes+1))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "failed to read saveMedia request body")
+		return
+	}
+	if len(body) > maxSaveMediaIPCBodyBytes {
+		writeJSONError(w, http.StatusRequestEntityTooLarge, "media file is too large to save")
+		return
+	}
+
+	var req struct {
+		Name       string `json:"name"`
+		DataBase64 string `json:"dataBase64"`
+		MimeType   string `json:"mimeType"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid saveMedia request payload")
+		return
+	}
+
+	raw, err := base64.StdEncoding.DecodeString(req.DataBase64)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid media data encoding")
+		return
+	}
+	if len(raw) > maxSaveMediaBytes {
+		writeJSONError(w, http.StatusRequestEntityTooLarge, "media file exceeds maximum save size")
+		return
+	}
+
+	h.mu.RLock()
+	saveFileHook := h.nativeUI.SaveFile
+	h.mu.RUnlock()
+	if saveFileHook == nil {
+		writeJSONError(w, http.StatusNotImplemented, "native save dialog is unavailable")
+		return
+	}
+
+	filename := sanitizeSaveMediaFilename(req.Name)
+	selected, err := saveFileHook(r.Context(), filename, defaultDownloadsDir())
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("failed to open save dialog: %v", err))
+		return
+	}
+	selected = strings.TrimSpace(selected)
+	if selected == "" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"saved": false,
+			"path":  nil,
+		})
+		return
+	}
+
+	if err := writeSavedMediaFile(selected, raw); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("failed to save media file: %v", err))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"saved": true,
+		"path":  selected,
+	})
+}
+
+func sanitizeSaveMediaFilename(raw string) string {
+	normalized := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+	base := path.Base(normalized)
+	var b strings.Builder
+	for _, r := range base {
+		if r < 0x20 || r == 0x7f || r == '/' || r == '\\' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	cleaned := strings.TrimSpace(b.String())
+	if cleaned == "" || cleaned == "." || cleaned == ".." {
+		return "media"
+	}
+	return cleaned
+}
+
+func defaultDownloadsDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return ""
+	}
+	downloads := filepath.Join(home, "Downloads")
+	if st, err := os.Stat(downloads); err == nil && st.IsDir() {
+		return downloads
+	}
+	return home
+}
+
+func writeSavedMediaFile(targetPath string, data []byte) error {
+	dir := filepath.Dir(targetPath)
+	tmp, err := os.CreateTemp(dir, ".botvis-save-*")
+	if err != nil {
+		return os.WriteFile(targetPath, data, 0o644)
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, targetPath); err != nil {
+		if writeErr := os.WriteFile(targetPath, data, 0o644); writeErr != nil {
+			return err
+		}
+		return nil
+	}
+	cleanup = false
+	return nil
 }
 
 func (h *AssetHandler) proxyJSONGet(w http.ResponseWriter, ctx context.Context, targetURL string, bearerToken string) {

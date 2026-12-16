@@ -11,8 +11,8 @@ import {
 } from "@t3tools/shared/assistantCitations";
 import {
   detectComposerPullRequestTrigger,
+  detectComposerSlashTrigger,
   isCurrencyAmountQuery,
-  isPathWord,
 } from "@t3tools/shared/composerTrigger";
 import {
   splitPromptIntoComposerSegments,
@@ -263,15 +263,8 @@ export function detectComposerTrigger(text: string, cursorInput: number): Compos
   const cursor = clampCursor(text, cursorInput);
   const tokenStart = tokenStartForCursor(text, cursor);
   const token = text.slice(tokenStart, cursor);
-  if (token.startsWith("/")) {
-    if (isPathWord(text, tokenStart, cursor, isWhitespace)) return null;
-    return {
-      kind: "slash-command",
-      query: token.slice(1),
-      rangeStart: tokenStart,
-      rangeEnd: cursor,
-    };
-  }
+  const slashTrigger = detectComposerSlashTrigger(text, token, tokenStart, cursor, isWhitespace);
+  if (slashTrigger) return slashTrigger;
   const pullRequestTrigger = detectComposerPullRequestTrigger(token, cursor);
   if (pullRequestTrigger) return pullRequestTrigger;
   const skillPrefix = /^\p{Sc}/u.exec(token);
@@ -337,4 +330,8 @@ export function extendReplacementRangeForTrailingSpace(
   return text[rangeEnd] === " " ? rangeEnd + 1 : rangeEnd;
 }
 
-export { replaceTextRange } from "@t3tools/shared/composerTrigger";
+export {
+  buildLeadingSlashCommandEdit,
+  inlineTriggerRemovalRange,
+  replaceTextRange,
+} from "@t3tools/shared/composerTrigger";

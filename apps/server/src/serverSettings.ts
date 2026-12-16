@@ -1499,6 +1499,7 @@ const make = Effect.gen(function* () {
           removedInstanceId: mutation.instanceId,
           removedInstance,
           remainingInstances: nextSettings.providerInstances,
+          deleteLocalConfigDir: mutation.deleteLocalConfigDir,
         }).pipe(
           Effect.provideService(FileSystem.FileSystem, fs),
           Effect.provideService(Path.Path, pathService),

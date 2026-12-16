@@ -1042,3 +1042,86 @@ func TestSelfInstallWindowsSilentInstaller(t *testing.T) {
 		}
 	})
 }
+
+func TestCheckForUpdateFallsBackToStaticManifestOnBackendError(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/updates/latest":
+			http.Error(w, "upstream unavailable", http.StatusBadGateway)
+		case "/latest.json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"version": "1.1.24",
+				"channel": "latest",
+				"publishedAt": "2026-12-15T14:39:40Z",
+				"releaseUrl": "https://github.com/yaakua/botvis/releases/tag/v1.1.24",
+				"artifacts": {
+					"darwin-arm64": {
+						"filename": "Botvis-1.1.24-darwin-arm64.dmg",
+						"format": "dmg",
+						"sizeBytes": 12345,
+						"sha256": "abc123",
+						"r2Url": "` + srv.URL + `/v1.1.24/Botvis-1.1.24-darwin-arm64.dmg"
+					}
+				}
+			}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	autoDisabled := false
+	mgr := NewManager(Options{
+		BackendURL:          srv.URL,
+		FallbackManifestURL: srv.URL + "/latest.json",
+		CurrentVersion:      "1.1.20",
+		Channel:             "latest",
+		Platform:            "darwin",
+		Arch:                "arm64",
+		StateDir:            t.TempDir(),
+		AutoUpdateDisabled:  &autoDisabled,
+	})
+
+	res := mgr.CheckForUpdate(context.Background())
+	if !res.Checked {
+		t.Fatalf("expected Checked=true via fallback manifest, got %+v", res)
+	}
+	if res.State.Status != "available" || res.State.AvailableVersion == nil || *res.State.AvailableVersion != "1.1.24" {
+		t.Fatalf("unexpected fallback state: %+v", res.State)
+	}
+	if mgr.availableRelease == nil || mgr.availableRelease.Artifact == nil || mgr.availableRelease.Artifact.Filename != "Botvis-1.1.24-darwin-arm64.dmg" {
+		t.Fatalf("unexpected fallback artifact: %+v", mgr.availableRelease)
+	}
+}
+
+func TestCheckForUpdateUsesSemverSafetyNetWhenFlagFalse(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(LatestReleaseResponse{
+			UpdateAvailable: false,
+			CurrentVersion:  "1.1.20",
+			LatestVersion:   "1.1.24",
+			Channel:         "latest",
+			ReleaseURL:      "https://github.com/yaakua/botvis/releases/tag/v1.1.24",
+		})
+	}))
+	defer srv.Close()
+
+	autoDisabled := false
+	mgr := NewManager(Options{
+		BackendURL:         srv.URL,
+		CurrentVersion:     "1.1.20",
+		Channel:            "latest",
+		Platform:           "darwin",
+		Arch:               "arm64",
+		StateDir:           t.TempDir(),
+		AutoUpdateDisabled: &autoDisabled,
+	})
+
+	res := mgr.CheckForUpdate(context.Background())
+	if !res.Checked || res.State.Status != "available" || res.State.AvailableVersion == nil || *res.State.AvailableVersion != "1.1.24" {
+		t.Fatalf("expected available via semver comparison, got %+v", res)
+	}
+}

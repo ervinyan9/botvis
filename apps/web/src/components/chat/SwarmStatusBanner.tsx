@@ -161,6 +161,7 @@ export function ThreadSwarmStatusBar(props: {
         </span>
         <span className={cn("shrink-0 tabular-nums", swarmColors[batch.phase])}>
           {swarmLabels(gt)[batch.phase]} · {batch.done}/{batch.count}
+          {batch.queued > 0 ? ` · ${gt("{count} queued", { count: batch.queued })}` : ""}
         </span>
         <PanelRightOpenIcon className="size-3.5 shrink-0" />
       </button>

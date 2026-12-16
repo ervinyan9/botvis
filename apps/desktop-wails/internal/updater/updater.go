@@ -39,12 +39,23 @@ const (
 	// autoDownloadRetryCooldown avoids hammering the download endpoint if a background download fails.
 	autoDownloadRetryCooldown = 1 * time.Hour
 
-	defaultAppVersion       = "0.1.0"
-	maxCheckResponseBytes   = 2 * 1024 * 1024
-	maxReleaseNoteItems     = 25
-	downloadProgressMinStep = 1.0
-	downloadNotifyInterval  = 100 * time.Millisecond
+	defaultAppVersion           = "0.1.0"
+	defaultPublicBackendURL     = "https://botvis.dev"
+	defaultFallbackManifestBase = "https://downloads.botvis.dev"
+	maxCheckResponseBytes       = 2 * 1024 * 1024
+	maxReleaseNoteItems         = 25
+	downloadProgressMinStep     = 1.0
+	downloadNotifyInterval      = 100 * time.Millisecond
 )
+
+func newUpdaterTransport() *http.Transport {
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		cloned := base.Clone()
+		cloned.Proxy = resolveProxyURL
+		return cloned
+	}
+	return &http.Transport{Proxy: resolveProxyURL}
+}
 
 // IsWithinWorkingHours reports whether t (in the user's local timezone) falls within 08:00..21:00 inclusive.
 func IsWithinWorkingHours(t time.Time) bool {
@@ -125,6 +136,7 @@ type LatestReleaseResponse struct {
 // Options configures the desktop auto-update Manager.
 type Options struct {
 	BackendURL                   string
+	FallbackManifestURL          string
 	CurrentVersion               string
 	Channel                      string
 	StateDir                     string
@@ -157,25 +169,26 @@ type subscriber struct {
 
 // Manager handles update detection, automatic download, SHA-256 verification, in-place self-update, and idle auto-install.
 type Manager struct {
-	backendURL       string
-	stateDir         string
-	platform         string
-	arch             string
-	enabled          bool
-	httpClient       *http.Client
-	downloadClient   *http.Client
-	openInstaller    func(filePath string) error
-	openExternal     func(targetURL string) error
-	selfInstall      func(ctx context.Context, filePath string) error
-	requestQuit      func()
-	executablePath   func() (string, error)
-	launchDetached   func(cmd *exec.Cmd) error
-	initialDelay     time.Duration
-	checkInterval    time.Duration
-	idleThreshold    time.Duration
-	idleTickInterval time.Duration
-	pendingIdleGrace time.Duration
-	now              func() time.Time
+	backendURL          string
+	fallbackManifestURL string
+	stateDir            string
+	platform            string
+	arch                string
+	enabled             bool
+	httpClient          *http.Client
+	downloadClient      *http.Client
+	openInstaller       func(filePath string) error
+	openExternal        func(targetURL string) error
+	selfInstall         func(ctx context.Context, filePath string) error
+	requestQuit         func()
+	executablePath      func() (string, error)
+	launchDetached      func(cmd *exec.Cmd) error
+	initialDelay        time.Duration
+	checkInterval       time.Duration
+	idleThreshold       time.Duration
+	idleTickInterval    time.Duration
+	pendingIdleGrace    time.Duration
+	now                 func() time.Time
 
 	mu                        sync.RWMutex
 	state                     State
@@ -230,7 +243,10 @@ func NewManager(opts Options) *Manager {
 
 	httpClient := opts.HTTPClient
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 15 * time.Second}
+		httpClient = &http.Client{
+			Timeout:   20 * time.Second,
+			Transport: newUpdaterTransport(),
+		}
 	}
 	downloadClient := opts.DownloadClient
 	if downloadClient == nil {
@@ -239,7 +255,10 @@ func NewManager(opts Options) *Manager {
 			cloned.Timeout = 30 * time.Minute
 			downloadClient = &cloned
 		} else {
-			downloadClient = &http.Client{Timeout: 30 * time.Minute}
+			downloadClient = &http.Client{
+				Timeout:   30 * time.Minute,
+				Transport: newUpdaterTransport(),
+			}
 		}
 	}
 
@@ -316,29 +335,30 @@ func NewManager(opts Options) *Manager {
 
 	startedAt := nowFn()
 	mgr := &Manager{
-		backendURL:        backendURL,
-		stateDir:          strings.TrimSpace(opts.StateDir),
-		platform:          platform,
-		arch:              arch,
-		enabled:           enabled,
-		httpClient:        httpClient,
-		downloadClient:    downloadClient,
-		openInstaller:     openInstaller,
-		openExternal:      openExternal,
-		requestQuit:       opts.RequestQuitFunc,
-		executablePath:    executablePath,
-		launchDetached:    defaultLaunchDetached,
-		initialDelay:      initialDelay,
-		checkInterval:     checkInterval,
-		idleThreshold:     idleThreshold,
-		idleTickInterval:  idleTickInterval,
-		pendingIdleGrace:  pendingIdleGrace,
-		now:               nowFn,
-		state:             initialState,
-		lastActivityAt:    startedAt,
-		tasksBecameIdleAt: startedAt,
-		subs:              make(map[uint64]*subscriber),
-		idleWakeCh:        make(chan struct{}, 1),
+		backendURL:          backendURL,
+		fallbackManifestURL: strings.TrimSpace(opts.FallbackManifestURL),
+		stateDir:            strings.TrimSpace(opts.StateDir),
+		platform:            platform,
+		arch:                arch,
+		enabled:             enabled,
+		httpClient:          httpClient,
+		downloadClient:      downloadClient,
+		openInstaller:       openInstaller,
+		openExternal:        openExternal,
+		requestQuit:         opts.RequestQuitFunc,
+		executablePath:      executablePath,
+		launchDetached:      defaultLaunchDetached,
+		initialDelay:        initialDelay,
+		checkInterval:       checkInterval,
+		idleThreshold:       idleThreshold,
+		idleTickInterval:    idleTickInterval,
+		pendingIdleGrace:    pendingIdleGrace,
+		now:                 nowFn,
+		state:               initialState,
+		lastActivityAt:      startedAt,
+		tasksBecameIdleAt:   startedAt,
+		subs:                make(map[uint64]*subscriber),
+		idleWakeCh:          make(chan struct{}, 1),
 	}
 	if opts.SelfInstallFunc != nil {
 		mgr.selfInstall = opts.SelfInstallFunc
@@ -676,46 +696,28 @@ func (m *Manager) CheckForUpdate(ctx context.Context) CheckResult {
 		m.mu.Unlock()
 	}()
 
-	endpoint, err := m.buildLatestURL(channel, currentVersion)
-	if err != nil {
-		return m.failCheck(fmt.Sprintf("Invalid update service URL: %v", err))
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return m.failCheck(fmt.Sprintf("Failed to create update check request: %v", err))
-	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "Botvis/"+currentVersion)
-
-	resp, err := m.httpClient.Do(req)
-	if err != nil {
-		return m.failCheck(fmt.Sprintf("Failed to check for updates: %v", err))
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCheckResponseBytes+1))
-	if err != nil {
-		return m.failCheck(fmt.Sprintf("Failed to read update response: %v", err))
-	}
-	if len(body) > maxCheckResponseBytes {
-		return m.failCheck("Update check response exceeded maximum allowed size.")
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return m.failCheck(fmt.Sprintf("Update service returned HTTP %d.", resp.StatusCode))
-	}
-
-	var payload LatestReleaseResponse
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return m.failCheck(fmt.Sprintf("Invalid update metadata from server: %v", err))
+	payload, checkErr := m.fetchLatestRelease(ctx, channel, currentVersion)
+	if checkErr != nil {
+		if fallbackPayload, ok := m.fetchFallbackManifestRelease(ctx, channel, currentVersion); ok {
+			payload = fallbackPayload
+		} else {
+			return m.failCheck(checkErr.Error())
+		}
 	}
 
 	checkedAt := m.now().UTC().Format(time.RFC3339Nano)
 	latestVersion := strings.TrimSpace(payload.LatestVersion)
+	updateAvailable := payload.UpdateAvailable
+	if !updateAvailable && latestVersion != "" {
+		if cmp, cmpErr := CompareSemver(latestVersion, currentVersion); cmpErr == nil && cmp > 0 {
+			updateAvailable = true
+		}
+	}
+	payload.UpdateAvailable = updateAvailable
 
 	// Check if a verified copy of the artifact already exists on disk (e.g. from a previous session).
 	var preDownloadedPath string
-	if payload.UpdateAvailable && latestVersion != "" && payload.Artifact != nil {
+	if updateAvailable && latestVersion != "" && payload.Artifact != nil {
 		if candidatePath, pathErr := m.resolveDownloadPath(latestVersion, payload.Artifact); pathErr == nil && regularFileExists(candidatePath) {
 			if fileMatchesSHA256(candidatePath, payload.Artifact.SHA256) {
 				preDownloadedPath = candidatePath
@@ -729,7 +731,7 @@ func (m *Manager) CheckForUpdate(ctx context.Context) CheckResult {
 	m.state.ErrorContext = nil
 	m.state.CanRetry = false
 
-	if payload.UpdateAvailable && latestVersion != "" {
+	if updateAvailable && latestVersion != "" {
 		relCopy := payload
 		if payload.Artifact != nil {
 			artCopy := *payload.Artifact
@@ -1128,6 +1130,141 @@ func (m *Manager) failInstall(message string, canRetry bool) ActionResult {
 
 	m.publish(snap)
 	return ActionResult{Accepted: false, Completed: false, State: snap}
+}
+
+func (m *Manager) fetchLatestRelease(ctx context.Context, channel, currentVersion string) (LatestReleaseResponse, error) {
+	endpoint, err := m.buildLatestURL(channel, currentVersion)
+	if err != nil {
+		return LatestReleaseResponse{}, fmt.Errorf("Invalid update service URL: %v", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return LatestReleaseResponse{}, fmt.Errorf("Failed to create update check request: %v", err)
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "Botvis/"+currentVersion)
+
+	resp, err := m.httpClient.Do(req)
+	if err != nil {
+		return LatestReleaseResponse{}, fmt.Errorf("Failed to check for updates: %v", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCheckResponseBytes+1))
+	if err != nil {
+		return LatestReleaseResponse{}, fmt.Errorf("Failed to read update response: %v", err)
+	}
+	if len(body) > maxCheckResponseBytes {
+		return LatestReleaseResponse{}, errors.New("Update check response exceeded maximum allowed size.")
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return LatestReleaseResponse{}, fmt.Errorf("Update service returned HTTP %d.", resp.StatusCode)
+	}
+
+	var payload LatestReleaseResponse
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return LatestReleaseResponse{}, fmt.Errorf("Invalid update metadata from server: %v", err)
+	}
+	return payload, nil
+}
+
+type staticReleaseManifest struct {
+	Version     string                                 `json:"version"`
+	Channel     string                                 `json:"channel"`
+	PublishedAt string                                 `json:"publishedAt"`
+	ReleaseURL  string                                 `json:"releaseUrl"`
+	Artifacts   map[string]staticReleaseManifestObject `json:"artifacts"`
+}
+
+type staticReleaseManifestObject struct {
+	Filename  string `json:"filename"`
+	Format    string `json:"format"`
+	SizeBytes int64  `json:"sizeBytes"`
+	SHA256    string `json:"sha256"`
+	R2URL     string `json:"r2Url"`
+	DirectURL string `json:"directUrl"`
+}
+
+func (m *Manager) resolveFallbackManifestURL(channel string) string {
+	if m.fallbackManifestURL != "" {
+		return m.fallbackManifestURL
+	}
+	if !strings.EqualFold(m.backendURL, defaultPublicBackendURL) {
+		return ""
+	}
+	if normalizeChannel(channel) == "nightly" {
+		return defaultFallbackManifestBase + "/nightly.json"
+	}
+	return defaultFallbackManifestBase + "/latest.json"
+}
+
+func (m *Manager) fetchFallbackManifestRelease(ctx context.Context, channel, currentVersion string) (LatestReleaseResponse, bool) {
+	manifestURL := m.resolveFallbackManifestURL(channel)
+	if manifestURL == "" {
+		return LatestReleaseResponse{}, false
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, manifestURL, nil)
+	if err != nil {
+		return LatestReleaseResponse{}, false
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "Botvis/"+currentVersion)
+
+	resp, err := m.httpClient.Do(req)
+	if err != nil {
+		return LatestReleaseResponse{}, false
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return LatestReleaseResponse{}, false
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCheckResponseBytes+1))
+	if err != nil || len(body) > maxCheckResponseBytes {
+		return LatestReleaseResponse{}, false
+	}
+
+	var manifest staticReleaseManifest
+	if err := json.Unmarshal(body, &manifest); err != nil {
+		return LatestReleaseResponse{}, false
+	}
+	latestVer := strings.TrimSpace(manifest.Version)
+	if latestVer == "" {
+		return LatestReleaseResponse{}, false
+	}
+
+	cmp, cmpErr := CompareSemver(latestVer, currentVersion)
+	updateAvailable := cmpErr == nil && cmp > 0
+
+	var art *Artifact
+	platformKey := m.platform + "-" + m.arch
+	if obj, ok := manifest.Artifacts[platformKey]; ok {
+		dlURL := strings.TrimSpace(obj.R2URL)
+		if dlURL == "" {
+			dlURL = strings.TrimSpace(obj.DirectURL)
+		}
+		if dlURL != "" {
+			art = &Artifact{
+				URL:      dlURL,
+				SHA256:   strings.TrimSpace(obj.SHA256),
+				Size:     obj.SizeBytes,
+				Format:   strings.TrimSpace(obj.Format),
+				Filename: strings.TrimSpace(obj.Filename),
+			}
+		}
+	}
+
+	return LatestReleaseResponse{
+		UpdateAvailable: updateAvailable,
+		CurrentVersion:  currentVersion,
+		LatestVersion:   latestVer,
+		Channel:         normalizeChannel(channel),
+		ReleaseURL:      strings.TrimSpace(manifest.ReleaseURL),
+		PublishedAt:     strings.TrimSpace(manifest.PublishedAt),
+		Artifact:        art,
+	}, true
 }
 
 func (m *Manager) buildLatestURL(channel, currentVersion string) (string, error) {

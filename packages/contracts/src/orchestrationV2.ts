@@ -992,6 +992,14 @@ const SwarmAssignment = Schema.Struct({
   branch: Schema.String,
   checkoutKey: Schema.String,
   outcome: Schema.optional(SwarmOutcome),
+  /** 1 for root-dispatched tasks, 2 for L1-fissioned tasks. Defaults to 1 when absent. */
+  depth: Schema.optional(NonNegativeInt),
+  /** Parent batch swarmId when spawned via one-level subagent fission. */
+  parentSwarmId: Schema.optional(TrimmedNonEmptyString),
+  /** Effective max concurrent workers configured for this batch. */
+  maxConcurrency: Schema.optional(NonNegativeInt),
+  /** 0-based retry attempt for this slot index (absent or 0 = first attempt). */
+  attempt: Schema.optional(NonNegativeInt),
 });
 
 export const OrchestrationV2Subagent = Schema.Struct({

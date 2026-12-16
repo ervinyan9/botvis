@@ -316,9 +316,11 @@ export function AppearanceSettingsPanel() {
                   <SelectValue>{m(CHAT_WIDTH_LABELS[settings.chatWidth])}</SelectValue>
                 </SelectTrigger>
                 <SelectPopup align="end" alignItemWithTrigger={false}>
-                  <SelectItem value="comfortable">{gt("Comfortable (default)")}</SelectItem>
+                  <SelectItem value="comfortable">{m(CHAT_WIDTH_LABELS.comfortable)}</SelectItem>
                   <SelectItem value="wide">{m(CHAT_WIDTH_LABELS.wide)}</SelectItem>
-                  <SelectItem value="full">{m(CHAT_WIDTH_LABELS.full)}</SelectItem>
+                  <SelectItem value="full">
+                    {gt("Full (default)", { $context: "chat width" })}
+                  </SelectItem>
                 </SelectPopup>
               </Select>
             </div>

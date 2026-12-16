@@ -68,6 +68,9 @@ export function ScheduleRunContextBanner({
         ]);
         const matchedOcc = allOccs.find((occ) => occ.id === occurrenceIdFromConv) ?? null;
         setOccurrence(matchedOcc);
+        if (matchedOcc) {
+          upsertBotvisScheduleOccurrence(matchedOcc);
+        }
         setSchedule(
           matchedOcc
             ? (allSchedules.find((item) => item.id === matchedOcc.scheduleId) ?? null)
@@ -94,6 +97,9 @@ export function ScheduleRunContextBanner({
         occList.find((occ) => occ.rootTaskId === rootTaskId) ??
         null;
       setOccurrence(matchedOcc);
+      if (matchedOcc) {
+        upsertBotvisScheduleOccurrence(matchedOcc);
+      }
     } catch {
       // Keep banner hidden if task metadata is unavailable.
     }

@@ -303,4 +303,395 @@ describe("Botvis Fleet", () => {
         }
       }),
   );
+
+  it.live("queues overflow tasks by maxConcurrency and promotes slots as workers finish", () =>
+    Effect.gen(function* () {
+      const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fleet-queue-"));
+      const cp = new BotvisControlPlane({ dataDir: NodePath.join(tmp, "state") });
+      try {
+        const projectId = ProjectId.make("project-queue");
+        const threadId = ThreadId.make("parent-queue");
+        const providerInstanceId = ProviderInstanceId.make("codex");
+        const scope: McpInvocationScope = {
+          thread: { threadId, providerSessionId: "s1", providerInstanceId },
+          client: undefined,
+          environmentId: EnvironmentId.make("local"),
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+          requestNamespace: "queue",
+        };
+        const tasks: OrchestrationV2Subagent[] = [];
+        const fixture = Layer.mergeAll(
+          Layer.mock(ProjectService)({
+            getById: () =>
+              Effect.succeedSome({ id: projectId, title: "demo", workspaceRoot: tmp } as never),
+          }),
+          Layer.mock(ThreadManagementService)({
+            getThreadRecords: () =>
+              Effect.succeed({
+                thread: {
+                  projectId,
+                  lineage: {},
+                  runtimeMode: "full-access",
+                },
+                runs: [{ id: "run-q", status: "running", providerInstanceId }],
+                subagents: [...tasks],
+              } as never),
+          }),
+          Layer.mock(OrchestratorMcpService)({
+            delegateTask: (_, input, swarm) =>
+              Effect.sync(() => {
+                const id = NodeId.make(`q-${swarm!.index}-r${swarm!.attempt ?? 0}`);
+                tasks.push({
+                  id,
+                  childThreadId: ThreadId.make(id),
+                  title: input.title,
+                  prompt: input.task,
+                  swarm,
+                  status: "running",
+                  result: null,
+                } as OrchestrationV2Subagent);
+                return { taskId: id } as never;
+              }),
+          }),
+        );
+        const caller = {
+          threadId,
+          botId: null,
+          conversationId: null,
+          parentTaskId: null,
+          projectId,
+          workspaceRoot: tmp,
+          isProjectThread: true,
+        };
+        const call = (input: unknown) =>
+          runSwarm(cp, scope, caller, input).pipe(Effect.provide(fixture));
+
+        const launched = (yield* call({
+          goal: "Audit 5 shards",
+          maxConcurrency: 2,
+          tasks: Array.from({ length: 5 }, (_, i) => ({
+            title: `Shard ${i + 1}`,
+            task: `Inspect shard ${i + 1}`,
+            research: true,
+          })),
+        })) as Record<string, unknown>;
+
+        expect(tasks).toHaveLength(2);
+        expect(launched).toMatchObject({ depth: 1, maxConcurrency: 2, queuedCount: 3 });
+        const swarmId = String(launched.swarmId);
+
+        // Finish shard 0 -> promotes shard 2
+        tasks[0] = { ...tasks[0]!, status: "completed", result: "ok\nSWARM_OK" };
+        const step1 = (yield* call({ swarmId })) as Record<string, unknown>;
+        expect(tasks).toHaveLength(3);
+        expect(tasks[2]?.swarm?.index).toBe(2);
+        expect(step1).toMatchObject({ queuedCount: 2 });
+
+        // Finish shards 1 and 2 -> promotes shards 3 and 4
+        tasks[1] = { ...tasks[1]!, status: "completed", result: "ok\nSWARM_OK" };
+        tasks[2] = { ...tasks[2]!, status: "completed", result: "ok\nSWARM_OK" };
+        const step2 = (yield* call({ swarmId })) as Record<string, unknown>;
+        expect(tasks).toHaveLength(5);
+        expect(step2.queuedCount).toBeUndefined();
+
+        // Finish shards 3 and 4 -> complete
+        tasks[3] = { ...tasks[3]!, status: "completed", result: "ok\nSWARM_OK" };
+        tasks[4] = { ...tasks[4]!, status: "completed", result: "ok\nSWARM_OK" };
+        expect(yield* call({ swarmId })).toMatchObject({ complete: true });
+      } finally {
+        cp.close();
+        NodeFS.rmSync(tmp, { recursive: true, force: true });
+      }
+    }),
+  );
+
+  it.live("auto-retries transient failures once, then supports targeted manual retries", () =>
+    Effect.gen(function* () {
+      const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fleet-retry-"));
+      const cp = new BotvisControlPlane({ dataDir: NodePath.join(tmp, "state") });
+      try {
+        const projectId = ProjectId.make("project-retry");
+        const threadId = ThreadId.make("parent-retry");
+        const providerInstanceId = ProviderInstanceId.make("codex");
+        const scope: McpInvocationScope = {
+          thread: { threadId, providerSessionId: "s1", providerInstanceId },
+          client: undefined,
+          environmentId: EnvironmentId.make("local"),
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+          requestNamespace: "retry",
+        };
+        const tasks: OrchestrationV2Subagent[] = [];
+        const requestIds: string[] = [];
+        const fixture = Layer.mergeAll(
+          Layer.mock(ProjectService)({
+            getById: () =>
+              Effect.succeedSome({ id: projectId, title: "demo", workspaceRoot: tmp } as never),
+          }),
+          Layer.mock(ThreadManagementService)({
+            getThreadRecords: () =>
+              Effect.succeed({
+                thread: {
+                  projectId,
+                  lineage: {},
+                  runtimeMode: "full-access",
+                },
+                runs: [{ id: "run-r", status: "running", providerInstanceId }],
+                subagents: [...tasks],
+              } as never),
+            dispatch: (command) =>
+              Effect.sync(() => {
+                if (command.type === "swarm.outcome") {
+                  const idx = tasks.findIndex((t) => t.id === command.taskId);
+                  if (idx >= 0) {
+                    tasks[idx] = {
+                      ...tasks[idx]!,
+                      swarm: { ...tasks[idx]!.swarm!, outcome: command.outcome },
+                    };
+                  }
+                }
+                return {} as never;
+              }),
+          }),
+          Layer.mock(OrchestratorMcpService)({
+            delegateTask: (_, input, swarm) =>
+              Effect.sync(() => {
+                requestIds.push(input.clientRequestId ?? "");
+                const id = NodeId.make(`r-${swarm!.index}-a${swarm!.attempt ?? 0}`);
+                tasks.push({
+                  id,
+                  childThreadId: ThreadId.make(id),
+                  title: input.title,
+                  prompt: input.task,
+                  swarm,
+                  status: "running",
+                  result: null,
+                } as OrchestrationV2Subagent);
+                return { taskId: id } as never;
+              }),
+          }),
+        );
+        const caller = {
+          threadId,
+          botId: null,
+          conversationId: null,
+          parentTaskId: null,
+          projectId,
+          workspaceRoot: tmp,
+          isProjectThread: true,
+        };
+        const call = (input: unknown) =>
+          runSwarm(cp, scope, caller, input).pipe(Effect.provide(fixture));
+
+        const launched = (yield* call({
+          goal: "Process items",
+          tasks: [
+            { title: "Batch A", task: "Run A", research: true },
+            { title: "Batch B", task: "Run B", research: true },
+          ],
+        })) as Record<string, unknown>;
+        const swarmId = String(launched.swarmId);
+
+        // Slot 0 completes, slot 1 crashes transiently
+        tasks[0] = { ...tasks[0]!, status: "completed", result: "done\nSWARM_OK" };
+        tasks[1] = { ...tasks[1]!, status: "failed", result: "rate limit 429" };
+
+        // Advance triggers automatic retry #1 for slot 1
+        const autoStep = (yield* call({ swarmId })) as Record<string, unknown>;
+        expect(autoStep).toMatchObject({
+          autoRetried: [{ index: 1, title: "Batch B", attempt: 1 }],
+        });
+        expect(tasks).toHaveLength(3);
+        expect(tasks[2]?.swarm?.attempt).toBe(1);
+        expect(requestIds[2]).toContain("-r1");
+
+        // Attempt 1 also fails -> returns blocked with retryableIndices instead of infinite loop
+        tasks[2] = { ...tasks[2]!, status: "failed", result: "timeout" };
+        const blocked = (yield* call({ swarmId })) as Record<string, unknown>;
+        expect(blocked).toMatchObject({ retryableIndices: [1] });
+
+        // Manual retry of slot 1 -> dispatches attempt 2
+        const manualStep = (yield* call({ swarmId, retryIndices: [1] })) as Record<string, unknown>;
+        expect(tasks).toHaveLength(4);
+        expect(tasks[3]?.swarm?.attempt).toBe(2);
+        expect(requestIds[3]).toContain("-r2");
+        expect(manualStep).toMatchObject({ pending: ["Batch B"] });
+
+        // Attempt 2 succeeds -> batch completes
+        tasks[3] = { ...tasks[3]!, status: "completed", result: "recovered\nSWARM_OK" };
+        expect(yield* call({ swarmId })).toMatchObject({ complete: true });
+      } finally {
+        cp.close();
+        NodeFS.rmSync(tmp, { recursive: true, force: true });
+      }
+    }),
+  );
+
+  it.live(
+    "allows one-level research fission from L1 subagents and blocks depth-2 or worktree fission",
+    () =>
+      Effect.gen(function* () {
+        const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fleet-depth-"));
+        const cp = new BotvisControlPlane({ dataDir: NodePath.join(tmp, "state") });
+        try {
+          const projectId = ProjectId.make("project-depth");
+          const rootThreadId = ThreadId.make("root-thread");
+          const l1ThreadId = ThreadId.make("l1-thread");
+          const l2ThreadId = ThreadId.make("l2-thread");
+          const providerInstanceId = ProviderInstanceId.make("codex");
+
+          const l2Tasks: OrchestrationV2Subagent[] = [];
+          const l1Record: OrchestrationV2Subagent = {
+            id: NodeId.make("l1-node"),
+            childThreadId: l1ThreadId,
+            title: "L1 Shard",
+            status: "running",
+            swarm: {
+              id: "root-swarm",
+              goal: "Root audit",
+              count: 2,
+              index: 0,
+              projectId,
+              projectName: "demo",
+              role: "research",
+              base: "",
+              branch: "",
+              checkoutKey: "ck",
+              depth: 1,
+            },
+          } as OrchestrationV2Subagent;
+
+          const fixture = Layer.mergeAll(
+            Layer.mock(ProjectService)({
+              getById: () =>
+                Effect.succeedSome({ id: projectId, title: "demo", workspaceRoot: tmp } as never),
+            }),
+            Layer.mock(ThreadManagementService)({
+              getThreadRecords: (tid) => {
+                if (tid === rootThreadId) {
+                  return Effect.succeed({
+                    thread: {
+                      projectId,
+                      lineage: { rootThreadId, parentThreadId: null, relationshipToParent: null },
+                      runtimeMode: "full-access",
+                    },
+                    runs: [{ id: "root-run", status: "running", providerInstanceId }],
+                    subagents: [l1Record],
+                  } as never);
+                }
+                if (tid === l1ThreadId) {
+                  return Effect.succeed({
+                    thread: {
+                      projectId,
+                      lineage: {
+                        rootThreadId,
+                        parentThreadId: rootThreadId,
+                        relationshipToParent: "subagent",
+                      },
+                      runtimeMode: "full-access",
+                    },
+                    runs: [{ id: "l1-run", status: "running", providerInstanceId }],
+                    subagents: [...l2Tasks],
+                  } as never);
+                }
+                return Effect.succeed({
+                  thread: {
+                    projectId,
+                    lineage: {
+                      rootThreadId,
+                      parentThreadId: l1ThreadId,
+                      relationshipToParent: "subagent",
+                    },
+                    runtimeMode: "full-access",
+                  },
+                  runs: [{ id: "l2-run", status: "running", providerInstanceId }],
+                  subagents: [],
+                } as never);
+              },
+            }),
+            Layer.mock(OrchestratorMcpService)({
+              delegateTask: (_, input, swarm) =>
+                Effect.sync(() => {
+                  const id = NodeId.make(`l2-${swarm!.index}`);
+                  l2Tasks.push({
+                    id,
+                    childThreadId: swarm!.index === 0 ? l2ThreadId : ThreadId.make(id),
+                    title: input.title,
+                    prompt: input.task,
+                    swarm,
+                    status: "completed",
+                    result: "SWARM_OK",
+                  } as OrchestrationV2Subagent);
+                  return { taskId: id } as never;
+                }),
+            }),
+          );
+
+          const makeScope = (tid: ThreadId, subagent: boolean): McpInvocationScope => ({
+            thread: { threadId: tid, providerSessionId: tid, providerInstanceId, subagent },
+            client: undefined,
+            environmentId: EnvironmentId.make("local"),
+            capabilities: new Set(["orchestration", "worktree"]),
+            issuedAt: 1,
+            requestNamespace: tid,
+          });
+          const callerFor = (tid: ThreadId) => ({
+            threadId: tid,
+            botId: null,
+            conversationId: null,
+            parentTaskId: null,
+            projectId,
+            workspaceRoot: tmp,
+            isProjectThread: true,
+          });
+
+          // L1 attempting file-editing worktree fission is rejected
+          const editErr = yield* Effect.flip(
+            runSwarm(cp, makeScope(l1ThreadId, true), callerFor(l1ThreadId), {
+              goal: "Edit files from L1",
+              tasks: [
+                { title: "Edit A", task: "Change A", research: false },
+                { title: "Edit B", task: "Change B", research: false },
+              ],
+            }).pipe(Effect.provide(fixture)),
+          );
+          expect(editErr.message).toContain("research: true");
+
+          // L1 spawning research L2 batch succeeds with depth 2 and parentSwarmId
+          const l2Launch = (yield* runSwarm(
+            cp,
+            makeScope(l1ThreadId, true),
+            callerFor(l1ThreadId),
+            {
+              goal: "Fan out sub-batches",
+              tasks: [
+                { title: "Sub 1", task: "Check sub 1", research: true },
+                { title: "Sub 2", task: "Check sub 2", research: true },
+              ],
+            },
+          ).pipe(Effect.provide(fixture))) as Record<string, unknown>;
+          expect(l2Launch).toMatchObject({ depth: 2 });
+          expect(l2Tasks).toHaveLength(2);
+          expect(l2Tasks[0]?.swarm?.depth).toBe(2);
+          expect(l2Tasks[0]?.swarm?.parentSwarmId).toBe("root-swarm");
+          expect(l2Tasks[0]?.prompt).toContain("Do not delegate");
+
+          // L2 attempting to spawn L3 is hard rejected
+          const depthErr = yield* Effect.flip(
+            runSwarm(cp, makeScope(l2ThreadId, true), callerFor(l2ThreadId), {
+              goal: "Illegal L3",
+              tasks: [
+                { title: "L3 A", task: "A", research: true },
+                { title: "L3 B", task: "B", research: true },
+              ],
+            }).pipe(Effect.provide(fixture)),
+          );
+          expect(depthErr.message).toContain("nesting limit");
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmp, { recursive: true, force: true });
+        }
+      }),
+  );
 });

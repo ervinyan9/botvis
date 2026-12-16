@@ -4,15 +4,20 @@ import {
   type DesktopUpdateState,
   PROVIDER_DISPLAY_NAMES,
 } from "@t3tools/contracts";
+import { desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { type ReactNode, useState } from "react";
-import { useGT } from "gt-react";
+import { msg, useGT, useMessages } from "gt-react";
 
+import { APP_BASE_NAME } from "../branding";
 import {
+  getDesktopUpdateButtonTooltip,
   getDesktopUpdateDownloadedVersion,
   getDesktopUpdateInstallConfirmationMessage,
+  isDesktopUpdateCheckBusy,
   resolveDesktopUpdateButtonAction,
 } from "../components/desktopUpdate.logic";
+import { showDesktopUpdateDownloadedToast } from "../components/desktopUpdate.toast";
 import { errorToastDescription } from "../components/errors/ErrorDetails";
 import { downloadLocalUpdate, installLocalUpdate } from "../components/sidebar/SidebarUpdatePill";
 import { runningThreadCountAtom } from "../components/sidebar/UpdateEverythingDialog";
@@ -103,6 +108,7 @@ function useProviderUpdateCards(): ReadonlyArray<ProviderUpdateCard> {
  */
 export function useSidebarUpdates() {
   const gt = useGT();
+  const resolveMessage = useMessages();
   const state = useDesktopUpdateState();
   const [pending, setPending] = useState(false);
   const [confirmingEverything, setConfirmingEverything] = useState(false);
@@ -135,11 +141,65 @@ export function useSidebarUpdates() {
     void bridge
       .checkForUpdate()
       .then((result) => {
-        if (result.checked) return;
-        toastError(
-          gt("Could not check for updates"),
-          result.state.message ?? gt("Automatic updates are not available in this build."),
-        );
+        if (!result.checked) {
+          if (isDesktopUpdateCheckBusy(result.state)) return;
+          toastError(
+            gt("Could not check for updates"),
+            result.state.message ?? gt("Automatic updates are not available in this build."),
+          );
+          return;
+        }
+        if (result.state.status === "downloaded") {
+          showDesktopUpdateDownloadedToast(bridge, result.state);
+          return;
+        }
+        if (result.state.status === "available") {
+          const version = result.state.availableVersion;
+          toastManager.add(
+            stackedThreadToast({
+              type: "info",
+              title: resolveMessage(msg("Update available")),
+              description: version
+                ? resolveMessage(
+                    msg("{appName} v{version} is available to download.", {
+                      appName: APP_BASE_NAME,
+                      version,
+                    }),
+                  )
+                : resolveMessage(
+                    msg("A new version of {appName} is available.", {
+                      appName: APP_BASE_NAME,
+                    }),
+                  ),
+            }),
+          );
+          return;
+        }
+        if (result.state.status === "up-to-date") {
+          const buildChannel = desktopUpdateChannelOf(result.state.currentVersion);
+          if (buildChannel !== result.state.channel) {
+            toastManager.add(
+              stackedThreadToast({
+                type: "info",
+                title: resolveMessage(msg("Update track")),
+                description: getDesktopUpdateButtonTooltip(result.state, resolveMessage),
+              }),
+            );
+            return;
+          }
+          toastManager.add(
+            stackedThreadToast({
+              type: "info",
+              title: resolveMessage(msg("You're up to date")),
+              description: resolveMessage(
+                msg("{appName} v{version} is the latest version.", {
+                  appName: APP_BASE_NAME,
+                  version: result.state.currentVersion,
+                }),
+              ),
+            }),
+          );
+        }
       })
       .catch((error) => toastError(gt("Could not check for updates"), plainErrorSentence(error)))
       .finally(() => setPending(false));

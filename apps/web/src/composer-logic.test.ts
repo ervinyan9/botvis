@@ -25,7 +25,6 @@ import {
   isPathSuggestionCurrent,
   replaceTextRange,
 } from "./composer-logic";
-import { slashCommandItemsForPromptPosition } from "./components/chat/composerSlashCommandSearch";
 import { carryDisplacedCustomAnswerIntoPrompt } from "./pendingUserInput";
 import { formatTerminalContextReference } from "./lib/terminalContext";
 
@@ -590,21 +589,5 @@ describe("extendReplacementRangeForTrailingSpace", () => {
     expect(extendReplacementRangeForTrailingSpace("@firest", 3, "@file ")).toBe(3);
     expect(extendReplacementRangeForTrailingSpace("@fi rest", 3, "@file")).toBe(3);
     expect(extendReplacementRangeForTrailingSpace("@fi", 3, "@file ")).toBe(3);
-  });
-});
-
-describe("built-in slash commands", () => {
-  it("offers Fleet at the start of a message and only the model picker mid-message", () => {
-    const items = (["side", "btw", "clear", "fleet", "model"] as const).map((command) => ({
-      id: `slash:${command}`,
-      type: "slash-command" as const,
-      command,
-      label: `/${command}`,
-      description: "",
-    }));
-    expect(slashCommandItemsForPromptPosition(items, true)).toEqual(items);
-    expect(slashCommandItemsForPromptPosition(items, false).map((item) => item.id)).toEqual([
-      "slash:model",
-    ]);
   });
 });

@@ -9,6 +9,7 @@ export type MediaActionId =
   | "copy-full-path"
   | "copy-relative-path"
   | "copy-url"
+  | "reveal-in-folder"
   | "open-file"
   | "save"
   | "save-image"

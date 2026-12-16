@@ -2,6 +2,7 @@ import type { AssetResource, EnvironmentId } from "@t3tools/contracts";
 import { useEffect, useRef, useState } from "react";
 
 import { useAssetUrlState } from "~/assets/assetUrls";
+import { MediaActions, type MediaActionSource } from "../media/MediaActions";
 
 import { AudioPreview } from "./AudioPreview";
 
@@ -12,6 +13,7 @@ export function InlineAudioPreview(props: {
   readonly src?: string;
   readonly copyMarkdown?: string;
   readonly onOpen?: () => void;
+  readonly actionsSource?: MediaActionSource;
   readonly variant?: "chip" | "bubble";
 }) {
   const container = useRef<HTMLSpanElement>(null);
@@ -38,7 +40,7 @@ export function InlineAudioPreview(props: {
     return () => observer.disconnect();
   }, []);
 
-  return (
+  const content = (
     <span ref={container} data-markdown-copy={props.copyMarkdown}>
       <AudioPreview
         compact
@@ -56,5 +58,13 @@ export function InlineAudioPreview(props: {
         onError={() => setFailedSrc(src ?? null)}
       />
     </span>
+  );
+
+  return props.actionsSource ? (
+    <MediaActions source={{ ...props.actionsSource, src: src ?? props.actionsSource.src }}>
+      {content}
+    </MediaActions>
+  ) : (
+    content
   );
 }

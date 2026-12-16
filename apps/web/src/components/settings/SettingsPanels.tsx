@@ -47,6 +47,7 @@ import {
   getDesktopUpdateDisabledReason,
   getDesktopUpdateInstallConfirmationMessage,
   isDesktopUpdateButtonDisabled,
+  isDesktopUpdateCheckBusy,
   resolveDesktopUpdateButtonAction,
 } from "../../components/desktopUpdate.logic";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
@@ -292,7 +293,7 @@ function AboutVersionSection() {
     void bridge
       .checkForUpdate()
       .then((result) => {
-        if (!result.checked) {
+        if (!result.checked && !isDesktopUpdateCheckBusy(result.state)) {
           toastManager.add(
             stackedThreadToast({
               type: "error",

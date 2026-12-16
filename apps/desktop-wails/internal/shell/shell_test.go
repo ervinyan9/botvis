@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"image/png"
@@ -163,6 +164,7 @@ func TestBridgeJSPayloadAndBootstraps(t *testing.T) {
 		"getConnectionCatalog",
 		"setConnectionCatalog",
 		"pickFolder",
+		"saveMedia",
 		"probeRemoteEditors",
 		"cliCommand",
 		"webLinks",
@@ -717,6 +719,11 @@ const realFetch = globalThis.fetch;
   assert.equal(checkRes.checked, false);
   assert.equal(receivedStates.length, 2);
 
+  // Native Wails ExecJS push (window.__BOTVIS_WAILS__.emitUpdateState) also notifies subscribers.
+  winStub.__BOTVIS_WAILS__.emitUpdateState({ status: "downloaded", downloadedVersion: "1.1.24" });
+  assert.equal(receivedStates.length, 3);
+  assert.equal(receivedStates[2].downloadedVersion, "1.1.24");
+
   unsub1();
   assert.equal(updateES.closed, false, "must stay open while another subscriber remains");
   unsub2();
@@ -1240,4 +1247,109 @@ func TestRevealMainWindow(t *testing.T) {
 			t.Fatalf("expected show,focus, got %q", got)
 		}
 	})
+}
+
+func TestIPCSaveMedia(t *testing.T) {
+	baseDir := t.TempDir()
+	outDir := t.TempDir()
+	payload := []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02}
+	payloadB64 := base64.StdEncoding.EncodeToString(payload)
+
+	var seenFilename string
+	var seenDir string
+	nextPath := filepath.Join(outDir, "cover-saved.png")
+	h, err := NewAssetHandler(AssetHandlerOptions{
+		BaseDir:         baseDir,
+		DesktopStateDir: filepath.Join(baseDir, "desktop-state"),
+		BridgeNonce:     "save-nonce",
+		NativeUI: NativeShellHooks{
+			SaveFile: func(_ context.Context, defaultFilename string, defaultDirectory string) (string, error) {
+				seenFilename = defaultFilename
+				seenDir = defaultDirectory
+				return nextPath, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewAssetHandler: %v", err)
+	}
+
+	// 1. Saves sanitized filename and writes exact bytes to disk.
+	body := fmt.Sprintf(`{"name":"../nested/paste-md-xhs-cover-v2.png","mimeType":"image/png","dataBase64":%q}`, payloadB64)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, IPCPrefix+"saveMedia", strings.NewReader(body))
+	req.Header.Set(BridgeNonceHeader, "save-nonce")
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("saveMedia expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var saveResp struct {
+		Saved bool    `json:"saved"`
+		Path  *string `json:"path"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &saveResp); err != nil {
+		t.Fatalf("unmarshal saveMedia response: %v", err)
+	}
+	if !saveResp.Saved || saveResp.Path == nil || *saveResp.Path != nextPath {
+		t.Fatalf("unexpected saveMedia response: %+v", saveResp)
+	}
+	if seenFilename != "paste-md-xhs-cover-v2.png" {
+		t.Fatalf("expected sanitized filename paste-md-xhs-cover-v2.png, got %q", seenFilename)
+	}
+	if seenDir == "" {
+		t.Fatal("expected non-empty default save directory")
+	}
+	written, err := os.ReadFile(nextPath)
+	if err != nil {
+		t.Fatalf("read saved media file: %v", err)
+	}
+	if !bytes.Equal(written, payload) {
+		t.Fatalf("saved bytes mismatch: got %x want %x", written, payload)
+	}
+
+	// 2. Cancelled save dialog returns 200 {saved: false, path: null}.
+	nextPath = ""
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, IPCPrefix+"saveMedia", strings.NewReader(body))
+	req.Header.Set(BridgeNonceHeader, "save-nonce")
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("cancelled saveMedia expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	saveResp = struct {
+		Saved bool    `json:"saved"`
+		Path  *string `json:"path"`
+	}{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &saveResp); err != nil {
+		t.Fatalf("unmarshal cancelled saveMedia response: %v", err)
+	}
+	if saveResp.Saved || saveResp.Path != nil {
+		t.Fatalf("expected cancelled response {saved:false, path:null}, got %+v", saveResp)
+	}
+
+	// 3. Invalid base64 is rejected with 400.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, IPCPrefix+"saveMedia", strings.NewReader(`{"name":"a.png","dataBase64":"%%%"}`))
+	req.Header.Set(BridgeNonceHeader, "save-nonce")
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid base64 expected 400, got %d", rec.Code)
+	}
+
+	// 4. Missing SaveFile hook returns 501.
+	hNoHook, err := NewAssetHandler(AssetHandlerOptions{
+		BaseDir:         baseDir,
+		DesktopStateDir: filepath.Join(baseDir, "desktop-state-no-hook"),
+		BridgeNonce:     "save-nonce",
+	})
+	if err != nil {
+		t.Fatalf("NewAssetHandler without hook: %v", err)
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, IPCPrefix+"saveMedia", strings.NewReader(body))
+	req.Header.Set(BridgeNonceHeader, "save-nonce")
+	hNoHook.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotImplemented {
+		t.Fatalf("missing SaveFile hook expected 501, got %d", rec.Code)
+	}
 }

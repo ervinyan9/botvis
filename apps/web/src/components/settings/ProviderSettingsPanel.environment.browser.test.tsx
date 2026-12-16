@@ -657,10 +657,37 @@ describe("EnvironmentProviderSettings instance removal", () => {
         instanceId: antigravityId,
       }),
     );
+
+    // Removing an instance with an isolated local config directory asks whether to delete it too.
+    state.mutateProviderInstance.mockClear();
+    await userEvent.click(screen.getByRole("button", { name: "Remove Antigravity - Work" }));
+    await expect.element(page.getByText("Also delete local config directory")).toBeVisible();
+    await expect.element(page.getByText("~/.gemini-work")).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Delete provider" }));
+    await vi.waitFor(() =>
+      expect(state.mutateProviderInstance).toHaveBeenCalledWith({
+        operation: "remove",
+        instanceId: antigravityExtraId,
+        deleteLocalConfigDir: false,
+      }),
+    );
+
+    state.mutateProviderInstance.mockClear();
+    await userEvent.click(screen.getByRole("button", { name: "Remove Antigravity - Work" }));
+    await userEvent.click(page.getByText("Also delete local config directory"));
+    await userEvent.click(page.getByRole("button", { name: "Delete provider" }));
+    await vi.waitFor(() =>
+      expect(state.mutateProviderInstance).toHaveBeenCalledWith({
+        operation: "remove",
+        instanceId: antigravityExtraId,
+        deleteLocalConfigDir: true,
+      }),
+    );
   });
 
   it("shows 5h and 7d remaining quota windows on the category page and refreshes quota on demand", async () => {
     await setup();
+    const codexId = ProviderInstanceId.make("codex");
     const antigravityPrimaryId = ProviderInstanceId.make("antigravity_primary");
     const antigravityBackupId = ProviderInstanceId.make("antigravity_backup");
     const antigravity = ProviderDriverKind.make("antigravity");
@@ -680,6 +707,11 @@ describe("EnvironmentProviderSettings instance removal", () => {
       },
     };
     await setProviders([
+      {
+        ...provider(),
+        instanceId: codexId,
+        auth: { status: "authenticated", email: "solo@example.com" },
+      },
       {
         ...provider(),
         instanceId: antigravityPrimaryId,
@@ -733,6 +765,14 @@ describe("EnvironmentProviderSettings instance removal", () => {
     await expect.element(screen.getByText("96% left")).toBeVisible();
     await expect.element(screen.getByText("75% left")).toBeVisible();
     await expect.element(screen.getByText("Limit reached")).toBeVisible();
+
+    // A single-account provider also keeps a Refresh quota button on the overview row.
+    await userEvent.click(screen.getByRole("button", { name: "Refresh Codex quota" }));
+    expect(state.refresh).toHaveBeenCalledWith({
+      environmentId,
+      input: { instanceId: codexId },
+    });
+    state.refresh.mockClear();
 
     // Entering an account directly from overview returns to overview on Back.
     await userEvent.click(screen.getByRole("button", { name: "Select Antigravity Primary" }));

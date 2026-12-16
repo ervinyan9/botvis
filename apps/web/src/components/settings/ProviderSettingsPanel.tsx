@@ -37,6 +37,7 @@ import {
   resolveEnvironmentMachineKind,
   resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
+  resolveRemovableProviderLocalConfigPath,
 } from "@t3tools/contracts";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import {
@@ -120,8 +121,18 @@ import {
   type ProviderSettingsUpdateCandidate,
 } from "../ProviderUpdateLaunchNotification.logic";
 import { ProviderUpdatesAction } from "../ProviderUpdatesAction";
+import {
+  AlertDialog,
+  AlertDialogClose,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogPopup,
+  AlertDialogTitle,
+} from "../ui/alert-dialog";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { Checkbox } from "../ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import {
   Empty,
@@ -727,6 +738,13 @@ export function EnvironmentProviderSettings({
   const [addInstanceInitialDriver, setAddInstanceInitialDriver] = useState<
     ProviderDriverKind | undefined
   >(undefined);
+  const [pendingDeleteTarget, setPendingDeleteTarget] = useState<{
+    readonly instanceId: ProviderInstanceId;
+    readonly instance: ProviderInstanceConfig;
+    readonly localConfigPath: string;
+  } | null>(null);
+  const [deleteLocalConfigChecked, setDeleteLocalConfigChecked] = useState(false);
+  const [isDeletingInstance, setIsDeletingInstance] = useState(false);
   const [localScanDismissed, setLocalScanDismissed] = useState(false);
   const [isLocalScanBannerVisible, setIsLocalScanBannerVisible] = useState(false);
   const [localScanSignal, setLocalScanSignal] = useState(0);
@@ -1192,14 +1210,12 @@ export function EnvironmentProviderSettings({
       persistInstance(instanceId, next),
   );
 
-  const deleteInstance = useStableCallback(
-    async (instanceId: ProviderInstanceId, instance: ProviderInstanceConfig) => {
-      const confirmed = await confirmProviderInstanceRemoval(
-        gt("Remove the {provider} provider instance?", {
-          provider: providerInstanceName(instance),
-        }),
-      );
-      if (!confirmed) return;
+  const performDeleteInstance = useStableCallback(
+    async (
+      instanceId: ProviderInstanceId,
+      instance: ProviderInstanceConfig,
+      deleteLocalConfigDir?: boolean,
+    ) => {
       // Removing an override would recreate an implicitly enabled CLI account.
       const updateResult = await persistProviderInstance(
         isUnconfiguredDefaultInstanceEnabled(instanceId)
@@ -1208,7 +1224,11 @@ export function EnvironmentProviderSettings({
               instanceId,
               instance: { driver: instance.driver, enabled: false, removed: true },
             }
-          : { operation: "remove", instanceId },
+          : {
+              operation: "remove",
+              instanceId,
+              ...(deleteLocalConfigDir !== undefined ? { deleteLocalConfigDir } : {}),
+            },
       );
       if (updateResult._tag === "Failure") {
         const error = squashAtomCommandFailure(updateResult);
@@ -1253,6 +1273,28 @@ export function EnvironmentProviderSettings({
               : gt("Managed binary cleanup failed."),
         });
       }
+    },
+  );
+
+  const deleteInstance = useStableCallback(
+    async (instanceId: ProviderInstanceId, instance: ProviderInstanceConfig) => {
+      const localConfigPath = resolveRemovableProviderLocalConfigPath(
+        instanceId,
+        instance,
+        settings.providerInstances ?? {},
+      );
+      if (localConfigPath !== null) {
+        setDeleteLocalConfigChecked(false);
+        setPendingDeleteTarget({ instanceId, instance, localConfigPath });
+        return;
+      }
+      const confirmed = await confirmProviderInstanceRemoval(
+        gt("Remove the {provider} provider instance?", {
+          provider: providerInstanceName(instance),
+        }),
+      );
+      if (!confirmed) return;
+      await performDeleteInstance(instanceId, instance);
     },
   );
 
@@ -1449,23 +1491,105 @@ export function EnvironmentProviderSettings({
       <div className="flex min-h-11 min-w-0 items-center gap-2 px-3 sm:px-4">{deviceTabs}</div>
     ) : null;
 
-  const renderAddInstanceDialog = () =>
-    isAddInstanceDialogOpen && !readOnly ? (
-      <AddProviderInstanceDialog
-        key={addInstanceInitialDriver ?? "all"}
-        open
-        environmentId={environmentId}
-        environmentLabel={environmentLabel}
-        initialDriver={addInstanceInitialDriver}
+  const renderAddInstanceDialog = () => (
+    <>
+      {isAddInstanceDialogOpen && !readOnly ? (
+        <AddProviderInstanceDialog
+          key={addInstanceInitialDriver ?? "all"}
+          open
+          environmentId={environmentId}
+          environmentLabel={environmentLabel}
+          initialDriver={addInstanceInitialDriver}
+          onOpenChange={(open) => {
+            setIsAddInstanceDialogOpen(open);
+            if (!open) setAddInstanceInitialDriver(undefined);
+          }}
+          onCreated={(instanceId, driver) => {
+            navigateView({ kind: "instance", instanceId, driver });
+          }}
+        />
+      ) : null}
+      <AlertDialog
+        open={pendingDeleteTarget !== null}
         onOpenChange={(open) => {
-          setIsAddInstanceDialogOpen(open);
-          if (!open) setAddInstanceInitialDriver(undefined);
+          if (!open && !isDeletingInstance) {
+            setPendingDeleteTarget(null);
+            setDeleteLocalConfigChecked(false);
+          }
         }}
-        onCreated={(instanceId, driver) => {
-          navigateView({ kind: "instance", instanceId, driver });
-        }}
-      />
-    ) : null;
+      >
+        <AlertDialogPopup>
+          {pendingDeleteTarget ? (
+            <>
+              <AlertDialogHeader>
+                <AlertDialogTitle>
+                  {gt("Remove the {provider} provider instance?", {
+                    provider: providerInstanceName(pendingDeleteTarget.instance),
+                  })}
+                </AlertDialogTitle>
+                <AlertDialogDescription>
+                  <T>Remove this provider instance and its saved settings from this device.</T>
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <div className="px-6 pb-5">
+                <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border/70 bg-muted/35 p-3 text-left transition-colors hover:bg-muted/55">
+                  <Checkbox
+                    checked={deleteLocalConfigChecked}
+                    disabled={isDeletingInstance}
+                    onCheckedChange={(checked) => setDeleteLocalConfigChecked(Boolean(checked))}
+                    className="mt-0.5"
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-medium text-foreground">
+                      <T>Also delete local config directory</T>
+                    </span>
+                    <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
+                      <T>
+                        Permanently removes{" "}
+                        <code className="rounded bg-muted px-1 py-0.5 font-mono text-2xs text-foreground">
+                          <Var>{pendingDeleteTarget.localConfigPath}</Var>
+                        </code>{" "}
+                        from disk so it will not be scanned again.
+                      </T>
+                    </span>
+                  </span>
+                </label>
+              </div>
+              <AlertDialogFooter>
+                <AlertDialogClose
+                  render={
+                    <Button variant="outline" disabled={isDeletingInstance}>
+                      <T>Cancel</T>
+                    </Button>
+                  }
+                />
+                <Button
+                  variant="destructive"
+                  disabled={isDeletingInstance}
+                  onClick={() => {
+                    const target = pendingDeleteTarget;
+                    const deleteDir = deleteLocalConfigChecked;
+                    setIsDeletingInstance(true);
+                    void performDeleteInstance(
+                      target.instanceId,
+                      target.instance,
+                      deleteDir,
+                    ).finally(() => {
+                      setIsDeletingInstance(false);
+                      setPendingDeleteTarget(null);
+                      setDeleteLocalConfigChecked(false);
+                    });
+                  }}
+                >
+                  <T>Delete provider</T>
+                </Button>
+              </AlertDialogFooter>
+            </>
+          ) : null}
+        </AlertDialogPopup>
+      </AlertDialog>
+    </>
+  );
 
   if (currentView.kind === "import") {
     const returnDriver = currentView.driver;
@@ -2319,7 +2443,7 @@ export function EnvironmentProviderSettings({
                           {isGroupUpdating ? gt("Updating…") : gt("Update CLI")}
                         </Button>
                       ) : null}
-                      {canRefreshProviders && enabledCount > 0 && group.items.length > 1 ? (
+                      {canRefreshProviders && enabledCount > 0 ? (
                         <Tooltip>
                           <TooltipTrigger
                             render={

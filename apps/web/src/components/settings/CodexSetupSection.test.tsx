@@ -217,3 +217,31 @@ it("restores existing CLI mode when cancelling Continue with ChatGPT on the Welc
   await act(async () => cancelButton?.click());
   expect(onModeChange).toHaveBeenLastCalledWith("existing", { restore: true });
 });
+
+it("lets an authenticated managed Codex account switch directly to existing CLI in settings", async () => {
+  state.auth = { phase: "idle" };
+  const onModeChange = vi.fn();
+  act(() => {
+    root.render(
+      <CodexSetupSection
+        presentation="settings"
+        environmentId={EnvironmentId.make("env")}
+        instanceId={ProviderInstanceId.make("codex")}
+        provider={{
+          ...provider,
+          status: "ready",
+          auth: { status: "authenticated", subscriptionSharing: true, email: "me@example.com" },
+        }}
+        mode="managed"
+        enabled
+        onModeChange={onModeChange}
+      />,
+    );
+  });
+
+  const useCli = [...container.querySelectorAll("button")].find(
+    (button) => button.textContent === "Use existing CLI",
+  );
+  await act(async () => useCli?.click());
+  expect(onModeChange).toHaveBeenCalledWith("existing");
+});

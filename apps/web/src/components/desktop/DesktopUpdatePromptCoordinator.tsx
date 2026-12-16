@@ -6,7 +6,7 @@ import { useDesktopUpdateState } from "../../state/desktopUpdate";
 import { useVisibleThreadShells } from "../../state/entities";
 import { getDesktopUpdateReleaseUrl } from "../desktopUpdate.logic";
 import { openDesktopUpdateReleaseNotes } from "../desktopUpdate.toast";
-import { installLocalUpdate } from "../sidebar/SidebarUpdatePill";
+import { downloadLocalUpdate, installLocalUpdate } from "../sidebar/SidebarUpdatePill";
 import { Alert, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
 import {
@@ -21,8 +21,9 @@ import {
 import { toastManager } from "../ui/toast";
 import {
   readUpdatePromptSnooze,
-  shouldPromptDownloadedUpdate,
+  resolveDesktopUpdatePrompt,
   shouldReportUserActivity,
+  UPDATE_PROMPT_SNOOZE_MS,
   type UpdatePromptSnooze,
   writeUpdatePromptSnooze,
 } from "./desktopUpdatePrompt.logic";
@@ -35,6 +36,7 @@ export function DesktopUpdatePromptCoordinator() {
   const [promptCheckNowMs, setPromptCheckNowMs] = useState<number>(() => Date.now());
   const [dismissedVersion, setDismissedVersion] = useState<string | null>(null);
   const [installing, setInstalling] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const [schedulingIdle, setSchedulingIdle] = useState(false);
   const lastActivityReportedRef = useRef<number | null>(null);
 
@@ -70,85 +72,101 @@ export function DesktopUpdatePromptCoordinator() {
     };
   }, []);
 
-  const downloadedVersion = state?.downloadedVersion ?? null;
-  // Refresh the snooze evaluation timestamp whenever a downloaded version becomes ready.
+  const promptTarget = resolveDesktopUpdatePrompt({
+    state,
+    snooze,
+    nowMs: promptCheckNowMs,
+  });
+  const targetVersion =
+    promptTarget?.version ?? state?.downloadedVersion ?? state?.availableVersion ?? null;
+  // Refresh the snooze evaluation timestamp whenever a snoozed update expires.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-evaluates snooze expiration against a timer when a snoozed update expires
   useEffect(() => {
-    if (!snooze || snooze.version !== downloadedVersion) return;
+    if (!snooze || snooze.version !== targetVersion) return;
     const delayMs = Math.max(0, snooze.untilMs - Date.now());
     const timer = window.setTimeout(() => {
       setPromptCheckNowMs(Date.now());
-      setDismissedVersion((prev) => (prev === downloadedVersion ? null : prev));
+      setDismissedVersion((prev) => (prev === targetVersion ? null : prev));
     }, delayMs);
     return () => {
       window.clearTimeout(timer);
     };
-  }, [downloadedVersion, snooze]);
+  }, [targetVersion, snooze]);
 
-  const open =
-    downloadedVersion !== null &&
-    dismissedVersion !== downloadedVersion &&
-    shouldPromptDownloadedUpdate({
-      state,
-      snooze,
-      nowMs: promptCheckNowMs,
-    });
+  const open = promptTarget !== null && dismissedVersion !== promptTarget.version;
 
-  if (!open || !state || !downloadedVersion) {
+  if (!open || !state || !promptTarget) {
     return null;
   }
 
+  const promptVersion = promptTarget.version;
+  const isInstallPrompt = promptTarget.mode === "install";
+  const isFailedDownload = promptTarget.mode === "download" && promptTarget.failedDownload;
+  const isBusy = installing || downloading || schedulingIdle;
   const releaseNote = state.releaseNotes[0] ?? null;
-  const releaseUrl = getDesktopUpdateReleaseUrl(downloadedVersion);
+  const releaseUrl = getDesktopUpdateReleaseUrl(promptVersion);
   const canScheduleIdle = typeof window.desktopBridge?.scheduleInstallWhenIdle === "function";
 
   const handleLater = () => {
-    const nowMs = Date.now();
-    const nextSnooze = writeUpdatePromptSnooze(downloadedVersion, nowMs);
-    setPromptCheckNowMs(nowMs);
+    const nextSnooze = writeUpdatePromptSnooze(promptVersion);
+    setPromptCheckNowMs(nextSnooze.untilMs - UPDATE_PROMPT_SNOOZE_MS);
     setSnooze(nextSnooze);
-    setDismissedVersion(downloadedVersion);
+    setDismissedVersion(promptVersion);
   };
 
-  const handleInstallWhenIdle = async () => {
+  const handleInstallWhenIdle = () => {
     const bridge = window.desktopBridge;
-    if (!bridge?.scheduleInstallWhenIdle || schedulingIdle) return;
+    if (!bridge?.scheduleInstallWhenIdle || isBusy) return;
     setSchedulingIdle(true);
-    try {
-      await bridge.scheduleInstallWhenIdle(true);
-      setDismissedVersion(downloadedVersion);
-      toastManager.add({
-        type: "info",
-        title: gt("Update scheduled"),
-        description: gt(
-          "Botvis {version} will install automatically once running tasks finish.",
-          { version: downloadedVersion },
-        ),
+    void bridge
+      .scheduleInstallWhenIdle(true)
+      .then(() => {
+        setDismissedVersion(promptVersion);
+        toastManager.add({
+          type: "info",
+          title: gt("Update scheduled"),
+          description: gt(
+            "Botvis {version} will install automatically once running tasks finish.",
+            {
+              version: promptVersion,
+            },
+          ),
+        });
+      })
+      .finally(() => {
+        setSchedulingIdle(false);
       });
-    } finally {
-      setSchedulingIdle(false);
-    }
   };
 
-  const handleUpdateNow = async () => {
+  const handleUpdateNow = () => {
     const bridge = window.desktopBridge;
-    if (!bridge || installing) return;
+    if (!bridge || isBusy) return;
     setInstalling(true);
-    try {
-      const ok = await installLocalUpdate(bridge, undefined, downloadedVersion);
-      if (ok) {
-        setDismissedVersion(downloadedVersion);
-      }
-    } finally {
-      setInstalling(false);
-    }
+    void installLocalUpdate(bridge, undefined, promptVersion)
+      .then((ok) => {
+        if (ok) {
+          setDismissedVersion(promptVersion);
+        }
+      })
+      .finally(() => {
+        setInstalling(false);
+      });
+  };
+
+  const handleDownloadNow = () => {
+    const bridge = window.desktopBridge;
+    if (!bridge || isBusy) return;
+    setDownloading(true);
+    void downloadLocalUpdate(bridge, { notifyDownloaded: false }).finally(() => {
+      setDownloading(false);
+    });
   };
 
   return (
     <Dialog
       open={open}
       onOpenChange={(nextOpen) => {
-        if (!nextOpen && !installing && !schedulingIdle) {
+        if (!nextOpen && !isBusy) {
           handleLater();
         }
       }}
@@ -158,11 +176,22 @@ export function DesktopUpdatePromptCoordinator() {
           <DialogTitle>
             <span className="inline-flex items-center gap-2">
               <ArrowDownToLineIcon className="size-4 text-primary" />
-              <span>{gt("Update {version} ready to install", { version: downloadedVersion })}</span>
+              <span>
+                {isInstallPrompt
+                  ? gt("Update {version} ready to install", { version: promptVersion })
+                  : gt("Update available")}
+              </span>
             </span>
           </DialogTitle>
           <DialogDescription>
-            {gt("A new version of Botvis has been downloaded and verified.")}
+            {isInstallPrompt
+              ? gt("A new version of Botvis has been downloaded and verified.")
+              : isFailedDownload
+                ? (state.message ??
+                  gt("Download failed for {version}. Click to retry.", {
+                    version: promptVersion,
+                  }))
+                : gt("Update {version} ready to download", { version: promptVersion })}
           </DialogDescription>
         </DialogHeader>
 
@@ -194,7 +223,7 @@ export function DesktopUpdatePromptCoordinator() {
               </div>
             ) : null}
 
-            {runningTaskCount > 0 ? (
+            {isInstallPrompt && runningTaskCount > 0 ? (
               <Alert variant="warning">
                 <TriangleAlertIcon />
                 <AlertDescription>
@@ -209,32 +238,29 @@ export function DesktopUpdatePromptCoordinator() {
         </DialogPanel>
 
         <DialogFooter className="flex-wrap">
-          <Button
-            type="button"
-            variant="outline"
-            disabled={installing || schedulingIdle}
-            onClick={handleLater}
-          >
+          <Button type="button" variant="outline" disabled={isBusy} onClick={handleLater}>
             {gt("Later")}
           </Button>
-          {runningTaskCount > 0 && canScheduleIdle ? (
+          {isInstallPrompt && runningTaskCount > 0 && canScheduleIdle ? (
             <Button
               type="button"
               variant="secondary"
-              disabled={installing || schedulingIdle}
+              disabled={isBusy}
               onClick={() => void handleInstallWhenIdle()}
             >
               <ClockIcon className="size-3.5" />
               {schedulingIdle ? gt("Scheduling…") : gt("Update when tasks finish")}
             </Button>
           ) : null}
-          <Button
-            type="button"
-            disabled={installing || schedulingIdle}
-            onClick={() => void handleUpdateNow()}
-          >
-            {installing ? gt("Updating…") : gt("Update now")}
-          </Button>
+          {isInstallPrompt ? (
+            <Button type="button" disabled={isBusy} onClick={() => void handleUpdateNow()}>
+              {installing ? gt("Updating…") : gt("Update now")}
+            </Button>
+          ) : (
+            <Button type="button" disabled={isBusy} onClick={() => void handleDownloadNow()}>
+              {downloading ? gt("Downloading…") : gt("Download update")}
+            </Button>
+          )}
         </DialogFooter>
       </DialogPopup>
     </Dialog>

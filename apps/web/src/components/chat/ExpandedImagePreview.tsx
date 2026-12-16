@@ -98,6 +98,7 @@ export async function resolveMarkdownMediaPreview(input: {
           kind,
           name,
           src,
+          ...(input.environmentId ? { environmentId: input.environmentId } : {}),
           ...(reference ? { reference } : {}),
           ...(asset ? { asset } : {}),
           ...(relativePath && input.onOpenFile

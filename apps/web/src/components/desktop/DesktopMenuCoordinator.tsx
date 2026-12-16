@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { APP_BASE_NAME, APP_STAGE_LABEL, APP_VERSION } from "../../branding";
 import { confirmAndInstallLocalUpdate } from "../../sidebarNotifications/useSidebarUpdates";
 import { useDesktopUpdateState } from "../../state/desktopUpdate";
+import { isDesktopUpdateCheckBusy } from "../desktopUpdate.logic";
 import { showDesktopUpdateDownloadedToast } from "../desktopUpdate.toast";
 import { downloadLocalUpdate, installLocalUpdate } from "../sidebar/SidebarUpdatePill";
 import { stackedThreadToast, toastManager } from "../ui/toast";
@@ -52,6 +53,7 @@ export function DesktopMenuCoordinator() {
           .checkForUpdate()
           .then((result) => {
             if (!result.checked) {
+              if (isDesktopUpdateCheckBusy(result.state)) return;
               toastManager.add(
                 stackedThreadToast({
                   type: "error",

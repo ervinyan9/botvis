@@ -105,6 +105,7 @@ export const ProviderInstanceMutation = Schema.Union([
   Schema.Struct({
     operation: Schema.Literal("remove"),
     instanceId: ProviderInstanceId,
+    deleteLocalConfigDir: Schema.optionalKey(Schema.Boolean),
   }),
 ]);
 export type ProviderInstanceMutation = typeof ProviderInstanceMutation.Type;
@@ -115,3 +116,101 @@ export type ProviderInstanceConfigMap = typeof ProviderInstanceConfigMap.Type;
 /** Driver-kind ids keep stored selections routable without migration. */
 export const defaultInstanceIdForDriver = (driver: ProviderDriverKind): ProviderInstanceId =>
   ProviderInstanceId.make(driver);
+
+const ISOLATED_PROVIDER_LOCAL_CONFIG_DIR_PATTERNS: Readonly<Record<string, RegExp>> = {
+  codex: /^\.codex[-_.a-z0-9]+$/i,
+  claudeAgent: /^\.claude[-_.a-z0-9]+$/i,
+  antigravity: /^\.gemini[-_.a-z0-9]+$/i,
+  grok: /^\.grok[-_.a-z0-9]+$/i,
+  cursor: /^\.cursor[-_.a-z0-9]+$/i,
+  kiro: /^\.kiro[-_.a-z0-9]+$/i,
+  pi: /^\.pi[-_.a-z0-9]+$/i,
+};
+
+function readNonEmptyConfigString(config: unknown, key: string): string | null {
+  if (config === null || typeof config !== "object" || !(key in config)) return null;
+  const value = (config as Record<string, unknown>)[key];
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function normalizeConfiguredLocalPath(rawPath: string): string {
+  return rawPath.trim().replaceAll("\\", "/").replace(/\/+$/, "");
+}
+
+function extractIsolatedLocalConfigDirName(
+  driver: ProviderDriverKind,
+  rawPath: string,
+): string | null {
+  const normalized = normalizeConfiguredLocalPath(rawPath);
+  if (normalized.length === 0 || normalized.includes("..")) return null;
+
+  let dirName: string | null = null;
+  if (normalized.startsWith("~/")) {
+    const rest = normalized.slice(2);
+    if (rest.length > 0 && !rest.includes("/")) {
+      dirName = rest;
+    }
+  } else if (normalized.startsWith("/") || /^[a-zA-Z]:\//.test(normalized)) {
+    const segments = normalized.split("/").filter(Boolean);
+    if (segments.length >= 2) {
+      dirName = segments[segments.length - 1] ?? null;
+    }
+  }
+
+  if (dirName === null) return null;
+  return isIsolatedProviderLocalConfigDirName(driver, dirName) ? dirName : null;
+}
+
+/**
+ * Whether `dirName` is an isolated non-default profile directory name directly under `$HOME`
+ * for `driver` (for example `.codex-work`, `.codex2`, or `.gemini-work`, never `.codex` or `.gemini`).
+ */
+export function isIsolatedProviderLocalConfigDirName(
+  driver: ProviderDriverKind,
+  dirName: string,
+): boolean {
+  const pattern = ISOLATED_PROVIDER_LOCAL_CONFIG_DIR_PATTERNS[driver];
+  return pattern !== undefined && pattern.test(dirName);
+}
+
+/**
+ * Returns the configured isolated local config directory path for a removable non-default provider
+ * instance when no other configured instance references the same directory; otherwise `null`.
+ */
+export function resolveRemovableProviderLocalConfigPath(
+  instanceId: ProviderInstanceId,
+  instance: ProviderInstanceConfig,
+  allInstances: Readonly<Record<string, ProviderInstanceConfig>>,
+): string | null {
+  if (instanceId === defaultInstanceIdForDriver(instance.driver)) return null;
+  if (readNonEmptyConfigString(instance.config, "setupMode") === "managed") return null;
+
+  const rawPath =
+    readNonEmptyConfigString(instance.config, "shadowHomePath") ??
+    readNonEmptyConfigString(instance.config, "homePath");
+  if (rawPath === null) return null;
+
+  const dirName = extractIsolatedLocalConfigDirName(instance.driver, rawPath);
+  if (dirName === null) return null;
+
+  const normalizedTarget = normalizeConfiguredLocalPath(rawPath);
+  for (const [otherId, otherInstance] of Object.entries(allInstances)) {
+    if (otherId === instanceId) continue;
+    const otherRawPath =
+      readNonEmptyConfigString(otherInstance.config, "shadowHomePath") ??
+      readNonEmptyConfigString(otherInstance.config, "homePath");
+    if (otherRawPath === null) continue;
+    const otherNormalized = normalizeConfiguredLocalPath(otherRawPath);
+    if (
+      otherNormalized === normalizedTarget ||
+      (otherInstance.driver === instance.driver &&
+        extractIsolatedLocalConfigDirName(otherInstance.driver, otherRawPath) === dirName)
+    ) {
+      return null;
+    }
+  }
+
+  return normalizedTarget;
+}

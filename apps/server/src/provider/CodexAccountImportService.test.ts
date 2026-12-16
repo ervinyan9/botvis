@@ -558,6 +558,63 @@ describe("CodexAccountImportService", () => {
         }).pipe(Effect.provideService(HostProcess.HomeDirectory, home));
         expect(sharedResult.removed).toBe(false);
         expect(yield* fs.exists(sharedDir)).toBe(true);
+
+        // 4. Explicit deleteLocalConfigDir: false preserves even a Botvis-marked directory.
+        const preserveMarkedResult = yield* cleanupRemovedCodexAccountHome({
+          removedInstanceId: ProviderInstanceId.make("codex_shared_1"),
+          removedInstance: {
+            driver: ProviderDriverKind.make("codex"),
+            enabled: true,
+            config: { setupMode: "existing", homePath: "~/.codex-shared" },
+          },
+          remainingInstances: {},
+          deleteLocalConfigDir: false,
+        }).pipe(Effect.provideService(HostProcess.HomeDirectory, home));
+        expect(preserveMarkedResult.removed).toBe(false);
+        expect(yield* fs.exists(sharedDir)).toBe(true);
+
+        // 5. Explicit deleteLocalConfigDir: true removes unmarked isolated dirs (Codex & other drivers),
+        // while still protecting default homes and directories shared with another remaining instance.
+        const explicitDefaultResult = yield* cleanupRemovedCodexAccountHome({
+          removedInstanceId: ProviderInstanceId.make("codex_custom"),
+          removedInstance: {
+            driver: ProviderDriverKind.make("codex"),
+            enabled: true,
+            config: { setupMode: "existing", homePath: "~/.codex" },
+          },
+          remainingInstances: {},
+          deleteLocalConfigDir: true,
+        }).pipe(Effect.provideService(HostProcess.HomeDirectory, home));
+        expect(explicitDefaultResult.removed).toBe(false);
+        expect(yield* fs.exists(defaultCodexDir)).toBe(true);
+
+        const explicitManualResult = yield* cleanupRemovedCodexAccountHome({
+          removedInstanceId: ProviderInstanceId.make("codex_manual"),
+          removedInstance: {
+            driver: ProviderDriverKind.make("codex"),
+            enabled: true,
+            config: { setupMode: "existing", homePath: "~/.codex-manual" },
+          },
+          remainingInstances: {},
+          deleteLocalConfigDir: true,
+        }).pipe(Effect.provideService(HostProcess.HomeDirectory, home));
+        expect(explicitManualResult).toEqual({ removed: true, homePath: "~/.codex-manual" });
+        expect(yield* fs.exists(manualDir)).toBe(false);
+
+        const geminiWorkDir = path.join(home, ".gemini-work");
+        yield* fs.makeDirectory(geminiWorkDir, { recursive: true });
+        const explicitGeminiResult = yield* cleanupRemovedCodexAccountHome({
+          removedInstanceId: ProviderInstanceId.make("antigravity_work"),
+          removedInstance: {
+            driver: ProviderDriverKind.make("antigravity"),
+            enabled: true,
+            config: { enabled: true, homePath: "~/.gemini-work" },
+          },
+          remainingInstances: {},
+          deleteLocalConfigDir: true,
+        }).pipe(Effect.provideService(HostProcess.HomeDirectory, home));
+        expect(explicitGeminiResult).toEqual({ removed: true, homePath: "~/.gemini-work" });
+        expect(yield* fs.exists(geminiWorkDir)).toBe(false);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

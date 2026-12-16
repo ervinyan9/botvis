@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { memo, useState } from "react";
 
+import { desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
 import { APP_BASE_NAME, APP_STAGE_LABEL, APP_VERSION } from "~/branding";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { cn } from "~/lib/utils";
@@ -21,7 +22,7 @@ import { hasBotvisFeature } from "~/product/ProductSlots";
 import { useSidebarUpdates } from "~/sidebarNotifications/useSidebarUpdates";
 import { useSidebarInboxPendingCount } from "~/sidebarViewMode/sidebarViewMode";
 import { formatRelativeTimeLabel } from "~/timestampFormat";
-import { canCheckForUpdate } from "../desktopUpdate.logic";
+import { canCheckForUpdate, getDesktopUpdateButtonTooltip } from "../desktopUpdate.logic";
 import { T3Wordmark } from "../T3Wordmark";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
@@ -201,6 +202,9 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
   });
 
   const canCheck = hasDesktopBridge && canCheckForUpdate(state);
+  const isTrackMismatch =
+    state?.status === "up-to-date" &&
+    desktopUpdateChannelOf(state.currentVersion) !== state.channel;
   const latestReleaseNotes = state?.releaseNotes[0]?.items.slice(0, 3) ?? [];
   const checkedAtLabel = state?.checkedAt
     ? formatRelativeTimeLabel(state.checkedAt, undefined, resolveMessage)
@@ -487,19 +491,32 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
               ) : (
                 <div className="flex flex-col gap-2">
                   <div className="flex items-start gap-2">
-                    <CheckCircle2Icon
-                      aria-hidden
-                      className="mt-0.5 size-3.5 shrink-0 text-success-foreground"
-                    />
+                    {isTrackMismatch ? (
+                      <AlertCircleIcon
+                        aria-hidden
+                        className="mt-0.5 size-3.5 shrink-0 text-warning-foreground"
+                      />
+                    ) : (
+                      <CheckCircle2Icon
+                        aria-hidden
+                        className="mt-0.5 size-3.5 shrink-0 text-success-foreground"
+                      />
+                    )}
                     <div className="min-w-0 flex-1">
                       <p className="text-xs font-medium text-foreground">
                         {presentation.tone === "checking" ? (
                           <T>Checking for updates…</T>
+                        ) : isTrackMismatch ? (
+                          <T>Update track</T>
                         ) : (
                           <T>You're up to date</T>
                         )}
                       </p>
-                      {checkedAtLabel ? (
+                      {isTrackMismatch && state ? (
+                        <p className="mt-0.5 text-2xs leading-4 text-muted-foreground">
+                          {getDesktopUpdateButtonTooltip(state, resolveMessage)}
+                        </p>
+                      ) : checkedAtLabel ? (
                         <p className="mt-0.5 text-2xs leading-4 text-muted-foreground">
                           {gt("Checked {time}", { time: checkedAtLabel })}
                         </p>

@@ -131,8 +131,12 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 
 	var shutdownOnce sync.Once
 	var nativeNotifications *nativeNotificationManager
+	var stopUpdaterForwarder func()
 	runShutdown := func() {
 		shutdownOnce.Do(func() {
+			if stopUpdaterForwarder != nil {
+				stopUpdaterForwarder()
+			}
 			if nativeNotifications != nil {
 				nativeNotifications.Shutdown()
 			}
@@ -393,6 +397,23 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 			}
 			return dlg.PromptForMultipleSelection()
 		},
+		SaveFile: func(_ context.Context, defaultFilename string, defaultDirectory string) (string, error) {
+			dlg := app.Dialog.SaveFile().
+				CanCreateDirectories(true).
+				AllowsOtherFileTypes(true)
+			if strings.TrimSpace(defaultFilename) != "" {
+				dlg.SetFilename(defaultFilename)
+			}
+			if strings.TrimSpace(defaultDirectory) != "" {
+				if st, err := os.Stat(defaultDirectory); err == nil && st.IsDir() {
+					dlg.SetDirectory(defaultDirectory)
+				}
+			}
+			if mainWin != nil {
+				dlg.AttachToWindow(mainWin)
+			}
+			return dlg.PromptForSingleSelection()
+		},
 		RevealWindow: func() {
 			showMainWindow()
 		},
@@ -541,6 +562,36 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 		}
 		handleMainWindowClosing(runtime.GOOS, quitConfirmed.Load(), evt, mainWin)
 	})
+	emitUpdateState := func(st DesktopUpdateState) {
+		if mainWin == nil {
+			return
+		}
+		encoded, err := json.Marshal(st)
+		if err != nil {
+			return
+		}
+		mainWin.ExecJS(fmt.Sprintf("window.__BOTVIS_WAILS__?.emitUpdateState(%s);", string(encoded)))
+	}
+	if mgr := opts.AssetHandler.Updater(); mgr != nil {
+		subCh, unsub := mgr.Subscribe()
+		stopUpdaterForwarder = unsub
+		go func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case st, ok := <-subCh:
+					if !ok {
+						return
+					}
+					emitUpdateState(st)
+				}
+			}
+		}()
+		mainWin.OnWindowEvent(events.Common.WindowRuntimeReady, func(_ *application.WindowEvent) {
+			emitUpdateState(mgr.State())
+		})
+	}
 	mainWin.OnWindowEvent(events.Common.WindowFullscreen, func(_ *application.WindowEvent) {
 		mainWin.ExecJS("window.__BOTVIS_WAILS__?.setFullscreenState(true);")
 	})

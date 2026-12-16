@@ -8,6 +8,7 @@ import {
   buildSidebarTasksModel,
   buildTaskRunContextMenuItems,
   buildUndoClearTaskRunsBatch,
+  buildViewedConversationReadPlan,
   collectClearableUnreadTaskRuns,
   computeTaskRunCounts,
   countTaskRunBadgeCounts,
@@ -15,6 +16,7 @@ import {
   extractRootTaskIdFromScheduleConversationId,
   filterScheduleGroups,
   filterTaskRuns,
+  findMatchingOccurrencesForConversation,
   formatRunDuration,
   getTaskRunActivityAt,
   getTaskRunRetentionCutoffMs,
@@ -339,6 +341,375 @@ describe("BotvisTasksSidebarSection.logic", () => {
       }),
     ).toBe(false);
     expect(isTaskRunUnread({ ...run, status: "running" })).toBe(false);
+
+    // When a user reads the scheduled conversation inside Bot View, ThreadVisitWatermark
+    // advances thread.lastVisitedAt to thread.updatedAt (T1), whereas ScheduleOccurrence.completedAt
+    // is persisted slightly later (T2 > T1). That visited thread must still count as read.
+    const { allRuns: visitedRuns } = buildSidebarTasksModel({
+      schedules: [
+        makeSchedule({
+          id: "sched-visit",
+          name: "Matrix Warmup",
+          botId: "bot-1",
+        }),
+      ],
+      occurrences: [
+        makeOccurrence({
+          id: "occ-visited",
+          scheduleId: "sched-visit",
+          botId: "bot-1",
+          rootTaskId: "task-visited",
+          status: "completed",
+          scheduledAt: "2026-12-11T08:00:00.000Z",
+          startedAt: "2026-12-11T08:00:01.000Z",
+          completedAt: "2026-12-11T08:01:00.850Z",
+        }),
+        makeOccurrence({
+          id: "occ-unvisited",
+          scheduleId: "sched-visit",
+          botId: "bot-1",
+          rootTaskId: "task-unvisited",
+          status: "completed",
+          scheduledAt: "2026-12-11T08:00:00.000Z",
+          startedAt: "2026-12-11T08:00:01.000Z",
+          completedAt: "2026-12-11T08:01:00.850Z",
+        }),
+        makeOccurrence({
+          id: "occ-peeked-mid-run",
+          scheduleId: "sched-visit",
+          botId: "bot-1",
+          rootTaskId: "task-peeked",
+          status: "completed",
+          scheduledAt: "2026-12-11T08:00:00.000Z",
+          startedAt: "2026-12-11T08:00:01.000Z",
+          completedAt: "2026-12-11T08:01:00.850Z",
+        }),
+        makeOccurrence({
+          id: "occ-retried-before-thread",
+          scheduleId: "sched-visit",
+          botId: "bot-1",
+          rootTaskId: "task-retried",
+          status: "failed",
+          scheduledAt: "2026-12-11T08:10:00.000Z",
+          startedAt: "2026-12-11T08:10:00.000Z",
+          completedAt: "2026-12-11T08:10:01.000Z",
+          error: "Dispatch failed",
+        }),
+        makeOccurrence({
+          id: "occ-suffixed-thread",
+          scheduleId: "sched-visit",
+          botId: "bot-1",
+          rootTaskId: "task-suffixed",
+          status: "completed",
+          scheduledAt: "2026-12-11T08:00:00.000Z",
+          startedAt: "2026-12-11T08:00:01.000Z",
+          completedAt: "2026-12-11T08:01:00.850Z",
+        }),
+      ],
+      bots: [makeBot("bot-1", "Ops Bot")],
+      conversations: [
+        {
+          id: "conv_sched_task-visited",
+          title: "Matrix Warmup",
+          scope: "bot",
+          botId: "bot-1",
+          projectId: null,
+          createdAt: "2026-12-11T08:00:01.000Z",
+          updatedAt: "2026-12-11T08:01:00.100Z",
+        },
+        {
+          id: "conv_sched_task-unvisited",
+          title: "Matrix Warmup",
+          scope: "bot",
+          botId: "bot-1",
+          projectId: null,
+          createdAt: "2026-12-11T08:00:01.000Z",
+          updatedAt: "2026-12-11T08:01:00.100Z",
+        },
+        {
+          id: "conv_sched_task-peeked",
+          title: "Matrix Warmup",
+          scope: "bot",
+          botId: "bot-1",
+          projectId: null,
+          createdAt: "2026-12-11T08:00:01.000Z",
+          updatedAt: "2026-12-11T08:01:00.100Z",
+        },
+        {
+          id: "conv_sched_task-retried",
+          title: "Matrix Warmup",
+          scope: "bot",
+          botId: "bot-1",
+          projectId: null,
+          createdAt: "2026-12-11T08:00:01.000Z",
+          updatedAt: "2026-12-11T08:01:00.100Z",
+        },
+        {
+          id: "conv_sched_task-suffixed",
+          title: "Matrix Warmup",
+          scope: "bot",
+          botId: "bot-1",
+          projectId: null,
+          createdAt: "2026-12-11T08:00:01.000Z",
+          updatedAt: "2026-12-11T08:01:00.100Z",
+        },
+      ],
+      threads: [
+        {
+          id: "botvis:conv:conv_sched_task-visited",
+          environmentId: "env-1",
+          updatedAt: "2026-12-11T08:01:00.100Z",
+          lastVisitedAt: "2026-12-11T08:01:00.100Z",
+          latestRun: { status: "completed", completedAt: "2026-12-11T08:01:00.100Z" },
+        },
+        {
+          id: "botvis:conv:conv_sched_task-unvisited",
+          environmentId: "env-1",
+          updatedAt: "2026-12-11T08:01:00.100Z",
+          lastVisitedAt: "2026-12-11T08:00:00.999Z",
+          latestRun: { status: "completed", completedAt: "2026-12-11T08:01:00.100Z" },
+        },
+        {
+          id: "botvis:conv:conv_sched_task-peeked",
+          environmentId: "env-1",
+          updatedAt: "2026-12-11T08:01:00.100Z",
+          lastVisitedAt: "2026-12-11T08:00:30.000Z",
+          latestRun: { status: "completed", completedAt: "2026-12-11T08:01:00.100Z" },
+        },
+        {
+          id: "botvis:conv:conv_sched_task-retried",
+          environmentId: "env-1",
+          updatedAt: "2026-12-11T08:01:00.100Z",
+          lastVisitedAt: "2026-12-11T08:01:00.100Z",
+          latestRun: { status: "completed", completedAt: "2026-12-11T08:01:00.100Z" },
+        },
+        {
+          id: "botvis:conv:conv_sched_task-suffixed:r2",
+          environmentId: "env-1",
+          updatedAt: "2026-12-11T08:01:00.100Z",
+          lastVisitedAt: "2026-12-11T08:01:00.100Z",
+          latestRun: { status: "completed", completedAt: "2026-12-11T08:01:00.100Z" },
+        },
+      ],
+      environmentId: "env-1",
+      now: new Date("2026-12-11T10:00:00.000Z"),
+    });
+    const byKey = new Map(visitedRuns.map((item) => [item.key, item] as const));
+    expect(isTaskRunUnread(byKey.get("occ:occ-visited")!)).toBe(false);
+    expect(
+      isTaskRunUnread(byKey.get("occ:occ-visited")!, {
+        localOverride: {
+          mode: "unread",
+          targetActivityAt: "2026-12-11T08:01:00.850Z",
+          markedAt: "2026-12-11T08:02:00.000Z",
+        },
+      }),
+    ).toBe(true);
+    expect(isTaskRunUnread(byKey.get("occ:occ-unvisited")!)).toBe(true);
+    expect(isTaskRunUnread(byKey.get("occ:occ-peeked-mid-run")!)).toBe(true);
+    expect(isTaskRunUnread(byKey.get("occ:occ-retried-before-thread")!)).toBe(true);
+    expect(isTaskRunUnread(byKey.get("occ:occ-suffixed-thread")!)).toBe(false);
+
+    // Viewing a scheduled conversation in Bot View builds a read plan covering
+    // local read overrides, thread visit watermark, task read receipts, and alerts.
+    const planOccurrences: ScheduleOccurrence[] = [
+      makeOccurrence({
+        id: "occ-done",
+        scheduleId: "sched-1",
+        botId: "bot-1",
+        rootTaskId: "task-done",
+        status: "completed",
+        scheduledAt: "2026-12-11T08:00:00.000Z",
+        startedAt: "2026-12-11T08:00:01.000Z",
+        completedAt: "2026-12-11T08:01:00.850Z",
+      }),
+      makeOccurrence({
+        id: "occ-failed-no-task",
+        scheduleId: "sched-1",
+        botId: "bot-1",
+        rootTaskId: "",
+        status: "failed",
+        scheduledAt: "2026-12-11T08:05:00.000Z",
+        startedAt: "2026-12-11T08:05:01.000Z",
+        completedAt: "2026-12-11T08:05:10.000Z",
+        error: "Boom",
+      }),
+      makeOccurrence({
+        id: "occ-still-running",
+        scheduleId: "sched-1",
+        botId: "bot-1",
+        rootTaskId: "task-running",
+        status: "running",
+        scheduledAt: "2026-12-11T08:10:00.000Z",
+        startedAt: "2026-12-11T08:10:01.000Z",
+        completedAt: null,
+      }),
+    ];
+
+    expect(
+      findMatchingOccurrencesForConversation("conv_sched_task-done", planOccurrences).map(
+        (occ) => occ.id,
+      ),
+    ).toEqual(["occ-done"]);
+    expect(
+      findMatchingOccurrencesForConversation(
+        "conv_sched_occ_occ-failed-no-task",
+        planOccurrences,
+      ).map((occ) => occ.id),
+    ).toEqual(["occ-failed-no-task"]);
+    expect(findMatchingOccurrencesForConversation("conv-main", planOccurrences)).toEqual([]);
+
+    const nowMs = Date.parse("2026-12-11T08:06:00.000Z");
+    expect(
+      buildViewedConversationReadPlan({
+        conversationId: "conv_sched_task-done",
+        threadId: "botvis:conv:conv_sched_task-done",
+        threadLastVisitedAt: "2026-12-11T08:01:00.100Z",
+        occurrences: planOccurrences,
+        localRunReadState: {},
+        clearManualUnread: false,
+        nowMs,
+      }),
+    ).toEqual({
+      readOverrides: {
+        "occ:occ-done": { mode: "read", readAt: "2026-12-11T08:06:00.000Z" },
+      },
+      visitAtIso: "2026-12-11T08:06:00.000Z",
+      rootTaskIds: ["task-done"],
+      botvisScheduleAlertKeys: [],
+    });
+
+    // Already synced locally and on the thread produces a no-op plan.
+    expect(
+      buildViewedConversationReadPlan({
+        conversationId: "conv_sched_task-done",
+        threadId: "botvis:conv:conv_sched_task-done",
+        threadLastVisitedAt: "2026-12-11T08:06:00.000Z",
+        occurrences: planOccurrences,
+        localRunReadState: {
+          "occ:occ-done": { mode: "read", readAt: "2026-12-11T08:06:00.000Z" },
+        },
+        clearManualUnread: true,
+        nowMs,
+      }),
+    ).toEqual({
+      readOverrides: {},
+      visitAtIso: null,
+      rootTaskIds: [],
+      botvisScheduleAlertKeys: [],
+    });
+
+    // Failed occ_ fallback conversation dismisses its schedule alert too.
+    expect(
+      buildViewedConversationReadPlan({
+        conversationId: "conv_sched_occ_occ-failed-no-task",
+        threadId: "botvis:conv:conv_sched_occ_occ-failed-no-task",
+        threadLastVisitedAt: null,
+        occurrences: planOccurrences,
+        localRunReadState: {},
+        clearManualUnread: false,
+        nowMs,
+      }),
+    ).toEqual({
+      readOverrides: {
+        "occ:occ-failed-no-task": { mode: "read", readAt: "2026-12-11T08:06:00.000Z" },
+      },
+      visitAtIso: "2026-12-11T08:06:00.000Z",
+      rootTaskIds: [],
+      botvisScheduleAlertKeys: ["botvis:sched-1:occ-failed-no-task"],
+    });
+
+    // Running occurrences are never marked read prematurely.
+    expect(
+      buildViewedConversationReadPlan({
+        conversationId: "conv_sched_task-running",
+        threadId: "botvis:conv:conv_sched_task-running",
+        threadLastVisitedAt: null,
+        occurrences: planOccurrences,
+        localRunReadState: {},
+        clearManualUnread: true,
+        nowMs,
+      }),
+    ).toEqual({
+      readOverrides: {},
+      visitAtIso: null,
+      rootTaskIds: [],
+      botvisScheduleAlertKeys: [],
+    });
+
+    // Manual "Mark unread" stays sticky on passive focus return, but clears on explicit entry/interaction.
+    const manualUnreadState: Record<string, TaskRunLocalReadOverride> = {
+      "occ:occ-done": {
+        mode: "unread",
+        targetActivityAt: "2026-12-11T08:01:00.850Z",
+        markedAt: "2026-12-11T08:05:00.000Z",
+      },
+    };
+    expect(
+      buildViewedConversationReadPlan({
+        conversationId: "conv_sched_task-done",
+        threadId: "botvis:conv:conv_sched_task-done",
+        threadLastVisitedAt: "2026-12-11T08:01:00.100Z",
+        occurrences: planOccurrences,
+        localRunReadState: manualUnreadState,
+        clearManualUnread: false,
+        nowMs,
+      }),
+    ).toEqual({
+      readOverrides: {},
+      visitAtIso: null,
+      rootTaskIds: [],
+      botvisScheduleAlertKeys: [],
+    });
+    expect(
+      buildViewedConversationReadPlan({
+        conversationId: "conv_sched_task-done",
+        threadId: "botvis:conv:conv_sched_task-done",
+        threadLastVisitedAt: "2026-12-11T08:01:00.100Z",
+        occurrences: planOccurrences,
+        localRunReadState: manualUnreadState,
+        clearManualUnread: true,
+        nowMs,
+      }),
+    ).toEqual({
+      readOverrides: {
+        "occ:occ-done": { mode: "read", readAt: "2026-12-11T08:06:00.000Z" },
+      },
+      visitAtIso: "2026-12-11T08:06:00.000Z",
+      rootTaskIds: ["task-done"],
+      botvisScheduleAlertKeys: [],
+    });
+
+    // Host-scheduled/webhook Bot conversation with manual unread override also clears on entry/interaction.
+    expect(
+      buildViewedConversationReadPlan({
+        conversationId: "conv_hook_1",
+        threadId: "botvis:conv:conv_hook_1",
+        threadLastVisitedAt: "2026-12-11T08:01:00.000Z",
+        threadUpdatedAt: "2026-12-11T08:01:00.000Z",
+        threadIsRunning: false,
+        occurrences: planOccurrences,
+        localRunReadState: {
+          "host-thread:botvis:conv:conv_hook_1": {
+            mode: "unread",
+            targetActivityAt: "2026-12-11T08:01:00.000Z",
+            markedAt: "2026-12-11T08:05:00.000Z",
+          },
+        },
+        clearManualUnread: true,
+        nowMs,
+      }),
+    ).toEqual({
+      readOverrides: {
+        "host-thread:botvis:conv:conv_hook_1": {
+          mode: "read",
+          readAt: "2026-12-11T08:06:00.000Z",
+        },
+      },
+      visitAtIso: "2026-12-11T08:06:00.000Z",
+      rootTaskIds: [],
+      botvisScheduleAlertKeys: [],
+    });
 
     // Row styles match sidebar session list: unread/attention keep vivid indicators & contrast,
     // read settled runs clear the indicator and dim title/status/error text unless active.

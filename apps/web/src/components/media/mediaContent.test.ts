@@ -1,6 +1,11 @@
 import { expect, it, vi } from "vite-plus/test";
 
-import { readMediaPng } from "./mediaContent";
+import {
+  downloadFile,
+  downloadMedia,
+  ensureMediaFileNameExtension,
+  readMediaPng,
+} from "./mediaContent";
 
 const PNG_BYTES = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
@@ -70,6 +75,86 @@ it("reads media the renderer cannot fetch through the desktop main process", asy
     expect(fetch).toHaveBeenCalledOnce();
     expect(readMedia).toHaveBeenCalledWith("https://example.com/image.png");
     expect([...new Uint8Array(await png.arrayBuffer())]).toEqual(PNG_BYTES);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("infers a file extension from MIME type only when the filename lacks one", () => {
+  expect(ensureMediaFileNameExtension("paste-md-xhs-cover-v2.png", "image/jpeg")).toBe(
+    "paste-md-xhs-cover-v2.png",
+  );
+  expect(ensureMediaFileNameExtension("image", "image/png")).toBe("image.png");
+  expect(ensureMediaFileNameExtension("Mermaid diagram", "image/svg+xml; charset=utf-8")).toBe(
+    "Mermaid diagram.svg",
+  );
+  expect(ensureMediaFileNameExtension("", "image/webp")).toBe("media.webp");
+});
+
+it("saves media through the desktop native dialog when desktopBridge.saveMedia is available", async () => {
+  const saveMedia = vi
+    .fn()
+    .mockResolvedValue({ saved: true, path: "/Users/me/Downloads/cover.png" });
+  vi.stubGlobal("window", { desktopBridge: { saveMedia } });
+  const src = `data:image/png;base64,${btoa(String.fromCharCode(...PNG_BYTES))}`;
+  try {
+    await downloadMedia(src, "cover");
+
+    expect(saveMedia).toHaveBeenCalledOnce();
+    const call = saveMedia.mock.calls[0]?.[0];
+    expect(call?.name).toBe("cover.png");
+    expect(call?.mimeType).toBe("image/png");
+    expect([...call.data]).toEqual(PNG_BYTES);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("falls back to an attached anchor download when desktopBridge.saveMedia is absent", async () => {
+  const click = vi.fn();
+  const remove = vi.fn();
+  const append = vi.fn();
+  const anchor = { href: "", download: "", rel: "", style: { display: "" }, click, remove };
+  const createObjectURL = vi.fn().mockReturnValue("blob:test-image");
+  const revokeObjectURL = vi.fn();
+  vi.stubGlobal("window", {});
+  vi.stubGlobal("document", {
+    createElement: vi.fn().mockReturnValue(anchor),
+    body: { append },
+  });
+  using _createUrl = vi.spyOn(URL, "createObjectURL").mockImplementation(createObjectURL);
+  using _revokeUrl = vi.spyOn(URL, "revokeObjectURL").mockImplementation(revokeObjectURL);
+  const src = `data:image/png;base64,${btoa(String.fromCharCode(...PNG_BYTES))}`;
+  try {
+    await downloadMedia(src, "cover");
+
+    expect(append).toHaveBeenCalledWith(anchor);
+    expect(anchor.href).toBe("blob:test-image");
+    expect(anchor.download).toBe("cover.png");
+    expect(click).toHaveBeenCalledOnce();
+    expect(remove).toHaveBeenCalledOnce();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("downloads generic files including HTML without rejecting text/html or altering extensionless names", async () => {
+  const html = "<!doctype html><html><body>report</body></html>";
+  using fetch = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValue(new Response(html, { headers: { "Content-Type": "text/html" } }));
+  const saveMedia = vi
+    .fn()
+    .mockResolvedValue({ saved: true, path: "/Users/me/Downloads/Makefile" });
+  vi.stubGlobal("window", { desktopBridge: { saveMedia } });
+  try {
+    await downloadFile("https://example.com/api/assets/tok/Makefile", "Makefile");
+
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(saveMedia).toHaveBeenCalledOnce();
+    const call = saveMedia.mock.calls[0]?.[0];
+    expect(call?.name).toBe("Makefile");
+    expect(new TextDecoder().decode(call?.data)).toBe(html);
   } finally {
     vi.unstubAllGlobals();
   }

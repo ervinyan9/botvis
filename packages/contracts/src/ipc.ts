@@ -1107,6 +1107,17 @@ export const DesktopMediaReadSchema = Schema.Struct({
 });
 export type DesktopMediaRead = typeof DesktopMediaReadSchema.Type;
 
+export interface DesktopMediaSaveInput {
+  readonly name: string;
+  readonly data: Uint8Array;
+  readonly mimeType?: string;
+}
+
+export interface DesktopMediaSaveResult {
+  readonly saved: boolean;
+  readonly path: string | null;
+}
+
 export const SystemSettingsPaneSchema = Schema.Literals([
   "full-disk-access",
   "accessibility",
@@ -1367,6 +1378,8 @@ export interface DesktopBridge {
   openExternal: (url: string) => Promise<boolean>;
   /** Reads http(s) media in the main process, outside renderer CORS and CSP; null on network failure. */
   readMedia: (url: string) => Promise<DesktopMediaRead | null>;
+  /** Saves media bytes via the native OS save dialog; returns `{ saved: false, path: null }` if cancelled. */
+  saveMedia?: (input: DesktopMediaSaveInput) => Promise<DesktopMediaSaveResult>;
   openSystemSettings: (pane: SystemSettingsPane) => Promise<boolean>;
   checkSystemPermission: (pane: SystemSettingsPane) => Promise<boolean>;
   probeRemoteEditors: () => Promise<readonly EditorId[]>;

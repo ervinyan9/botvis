@@ -56,6 +56,7 @@ const ProviderFailureCode = {
   crashed: "provider_crashed",
   workspaceMissing: "workspace_missing",
   instanceMissing: "provider_instance_missing",
+  modelUnavailable: "model_unavailable",
 } as const;
 
 const AGENT = "The agent";
@@ -243,6 +244,14 @@ function describeCause(cause: unknown, provider: string): DescribedCause | undef
             known: true,
           };
         case "AcpModelSelectionError":
+        case "CursorModelUnavailableError":
+          return {
+            message: stringField(cause, "message") ?? "",
+            code: ProviderFailureCode.modelUnavailable,
+            retryable: undefined,
+            detail: undefined,
+            known: true,
+          };
         case "ClaudeBackgroundWorkBlocksQueryReplacementError":
         case "ClaudeAppendSystemPromptFileError":
         case "ClaudeAppendSystemPromptMissingValueError":
@@ -251,7 +260,6 @@ function describeCause(cause: unknown, provider: string): DescribedCause | undef
         case "ClaudeCodeRootRefusalError":
         case "ClaudeCodeStartupExitError":
         case "ClaudeConversationNotFoundError":
-        case "CursorModelUnavailableError":
         case "CodexGoalObjectiveTooLongError":
         case "ProviderSetupError":
         case "ProviderAdapterThreadInUseError":
@@ -736,6 +744,8 @@ export function providerFailureTitle(
       return "Project folder not found";
     case ProviderFailureCode.instanceMissing:
       return "Agent no longer available";
+    case ProviderFailureCode.modelUnavailable:
+      return `${provider} model unavailable`;
     case "worktree_not_recreated":
       return "Couldn't restore this thread's worktree";
     case "oom_kill":

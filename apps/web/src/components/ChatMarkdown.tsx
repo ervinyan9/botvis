@@ -74,10 +74,12 @@ import {
   classifyMarkdownImageSource,
   markdownImageSourceFragment,
 } from "@t3tools/client-runtime/markdown-images";
-import { mediaUrlReference } from "@t3tools/client-runtime/media-reference";
+import { mediaFileReference, mediaUrlReference } from "@t3tools/client-runtime/media-reference";
 import { markdownFileResource } from "@t3tools/client-runtime/media-source";
+import { resolveAssetUrl } from "@t3tools/client-runtime/state/assets";
 import { mediaKindFromPath, mediaMimeTypeFromExtension } from "@t3tools/shared/mediaPreview";
 import { InlineAudioPreview } from "./files/InlineAudioPreview";
+import { hostFileDownloadResource } from "./files/filePreviewMode";
 import { HostImageUrlContext } from "./chat/hostImageUrl";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
@@ -123,7 +125,7 @@ import {
 import { ExpandedImageDialog } from "./chat/ExpandedImageDialog";
 import { markdownImageGallery } from "./chat/markdownImageGallery";
 import { type MediaActionSource } from "./media/MediaActions";
-import { resolveProtocolRelativeMediaUrl } from "./media/mediaContent";
+import { downloadFile, resolveProtocolRelativeMediaUrl } from "./media/mediaContent";
 import {
   revealInFileExplorerLabelForKind,
   revealInFileExplorerLabelForOs,
@@ -615,6 +617,7 @@ function useChatMarkdownState({
   const panelFilePath = (path: string) =>
     threadRef || !cwd ? path : resolveWorkspaceFilePath(path, cwd);
   const canOperateHost = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const canReadHostFiles = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
   const canOperatePreview = useEnvironmentScope(environmentId, AuthPreviewOperateScope);
   const isClientHost = useAtomValue(clientHostEnvironmentAtom(environmentId));
   const remoteOpen = useRemoteOpenResolution(environmentId);
@@ -964,6 +967,31 @@ function useChatMarkdownState({
       openAt(match ?? panelPath);
     })();
   };
+  const saveHostFile = async (filePath: string) => {
+    if (environmentId === null) {
+      throw new Error(gt("Reconnect to this environment and try again."));
+    }
+    if (!readEnvironmentScope(environmentId, AuthFilesystemReadScope)) {
+      throw new Error(gt("This connection cannot read host files."));
+    }
+    const connection = readPreparedConnection(environmentId);
+    if (!connection) {
+      throw new Error(gt("Reconnect to this environment and try again."));
+    }
+    const resource = hostFileDownloadResource({
+      threadRef,
+      workspaceRoot: cwd ?? "",
+      absolutePath: filePath,
+    });
+    const result = await createAssetUrl({ environmentId, input: { resource } });
+    if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+    const url = resolveAssetUrl(connection.httpBaseUrl, result.value.relativeUrl);
+    if (!url) {
+      throw new Error(gt("The environment returned an invalid media URL."));
+    }
+    const fileName = filePath.split(/[\\/]/).at(-1) || "file";
+    await downloadFile(url, fileName);
+  };
   const canLoadHostFiles = environmentId !== null && (threadRef !== undefined || Boolean(cwd));
   const fileLinkChip = (
     fileLinkMeta: MarkdownFileLinkMeta,
@@ -983,6 +1011,13 @@ function useChatMarkdownState({
       isClientHost &&
       canOperateHost &&
       availableEditors.includes("file-manager");
+    const isDirectoryLink = /[\\/]$/.test(fileLinkMeta.filePath);
+    const canSaveHostFile =
+      !isAppBundle &&
+      !isDirectoryLink &&
+      environmentId !== null &&
+      (canLoadHostFiles || isHostPath(fileLinkMeta.filePath)) &&
+      canReadHostFiles;
     const mediaPath = mediaSource ?? fileLinkMeta.filePath;
     const canPreviewMedia =
       mediaMimeTypeFromExtension(
@@ -1058,6 +1093,11 @@ function useChatMarkdownState({
         onReveal={
           canUseShellActions && revealInFileManagerLabel !== undefined
             ? async () => revealFileInFileManager((await resolveHostPath()).absolutePath)
+            : undefined
+        }
+        onSave={
+          canSaveHostFile
+            ? async () => saveHostFile((await resolveHostPath()).absolutePath)
             : undefined
         }
         revealLabel={revealInFileManagerLabel}
@@ -1744,24 +1784,51 @@ const CHAT_MARKDOWN_COMPONENTS = {
       if (imageSource._tag !== "Direct" && !(filePath && fileResource)) {
         return <ChatMarkdownImageFallback alt={altText} copyMarkdown={copyMarkdown} kind="audio" />;
       }
+      const audioReference = filePath
+        ? mediaFileReference(filePath, cwd)
+        : imageSource._tag === "Direct"
+          ? mediaUrlReference(imageSource.uri)
+          : undefined;
+      const audioSrc =
+        imageSource._tag === "Direct" ? resolveProtocolRelativeMediaUrl(imageSource.uri) : null;
+      const openAudioInPanel =
+        filePath && panelRef
+          ? () => useRightPanelStore.getState().openFile(panelRef, panelFilePath(filePath))
+          : undefined;
+      const audioActionsSource: MediaActionSource = {
+        kind: "audio",
+        name,
+        src: audioSrc,
+        ...(environmentId !== null ? { environmentId } : {}),
+        ...(audioReference ? { reference: audioReference } : {}),
+        ...(filePath && fileResource && environmentId !== null
+          ? {
+              asset: {
+                environmentId,
+                resource: hostFileDownloadResource({
+                  threadRef,
+                  workspaceRoot: cwd ?? "",
+                  absolutePath: filePath,
+                }),
+              },
+            }
+          : {}),
+        ...(openAudioInPanel ? { onOpenFile: openAudioInPanel } : {}),
+      };
       return (
         <InlineAudioPreview
           key={classifiedSrc}
           name={name}
           copyMarkdown={copyMarkdown}
+          actionsSource={audioActionsSource}
           {...(filePath && fileResource && environmentId !== null
             ? {
                 environmentId,
                 resource: fileResource,
-                ...(panelRef
-                  ? {
-                      onOpen: () =>
-                        useRightPanelStore.getState().openFile(panelRef, panelFilePath(filePath)),
-                    }
-                  : {}),
+                ...(openAudioInPanel ? { onOpen: openAudioInPanel } : {}),
               }
-            : imageSource._tag === "Direct"
-              ? { src: resolveProtocolRelativeMediaUrl(imageSource.uri) }
+            : audioSrc !== null
+              ? { src: audioSrc }
               : {})}
         />
       );

@@ -109,7 +109,10 @@ func (m *WebOTAManager) CheckAndApply(ctx context.Context) (bool, string, error)
 	}
 	client := m.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		client = &http.Client{
+			Timeout:   30 * time.Second,
+			Transport: newUpdaterTransport(),
+		}
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, manifestURL, nil)

@@ -217,6 +217,27 @@ function setup() {
 }
 
 describe("AddProviderInstanceDialog environment routing", () => {
+  it("keeps Continue with ChatGPT as the primary Codex option while also offering Use existing CLI", async () => {
+    setup();
+    await using _screen = await render(dialog());
+    expect(button("Continue with ChatGPT")).toBeDefined();
+    expect(button("Configure manually")).toBeDefined();
+    await click("Use existing CLI");
+
+    expect(settingsHooks.mutate).toHaveBeenCalledWith({
+      operation: "create",
+      instanceId: "codex_2",
+      instance: {
+        driver: "codex",
+        enabled: true,
+        displayName: "Codex",
+        config: { setupMode: "existing" },
+      },
+    });
+    expect(actions.onOpenChange).not.toHaveBeenCalled();
+    expect(signInStep()?.textContent).toContain("remote-device/codex_2");
+  });
+
   it("chooses an unused identity for another account without replacing configured instances", async () => {
     setup();
     settingsHooks.read.mockReturnValue({

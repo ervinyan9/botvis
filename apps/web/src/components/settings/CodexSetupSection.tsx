@@ -558,7 +558,10 @@ function ManagedCodexSetup({
         const callbackUrl = await receive(authorizationUrl);
         if (receivingCallback.current !== authorizationUrl) return;
         if (!callbackUrl.trim()) {
-          throw new Error("Empty provider sign-in callback URL.");
+          receivingCallback.current = null;
+          setCallbackHelpOpen(true);
+          setError(gt("Could not finish sign-in on this computer. Try again."));
+          return;
         }
         receivingCallback.current = null;
         await run(() =>
@@ -1094,6 +1097,16 @@ function ManagedCodexSetup({
                     }
                   >
                     <T>Update Codex</T>
+                  </Button>
+                ) : null}
+                {allowExistingCli ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={readOnly || busy}
+                    onClick={() => onModeChange("existing")}
+                  >
+                    <T>Use existing CLI</T>
                   </Button>
                 ) : null}
                 <Button

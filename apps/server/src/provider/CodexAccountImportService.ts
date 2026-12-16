@@ -2,6 +2,8 @@ import {
   NonNegativeInt,
   ProviderDriverKind,
   ProviderInstanceId,
+  defaultInstanceIdForDriver,
+  isIsolatedProviderLocalConfigDirName,
   type CodexAccountImportItemResult,
   type ProviderImportCodexAccountsInput,
   type ProviderImportCodexAccountsResult,
@@ -705,22 +707,29 @@ export const importCodexAccounts = Effect.fn("CodexAccountImport.import")(functi
 });
 
 /**
- * Removes an isolated `~/.codex-<slug>` directory created by Botvis Codex JSON import
- * when its owning provider instance is removed. Never touches `~/.codex`, symlinks,
- * directories outside `$HOME`, directories without the Botvis import marker, or
- * directories still referenced by another remaining Codex instance.
+ * Removes an isolated profile directory under `$HOME` for a removed provider instance when
+ * `deleteLocalConfigDir` is true, or when undefined and the Botvis Codex import marker exists.
+ * Never removes default homes, symlinks, paths outside `$HOME`, or directories still in use.
  */
 export const cleanupRemovedCodexAccountHome = Effect.fn("CodexAccountImport.cleanupRemovedHome")(
   function* (input: {
     readonly removedInstanceId: ProviderInstanceId;
     readonly removedInstance: ProviderInstanceConfig | undefined;
     readonly remainingInstances: ProviderInstanceConfigMap;
+    readonly deleteLocalConfigDir?: boolean | undefined;
   }) {
-    if (
-      input.removedInstance === undefined ||
-      input.removedInstance.driver !== CODEX_DRIVER ||
-      input.removedInstanceId === DEFAULT_CODEX_INSTANCE_ID
-    ) {
+    if (input.deleteLocalConfigDir === false) {
+      return { removed: false } as const;
+    }
+
+    const explicitDelete = input.deleteLocalConfigDir === true;
+    if (input.removedInstance === undefined) {
+      return { removed: false } as const;
+    }
+    if (input.removedInstanceId === defaultInstanceIdForDriver(input.removedInstance.driver)) {
+      return { removed: false } as const;
+    }
+    if (!explicitDelete && input.removedInstance.driver !== CODEX_DRIVER) {
       return { removed: false } as const;
     }
 
@@ -728,11 +737,13 @@ export const cleanupRemovedCodexAccountHome = Effect.fn("CodexAccountImport.clea
     const path = yield* Path.Path;
     const homeDirectory = yield* HostProcess.HomeDirectory;
     const resolvedHome = path.resolve(homeDirectory);
-    const defaultCodexHome = path.resolve(path.join(resolvedHome, ".codex"));
 
     const config = isRecord(input.removedInstance.config)
       ? input.removedInstance.config
       : undefined;
+    if (nonEmptyString(config?.setupMode) === "managed") {
+      return { removed: false } as const;
+    }
     const configuredHome =
       nonEmptyString(config?.shadowHomePath) ?? nonEmptyString(config?.homePath);
     if (!configuredHome) {
@@ -740,18 +751,29 @@ export const cleanupRemovedCodexAccountHome = Effect.fn("CodexAccountImport.clea
     }
 
     const targetHomeDir = path.resolve(expandHomePath(configuredHome, resolvedHome));
+    const dirName = path.basename(targetHomeDir);
+    const allowedDirName = explicitDelete
+      ? isIsolatedProviderLocalConfigDirName(input.removedInstance.driver, dirName)
+      : IMPORTED_CODEX_DIR_PATTERN.test(dirName);
     if (
       targetHomeDir === resolvedHome ||
-      targetHomeDir === defaultCodexHome ||
       path.dirname(targetHomeDir) !== resolvedHome ||
-      !IMPORTED_CODEX_DIR_PATTERN.test(path.basename(targetHomeDir))
+      !allowedDirName
     ) {
       return { removed: false } as const;
     }
 
     for (const [otherId, otherEntry] of Object.entries(input.remainingInstances)) {
-      if (otherEntry.driver !== CODEX_DRIVER || otherId === input.removedInstanceId) continue;
-      const otherHome = resolveExistingCodexHomePath(path, resolvedHome, otherEntry);
+      if (otherId === input.removedInstanceId) continue;
+      const otherConfig = isRecord(otherEntry.config) ? otherEntry.config : undefined;
+      const otherConfiguredHome =
+        nonEmptyString(otherConfig?.shadowHomePath) ?? nonEmptyString(otherConfig?.homePath);
+      const otherHome =
+        otherConfiguredHome !== undefined
+          ? path.resolve(expandHomePath(otherConfiguredHome, resolvedHome))
+          : otherEntry.driver === CODEX_DRIVER
+            ? resolveExistingCodexHomePath(path, resolvedHome, otherEntry)
+            : undefined;
       if (otherHome === targetHomeDir) {
         return { removed: false } as const;
       }
@@ -767,22 +789,24 @@ export const cleanupRemovedCodexAccountHome = Effect.fn("CodexAccountImport.clea
       return { removed: false } as const;
     }
 
-    const markerPath = path.join(targetHomeDir, CODEX_IMPORT_MARKER_FILE);
-    const markerIsSymlink = Option.isSome(yield* fs.readLink(markerPath).pipe(Effect.option));
-    if (markerIsSymlink) {
-      return { removed: false } as const;
-    }
+    if (!explicitDelete) {
+      const markerPath = path.join(targetHomeDir, CODEX_IMPORT_MARKER_FILE);
+      const markerIsSymlink = Option.isSome(yield* fs.readLink(markerPath).pipe(Effect.option));
+      if (markerIsSymlink) {
+        return { removed: false } as const;
+      }
 
-    const markerRaw = yield* fs
-      .readFileString(markerPath)
-      .pipe(Effect.orElseSucceed(() => undefined));
-    if (!markerRaw) {
-      return { removed: false } as const;
-    }
+      const markerRaw = yield* fs
+        .readFileString(markerPath)
+        .pipe(Effect.orElseSucceed(() => undefined));
+      if (!markerRaw) {
+        return { removed: false } as const;
+      }
 
-    const marker = Option.getOrUndefined(decodeUnknownJson(markerRaw));
-    if (!isRecord(marker) || marker.managedBy !== CODEX_IMPORT_MARKER_OWNER) {
-      return { removed: false } as const;
+      const marker = Option.getOrUndefined(decodeUnknownJson(markerRaw));
+      if (!isRecord(marker) || marker.managedBy !== CODEX_IMPORT_MARKER_OWNER) {
+        return { removed: false } as const;
+      }
     }
 
     yield* fs.remove(targetHomeDir, { recursive: true });

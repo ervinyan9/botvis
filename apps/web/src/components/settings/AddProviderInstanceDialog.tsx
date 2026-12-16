@@ -1080,12 +1080,26 @@ export function AddProviderInstanceDialog({
                     </Button>
                   ) : wizardStep === 0 && driver === "codex" ? (
                     <>
-                      <Button variant="outline" size="sm" onClick={() => navigateToStep(1)}>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={isSaving || isPreparingRegistryAgent}
+                        onClick={() => navigateToStep(1)}
+                      >
                         <T>Configure manually</T>
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={isSaving || isPreparingRegistryAgent || !canManageProviders}
+                        onClick={() => void handleSave({ forceSignIn: true })}
+                      >
+                        {isSaving ? gt("Adding...") : gt("Use existing CLI")}
                       </Button>
                       {driverLocks?.configKeys.has("setupMode") ? null : (
                         <ChatGptConnectionButton
                           size="sm"
+                          disabled={isSaving || isPreparingRegistryAgent || !canManageProviders}
                           onClick={() => setAddingChatGptAccount(true)}
                         />
                       )}

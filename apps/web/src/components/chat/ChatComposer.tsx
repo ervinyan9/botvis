@@ -79,6 +79,7 @@ import {
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { flushSync } from "react-dom";
 import {
+  buildLeadingSlashCommandEdit,
   clampCollapsedComposerCursor,
   type ComposerTrigger,
   type ComposerSubmissionIntent,
@@ -89,6 +90,7 @@ import {
   detectComposerTrigger,
   expandCollapsedComposerCursor,
   formatAssistantCitationForComposer,
+  inlineTriggerRemovalRange,
   isPathSuggestionCurrent,
   extendReplacementRangeForTrailingSpace,
   replaceTextRange,
@@ -2073,8 +2075,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     }
     if (item.type === "slash-command") {
       if (item.command === "model") {
-        const applied = applyPromptReplacement(trigger.rangeStart, trigger.rangeEnd, "", {
-          expectedText: snapshot.value.slice(trigger.rangeStart, trigger.rangeEnd),
+        const removal = inlineTriggerRemovalRange(
+          snapshot.value,
+          trigger.rangeStart,
+          trigger.rangeEnd,
+        );
+        const applied = applyPromptReplacement(removal.start, removal.end, "", {
+          expectedText: snapshot.value.slice(removal.start, removal.end),
           focusEditorAfterReplace: false,
         });
         if (applied) {
@@ -2084,8 +2091,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         return;
       }
       if (item.command === "clear") {
-        const applied = applyPromptReplacement(trigger.rangeStart, trigger.rangeEnd, "", {
-          expectedText: snapshot.value.slice(trigger.rangeStart, trigger.rangeEnd),
+        const removal = inlineTriggerRemovalRange(
+          snapshot.value,
+          trigger.rangeStart,
+          trigger.rangeEnd,
+        );
+        const applied = applyPromptReplacement(removal.start, removal.end, "", {
+          expectedText: snapshot.value.slice(removal.start, removal.end),
         });
         if (applied) {
           setComposerHighlightedItemId(null);
@@ -2096,12 +2108,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       if (item.command === "side" || item.command === "btw" || item.command === "fleet") {
         if ((item.command === "side" || item.command === "btw") && props.sideChatDisabledReason)
           return;
-        const applied = applyPromptReplacement(
+        const edit = buildLeadingSlashCommandEdit(
+          snapshot.value,
           trigger.rangeStart,
           trigger.rangeEnd,
-          `/${item.command} `,
-          { expectedText: snapshot.value.slice(trigger.rangeStart, trigger.rangeEnd) },
+          item.command,
         );
+        const applied = applyPromptReplacement(edit.rangeStart, edit.rangeEnd, edit.replacement, {
+          expectedText: snapshot.value.slice(edit.rangeStart, edit.rangeEnd),
+          expandedCursorAfterReplace: edit.cursor,
+        });
         if (applied) setComposerHighlightedItemId(null);
         return;
       }
@@ -2109,8 +2125,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     }
     if (item.type === "provider-slash-command") {
       if (item.command.name === USAGE_LIMITS_COMMAND.name && onUsageLimitsCommand) {
-        const applied = applyPromptReplacement(trigger.rangeStart, trigger.rangeEnd, "", {
-          expectedText: snapshot.value.slice(trigger.rangeStart, trigger.rangeEnd),
+        const removal = inlineTriggerRemovalRange(
+          snapshot.value,
+          trigger.rangeStart,
+          trigger.rangeEnd,
+        );
+        const applied = applyPromptReplacement(removal.start, removal.end, "", {
+          expectedText: snapshot.value.slice(removal.start, removal.end),
           focusEditorAfterReplace: false,
         });
         if (applied) {
@@ -2119,14 +2140,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         }
         return;
       }
-      const replacement = `/${item.command.name} `;
-      const replacementRangeEnd = extendReplacementRangeForTrailingSpace(
+      const edit = buildLeadingSlashCommandEdit(
         snapshot.value,
+        trigger.rangeStart,
         trigger.rangeEnd,
-        replacement,
+        item.command.name,
       );
-      const applied = applyPromptReplacement(trigger.rangeStart, replacementRangeEnd, replacement, {
-        expectedText: snapshot.value.slice(trigger.rangeStart, replacementRangeEnd),
+      const applied = applyPromptReplacement(edit.rangeStart, edit.rangeEnd, edit.replacement, {
+        expectedText: snapshot.value.slice(edit.rangeStart, edit.rangeEnd),
+        expandedCursorAfterReplace: edit.cursor,
       });
       if (applied) {
         setComposerHighlightedItemId(null);

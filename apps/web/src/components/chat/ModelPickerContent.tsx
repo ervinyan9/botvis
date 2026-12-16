@@ -724,20 +724,6 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     return [...available, ...disabled];
   })();
   const sidebarGroups = groupModelPickerInstances(sidebarInstanceEntries);
-  const multiAccountInstanceIds = new Set(
-    sidebarGroups
-      .filter((group) => group.entries.length > 1)
-      .flatMap((group) => group.entries.map((entry) => entry.instanceId)),
-  );
-  const groupHasQuotaWindows = (group: ModelPickerProviderGroup) =>
-    group.entries.some(
-      (entry) =>
-        entry.snapshot.usageLimits !== undefined &&
-        entry.snapshot.usageLimits.unavailable === undefined &&
-        entry.snapshot.usageLimits.windows.length > 0,
-    );
-  const hasAnyAccountBar =
-    multiAccountInstanceIds.size > 0 || sidebarGroups.some(groupHasQuotaWindows);
   const selectedGroup =
     selectedInstanceId === "favorites"
       ? null
@@ -1103,9 +1089,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
               ? { height: searchHeight }
               : {
                   minHeight: `min(calc(var(--spacing) * ${
-                    tallestTabUnits +
-                    LIST_CHROME_UNITS +
-                    (hasAnyAccountBar ? ACCOUNT_SWITCHER_UNITS : 0)
+                    tallestTabUnits + LIST_CHROME_UNITS + (showSidebar ? ACCOUNT_SWITCHER_UNITS : 0)
                   } + 1px), calc(var(--spacing) * 86.5))`,
                 }
         }
@@ -1191,10 +1175,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
               showSidebar && "border-l border-border/70",
             )}
           >
-            {!isSearching &&
-            selectedGroup !== null &&
-            selectedInstanceId !== "favorites" &&
-            (selectedGroup.entries.length > 1 || groupHasQuotaWindows(selectedGroup)) ? (
+            {!isSearching && selectedGroup !== null && selectedInstanceId !== "favorites" ? (
               <ModelPickerAccountSwitcher
                 environmentId={props.environmentId}
                 group={selectedGroup}

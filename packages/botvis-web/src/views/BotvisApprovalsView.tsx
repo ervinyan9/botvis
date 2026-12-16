@@ -205,13 +205,38 @@ export function BotvisApprovalsAndOpsContent({
       const bundle = await api.exportBackup();
       setExportedBundle(bundle);
       if (typeof window !== "undefined" && typeof Blob !== "undefined") {
-        const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
-        const url = URL.createObjectURL(blob);
-        const anchor = document.createElement("a");
-        anchor.href = url;
-        anchor.download = `botvis-backup-${new Date().toISOString().slice(0, 10)}.json`;
-        anchor.click();
-        URL.revokeObjectURL(url);
+        const filename = `botvis-backup-${new Date().toISOString().slice(0, 10)}.json`;
+        const serialized = JSON.stringify(bundle, null, 2);
+        const desktop = (
+          window as {
+            desktopBridge?: {
+              saveMedia?: (input: {
+                name: string;
+                data: Uint8Array;
+                mimeType?: string;
+              }) => Promise<unknown>;
+            };
+          }
+        ).desktopBridge;
+        if (desktop?.saveMedia) {
+          await desktop.saveMedia({
+            name: filename,
+            data: new TextEncoder().encode(serialized),
+            mimeType: "application/json",
+          });
+        } else {
+          const blob = new Blob([serialized], { type: "application/json" });
+          const url = URL.createObjectURL(blob);
+          const anchor = document.createElement("a");
+          anchor.href = url;
+          anchor.download = filename;
+          anchor.rel = "noopener";
+          anchor.style.display = "none";
+          document.body?.append(anchor);
+          anchor.click();
+          anchor.remove();
+          window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to export backup");

@@ -34,6 +34,7 @@ import {
 } from "react";
 import { msg, T, useGT, useMessages } from "gt-react";
 
+import { downloadFile } from "~/components/media/mediaContent";
 import { AgentCursorMark } from "~/components/preview/AgentBrowserCursor";
 import { CommandBlock } from "~/components/CommandBlock";
 import { Button } from "~/components/ui/button";
@@ -136,10 +137,14 @@ function offerDownload(download: PreviewStreamDownload) {
       children: m(msg("Save", { $context: "verb, saves a downloaded file" })),
       onClick: () => {
         toastManager.close(id);
-        const anchor = document.createElement("a");
-        anchor.href = download.url;
-        anchor.download = download.fileName;
-        anchor.click();
+        void downloadFile(download.url, download.fileName).catch((cause: unknown) =>
+          toastManager.add({
+            type: "error",
+            title: m(msg("Could not save file")),
+            description:
+              cause instanceof Error && cause.message ? cause.message : m(msg("Please try again.")),
+          }),
+        );
       },
     },
   });

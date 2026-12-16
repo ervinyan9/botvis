@@ -553,5 +553,8 @@ describe("host text file preview and open with default app", () => {
         input: { cwd: "/tmp/qa.txt", editor: "file-manager" },
       }),
     );
+
+    const saveButton = screen.getByRole("button", { name: "Save file" });
+    await expect.element(saveButton).toBeVisible();
   });
 });

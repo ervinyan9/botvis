@@ -3,6 +3,7 @@ import type { DesktopUpdateState } from "@t3tools/contracts";
 
 import {
   canCheckForUpdate,
+  isDesktopUpdateCheckBusy,
   getDesktopUpdateButtonTooltip,
   getDesktopUpdateReleaseHistoryUrl,
   getDesktopUpdateReleaseUrl,
@@ -119,5 +120,14 @@ describe("canCheckForUpdate", () => {
         downloadedVersion: "1.1.0",
       }),
     ).toBe(true);
+  });
+});
+
+describe("isDesktopUpdateCheckBusy", () => {
+  it("treats checking and downloading as busy rather than an updater failure", () => {
+    expect(isDesktopUpdateCheckBusy({ status: "checking" })).toBe(true);
+    expect(isDesktopUpdateCheckBusy({ status: "downloading" })).toBe(true);
+    expect(isDesktopUpdateCheckBusy({ status: "error" })).toBe(false);
+    expect(isDesktopUpdateCheckBusy({ status: "disabled" })).toBe(false);
   });
 });

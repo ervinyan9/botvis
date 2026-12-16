@@ -8,35 +8,54 @@ import {
   type MediaReference,
 } from "@t3tools/client-runtime/media-reference";
 import { resolveAssetUrl } from "@t3tools/client-runtime/state/assets";
-import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import {
+  isAtomCommandInterrupted,
+  settlePromise,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import {
   AuthFilesystemReadScope,
+  AuthOrchestrationOperateScope,
   type AssetResource,
   type ContextMenuItem,
   type EnvironmentId,
   sessionGrantsScope,
   type SessionGrantInput,
 } from "@t3tools/contracts";
+import { isWindowsAbsolutePath } from "@t3tools/shared/path";
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-react";
 import { useRef, useState, type ReactElement } from "react";
 
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import { readLocalApi } from "../../localApi";
+import { remoteOpenResolutionAtom } from "../../remoteOpen";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { assetEnvironment } from "../../state/assets";
 import { useEnvironmentQuery } from "../../state/query";
-import { environmentSession, readPreparedConnection } from "../../state/session";
+import { serverEnvironment } from "../../state/server";
+import {
+  environmentSession,
+  readEnvironmentScope,
+  readPreparedConnection,
+} from "../../state/session";
+import { shellEnvironment } from "../../state/shell";
 import { m } from "../../i18n/messages";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
+import {
+  revealInFileExplorerLabelForKind,
+  revealInFileExplorerLabelForOs,
+} from "../preview/fileExplorerLabel";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { downloadMedia, readMediaPng } from "./mediaContent";
+import { downloadFile, downloadMedia, readMediaPng } from "./mediaContent";
 
 export interface MediaActionSource {
-  readonly kind: "image" | "video";
+  readonly kind: "image" | "video" | "audio" | "file";
   readonly name: string;
   readonly src: string | null;
+  readonly environmentId?: EnvironmentId | undefined;
   readonly reference?: MediaReference;
   readonly asset?: { readonly environmentId: EnvironmentId; readonly resource: AssetResource };
   readonly onOpenFile?: () => void;
@@ -56,6 +75,30 @@ function canReadHostMedia(environmentId: EnvironmentId | null): boolean {
   if (environmentId === null) return true;
   const result = appAtomRegistry.get(environmentSession.sessionStateAtom(environmentId));
   return result._tag !== "Failure" && allowsHostMedia(AsyncResult.getOrElse(result, () => null));
+}
+
+function isAbsoluteFilePath(filePath: string): boolean {
+  return filePath.startsWith("/") || isWindowsAbsolutePath(filePath) || filePath.startsWith("//");
+}
+
+function readMediaRevealLabel(
+  environmentId: EnvironmentId | null,
+  filePath: string | null,
+): string | null {
+  if (environmentId === null || filePath === null || !isAbsoluteFilePath(filePath)) return null;
+  if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return null;
+  const remoteOpen = appAtomRegistry.get(remoteOpenResolutionAtom(environmentId));
+  if (!remoteOpen?.isResolved || remoteOpen.state.mode !== "local-exec") return null;
+  const serverConfig = appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId));
+  if (
+    serverConfig?.shellRevealInFileManager !== true ||
+    !serverConfig.availableEditors.includes("file-manager")
+  ) {
+    return null;
+  }
+  return serverConfig.shellRevealInFileManagerKind === undefined
+    ? revealInFileExplorerLabelForOs(serverConfig.environment.platform.os, m)
+    : revealInFileExplorerLabelForKind(serverConfig.shellRevealInFileManagerKind, m);
 }
 
 export function useMediaActions(source: MediaActionSource) {
@@ -100,7 +143,13 @@ export function useMediaActions(source: MediaActionSource) {
     return url;
   };
   const save = async () => {
-    await downloadMedia(await actionUrl(), mediaFileName(source));
+    const url = await actionUrl();
+    const fileName = mediaFileName(source);
+    if (source.kind === "image" || source.kind === "video") {
+      await downloadMedia(url, fileName);
+      return;
+    }
+    await downloadFile(url, fileName);
   };
   const copyImage = async () => {
     assertCanReadMedia();
@@ -127,9 +176,11 @@ export function MediaActions({
   showTooltip?: boolean;
 }) {
   const { save, copyImage, canReadMedia, assertCanReadMedia } = useMediaActions(source);
+  const openInEditor = useAtomCommand(shellEnvironment.openInEditor, { reportFailure: false });
   const [tooltipOpen, setTooltipOpen] = useState(false);
   const menuOpen = useRef(false);
   const reference = source.reference;
+  const revealEnvironmentId = source.asset?.environmentId ?? source.environmentId ?? null;
   const tooltip = reference?.kind === "file" ? reference.path : (reference?.url ?? source.name);
 
   const showMenu = async (position: { x: number; y: number }) => {
@@ -141,6 +192,7 @@ export function MediaActions({
     let progressToast: ReturnType<typeof toastManager.add> | undefined;
     const result = await settlePromise(async () => {
       const isImage = source.kind === "image";
+      const isVideo = source.kind === "video";
       const unavailable = !canReadMedia || (source.src === null && source.asset === undefined);
       const canCopyImage =
         typeof navigator !== "undefined" &&
@@ -160,9 +212,21 @@ export function MediaActions({
           label: m(msg("Open in file viewer")),
           disabled: !canReadMedia,
         });
+      const revealFilePath = reference?.kind === "file" ? reference.path : null;
+      const revealLabel = readMediaRevealLabel(revealEnvironmentId, revealFilePath);
+      if (revealLabel !== null) {
+        items.push({
+          id: "reveal-in-folder",
+          label: revealLabel,
+        });
+      }
       items.push({
         id: "save",
-        label: isImage ? m(msg("Save image")) : m(msg("Save video")),
+        label: isImage
+          ? m(msg("Save image"))
+          : isVideo
+            ? m(msg("Save video"))
+            : m(msg("Save file")),
         disabled: unavailable,
       });
       if (source.kind === "image") {
@@ -184,13 +248,17 @@ export function MediaActions({
               ? m(msg("Could not copy url"))
               : action === "open-file"
                 ? m(msg("Could not open in file viewer"))
-                : action === "save"
-                  ? isImage
-                    ? m(msg("Could not save image"))
-                    : m(msg("Could not save video"))
-                  : action === "copy-image"
-                    ? m(msg("Could not copy image"))
-                    : m(msg("Could not complete media action"));
+                : action === "reveal-in-folder"
+                  ? m(msg("Unable to reveal file"))
+                  : action === "save"
+                    ? isImage
+                      ? m(msg("Could not save image"))
+                      : isVideo
+                        ? m(msg("Could not save video"))
+                        : m(msg("Could not save file"))
+                    : action === "copy-image"
+                      ? m(msg("Could not copy image"))
+                      : m(msg("Could not complete media action"));
       const text =
         action === "copy-full-path" && reference?.kind === "file"
           ? reference.path
@@ -219,6 +287,20 @@ export function MediaActions({
       } else if (action === "open-file") {
         assertCanReadMedia();
         source.onOpenFile?.();
+      } else if (action === "reveal-in-folder" && revealFilePath !== null) {
+        if (
+          revealEnvironmentId === null ||
+          readMediaRevealLabel(revealEnvironmentId, revealFilePath) === null
+        ) {
+          throw new Error(m(msg("This connection cannot reveal files on this environment.")));
+        }
+        const revealResult = await openInEditor({
+          environmentId: revealEnvironmentId,
+          input: { cwd: revealFilePath, editor: "file-manager", reveal: true },
+        });
+        if (AsyncResult.isFailure(revealResult) && !isAtomCommandInterrupted(revealResult)) {
+          throw squashAtomCommandFailure(revealResult);
+        }
       } else if (action === "save" || action === "copy-image") {
         progressToast = toastManager.add({
           type: "loading",
@@ -226,7 +308,9 @@ export function MediaActions({
             action === "save"
               ? isImage
                 ? m(msg("Preparing image download…"))
-                : m(msg("Preparing video download…"))
+                : isVideo
+                  ? m(msg("Preparing video download…"))
+                  : m(msg("Preparing file…"))
               : m(msg("Copying image…")),
         });
         await (action === "save" ? save() : copyImage());

@@ -191,13 +191,14 @@ it("removes host actions after revocation while keeping file preview and copying
     "open",
     "open-default",
     "reveal",
+    "save",
     "copy-relative",
     "copy-full",
   ]);
   await setAllowed(false);
   state.choose.mockResolvedValue("copy-full");
   await screen.openContextMenu();
-  expect(offeredActions()).toEqual(["copy-relative", "copy-full"]);
+  expect(offeredActions()).toEqual(["save", "copy-relative", "copy-full"]);
   await vi.waitFor(() => expect(state.copy).toHaveBeenCalledWith("/work/docs/readme.md"));
   await act(async () => screen.anchor().click());
   expect(state.openFile).toHaveBeenCalledWith(threadRef, "docs/readme.md", undefined);
@@ -359,5 +360,40 @@ it("offers Open with default app in the file chip context menu", async () => {
   expect(state.choose.mock.lastCall?.[0]).toContainEqual({
     id: "open-default",
     label: "Open with default app",
+  });
+});
+
+it("offers Save file in the file chip context menu and invokes onSave", async () => {
+  using _setup = setup();
+  const onSave = vi.fn().mockResolvedValue(undefined);
+  state.choose.mockResolvedValue("save");
+  await using screen = await render(
+    <MarkdownFileLink
+      environmentId={EnvironmentId.make("env-1")}
+      href="/tmp/report.pdf"
+      targetPath="/tmp/report.pdf"
+      iconPath="/tmp/report.pdf"
+      workspaceRelativePath={null}
+      panelPath="/tmp/report.pdf"
+      label="report.pdf"
+      copyMarkdown="[report.pdf](/tmp/report.pdf)"
+      theme="dark"
+      onOpen={vi.fn().mockResolvedValue(AsyncResult.success(undefined))}
+      onSave={onSave}
+      onOpenInPanel={vi.fn()}
+      resolveDragPath={async () => "/tmp/report.pdf"}
+      resolveCopyPaths={async () => ({
+        relativePath: "/tmp/report.pdf",
+        fullPath: "/tmp/report.pdf",
+      })}
+      openInEditorMenuLabel="Open in Cursor"
+    />,
+  );
+  const link = screen.container.querySelector("a")!;
+  link.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 10, clientY: 10 }));
+  await vi.waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+  expect(state.choose.mock.lastCall?.[0]).toContainEqual({
+    id: "save",
+    label: "Save file",
   });
 });

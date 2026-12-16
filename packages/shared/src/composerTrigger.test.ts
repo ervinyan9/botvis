@@ -3,8 +3,11 @@ import { unified } from "unified";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  buildLeadingSlashCommandEdit,
   detectComposerTrigger,
+  inlineTriggerRemovalRange,
   parseSideChatCommand,
+  replaceTextRange,
   serializeComposerFileLink,
 } from "./composerTrigger.ts";
 
@@ -50,18 +53,30 @@ describe("detectComposerTrigger", () => {
     expect(detectComposerTrigger("/Model opus", "/Model opus".length)).toBeNull();
   });
 
-  it.each(["Use /", "Use /review"])("detects the inline slash token in %j", (text) => {
+  it.each([
+    ["Use /", 4, ""],
+    ["Use /review", 4, "review"],
+    ["上线前需要部署。/", 8, ""],
+    ["上线前需要部署。/goal", 8, "goal"],
+    ["上线前A/B测试，/plan", 9, "plan"],
+    ["看这个（/fleet", 4, "fleet"],
+  ])("detects the inline slash token in %j", (text, rangeStart, query) => {
     expect(detectComposerTrigger(text, text.length)).toEqual({
       kind: "slash-command",
-      query: text.slice(5),
-      rangeStart: 4,
+      query,
+      rangeStart,
       rangeEnd: text.length,
     });
   });
 
-  it.each(["Use/review", "https://example.com/review", "Use /review "])(
-    "does not trigger for %j",
-    (text) => expect(detectComposerTrigger(text, text.length)).toBeNull(),
+  it.each([
+    "Use/review",
+    "线上/线下",
+    "上线前需要部署。/tmp/build.sh",
+    "https://example.com/review",
+    "Use /review ",
+  ])("does not trigger for %j", (text) =>
+    expect(detectComposerTrigger(text, text.length)).toBeNull(),
   );
 
   it.each([
@@ -179,4 +194,42 @@ describe("parseSideChatCommand", () => {
     expect(parseSideChatCommand("/btwx")).toBeNull();
     expect(parseSideChatCommand("ask /side later")).toBeNull();
   });
+});
+
+describe("inlineTriggerRemovalRange", () => {
+  it.each([
+    ["/model", 0, 6, ""],
+    ["hello /model", 6, 12, "hello"],
+    ["hello /model world", 6, 12, "hello world"],
+    ["hello /model\nworld", 6, 12, "hello\nworld"],
+    ["hello。/model", 6, 12, "hello。"],
+    ["hello\n/model", 6, 12, "hello\n"],
+  ])("removes the trigger in %j cleanly -> %j", (text, start, end, expected) => {
+    const removal = inlineTriggerRemovalRange(text, start, end);
+    expect(replaceTextRange(text, removal.start, removal.end, "").text).toBe(expected);
+  });
+});
+
+describe("buildLeadingSlashCommandEdit", () => {
+  it.each([
+    ["/go", 0, 3, "goal", "/goal ", 6],
+    ["/上线前需要部署", 0, 1, "goal", "/goal 上线前需要部署", 6],
+    ["/go 上线前需要部署", 0, 3, "goal", "/goal 上线前需要部署", 6],
+    ["  /go 上线前", 2, 5, "goal", "/goal 上线前", 6],
+    ["上线前需要部署 /go", 8, 11, "goal", "/goal 上线前需要部署", 13],
+    ["上线前需要部署。/go", 8, 11, "goal", "/goal 上线前需要部署。", 14],
+    ["上线前 /go 需要部署", 4, 7, "goal", "/goal 上线前 需要部署", 10],
+    ["  上线前需要部署 /go", 10, 13, "goal", "/goal 上线前需要部署", 13],
+    ["第一行\n/go", 4, 7, "fleet", "/fleet 第一行\n", 11],
+    ["/goal 上线前需要部署 /go", 14, 17, "goal", "/goal 上线前需要部署", 13],
+    ["Check [app.ts](src/app.ts) /fl", 27, 30, "fleet", "/fleet Check [app.ts](src/app.ts)", 33],
+  ])(
+    "applies /%s to %j -> %j (cursor %d)",
+    (text, rangeStart, rangeEnd, command, expectedText, expectedCursor) => {
+      const edit = buildLeadingSlashCommandEdit(text, rangeStart, rangeEnd, command);
+      const next = replaceTextRange(text, edit.rangeStart, edit.rangeEnd, edit.replacement);
+      expect(next.text).toBe(expectedText);
+      expect(edit.cursor).toBe(expectedCursor);
+    },
+  );
 });

@@ -222,6 +222,12 @@ export function shouldToastDesktopUpdateActionResult(result: DesktopUpdateAction
   return getDesktopUpdateActionError(result) !== null;
 }
 
+export function isDesktopUpdateCheckBusy(
+  state: Pick<DesktopUpdateState, "status"> | null | undefined,
+): boolean {
+  return state?.status === "checking" || state?.status === "downloading";
+}
+
 export function canCheckForUpdate(state: DesktopUpdateState | null): boolean {
   if (!state || !state.enabled) return false;
   return (

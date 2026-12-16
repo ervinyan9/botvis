@@ -119,13 +119,37 @@ function describeSecretExpiration(
 
 function triggerJsonDownload(filename: string, data: unknown) {
   if (typeof window === "undefined" || typeof Blob === "undefined") return;
-  const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+  const serialized = JSON.stringify(data, null, 2);
+  const desktop = (
+    window as {
+      desktopBridge?: {
+        saveMedia?: (input: {
+          name: string;
+          data: Uint8Array;
+          mimeType?: string;
+        }) => Promise<unknown>;
+      };
+    }
+  ).desktopBridge;
+  if (desktop?.saveMedia) {
+    void desktop.saveMedia({
+      name: filename,
+      data: new TextEncoder().encode(serialized),
+      mimeType: "application/json",
+    });
+    return;
+  }
+  const blob = new Blob([serialized], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
   anchor.download = filename;
+  anchor.rel = "noopener";
+  anchor.style.display = "none";
+  document.body?.append(anchor);
   anchor.click();
-  URL.revokeObjectURL(url);
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
 export function BotvisVaultContent({ embedded = true }: { readonly embedded?: boolean }) {

@@ -1,5 +1,6 @@
 import {
   buildTaskRunsReadBatch,
+  getTaskRunActivityAt,
   isTaskRunUnread,
   isTaskRunWithinRetentionWindow,
   TASK_RUN_RETENTION_DAYS,
@@ -124,6 +125,8 @@ export interface SidebarTaskRunItem {
   readonly conversationId: string | null;
   readonly threadId: string | null;
   readonly threadLastVisitedAt: string | null;
+  readonly threadUpdatedAt?: string | null | undefined;
+  readonly threadLatestRunCompletedAt?: string | null | undefined;
   readonly environmentId: string | null;
   readonly hasSession: boolean;
 }
@@ -185,6 +188,26 @@ export function extractRootTaskIdFromScheduleConversationId(
   }
   const rest = conversationId.slice(SCHEDULE_CHILD_CONVERSATION_PREFIX.length).trim();
   return rest.length > 0 ? rest : null;
+}
+
+export function findMatchingOccurrencesForConversation(
+  conversationId: string | null | undefined,
+  occurrences: ReadonlyArray<ScheduleOccurrence>,
+): ScheduleOccurrence[] {
+  const rawSuffix = extractRootTaskIdFromScheduleConversationId(conversationId);
+  if (!rawSuffix) return [];
+  const occIdFromSuffix = rawSuffix.startsWith("occ_") ? rawSuffix.slice(4) : null;
+  const matched: ScheduleOccurrence[] = [];
+  for (const occ of occurrences) {
+    if (occIdFromSuffix && occ.id === occIdFromSuffix) {
+      matched.push(occ);
+      continue;
+    }
+    if (occ.rootTaskId?.trim() === rawSuffix) {
+      matched.push(occ);
+    }
+  }
+  return matched;
 }
 
 function toLocalDayKey(date: Date): string {
@@ -269,9 +292,23 @@ export function buildSidebarTasksModel(input: {
   }
 
   const threadById = new Map<string, SidebarHostThreadLike>();
+  const threadByConversationId = new Map<string, SidebarHostThreadLike>();
   const threadsByHostScheduleId = new Map<string, SidebarHostThreadLike[]>();
+  const threadRecencyMs = (thread: SidebarHostThreadLike): number =>
+    Math.max(
+      parseIsoMs(thread.updatedAt),
+      parseIsoMs(thread.latestRun?.completedAt),
+      parseIsoMs(thread.lastVisitedAt),
+    );
   for (const thread of input.threads) {
     threadById.set(thread.id, thread);
+    const convId = extractConversationIdFromHostThreadId(thread.id);
+    if (convId) {
+      const existing = threadByConversationId.get(convId);
+      if (!existing || threadRecencyMs(thread) >= threadRecencyMs(existing)) {
+        threadByConversationId.set(convId, thread);
+      }
+    }
     if (thread.scheduledTaskId) {
       const list = threadsByHostScheduleId.get(thread.scheduledTaskId) ?? [];
       list.push(thread);
@@ -297,14 +334,16 @@ export function buildSidebarTasksModel(input: {
     const expectedConvId = rootConvId
       ? conversationIds.has(rootConvId)
         ? rootConvId
-        : conversationIds.has(occFallbackConvId)
+        : conversationIds.has(occFallbackConvId) || threadByConversationId.has(occFallbackConvId)
           ? occFallbackConvId
           : rootConvId
-      : conversationIds.has(occFallbackConvId)
+      : conversationIds.has(occFallbackConvId) || threadByConversationId.has(occFallbackConvId)
         ? occFallbackConvId
         : null;
     const expectedHostThreadId = expectedConvId ? `botvis:conv:${expectedConvId}` : null;
-    const hostThread = expectedHostThreadId ? threadById.get(expectedHostThreadId) : undefined;
+    const hostThread =
+      (expectedHostThreadId ? threadById.get(expectedHostThreadId) : undefined) ??
+      (expectedConvId ? threadByConversationId.get(expectedConvId) : undefined);
     const hasConversation = Boolean(expectedConvId && conversationIds.has(expectedConvId));
     const hasSession = hasConversation || Boolean(hostThread);
 
@@ -348,6 +387,8 @@ export function buildSidebarTasksModel(input: {
       conversationId: hasConversation ? expectedConvId : null,
       threadId: hostThread?.id ?? expectedHostThreadId,
       threadLastVisitedAt: hostThread?.lastVisitedAt ?? null,
+      threadUpdatedAt: hostThread?.updatedAt ?? null,
+      threadLatestRunCompletedAt: hostThread?.latestRun?.completedAt ?? null,
       environmentId: hostThread?.environmentId ?? envId,
       hasSession,
     };
@@ -446,6 +487,8 @@ export function buildSidebarTasksModel(input: {
               : null,
           threadId: thread.id,
           threadLastVisitedAt: thread.lastVisitedAt ?? null,
+          threadUpdatedAt: thread.updatedAt ?? null,
+          threadLatestRunCompletedAt: thread.latestRun?.completedAt ?? null,
           environmentId: thread.environmentId,
           hasSession: true,
         };
@@ -947,6 +990,8 @@ export function countUnreadTaskRuns(
       | "threadId"
       | "environmentId"
       | "threadLastVisitedAt"
+      | "threadUpdatedAt"
+      | "threadLatestRunCompletedAt"
     >
   >,
   options: {
@@ -970,6 +1015,112 @@ export function countUnreadTaskRuns(
     }
   }
   return count;
+}
+
+export interface ViewedConversationReadPlan {
+  readonly readOverrides: Readonly<Record<string, TaskRunLocalReadOverride>>;
+  readonly visitAtIso: string | null;
+  readonly rootTaskIds: ReadonlyArray<string>;
+  readonly botvisScheduleAlertKeys: ReadonlyArray<string>;
+}
+
+/**
+ * Computes the read-state updates needed when a user views a Bot conversation
+ * that belongs to a scheduled task run (either a Botvis schedule occurrence
+ * child conversation `conv_sched_*` or a host scheduled task thread).
+ */
+export function buildViewedConversationReadPlan(input: {
+  readonly conversationId: string | null | undefined;
+  readonly threadId: string | null | undefined;
+  readonly threadLastVisitedAt?: string | null | undefined;
+  readonly threadUpdatedAt?: string | null | undefined;
+  readonly threadLatestRunCompletedAt?: string | null | undefined;
+  readonly threadIsRunning?: boolean | undefined;
+  readonly occurrences: ReadonlyArray<ScheduleOccurrence>;
+  readonly localRunReadState: Readonly<Record<string, TaskRunLocalReadOverride>>;
+  readonly clearManualUnread: boolean;
+  readonly nowMs?: number | undefined;
+}): ViewedConversationReadPlan {
+  const nowMs = input.nowMs ?? Date.now();
+  const readOverrides: Record<string, TaskRunLocalReadOverride> = {};
+  const rootTaskIdSet = new Set<string>();
+  const alertKeySet = new Set<string>();
+  const currentVisitedMs = input.threadLastVisitedAt
+    ? Date.parse(input.threadLastVisitedAt)
+    : Number.NaN;
+  const effectiveVisitedMs = Number.isNaN(currentVisitedMs) ? -Infinity : currentVisitedMs;
+  let latestReadMs = -Infinity;
+
+  const matchedOccurrences = findMatchingOccurrencesForConversation(
+    input.conversationId,
+    input.occurrences,
+  );
+  for (const occ of matchedOccurrences) {
+    if (occ.status === "running" || occ.status === "pending") continue;
+    const runKey = `occ:${occ.id}`;
+    const activityAt = getTaskRunActivityAt(occ);
+    const activityMs = Date.parse(activityAt);
+    if (Number.isNaN(activityMs)) continue;
+
+    const currentOverride = input.localRunReadState[runKey];
+    if (currentOverride?.mode === "unread" && !input.clearManualUnread) {
+      continue;
+    }
+
+    const overrideAlreadyRead =
+      currentOverride?.mode === "read" && Date.parse(currentOverride.readAt) >= activityMs;
+    const threadAlreadyVisitedPastActivity = effectiveVisitedMs >= activityMs;
+
+    if (overrideAlreadyRead && threadAlreadyVisitedPastActivity) {
+      continue;
+    }
+
+    const readMs = Math.max(nowMs, activityMs);
+    const readAtIso = new Date(readMs).toISOString();
+    if (!overrideAlreadyRead) {
+      readOverrides[runKey] = { mode: "read", readAt: readAtIso };
+    }
+    if (
+      (!threadAlreadyVisitedPastActivity || currentOverride?.mode === "unread") &&
+      readMs > latestReadMs
+    ) {
+      latestReadMs = readMs;
+    }
+    const trimmedRootTaskId = occ.rootTaskId?.trim();
+    if (trimmedRootTaskId) {
+      rootTaskIdSet.add(trimmedRootTaskId);
+    }
+    if (occ.status === "failed") {
+      alertKeySet.add(getBotvisScheduleAlertKey(occ.scheduleId, occ.id));
+    }
+  }
+
+  if (input.threadId && !input.threadIsRunning) {
+    const hostRunKey = `host-thread:${input.threadId}`;
+    const hostOverride = input.localRunReadState[hostRunKey];
+    if (hostOverride?.mode === "unread" && input.clearManualUnread) {
+      const hostActivityMs = Math.max(
+        parseIsoMs(hostOverride.targetActivityAt),
+        parseIsoMs(input.threadLatestRunCompletedAt),
+        parseIsoMs(input.threadUpdatedAt),
+      );
+      const readMs = Math.max(nowMs, hostActivityMs > 0 ? hostActivityMs : nowMs);
+      readOverrides[hostRunKey] = {
+        mode: "read",
+        readAt: new Date(readMs).toISOString(),
+      };
+      if (readMs > latestReadMs) {
+        latestReadMs = readMs;
+      }
+    }
+  }
+
+  return {
+    readOverrides,
+    visitAtIso: latestReadMs > -Infinity ? new Date(latestReadMs).toISOString() : null,
+    rootTaskIds: [...rootTaskIdSet],
+    botvisScheduleAlertKeys: [...alertKeySet],
+  };
 }
 
 export interface MarkTaskRunsReadBatch {

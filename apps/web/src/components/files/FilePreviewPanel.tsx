@@ -6,6 +6,7 @@ import {
   Code2Icon,
   ExternalLinkIcon,
   EyeIcon,
+  FolderOpenIcon,
   Table2Icon,
 } from "lucide-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
@@ -74,6 +75,12 @@ import { useAssetUrlRefresh, useAssetUrlState } from "~/assets/assetUrls";
 import { OpenInPicker } from "~/components/chat/OpenInPicker";
 import { MediaVideoPlayer } from "~/components/media/MediaVideoPlayer";
 import { MediaActions, type MediaActionSource } from "~/components/media/MediaActions";
+import { downloadFile, saveBlobToFile } from "~/components/media/mediaContent";
+import {
+  revealInFileExplorerLabelForKind,
+  revealInFileExplorerLabelForOs,
+} from "~/components/preview/fileExplorerLabel";
+import { resolveAssetUrl } from "@t3tools/client-runtime/state/assets";
 import { useRemoteOpenState } from "~/remoteOpen";
 import { useClientSettings } from "~/hooks/useSettings";
 import { useTheme } from "~/hooks/useTheme";
@@ -349,13 +356,10 @@ function WorkspacePdfSaveAction(props: {
           if (!url) throw new Error(gt("Reconnect to the environment and try again."));
           const response = await fetch(url);
           if (!response.ok) throw new Error(gt("The file could not be loaded. Try again."));
-          // Blob downloads keep desktop's custom app scheme from navigating to an external browser.
-          const downloadUrl = URL.createObjectURL(await response.blob());
-          setTimeout(() => URL.revokeObjectURL(downloadUrl), 30_000);
-          const anchor = document.createElement("a");
-          anchor.href = downloadUrl;
-          anchor.download = props.name.split(/[\\/]/).at(-1) || props.name;
-          anchor.click();
+          await saveBlobToFile(
+            await response.blob(),
+            props.name.split(/[\\/]/).at(-1) || props.name,
+          );
         })()
           .catch((cause: unknown) =>
             toastManager.add({
@@ -472,13 +476,32 @@ function WorkspaceAudioPreview(props: {
     );
   }
   if (url === null) return <FileSurfaceLoading />;
+  const actionsSource: MediaActionSource = {
+    kind: "audio",
+    name: props.name,
+    src: url,
+    environmentId: props.environmentId,
+    reference: mediaFileReference(props.absolutePath, props.workspaceRoot),
+    asset: {
+      environmentId: props.environmentId,
+      resource: hostFileDownloadResource({
+        threadRef: props.threadRef,
+        workspaceRoot: props.workspaceRoot,
+        absolutePath: props.absolutePath,
+      }),
+    },
+  };
   return (
-    <AudioPreview
-      src={url}
-      name={props.name}
-      revision={revision}
-      onError={() => setFailedUrl(url)}
-    />
+    <MediaActions source={actionsSource}>
+      <div className="flex min-h-0 flex-1">
+        <AudioPreview
+          src={url}
+          name={props.name}
+          revision={revision}
+          onError={() => setFailedUrl(url)}
+        />
+      </div>
+    </MediaActions>
   );
 }
 
@@ -1538,6 +1561,72 @@ export default function FilePreviewPanel({
     canOperateHost &&
     (environmentId === primaryEnvironmentId || environmentId === hostEnvironmentId);
 
+  const revealInFileManagerLabel =
+    canOpenWithDefaultApp && serverConfig?.shellRevealInFileManager === true
+      ? serverConfig.shellRevealInFileManagerKind === undefined
+        ? revealInFileExplorerLabelForOs(serverConfig.environment.platform.os, m)
+        : revealInFileExplorerLabelForKind(serverConfig.shellRevealInFileManagerKind, m)
+      : undefined;
+
+  const [savingHostFile, setSavingHostFile] = useState(false);
+  const canSaveHostFile =
+    !isFolder &&
+    attachment === undefined &&
+    absolutePath !== null &&
+    canReadFiles &&
+    environmentHttpBaseUrl !== null;
+
+  const handleRevealInFileManager = () => {
+    if (!revealInFileManagerLabel || !absolutePath) return;
+    void (async () => {
+      const result = await openInEditor({
+        environmentId,
+        input: { cwd: absolutePath, editor: "file-manager", reveal: true },
+      });
+      if (result._tag === "Success" || isAtomCommandInterrupted(result)) {
+        return;
+      }
+      const error = squashAtomCommandFailure(result);
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt("Unable to reveal file"),
+          description: errorToastDescription(error),
+        }),
+      );
+    })();
+  };
+
+  const handleSaveHostFile = () => {
+    if (!canSaveHostFile || !absolutePath || !environmentHttpBaseUrl || savingHostFile) return;
+    setSavingHostFile(true);
+    void (async () => {
+      const resource = hostFileDownloadResource({
+        threadRef,
+        workspaceRoot: cwd,
+        absolutePath,
+      });
+      const result = await createAssetUrl({ environmentId, input: { resource } });
+      if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+      const url = resolveAssetUrl(environmentHttpBaseUrl, result.value.relativeUrl);
+      if (!url) throw new Error(gt("The environment returned an invalid media URL."));
+      const fileName = absolutePath.split(/[\\/]/).at(-1) || "file";
+      await downloadFile(url, fileName);
+    })()
+      .catch((cause: unknown) => {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt("Could not save file"),
+            description: thrownErrorMessage(cause, m) ?? gt("Please try again."),
+          }),
+        );
+      })
+      .finally(() => {
+        setSavingHostFile(false);
+      });
+  };
+
   const handleOpenWithDefaultApp = () => {
     if (!canOpenWithDefaultApp || !absolutePath) return;
     void (async () => {
@@ -1653,6 +1742,20 @@ export default function FilePreviewPanel({
               onPress={handleOpenWithDefaultApp}
             >
               <ExternalLinkIcon className="size-3.5" />
+            </FileSurfaceAction>
+          ) : null}
+          {revealInFileManagerLabel ? (
+            <FileSurfaceAction label={revealInFileManagerLabel} onPress={handleRevealInFileManager}>
+              <FolderOpenIcon className="size-3.5" />
+            </FileSurfaceAction>
+          ) : null}
+          {canSaveHostFile ? (
+            <FileSurfaceAction
+              label={savingHostFile ? gt("Preparing file…") : gt("Save file")}
+              disabled={savingHostFile}
+              onPress={handleSaveHostFile}
+            >
+              <DownloadIcon className="size-3.5" />
             </FileSurfaceAction>
           ) : null}
           {canToggleRendered && renderedMode ? (

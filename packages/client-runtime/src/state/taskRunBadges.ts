@@ -11,6 +11,8 @@ export interface TaskRunBadgeItem {
   readonly completedAt: string | null;
   readonly threadId: string | null;
   readonly threadLastVisitedAt: string | null;
+  readonly threadUpdatedAt?: string | null | undefined;
+  readonly threadLatestRunCompletedAt?: string | null | undefined;
   readonly environmentId: string | null;
 }
 
@@ -67,7 +69,13 @@ export function getTaskRunActivityAt(
 export function isTaskRunUnread(
   run: Pick<
     TaskRunBadgeItem,
-    "status" | "completedAt" | "startedAt" | "scheduledAt" | "threadLastVisitedAt"
+    | "status"
+    | "completedAt"
+    | "startedAt"
+    | "scheduledAt"
+    | "threadLastVisitedAt"
+    | "threadUpdatedAt"
+    | "threadLatestRunCompletedAt"
   >,
   options?: {
     readonly localOverride?: TaskRunLocalReadOverride | null | undefined;
@@ -111,7 +119,26 @@ export function isTaskRunUnread(
     }
   }
   if (latestVisitedMs !== -Infinity) {
-    return activityMs > latestVisitedMs;
+    if (latestVisitedMs >= activityMs) {
+      return false;
+    }
+    // Reading a scheduled conversation inside Bot View records thread.lastVisitedAt
+    // at the thread's own updatedAt, while ScheduleOccurrence.completedAt is persisted
+    // slightly afterwards. Once the visit watermark catches up to the thread's latest
+    // activity at or after this run started, the run has been read.
+    const threadActivityMs = Math.max(
+      parseIsoMs(run.threadUpdatedAt),
+      parseIsoMs(run.threadLatestRunCompletedAt),
+    );
+    const runStartMs = parseIsoMs(run.startedAt) || parseIsoMs(run.scheduledAt);
+    if (
+      threadActivityMs > 0 &&
+      latestVisitedMs >= threadActivityMs &&
+      (runStartMs <= 0 || latestVisitedMs >= runStartMs)
+    ) {
+      return false;
+    }
+    return true;
   }
   return true;
 }

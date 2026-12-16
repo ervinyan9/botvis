@@ -23,6 +23,7 @@ import {
   getDesktopUpdateIdleTooltip,
   getDesktopUpdateInstallConfirmationMessage,
   isDesktopUpdateButtonDisabled,
+  isDesktopUpdateCheckBusy,
   resolveDesktopUpdateButtonAction,
   shouldShowArm64IntelBuildWarning,
   shouldToastDesktopUpdateActionResult,
@@ -339,7 +340,7 @@ function SidebarUpdateControl() {
     const appCheck = bridge
       .checkForUpdate()
       .then((result) => {
-        if (result.checked) return;
+        if (result.checked || isDesktopUpdateCheckBusy(result.state)) return;
         toastManager.add(
           stackedThreadToast({
             type: "error",

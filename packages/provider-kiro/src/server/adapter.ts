@@ -527,10 +527,29 @@ function extractKiroSubagentUpdate(tool: AcpToolCallState): AcpAdapterV2Subagent
  * again. (Request ID: …)"). Show it instead of the generic failure text;
  * makeProviderFailure bounds and redacts it.
  */
+function isKiroModelUnavailableRequestError(error: EffectAcpErrors.AcpRequestError): boolean {
+  if (
+    typeof error.data === "object" &&
+    error.data !== null &&
+    "errorType" in error.data &&
+    error.data.errorType === "InvalidModelError"
+  ) {
+    return true;
+  }
+  return /\bmodel\b.*\bnot available\b/iu.test(error.errorMessage);
+}
+
 function kiroPromptFailure(cause: unknown) {
   return makeProviderFailure({
     cause,
-    ...(isAcpRequestError(cause) ? { message: cause.errorMessage, code: String(cause.code) } : {}),
+    ...(isAcpRequestError(cause)
+      ? {
+          message: cause.errorMessage,
+          code: isKiroModelUnavailableRequestError(cause)
+            ? "model_unavailable"
+            : String(cause.code),
+        }
+      : {}),
     class: "provider_error",
   });
 }

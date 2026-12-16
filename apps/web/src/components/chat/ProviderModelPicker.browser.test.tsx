@@ -1,5 +1,7 @@
 import {
+  AuthOrchestrationReadScope,
   DEFAULT_CLIENT_SETTINGS,
+  EnvironmentId,
   ProviderDriverKind,
   ProviderInstanceId,
   type ModelSelection,
@@ -15,6 +17,11 @@ import { render } from "../../../test/render";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { ProviderModelPicker } from "./ProviderModelPicker";
+
+vi.mock(import("../../state/session"), async (original) => ({
+  ...(await original()),
+  useEnvironmentScope: (id, scope) => id !== null && scope === AuthOrchestrationReadScope,
+}));
 
 it("keeps each registry image when adding a model from another ACP agent", async () => {
   const icons = [
@@ -385,7 +392,7 @@ it("groups multiple accounts of one provider under one sidebar icon and switches
       installed: true,
       version: null,
       status: "ready",
-      auth: { status: "authenticated" },
+      auth: { status: "authenticated", email: "claude@example.com" },
       checkedAt: "2026-01-01T00:00:00.000Z",
       models: [{ slug: "claude-opus", name: "Claude Opus", isCustom: false, capabilities: {} }],
       slashCommands: [],
@@ -403,7 +410,7 @@ it("groups multiple accounts of one provider under one sidebar icon and switches
       <>
         <output aria-label="Active instance">{active.instanceId}</output>
         <ProviderModelPicker
-          environmentId={null}
+          environmentId={EnvironmentId.make("env:test")}
           activeInstanceId={active.instanceId}
           model={active.model}
           lockedProvider={null}
@@ -438,6 +445,15 @@ it("groups multiple accounts of one provider under one sidebar icon and switches
   await expect
     .element(screen.getByRole("status", { name: "Active instance" }))
     .toHaveTextContent("codex_backup");
+
+  // A single account keeps its status row even before the first quota snapshot arrives.
+  await page.getByRole("button", { name: "Claude", exact: true }).click();
+  await expect.element(page.getByRole("option", { name: /Claude Opus/ })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Refresh quota" })).toBeEnabled();
+  await expect.element(page.getByText("claude@example.com")).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: /Switch account/ }))
+    .not.toBeInTheDocument();
 
   await page.getByRole("button", { name: "Agent settings", exact: true }).click();
   await vi.waitFor(() => {

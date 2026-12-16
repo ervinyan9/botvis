@@ -13,7 +13,12 @@ import { Button } from "~/components/ui/button";
 import ChatView, { type ChatViewBotModeConfig } from "~/components/ChatView";
 import { SessionErrorBoundary } from "~/components/SessionErrorBoundary";
 import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
+import { subscribeDocumentReturn } from "~/lib/documentActivity";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useQuietThreadProjection } from "~/state/entities";
+import { environmentThreadShells, threadEnvironment } from "~/state/threads";
+import { useAtomCommand } from "~/state/use-atom-command";
+import { useUiStateStore } from "~/uiStateStore";
 
 import type { BotRosterItem } from "../api.ts";
 import { useBotvisApi, useBotvisEnvironmentId } from "../context/BotvisContext.tsx";
@@ -21,8 +26,11 @@ import { isScheduleChildConversationId } from "../hubSelection.ts";
 import { BOTVIS_V02_LABELS, useBotvisLocale, useBotvisText } from "../i18n.ts";
 import { BotChatChangedFilesDrawer } from "./BotChatChangedFilesDrawer.tsx";
 import { aggregateThreadChangedFiles } from "./BotChatChangedFilesDrawer.logic.ts";
+import { isThreadStatusRunning } from "./botLiveStatus.logic.ts";
+import { dismissScheduleAlertKeys } from "./BotTaskStatusBar.logic.ts";
 import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
 import { resolveBotCharacterState } from "./BotvisSidebarSection.logic.ts";
+import { buildViewedConversationReadPlan } from "./BotvisTasksSidebarSection.logic.ts";
 import { BotModeSidebarStatusPanel, useBotvisThreadContext } from "./BotvisThreadIntegration.tsx";
 import {
   convertLegacyMessagesToTimelineEntries,
@@ -31,6 +39,11 @@ import {
 } from "./BotvisThreadIntegration.logic.ts";
 import { useScheduleExecutorContext } from "./ScheduleExecutorControls.tsx";
 import { ScheduleRunContextBanner } from "./ScheduleRunContextBanner.tsx";
+import {
+  getTaskRunReadState,
+  setTaskRunReadOverrides,
+  useBotvisSchedulesSnapshot,
+} from "./taskRunReadStateStore.ts";
 import { resolveBotRuntimeMode } from "../permissionMode.ts";
 import { findProviderEntryForSelection } from "./scheduleExecutor.logic.ts";
 
@@ -229,6 +242,122 @@ export function BotvisBotChatView({
   );
 
   const activeThreadId = isDraft ? draftThreadId : resolvedServerThreadId!;
+  const { occurrences: scheduleOccurrences, loaded: schedulesLoaded } =
+    useBotvisSchedulesSnapshot();
+  const visitThreadMutation = useAtomCommand(threadEnvironment.visit, {
+    reportFailure: false,
+  });
+  const lastEnteredConversationRef = useRef<string | null>(null);
+  const markedTaskReceiptKeysRef = useRef<Set<string>>(new Set());
+
+  const syncViewedScheduleRunsRead = useCallback(
+    (options: { readonly clearManualUnread: boolean }) => {
+      if (isDraft || !effectiveConversationId || !primaryEnvId) return;
+      const liveShell = appAtomRegistry.get(
+        environmentThreadShells.threadShellAtom({
+          environmentId: primaryEnvId,
+          threadId: activeThreadId,
+        }),
+      );
+      const scopedKey = `${primaryEnvId}:${activeThreadId}`;
+      const localVisitedAt = useUiStateStore.getState().threadLastVisitedAtById[scopedKey];
+      const serverVisitedAt = liveShell?.lastVisitedAt ?? null;
+      const serverVisitedMs = serverVisitedAt ? Date.parse(serverVisitedAt) : Number.NaN;
+      const localVisitedMs = localVisitedAt ? Date.parse(localVisitedAt) : Number.NaN;
+      const effectiveThreadLastVisitedAt =
+        !Number.isNaN(localVisitedMs) &&
+        (Number.isNaN(serverVisitedMs) || localVisitedMs > serverVisitedMs)
+          ? localVisitedAt
+          : serverVisitedAt;
+
+      const plan = buildViewedConversationReadPlan({
+        conversationId: effectiveConversationId,
+        threadId: String(activeThreadId),
+        threadLastVisitedAt: effectiveThreadLastVisitedAt,
+        threadUpdatedAt: liveShell?.updatedAt ?? null,
+        threadLatestRunCompletedAt: liveShell?.latestRun?.completedAt ?? null,
+        threadIsRunning: isThreadStatusRunning(liveShell?.runtime?.status),
+        occurrences: scheduleOccurrences,
+        localRunReadState: getTaskRunReadState(),
+        clearManualUnread: options.clearManualUnread,
+      });
+
+      if (Object.keys(plan.readOverrides).length > 0) {
+        setTaskRunReadOverrides(plan.readOverrides);
+      }
+      if (plan.visitAtIso) {
+        useUiStateStore.getState().markThreadVisited(scopedKey, plan.visitAtIso);
+        if (liveShell !== null) {
+          void visitThreadMutation({
+            environmentId: primaryEnvId,
+            input: {
+              threadId: activeThreadId,
+              visitedAt: plan.visitAtIso,
+            },
+          });
+        }
+      }
+      if (plan.botvisScheduleAlertKeys.length > 0) {
+        dismissScheduleAlertKeys(plan.botvisScheduleAlertKeys);
+      }
+      if (plan.rootTaskIds.length > 0) {
+        const pendingTaskIds = plan.rootTaskIds.filter((taskId) => {
+          const receiptKey = `${taskId}:${plan.visitAtIso ?? "read"}`;
+          if (markedTaskReceiptKeysRef.current.has(receiptKey)) return false;
+          markedTaskReceiptKeysRef.current.add(receiptKey);
+          return true;
+        });
+        if (pendingTaskIds.length > 0) {
+          void api.markTasksRead(pendingTaskIds).catch(() => undefined);
+        }
+      }
+    },
+    [
+      activeThreadId,
+      api,
+      effectiveConversationId,
+      isDraft,
+      primaryEnvId,
+      scheduleOccurrences,
+      visitThreadMutation,
+    ],
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs scheduled task run read state when the user views its dedicated conversation inside Bot View
+  useEffect(() => {
+    if (isDraft || !effectiveConversationId || !primaryEnvId) {
+      lastEnteredConversationRef.current = null;
+      return;
+    }
+    const markVisible = () => {
+      if (
+        typeof document !== "undefined" &&
+        (document.visibilityState !== "visible" || !document.hasFocus())
+      ) {
+        return;
+      }
+      const isFreshEntry = lastEnteredConversationRef.current !== effectiveConversationId;
+      if (isFreshEntry && (schedulesLoaded || scheduleOccurrences.length > 0)) {
+        lastEnteredConversationRef.current = effectiveConversationId;
+      }
+      syncViewedScheduleRunsRead({ clearManualUnread: isFreshEntry });
+    };
+
+    markVisible();
+    return subscribeDocumentReturn(markVisible);
+  }, [
+    effectiveConversationId,
+    isDraft,
+    primaryEnvId,
+    scheduleOccurrences.length,
+    schedulesLoaded,
+    syncViewedScheduleRunsRead,
+  ]);
+
+  const handleConversationInteract = useCallback(() => {
+    onConversationInteract?.();
+    syncViewedScheduleRunsRead({ clearManualUnread: true });
+  }, [onConversationInteract, syncViewedScheduleRunsRead]);
 
   const composerDraftTarget = useMemo(
     () =>
@@ -499,8 +628,8 @@ export function BotvisBotChatView({
   return (
     <div
       className="flex min-h-0 flex-1 overflow-hidden"
-      onPointerDownCapture={onConversationInteract}
-      onKeyDownCapture={onConversationInteract}
+      onPointerDownCapture={handleConversationInteract}
+      onKeyDownCapture={handleConversationInteract}
     >
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {effectiveConversationId && isScheduleChildConversationId(effectiveConversationId) ? (

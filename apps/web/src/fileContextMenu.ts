@@ -1,19 +1,31 @@
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { resolveAssetUrl } from "@t3tools/client-runtime/state/assets";
 import {
+  squashAtomCommandFailure,
+  type AtomCommandResult,
+} from "@t3tools/client-runtime/state/runtime";
+import {
+  AuthFilesystemReadScope,
   EDITORS,
   type ContextMenuItem,
   type EditorId,
   type EnvironmentId,
 } from "@t3tools/contracts";
 
+import { hostFileDownloadResource } from "./components/files/filePreviewMode";
+import { downloadFile } from "./components/media/mediaContent";
 import { resolveDiffPathForWorkspace } from "./diffFileActions";
 import {
   revealInFileExplorerLabelForKind,
   revealInFileExplorerLabelForOs,
 } from "~/components/preview/fileExplorerLabel";
 import { readLocalApi } from "./localApi";
+import { assetEnvironment } from "./state/assets";
 import { serverEnvironment } from "./state/server";
+import { readEnvironmentScope, readPreparedConnection } from "./state/session";
 import { shellEnvironment } from "./state/shell";
 import { useAtomCommand } from "./state/use-atom-command";
+import { useAtomQueryRunner } from "./state/use-atom-query-runner";
 import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
 import { toastManager } from "./components/ui/toast";
 import { useAtomValue } from "@effect/atom-react";
@@ -23,6 +35,7 @@ import type { MessageResolver } from "./i18n/messages";
 
 export type FileContextMenuAction =
   | "reveal-in-folder"
+  | "save-file"
   | "open"
   /** Submenu parent; never the activated id. */
   | "open-with"
@@ -34,6 +47,7 @@ export interface FileContextMenuTarget {
   readonly filePath: string;
   readonly workspaceRoot: string | undefined;
   readonly repositoryRoot?: string | undefined;
+  readonly isDirectory?: boolean | undefined;
 }
 
 export function resolveFileContextMenuAbsolutePath(target: FileContextMenuTarget): string | null {
@@ -56,11 +70,13 @@ const EDITOR_LABEL_BY_ID = new Map(EDITORS.map((editor) => [editor.id, editor.la
 export interface FileContextMenuCapabilities {
   readonly revealLabel: string | undefined;
   readonly canOpenDefault: boolean;
+  readonly canSaveFile: boolean;
   readonly editorIds: ReadonlyArray<EditorId>;
 }
 
 function buildFileContextMenuItems(input: {
   readonly hasAbsolutePath: boolean;
+  readonly isDirectory?: boolean | undefined;
   readonly capabilities: FileContextMenuCapabilities;
   readonly resolve: MessageResolver;
 }): readonly ContextMenuItem<FileContextMenuAction>[] {
@@ -80,6 +96,13 @@ function buildFileContextMenuItems(input: {
       icon: "folder-tree",
     });
   }
+  if (!input.isDirectory && input.capabilities.canSaveFile) {
+    items.push({
+      id: "save-file",
+      label: input.resolve(msg("Save file")),
+      icon: "download",
+    });
+  }
   const editorIds = input.capabilities.editorIds.filter((id) => id !== "file-manager");
   if (editorIds.length > 0) {
     items.push({
@@ -94,8 +117,58 @@ function buildFileContextMenuItems(input: {
   return items;
 }
 
+async function saveHostFileFromContextMenu(input: {
+  readonly environmentId: EnvironmentId;
+  readonly absolutePath: string;
+  readonly workspaceRoot: string | undefined;
+  readonly createAssetUrl: (target: {
+    readonly environmentId: EnvironmentId;
+    readonly input: { readonly resource: ReturnType<typeof hostFileDownloadResource> };
+  }) => Promise<AtomCommandResult<{ readonly relativeUrl: string }, unknown>>;
+  readonly resolve: MessageResolver;
+}): Promise<void> {
+  const { environmentId, absolutePath, workspaceRoot, createAssetUrl, resolve } = input;
+  const progressToast = toastManager.add({
+    type: "loading",
+    title: resolve(msg("Preparing file…")),
+  });
+  try {
+    if (!readEnvironmentScope(environmentId, AuthFilesystemReadScope)) {
+      throw new Error(resolve(msg("This connection cannot read host files.")));
+    }
+    const connection = readPreparedConnection(environmentId);
+    if (!connection) {
+      throw new Error(resolve(msg("Reconnect to this environment and try again.")));
+    }
+    const resource = hostFileDownloadResource({
+      threadRef: undefined,
+      workspaceRoot: workspaceRoot ?? "",
+      absolutePath,
+    });
+    const result = await createAssetUrl({ environmentId, input: { resource } });
+    if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+    const url = resolveAssetUrl(connection.httpBaseUrl, result.value.relativeUrl);
+    if (!url) {
+      throw new Error(resolve(msg("The environment returned an invalid media URL.")));
+    }
+    const fileName = absolutePath.split(/[\\/]/).at(-1) || "file";
+    await downloadFile(url, fileName);
+    toastManager.close(progressToast);
+  } catch (cause) {
+    toastManager.update(progressToast, {
+      type: "error",
+      title: resolve(msg("Could not save file")),
+      description: thrownErrorMessage(cause, resolve) ?? absolutePath,
+    });
+  }
+}
+
 export function useFileContextMenu(environmentId: EnvironmentId | null) {
   const openInEditor = useAtomCommand(shellEnvironment.openInEditor, { reportFailure: false });
+  const createAssetUrl = useAtomQueryRunner(assetEnvironment.createUrl, {
+    reportFailure: false,
+    refresh: true,
+  });
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const resolve = useMessages();
 
@@ -111,6 +184,8 @@ export function useFileContextMenu(environmentId: EnvironmentId | null) {
           : revealInFileExplorerLabelForKind(serverConfig.shellRevealInFileManagerKind, resolve)
         : undefined,
     canOpenDefault: availableEditors.includes("file-manager"),
+    canSaveFile:
+      environmentId !== null && readEnvironmentScope(environmentId, AuthFilesystemReadScope),
     editorIds: availableEditors,
   };
 
@@ -120,6 +195,18 @@ export function useFileContextMenu(environmentId: EnvironmentId | null) {
   ): Promise<void> => {
     const absolutePath = resolveFileContextMenuAbsolutePath(target);
     if (absolutePath === null || environmentId === null) return;
+
+    if (action === "save-file") {
+      if (target.isDirectory) return;
+      await saveHostFileFromContextMenu({
+        environmentId,
+        absolutePath,
+        workspaceRoot: target.workspaceRoot,
+        createAssetUrl,
+        resolve,
+      });
+      return;
+    }
 
     const reveal = action === "reveal-in-folder";
     const editor =
@@ -156,6 +243,7 @@ export function useFileContextMenu(environmentId: EnvironmentId | null) {
     const api = readLocalApi();
     const items = buildFileContextMenuItems({
       hasAbsolutePath: resolveFileContextMenuAbsolutePath(target) !== null,
+      isDirectory: target.isDirectory,
       capabilities,
       resolve,
     });
@@ -169,6 +257,7 @@ export function useFileContextMenu(environmentId: EnvironmentId | null) {
     buildItems: (target: FileContextMenuTarget) =>
       buildFileContextMenuItems({
         hasAbsolutePath: resolveFileContextMenuAbsolutePath(target) !== null,
+        isDirectory: target.isDirectory,
         capabilities,
         resolve,
       }),

@@ -34,8 +34,8 @@ interface ChatCanvasStoreState {
 const INITIAL_MEASUREMENTS: ChatCanvasMeasurements = {
   width: 0,
   height: 0,
-  padding: 48,
-  maxChatWidth: 768,
+  padding: 20,
+  maxChatWidth: 1152,
   minChatWidth: 640,
   composerHeight: 0,
   timelineGutter: 0,

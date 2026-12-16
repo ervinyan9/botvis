@@ -2830,7 +2830,7 @@ const BotvisSearchMemoriesTool = Tool.dynamic("botvis_search_memories", {
 
 const BotvisSwarmTool = Tool.dynamic("botvis_swarm", {
   description:
-    "Launch a batch with goal and 2-6 independent tasks. In project threads omit projectId to use the thread's current checkout. For other projects or Bot chat use projectId from botvis_list_projects. Use research:true only for non-editing tasks. Edits get isolated worktrees, verification and local merge. On completion wakes pass only swarmId to advance.",
+    "Launch a Fleet batch with goal and 2-24 independent tasks; the server manages concurrent execution slots (default maxConcurrency 6, up to 12) and queues overflow automatically. In project threads omit projectId to use the thread's current checkout; in Bot chat use projectId from botvis_list_projects. Use research:true for read-only or data-processing tasks; depth-1 research subagents may fan out one additional research layer (max depth 2). Edits get isolated worktrees, verification, and local merge at depth 1 only. On completion wakes pass swarmId to advance, promote queued tasks, and auto-retry transient failures; pass retryFailed:true or retryIndices to retry specific failed tasks.",
   parameters: Schema.toJsonSchemaDocument(SwarmInput).schema,
   success: McpSchema.CallToolResult,
   failure: OrchestratorMcpFailure,

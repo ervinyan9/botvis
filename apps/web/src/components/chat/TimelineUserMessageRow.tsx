@@ -992,22 +992,35 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
             {!mediaAboveText && mediaBlock}
             {userAudio.length > 0 ? (
               <div className={cn("flex max-w-full flex-col gap-1", !audioOnly && "mb-2")}>
-                {userAudio.map((file) => (
-                  <InlineAudioPreview
-                    key={file.id}
-                    name={file.name}
-                    variant={audioOnly ? "bubble" : "chip"}
-                    environmentId={ctx.activeThreadEnvironmentId}
-                    resource={{
-                      _tag: "attachment",
-                      attachmentId: file.id,
-                      fileName: file.name,
-                      mimeType: file.mimeType,
-                      disposition: "inline",
-                    }}
-                    onOpen={() => ctx.onFileOpen(file)}
-                  />
-                ))}
+                {userAudio.map((file) => {
+                  const resource = {
+                    _tag: "attachment" as const,
+                    attachmentId: file.id,
+                    fileName: file.name,
+                    mimeType: file.mimeType,
+                    disposition: "inline" as const,
+                  };
+                  return (
+                    <InlineAudioPreview
+                      key={file.id}
+                      name={file.name}
+                      variant={audioOnly ? "bubble" : "chip"}
+                      environmentId={ctx.activeThreadEnvironmentId}
+                      resource={resource}
+                      actionsSource={{
+                        kind: "audio",
+                        name: file.name,
+                        src: null,
+                        environmentId: ctx.activeThreadEnvironmentId,
+                        asset: {
+                          environmentId: ctx.activeThreadEnvironmentId,
+                          resource: { ...resource, disposition: "attachment" },
+                        },
+                      }}
+                      onOpen={() => ctx.onFileOpen(file)}
+                    />
+                  );
+                })}
               </div>
             ) : null}
             {fileCardsOnly ? (
