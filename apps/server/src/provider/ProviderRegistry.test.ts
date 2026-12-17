@@ -899,16 +899,32 @@ it.layer(
             ),
           );
 
-          const timeoutStatus = yield* checkCodexProviderStatus(defaultCodexSettings, () =>
-            Effect.fail(
-              new CodexErrors.CodexAppServerRequestError({
-                code: -32603,
-                method: "account/read",
-                errorMessage: "workspace routing discovery timed out",
-              }),
-            ),
-          ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+          const firstTimeoutAttempt = yield* Deferred.make<void>();
+          let timeoutAttempts = 0;
+          const timeoutFiber = yield* checkCodexProviderStatus(defaultCodexSettings, () =>
+            Effect.suspend(() => {
+              timeoutAttempts += 1;
+              return Deferred.succeed(firstTimeoutAttempt, undefined).pipe(
+                Effect.andThen(
+                  Effect.fail(
+                    new CodexErrors.CodexAppServerRequestError({
+                      code: -32603,
+                      method: "account/read",
+                      errorMessage: "workspace routing discovery timed out",
+                    }),
+                  ),
+                ),
+              );
+            }),
+          ).pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            Effect.forkChild,
+          );
+          yield* Deferred.await(firstTimeoutAttempt);
+          yield* TestClock.adjust("1500 millis");
+          const timeoutStatus = yield* Fiber.join(timeoutFiber);
 
+          assert.strictEqual(timeoutAttempts, 2);
           assert.strictEqual(timeoutStatus.status, "error");
           assert.strictEqual(timeoutStatus.installed, true);
           assert.strictEqual(timeoutStatus.version, "0.178.0");
@@ -921,16 +937,21 @@ it.layer(
           assert.match(timeoutStatus.message ?? "", /WPAD/);
           assert.match(timeoutStatus.message ?? "", /respect_system_proxy/);
 
+          let unauthorizedAttempts = 0;
           const unauthorizedStatus = yield* checkCodexProviderStatus(defaultCodexSettings, () =>
-            Effect.fail(
-              new CodexErrors.CodexAppServerRequestError({
-                code: -32603,
-                method: "account/read",
-                errorMessage: "unauthorized (401)",
-              }),
-            ),
+            Effect.suspend(() => {
+              unauthorizedAttempts += 1;
+              return Effect.fail(
+                new CodexErrors.CodexAppServerRequestError({
+                  code: -32603,
+                  method: "account/read",
+                  errorMessage: "unauthorized (401)",
+                }),
+              );
+            }),
           ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
 
+          assert.strictEqual(unauthorizedAttempts, 1);
           assert.strictEqual(unauthorizedStatus.status, "error");
           assert.strictEqual(unauthorizedStatus.installed, true);
           assert.match(
@@ -958,6 +979,19 @@ it.layer(
             ],
             slashCommands: [],
             skills: [],
+            usageLimits: {
+              checkedAt: "2026-12-17T03:00:00.000Z",
+              windows: [
+                {
+                  id: "primary",
+                  kind: "session",
+                  label: "Session",
+                  usedPercent: 25,
+                  windowDurationMins: 300,
+                  resetsAt: "2026-12-17T08:00:00.000Z",
+                },
+              ],
+            },
           };
           const toFull = (draft: typeof timeoutStatus): ServerProvider => ({
             ...draft,
@@ -965,7 +999,7 @@ it.layer(
             driver: basePrevious.driver,
           });
 
-          // Transient timeout over an authenticated account downgrades to warning and keeps auth + models.
+          // Transient timeout over an authenticated account downgrades to warning and keeps auth, models, and usage limits.
           const reconciledTimeout = reconcileCodexProbeSnapshot({
             previous: basePrevious,
             probed: toFull(timeoutStatus),
@@ -974,7 +1008,22 @@ it.layer(
           assert.strictEqual(reconciledTimeout.status, "warning");
           assert.deepStrictEqual(reconciledTimeout.auth, basePrevious.auth);
           assert.deepStrictEqual(reconciledTimeout.models, basePrevious.models);
+          assert.deepStrictEqual(reconciledTimeout.usageLimits, basePrevious.usageLimits);
           assert.match(reconciledTimeout.message ?? "", /Previous sign-in is still intact\./);
+
+          // First-time or unauthenticated probes surface the real error directly.
+          const reconciledUnauthenticated = reconcileCodexProbeSnapshot({
+            previous: {
+              ...basePrevious,
+              status: "warning",
+              auth: { status: "unknown" },
+            },
+            probed: toFull(timeoutStatus),
+            settingsChanged: false,
+          });
+          assert.strictEqual(reconciledUnauthenticated.status, "error");
+          assert.strictEqual(reconciledUnauthenticated.auth.status, "unknown");
+          assert.match(reconciledUnauthenticated.message ?? "", /WPAD/);
 
           // 401 errors and explicit settings changes are NOT masked as preserved auth.
           const reconciledUnauthorized = reconcileCodexProbeSnapshot({
@@ -992,6 +1041,118 @@ it.layer(
           });
           assert.strictEqual(reconciledSettingsChanged.status, "error");
           assert.strictEqual(reconciledSettingsChanged.auth.status, "unknown");
+        }),
+    );
+
+    it.effect(
+      "retries once after a transient account/read timeout and skips retry on non-transient failures",
+      () =>
+        Effect.gen(function* () {
+          const spawner = ChildProcessSpawner.make(() =>
+            Effect.succeed(
+              ChildProcessSpawner.makeHandle(
+                mockHandle({ stdout: "codex-cli 0.178.0\n", stderr: "", code: 0 }),
+              ),
+            ),
+          );
+
+          const firstAttemptDone = yield* Deferred.make<void>();
+          let recoveryAttempts = 0;
+          const recoveryFiber = yield* checkCodexProviderStatus(defaultCodexSettings, () =>
+            Effect.suspend(() => {
+              recoveryAttempts += 1;
+              if (recoveryAttempts === 1) {
+                return Deferred.succeed(firstAttemptDone, undefined).pipe(
+                  Effect.andThen(
+                    Effect.fail(
+                      new CodexErrors.CodexAppServerRequestError({
+                        code: -32603,
+                        method: "account/read",
+                        errorMessage: "workspace routing discovery timed out",
+                      }),
+                    ),
+                  ),
+                );
+              }
+              return Effect.succeed(makeCodexProbeSnapshot());
+            }),
+          ).pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            Effect.forkChild,
+          );
+
+          yield* Deferred.await(firstAttemptDone);
+          yield* TestClock.adjust("1499 millis");
+          assert.strictEqual(recoveryAttempts, 1);
+          yield* TestClock.adjust("1 millis");
+          const recovered = yield* Fiber.join(recoveryFiber);
+
+          assert.strictEqual(recoveryAttempts, 2);
+          assert.strictEqual(recovered.status, "ready");
+          assert.strictEqual(recovered.auth.status, "authenticated");
+          assert.isUndefined(recovered.message);
+
+          const reconciledRecovered = reconcileCodexProbeSnapshot({
+            previous: {
+              ...recovered,
+              instanceId: ProviderInstanceId.make("codex"),
+              driver: ProviderDriverKind.make("codex"),
+            },
+            probed: {
+              ...recovered,
+              instanceId: ProviderInstanceId.make("codex"),
+              driver: ProviderDriverKind.make("codex"),
+            },
+            settingsChanged: false,
+          });
+          assert.strictEqual(reconciledRecovered.status, "ready");
+          assert.strictEqual(reconciledRecovered.auth.status, "authenticated");
+          assert.isUndefined(reconciledRecovered.message);
+
+          const nonTransientCases: ReadonlyArray<{
+            readonly label: string;
+            readonly error: CodexErrors.CodexAppServerError;
+          }> = [
+            {
+              label: "auth failure mentioning timeout",
+              error: new CodexErrors.CodexAppServerRequestError({
+                code: -32603,
+                method: "account/read",
+                errorMessage: "401 unauthorized: request timed out",
+              }),
+            },
+            {
+              label: "process exit",
+              error: new CodexErrors.CodexAppServerProcessExitedError({ code: 1 }),
+            },
+            {
+              label: "spawn failure",
+              error: new CodexErrors.CodexAppServerSpawnError({
+                command: "codex app-server",
+                cause: new Error("spawn ENOENT"),
+              }),
+            },
+            {
+              label: "non-account/read RPC timeout",
+              error: new CodexErrors.CodexAppServerRequestError({
+                code: -32603,
+                method: "initialize",
+                errorMessage: "request timed out",
+              }),
+            },
+          ];
+
+          for (const testCase of nonTransientCases) {
+            let attempts = 0;
+            const status = yield* checkCodexProviderStatus(defaultCodexSettings, () =>
+              Effect.suspend(() => {
+                attempts += 1;
+                return Effect.fail(testCase.error);
+              }),
+            ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+            assert.strictEqual(attempts, 1, testCase.label);
+            assert.strictEqual(status.status, "error", testCase.label);
+          }
         }),
     );
 
