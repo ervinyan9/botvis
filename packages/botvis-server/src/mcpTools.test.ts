@@ -11,9 +11,11 @@ import {
   ScheduledTaskId,
 } from "@t3tools/contracts";
 import { McpSchema, McpServer } from "effect/ai";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
 import { describe, expect } from "vite-plus/test";
 import { readInboxProposal, type DomainEvent } from "@botvis/contracts";
 import { ScheduledTaskService } from "../../../apps/server/src/scheduledTasks/ScheduledTaskService.ts";
@@ -27,8 +29,13 @@ import {
 import { ProjectService } from "../../../apps/server/src/project/ProjectService.ts";
 import { ServerSettingsService } from "../../../apps/server/src/serverSettings.ts";
 
-import { buildChatTurnPrompt, buildProjectTaskPrompt } from "./chatBridge.ts";
 import {
+  buildChatTurnPrompt,
+  buildProjectTaskPrompt,
+  deliverBotTaskCompletionWake,
+} from "./chatBridge.ts";
+import {
+  BOT_DISPATCH_WAKE_NEXT,
   BotvisMcpToolsLive,
   createBotvisSchedule,
   deleteBotvisSchedule,
@@ -1659,6 +1666,687 @@ describe("botvis MCP tools & clean prompt builders", () => {
               expect(blocked.isError).toBe(true);
             }
           }).pipe(Effect.provide(layer));
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.effect(
+    "supports opt-in wake_caller completion callbacks for botvis_dispatch_bot_task across bot and project threads",
+    () =>
+      Effect.gen(function* () {
+        const { tmpDir, cp, alpha, beta } = setupControlPlaneWithProjects();
+        const waitForTask = (
+          taskId: string,
+          predicate: (task: NonNullable<ReturnType<typeof cp.store.inbox.getTask>>) => boolean,
+        ) =>
+          Effect.gen(function* () {
+            const current = cp.store.inbox.getTask(taskId);
+            if (current && predicate(current)) return current;
+            const done =
+              yield* Deferred.make<NonNullable<ReturnType<typeof cp.store.inbox.getTask>>>();
+            const unsub = cp.subscribe((evt) => {
+              if (evt.aggregateId !== taskId || evt.type !== "task.updated") return;
+              const latest = cp.store.inbox.getTask(taskId);
+              if (latest && predicate(latest)) {
+                Deferred.doneUnsafe(done, Effect.succeed(latest));
+              }
+            });
+            try {
+              const afterSub = cp.store.inbox.getTask(taskId);
+              if (afterSub && predicate(afterSub)) return afterSub;
+              return yield* Deferred.await(done);
+            } finally {
+              unsub();
+            }
+          });
+
+        try {
+          const leadBot = cp.store.saveBot({
+            id: "bot-lead",
+            name: "Lead Bot",
+            role: "worker",
+            enabled: true,
+          });
+          const auditBot = cp.store.saveBot({
+            id: "bot-audit",
+            name: "Audit Bot",
+            role: "worker",
+            enabled: true,
+          });
+          const callerConv = cp.store.inbox.createConversation({
+            title: "Lead coordination",
+            scope: "bot",
+            botId: leadBot.id,
+          });
+          const callerBotThreadId = ThreadId.make(`botvis:conv:${callerConv.id}`);
+          const projectThreadId = ThreadId.make("thread-proj-alpha-wake");
+
+          const wakeDispatches: Array<Record<string, unknown>> = [];
+          const runOutcomes = new Map<
+            string,
+            {
+              readonly status: "completed" | "failed" | "cancelled";
+              readonly timedOut?: boolean;
+              readonly text: string;
+            }
+          >();
+          const runSeqByThread = new Map<string, string>();
+          let nextRunOutcome: {
+            readonly status: "completed" | "failed" | "cancelled";
+            readonly timedOut?: boolean;
+            readonly text: string;
+          } = { status: "completed", text: "Default reply" };
+          let runCounter = 0;
+
+          const shellOverrides = new Map<string, Record<string, unknown> | null>([
+            [
+              String(callerBotThreadId),
+              {
+                id: callerBotThreadId,
+                projectId: ProjectId.make("botvis-chat-project"),
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                status: "completed",
+                archivedAt: null,
+                deletedAt: null,
+              },
+            ],
+            [
+              String(projectThreadId),
+              {
+                id: projectThreadId,
+                projectId: ProjectId.make("t3-alpha"),
+                worktreePath: null,
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                status: "completed",
+                archivedAt: null,
+                deletedAt: null,
+              },
+            ],
+          ]);
+
+          const fakeProviders = Layer.mock(ProviderRegistry)({
+            getProviders: Effect.succeed([
+              {
+                instanceId: ProviderInstanceId.make("codex"),
+                driver: "codex",
+                enabled: true,
+                installed: true,
+                status: "ready",
+                models: [{ slug: "gpt-5.4", name: "GPT-5.4" }],
+              } as never,
+            ]),
+          });
+          const fakeProjects = Layer.mock(ProjectService)({
+            getById: () => Effect.succeedNone,
+            bootstrap: () =>
+              Effect.succeed({
+                project: {
+                  id: ProjectId.make("botvis-chat-project"),
+                  title: "Botvis",
+                  workspaceRoot: tmpDir,
+                },
+                created: false,
+              } as never),
+          });
+          const fakeProjectStore = Layer.mock(ProjectStoreV2)({
+            get: (pid) =>
+              Effect.succeed(
+                String(pid) === "t3-alpha"
+                  ? Option.some({
+                      projectId: pid,
+                      title: "alpha-web",
+                      workspaceRoot: alpha.workspaceRoot,
+                    } as never)
+                  : Option.none(),
+              ),
+          });
+          const fakeSettings = Layer.mock(ServerSettingsService)({
+            getSettings: Effect.succeed({
+              defaultRuntimeMode: "full-access",
+              defaultModelSelection: null,
+            } as never),
+          });
+          const fakeThreads = Layer.mock(ThreadManagementService)({
+            getThreadShell: (tid) => {
+              const key = String(tid);
+              if (shellOverrides.has(key)) {
+                return Effect.succeed(shellOverrides.get(key) as never);
+              }
+              return Effect.succeed(null);
+            },
+            getShellSnapshot: () => Effect.succeed({ threads: [], archivedThreads: [] } as never),
+            hasReceipt: () => Effect.succeed(false),
+            dispatch: (cmd: unknown) => {
+              const typed = cmd as Record<string, unknown>;
+              if (typed.type === "message.dispatch") {
+                wakeDispatches.push(typed);
+              }
+              return Effect.succeed({ sequence: wakeDispatches.length + 1 } as never);
+            },
+            sendToThread: (input) => {
+              runCounter += 1;
+              const runId = `run-wake-${runCounter}`;
+              runOutcomes.set(runId, nextRunOutcome);
+              runSeqByThread.set(String(input.threadId), runId);
+              return Effect.succeed({
+                run: { id: runId, status: "running" },
+                delivery: "started",
+              } as never);
+            },
+            streamDomainEvents: Stream.empty,
+            waitForThread: (input) => {
+              const runId = String(input.runId ?? runSeqByThread.get(String(input.threadId)) ?? "");
+              const plan = runOutcomes.get(runId) ?? { status: "completed", text: "" };
+              return Effect.succeed({
+                threadId: input.threadId,
+                run: { id: runId, status: plan.status } as never,
+                timedOut: Boolean(plan.timedOut),
+              });
+            },
+            getThreadRecords: (tid) => {
+              const runId = runSeqByThread.get(String(tid));
+              const plan = runId ? runOutcomes.get(runId) : undefined;
+              return Effect.succeed({
+                messages:
+                  plan && plan.text
+                    ? [
+                        {
+                          id: MessageId.make(`msg-${runId}`),
+                          role: "assistant",
+                          runId,
+                          text: plan.text,
+                        },
+                      ]
+                    : [],
+                runs: runId ? [{ id: runId, status: plan?.status ?? "completed" }] : [],
+                turnItems: [],
+              } as never);
+            },
+          });
+
+          const layer = Layer.mergeAll(
+            fakeProviders,
+            fakeProjects,
+            fakeProjectStore,
+            fakeSettings,
+            fakeThreads,
+          );
+
+          // 1. Default fire-and-forget leaves behavior unchanged (no next hint, no wake dispatched).
+          nextRunOutcome = { status: "completed", text: "Fire and forget done." };
+          const fireAndForget = yield* dispatchBotvisBotTask(
+            cp,
+            {
+              botId: auditBot.id,
+              title: "Silent audit",
+              prompt: "Run silent check",
+            },
+            String(callerBotThreadId),
+          ).pipe(Effect.provide(layer));
+          expect(fireAndForget.onCompleteMode).toBe("none");
+          expect("next" in fireAndForget).toBe(false);
+          const silentTask = yield* waitForTask(fireAndForget.taskId, (t) => t.status === "done");
+          expect(silentTask.metadata?.onCompleteMode).toBe("none");
+          expect(silentTask.metadata?.wakeDelivered).toBeUndefined();
+          expect(wakeDispatches).toHaveLength(0);
+
+          // 2. Opt-in wake_caller WITHOUT projectIds (launchBotvisChatTurn branch) wakes Bot caller on completion.
+          nextRunOutcome = { status: "completed", text: "Verdict: PASS. All 4 checks green." };
+          const wakeBotDone = yield* dispatchBotvisBotTask(
+            cp,
+            {
+              botId: auditBot.id,
+              title: "Compliance check",
+              prompt: "Audit the landing page copy",
+              onCompleteMode: "wake_caller",
+            },
+            String(callerBotThreadId),
+          ).pipe(Effect.provide(layer));
+          expect(wakeBotDone.launched).toBe(true);
+          expect(wakeBotDone.onCompleteMode).toBe("wake_caller");
+          expect("next" in wakeBotDone && wakeBotDone.next).toBe(BOT_DISPATCH_WAKE_NEXT);
+
+          const doneTask = yield* waitForTask(
+            wakeBotDone.taskId,
+            (t) => t.metadata?.wakeDelivered === true,
+          );
+          expect(doneTask.status).toBe("done");
+          expect(doneTask.metadata?.sourceThreadId).toBe(String(callerBotThreadId));
+          expect(doneTask.metadata?.sourceBotId).toBe(leadBot.id);
+          expect(doneTask.metadata?.wakeRound).toBe(1);
+          expect(doneTask.metadata?.maxAutoWakeRounds).toBe(3);
+
+          // Target conversation stays visible with bidirectional reference to caller.
+          const targetConv = cp.store.inbox.getConversation(wakeBotDone.conversationId);
+          expect(targetConv?.botId).toBe(auditBot.id);
+          const targetMsgs = cp.store.inbox.listRecentConversationMessages(
+            wakeBotDone.conversationId,
+            10,
+          );
+          expect(targetMsgs[0]?.metadata?.sourceThreadId).toBe(String(callerBotThreadId));
+
+          expect(wakeDispatches).toHaveLength(1);
+          const firstWake = wakeDispatches[0]!;
+          expect(firstWake.threadId).toBe(callerBotThreadId);
+          expect(firstWake.senderThreadId).toBe(ThreadId.make(wakeBotDone.threadId));
+          expect(firstWake.createdBy).toBe("agent");
+          expect(firstWake.creationSource).toBe("server");
+          expect(firstWake.dispatchMode).toEqual({ type: "queue_after_active" });
+          expect(String(firstWake.text)).toContain("[Bot Task Completed]");
+          expect(String(firstWake.text)).toContain(wakeBotDone.taskId);
+          expect(String(firstWake.text)).toContain(auditBot.id);
+          expect(String(firstWake.text)).toContain(auditBot.name);
+          expect(String(firstWake.text)).toContain(wakeBotDone.conversationId);
+          expect(String(firstWake.text)).toContain(wakeBotDone.threadId);
+          expect(String(firstWake.text)).toContain("autoWakeRound: 1/3");
+          expect(String(firstWake.text)).toContain("Verdict: PASS. All 4 checks green.");
+          expect(String(firstWake.text)).toContain("t3_thread_read");
+          expect(firstWake.notification).toMatchObject({
+            source: { kind: "subagent", childThreadId: wakeBotDone.threadId },
+            outcome: "completed",
+          });
+
+          // Double delivery guard: invoking deliverBotTaskCompletionWake again is a no-op.
+          const duplicateResult = yield* deliverBotTaskCompletionWake({
+            cp,
+            taskId: wakeBotDone.taskId,
+            taskTitle: "Compliance check",
+            botId: auditBot.id,
+            botName: auditBot.name,
+            sourceThreadId: String(callerBotThreadId),
+            sourceConversationId: callerConv.id,
+            targetConversationId: wakeBotDone.conversationId,
+            targetThreadId: wakeBotDone.threadId,
+            wakeRound: 1,
+            maxAutoWakeRounds: 3,
+            outcome: { status: "completed", text: "Duplicate" },
+          }).pipe(Effect.provide(layer));
+          expect(duplicateResult.delivered).toBe(false);
+          expect(wakeDispatches).toHaveLength(1);
+
+          // 3. Opt-in notifyCallerOnComplete alias WITH projectIds (launchBotvisTaskSession branch)
+          //    wakes Project View caller on failure too.
+          nextRunOutcome = { status: "failed", text: "" };
+          const wakeProjFailed = yield* dispatchBotvisBotTask(
+            cp,
+            {
+              botId: auditBot.id,
+              title: "Beta API release audit",
+              prompt: "Check beta-api migrations",
+              projectIds: [beta.id],
+              notifyCallerOnComplete: true,
+              maxAutoWakeRounds: 99, // clamped to 5
+            },
+            String(projectThreadId),
+          ).pipe(Effect.provide(layer));
+          expect(wakeProjFailed.launched).toBe(true);
+          expect(wakeProjFailed.onCompleteMode).toBe("wake_caller");
+          expect("next" in wakeProjFailed && wakeProjFailed.next).toBe(BOT_DISPATCH_WAKE_NEXT);
+
+          const failedTask = yield* waitForTask(
+            wakeProjFailed.taskId,
+            (t) => t.metadata?.wakeDelivered === true,
+          );
+          expect(failedTask.status).toBe("failed");
+          expect(failedTask.metadata?.maxAutoWakeRounds).toBe(5);
+          expect(wakeDispatches).toHaveLength(2);
+          const secondWake = wakeDispatches[1]!;
+          expect(secondWake.threadId).toBe(projectThreadId);
+          expect(String(secondWake.text)).toContain("[Bot Task Failed]");
+          expect(String(secondWake.text)).toContain("status: failed");
+          expect(String(secondWake.text)).toContain("error: failed");
+          expect(String(secondWake.text)).toContain("autoWakeRound: 1/5");
+          expect(secondWake.notification).toMatchObject({
+            source: { kind: "subagent", childThreadId: wakeProjFailed.threadId },
+            outcome: "failed",
+          });
+
+          // 4. Without projectIds, timeout failure also wakes caller cleanly.
+          nextRunOutcome = { status: "failed", timedOut: true, text: "" };
+          const wakeBotTimeout = yield* dispatchBotvisBotTask(
+            cp,
+            {
+              botId: auditBot.id,
+              title: "Slow check",
+              prompt: "Run slow check",
+              onCompleteMode: "wake_caller",
+            },
+            String(projectThreadId),
+          ).pipe(Effect.provide(layer));
+          const timedOutTask = yield* waitForTask(
+            wakeBotTimeout.taskId,
+            (t) => t.metadata?.wakeDelivered === true,
+          );
+          expect(timedOutTask.status).toBe("failed");
+          expect(wakeDispatches).toHaveLength(3);
+          expect(String(wakeDispatches[2]!.text)).toContain("status: failed (timeout)");
+          expect(String(wakeDispatches[2]!.text)).toContain("error: timeout");
+          expect(String(wakeDispatches[2]!.text)).toContain("autoWakeRound: 2/3");
+
+          // 4b. Cancelled run also wakes caller with cancelled status and outcome.
+          nextRunOutcome = { status: "cancelled", text: "" };
+          const wakeBotCancelled = yield* dispatchBotvisBotTask(
+            cp,
+            {
+              botId: auditBot.id,
+              title: "Cancelled audit",
+              prompt: "Run cancelled check",
+              onCompleteMode: "wake_caller",
+            },
+            String(callerBotThreadId),
+          ).pipe(Effect.provide(layer));
+          const cancelledTask = yield* waitForTask(
+            wakeBotCancelled.taskId,
+            (t) => t.metadata?.wakeDelivered === true,
+          );
+          expect(cancelledTask.status).toBe("cancelled");
+          expect(wakeDispatches).toHaveLength(4);
+          expect(String(wakeDispatches[3]!.text)).toContain("[Bot Task Cancelled]");
+          expect(String(wakeDispatches[3]!.text)).toContain("status: cancelled");
+          expect(wakeDispatches[3]!.notification).toMatchObject({
+            source: { kind: "subagent", childThreadId: wakeBotCancelled.threadId },
+            outcome: "cancelled",
+          });
+
+          // 5. Loop guardrail: maxAutoWakeRounds=2 already reached for (projectThreadId, auditBot.id) -> skip wake!
+          nextRunOutcome = { status: "completed", text: "Third run complete" };
+          const cappedDispatch = yield* dispatchBotvisBotTask(
+            cp,
+            {
+              botId: auditBot.id,
+              title: "Third round check",
+              prompt: "Should not auto-wake",
+              onCompleteMode: "wake_caller",
+              maxAutoWakeRounds: 2,
+            },
+            String(projectThreadId),
+          ).pipe(Effect.provide(layer));
+          expect(cappedDispatch.onCompleteMode).toBe("wake_caller");
+          expect("next" in cappedDispatch).toBe(false);
+          expect("wakeSkippedReason" in cappedDispatch && cappedDispatch.wakeSkippedReason).toBe(
+            "max_auto_wake_rounds_exceeded",
+          );
+          const cappedTask = yield* waitForTask(cappedDispatch.taskId, (t) => t.status === "done");
+          expect(cappedTask.metadata?.wakeSkippedReason).toBe("max_auto_wake_rounds_exceeded");
+          expect(wakeDispatches).toHaveLength(4);
+
+          // 6. Hop-depth ping-pong guardrail: child Bot thread inherits wakeRound from its parent task.
+          //    wakeBotDone was round 1 in auditBot's thread; dispatching back to leadBot with maxAutoWakeRounds=1 skips!
+          shellOverrides.set(wakeBotDone.threadId, {
+            id: ThreadId.make(wakeBotDone.threadId),
+            projectId: ProjectId.make("botvis-chat-project"),
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            status: "completed",
+            archivedAt: null,
+            deletedAt: null,
+          });
+          nextRunOutcome = { status: "completed", text: "Ping pong reply" };
+          const pingPong = yield* dispatchBotvisBotTask(
+            cp,
+            {
+              botId: leadBot.id,
+              title: "Bounce back",
+              prompt: "Reply back to Lead Bot",
+              onCompleteMode: "wake_caller",
+              maxAutoWakeRounds: 1,
+            },
+            wakeBotDone.threadId,
+          ).pipe(Effect.provide(layer));
+          expect("next" in pingPong).toBe(false);
+          expect("wakeSkippedReason" in pingPong && pingPong.wakeSkippedReason).toBe(
+            "max_auto_wake_rounds_exceeded",
+          );
+          yield* waitForTask(pingPong.taskId, (t) => t.status === "done");
+          expect(wakeDispatches).toHaveLength(4);
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.effect(
+    "skips wake_caller delivery when source thread is archived, deleted, or manually interrupted",
+    () =>
+      Effect.gen(function* () {
+        const { tmpDir, cp } = setupControlPlaneWithProjects();
+        const waitForTask = (
+          taskId: string,
+          predicate: (task: NonNullable<ReturnType<typeof cp.store.inbox.getTask>>) => boolean,
+        ) =>
+          Effect.gen(function* () {
+            const current = cp.store.inbox.getTask(taskId);
+            if (current && predicate(current)) return current;
+            const done =
+              yield* Deferred.make<NonNullable<ReturnType<typeof cp.store.inbox.getTask>>>();
+            const unsub = cp.subscribe((evt) => {
+              if (evt.aggregateId !== taskId || evt.type !== "task.updated") return;
+              const latest = cp.store.inbox.getTask(taskId);
+              if (latest && predicate(latest)) {
+                Deferred.doneUnsafe(done, Effect.succeed(latest));
+              }
+            });
+            try {
+              const afterSub = cp.store.inbox.getTask(taskId);
+              if (afterSub && predicate(afterSub)) return afterSub;
+              return yield* Deferred.await(done);
+            } finally {
+              unsub();
+            }
+          });
+
+        try {
+          const workerBot = cp.store.saveBot({
+            id: "bot-worker-guard",
+            name: "Worker Guard",
+            role: "worker",
+            enabled: true,
+          });
+          const archivedThreadId = ThreadId.make("thread-archived-caller");
+          const deletedThreadId = ThreadId.make("thread-deleted-caller");
+          const interruptedThreadId = ThreadId.make("thread-interrupted-caller");
+          const archivedConv = cp.store.inbox.createConversation({
+            title: "Archived bot chat",
+            scope: "bot",
+            botId: workerBot.id,
+          });
+          const archivedBotThreadId = ThreadId.make(`botvis:conv:${archivedConv.id}`);
+
+          const wakeDispatches: Array<Record<string, unknown>> = [];
+          let currentGate: Deferred.Deferred<void> | null = null;
+          const shells = new Map<string, Record<string, unknown> | null>([
+            [
+              String(archivedThreadId),
+              {
+                id: archivedThreadId,
+                projectId: ProjectId.make("t3-alpha"),
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                status: "running",
+                archivedAt: null,
+                deletedAt: null,
+              },
+            ],
+            [
+              String(deletedThreadId),
+              {
+                id: deletedThreadId,
+                projectId: ProjectId.make("t3-alpha"),
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                status: "running",
+                archivedAt: null,
+                deletedAt: null,
+              },
+            ],
+            [
+              String(interruptedThreadId),
+              {
+                id: interruptedThreadId,
+                projectId: ProjectId.make("t3-alpha"),
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                status: "running",
+                archivedAt: null,
+                deletedAt: null,
+              },
+            ],
+            [
+              String(archivedBotThreadId),
+              {
+                id: archivedBotThreadId,
+                projectId: ProjectId.make("botvis-chat-project"),
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                status: "running",
+                archivedAt: null,
+                deletedAt: null,
+              },
+            ],
+          ]);
+
+          const fakeProviders = Layer.mock(ProviderRegistry)({
+            getProviders: Effect.succeed([
+              {
+                instanceId: ProviderInstanceId.make("codex"),
+                driver: "codex",
+                enabled: true,
+                installed: true,
+                status: "ready",
+                models: [{ slug: "gpt-5.4", name: "GPT-5.4" }],
+              } as never,
+            ]),
+          });
+          const fakeProjects = Layer.mock(ProjectService)({
+            getById: () => Effect.succeedNone,
+            bootstrap: () =>
+              Effect.succeed({
+                project: {
+                  id: ProjectId.make("botvis-chat-project"),
+                  title: "Botvis",
+                  workspaceRoot: tmpDir,
+                },
+                created: false,
+              } as never),
+          });
+          const fakeSettings = Layer.mock(ServerSettingsService)({
+            getSettings: Effect.succeed({
+              defaultRuntimeMode: "full-access",
+              defaultModelSelection: null,
+            } as never),
+          });
+          let runIdx = 0;
+          const fakeThreads = Layer.mock(ThreadManagementService)({
+            getThreadShell: (tid) => Effect.succeed((shells.get(String(tid)) ?? null) as never),
+            getShellSnapshot: () => Effect.succeed({ threads: [], archivedThreads: [] } as never),
+            hasReceipt: () => Effect.succeed(false),
+            dispatch: (cmd: unknown) => {
+              const typed = cmd as Record<string, unknown>;
+              if (typed.type === "message.dispatch") wakeDispatches.push(typed);
+              return Effect.succeed({ sequence: wakeDispatches.length + 1 } as never);
+            },
+            sendToThread: () => {
+              runIdx += 1;
+              return Effect.succeed({
+                run: { id: `run-guard-${runIdx}`, status: "running" },
+                delivery: "started",
+              } as never);
+            },
+            streamDomainEvents: Stream.empty,
+            waitForThread: (input) =>
+              Effect.gen(function* () {
+                if (currentGate) yield* Deferred.await(currentGate);
+                return {
+                  threadId: input.threadId,
+                  run: { id: input.runId ?? "run-guard", status: "completed" } as never,
+                  timedOut: false,
+                };
+              }),
+            getThreadRecords: () =>
+              Effect.succeed({
+                messages: [
+                  {
+                    id: MessageId.make("msg-guard-done"),
+                    role: "assistant",
+                    runId: null,
+                    text: "Completed work",
+                  },
+                ],
+                runs: [],
+                turnItems: [],
+              } as never),
+          });
+
+          const layer = Layer.mergeAll(fakeProviders, fakeProjects, fakeSettings, fakeThreads);
+
+          // Dispatch four tasks while their callers are active, then mutate each caller state before release.
+          const cases = [
+            {
+              callerThreadId: String(archivedThreadId),
+              mutate: () =>
+                shells.set(String(archivedThreadId), {
+                  ...shells.get(String(archivedThreadId))!,
+                  archivedAt: "2026-12-17T08:00:00.000Z",
+                }),
+              expectedReason: "source_thread_archived",
+            },
+            {
+              callerThreadId: String(deletedThreadId),
+              mutate: () => shells.set(String(deletedThreadId), null),
+              expectedReason: "source_thread_deleted",
+            },
+            {
+              callerThreadId: String(interruptedThreadId),
+              mutate: () =>
+                shells.set(String(interruptedThreadId), {
+                  ...shells.get(String(interruptedThreadId))!,
+                  status: "interrupted",
+                  latestRunStopRequested: true,
+                }),
+              expectedReason: "source_thread_interrupted",
+            },
+            {
+              callerThreadId: String(archivedBotThreadId),
+              mutate: () => {
+                cp.store.inbox.archiveConversation(archivedConv.id);
+              },
+              expectedReason: "source_thread_archived",
+            },
+          ] as const;
+
+          for (const testCase of cases) {
+            const gate = yield* Deferred.make<void>();
+            currentGate = gate;
+            const dispatched = yield* dispatchBotvisBotTask(
+              cp,
+              {
+                botId: workerBot.id,
+                title: `Guard ${testCase.expectedReason}`,
+                prompt: "Do guarded work",
+                onCompleteMode: "wake_caller",
+              },
+              testCase.callerThreadId,
+            ).pipe(Effect.provide(layer));
+            // Mutate caller state before the target Bot completes.
+            testCase.mutate();
+            yield* Deferred.succeed(gate, undefined);
+
+            const task = yield* waitForTask(
+              dispatched.taskId,
+              (t) => typeof t.metadata?.wakeSkippedReason === "string",
+            );
+            expect(task.status).toBe("done");
+            expect(task.metadata?.wakeDelivered).toBe(false);
+            expect(task.metadata?.wakeSkippedReason).toBe(testCase.expectedReason);
+          }
+
+          expect(wakeDispatches).toHaveLength(0);
         } finally {
           cp.close();
           NodeFS.rmSync(tmpDir, { recursive: true, force: true });

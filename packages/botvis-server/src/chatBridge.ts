@@ -28,6 +28,7 @@ import {
   type ChatAttachment,
   type ModelSelection,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2Notification,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2TurnItem,
   type RuntimeMode,
@@ -349,11 +350,15 @@ export interface BotvisChatTurnOutcome {
   readonly error?: string | undefined;
 }
 
+export type BotvisChatTurnOnComplete = (
+  outcome: BotvisChatTurnOutcome,
+) => void | Effect.Effect<void, unknown, never>;
+
 interface ActiveBotChatTurn {
   readonly conversationId: string;
   readonly replyMessageId: string;
   readonly processTracker: BotChatProcessTracker;
-  readonly onComplete?: ((outcome: BotvisChatTurnOutcome) => void) | undefined;
+  readonly onComplete?: ((outcome: BotvisChatTurnOutcome) => Effect.Effect<void>) | undefined;
   fiber: Fiber.Fiber<void, never> | null;
   projectId: ProjectId | null;
   threadId: ThreadId | null;
@@ -434,7 +439,7 @@ export interface BotvisChatTurnInput {
         readonly metadata?: Record<string, unknown> | undefined;
       }
     | undefined;
-  readonly onComplete?: ((outcome: BotvisChatTurnOutcome) => void) | undefined;
+  readonly onComplete?: BotvisChatTurnOnComplete | undefined;
 }
 
 function isProviderHealthy(provider: ServerProvider): boolean {
@@ -819,11 +824,14 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
   const providers = providersOpt.value;
 
   let outcomeNotified = false;
-  const notifyOutcome = (outcome: BotvisChatTurnOutcome) => {
-    if (outcomeNotified) return;
-    outcomeNotified = true;
-    input.onComplete?.(outcome);
-  };
+  const notifyOutcome = (outcome: BotvisChatTurnOutcome): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      if (outcomeNotified) return Effect.void;
+      outcomeNotified = true;
+      if (!input.onComplete) return Effect.void;
+      const result = input.onComplete(outcome);
+      return Effect.isEffect(result) ? result.pipe(Effect.ignoreCause) : Effect.void;
+    });
 
   const availableProviders = yield* providers.getProviders.pipe(Effect.orElseSucceed(() => []));
   const systemDefaultSelection = yield* readSystemDefaultModelSelection;
@@ -843,14 +851,14 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
           ...input.fallbackOnFailure.metadata,
         },
       });
-      notifyOutcome({ status: "completed", text: input.fallbackOnFailure.content });
+      yield* notifyOutcome({ status: "completed", text: input.fallbackOnFailure.content });
       return true;
     }
     updateAndBroadcast(input.cp, input.conversationId, input.replyMessageId, {
       content: "No available model provider is configured. Please check Providers in Settings.",
       metadata: { status: "failed", error: "no_provider_available" },
     });
-    notifyOutcome({ status: "failed", text: "", error: "no_provider_available" });
+    yield* notifyOutcome({ status: "failed", text: "", error: "no_provider_available" });
     return true;
   }
 
@@ -1016,11 +1024,13 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
             process: supersededProcess,
           },
         });
-        otherTurn.onComplete?.({
-          status: "cancelled",
-          text: "",
-          error: "cancelled_by_restart",
-        });
+        if (otherTurn.onComplete) {
+          yield* otherTurn.onComplete({
+            status: "cancelled",
+            text: "",
+            error: "cancelled_by_restart",
+          });
+        }
       }
     }
 
@@ -1047,7 +1057,7 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
           process: undefined,
         },
       });
-      notifyOutcome({ status: "completed", text: "" });
+      yield* notifyOutcome({ status: "completed", text: "" });
       return;
     }
 
@@ -1182,14 +1192,14 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
             ...input.fallbackOnFailure.metadata,
           },
         });
-        notifyOutcome({ status: "completed", text: input.fallbackOnFailure.content });
+        yield* notifyOutcome({ status: "completed", text: input.fallbackOnFailure.content });
         return;
       }
       updateAndBroadcast(input.cp, input.conversationId, input.replyMessageId, {
         content: finalText || "Response timed out while waiting for the model.",
         metadata: { status: "failed", error: "timeout", process: finalProcess },
       });
-      notifyOutcome({ status: "failed", text: finalText, error: "timeout" });
+      yield* notifyOutcome({ status: "failed", text: finalText, error: "timeout" });
       return;
     }
 
@@ -1214,7 +1224,7 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
             ...input.fallbackOnFailure.metadata,
           },
         });
-        notifyOutcome({ status: "completed", text: input.fallbackOnFailure.content });
+        yield* notifyOutcome({ status: "completed", text: input.fallbackOnFailure.content });
         return;
       }
       updateAndBroadcast(input.cp, input.conversationId, input.replyMessageId, {
@@ -1225,7 +1235,7 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
           process: finalProcess,
         },
       });
-      notifyOutcome({
+      yield* notifyOutcome({
         status: finalRun.status === "cancelled" ? "cancelled" : "failed",
         text: "",
         error: finalRun.status,
@@ -1244,7 +1254,7 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
           ...input.fallbackOnFailure.metadata,
         },
       });
-      notifyOutcome({ status: "completed", text: input.fallbackOnFailure.content });
+      yield* notifyOutcome({ status: "completed", text: input.fallbackOnFailure.content });
       return;
     }
 
@@ -1277,10 +1287,19 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
       content: completion.finalContent,
       metadata: completion.completionMetadata,
     });
-    notifyOutcome({ status: "completed", text: completion.finalContent });
+    const runFailedOrInterrupted =
+      finalRun?.status === "failed" || finalRun?.status === "interrupted";
+    const runCancelled = finalRun?.status === "cancelled";
+    yield* notifyOutcome(
+      runCancelled
+        ? { status: "cancelled", text: completion.finalContent, error: "cancelled" }
+        : runFailedOrInterrupted
+          ? { status: "failed", text: completion.finalContent, error: finalRun.status }
+          : { status: "completed", text: completion.finalContent },
+    );
   }).pipe(
     Effect.catch((cause) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
         if (activeTurn.cancelled) return;
         const finalProcess = processTracker.finalize(undefined, new Date().toISOString(), "failed");
         if (input.fallbackOnFailure) {
@@ -1292,7 +1311,7 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
               ...input.fallbackOnFailure.metadata,
             },
           });
-          notifyOutcome({ status: "completed", text: input.fallbackOnFailure.content });
+          yield* notifyOutcome({ status: "completed", text: input.fallbackOnFailure.content });
           return;
         }
         const message = formatErrorMessage(cause);
@@ -1300,7 +1319,7 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
           content: message,
           metadata: { status: "failed", error: message, process: finalProcess },
         });
-        notifyOutcome({ status: "failed", text: "", error: message });
+        yield* notifyOutcome({ status: "failed", text: "", error: message });
       }),
     ),
     Effect.ensuring(
@@ -1392,7 +1411,7 @@ export const cancelBotvisChatTurn = Effect.fn("BotvisChatBridge.cancel")(functio
     },
   });
   if (active?.onComplete) {
-    active.onComplete({ status: "cancelled", text: "", error: "cancelled_by_user" });
+    yield* active.onComplete({ status: "cancelled", text: "", error: "cancelled_by_user" });
   } else if (existing.taskId) {
     patchTaskMetadata(input.cp, existing.taskId, { error: "cancelled_by_user" });
     const cancelledTask = safeTransitionTaskStatus(
@@ -2949,7 +2968,310 @@ export interface BotvisTaskSessionInput {
   readonly targetProjects: ReadonlyArray<ProjectInstance>;
   readonly targetConversationId?: string | undefined;
   readonly executorSpec?: DynamicExecutorSpec | undefined;
+  readonly onComplete?: BotvisChatTurnOnComplete | undefined;
 }
+
+const handledBotTaskWakesByControlPlane = new WeakMap<BotvisControlPlane, Set<string>>();
+
+function getHandledBotTaskWakes(cp: BotvisControlPlane): Set<string> {
+  let set = handledBotTaskWakesByControlPlane.get(cp);
+  if (!set) {
+    set = new Set<string>();
+    handledBotTaskWakesByControlPlane.set(cp, set);
+  }
+  return set;
+}
+
+export function countDeliveredBotTaskAutoWakes(
+  cp: BotvisControlPlane,
+  sourceThreadId: string,
+  targetBotId: string,
+  excludeTaskId?: string,
+): number {
+  const tasks = cp.store.inbox.listTasksForThread(sourceThreadId);
+  let count = 0;
+  for (const existing of tasks) {
+    if (excludeTaskId && existing.id === excludeTaskId) continue;
+    const meta = existing.metadata;
+    if (!meta || meta.sourceThreadId !== sourceThreadId) continue;
+    const existingTargetBotId =
+      typeof meta.targetBotId === "string" ? meta.targetBotId : existing.assignedBotId;
+    if (existingTargetBotId !== targetBotId) continue;
+    if (meta.wakeDelivered === true) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export interface BotTaskCompletionWakeInput {
+  readonly cp: BotvisControlPlane;
+  readonly threads?: ThreadManagementService["Service"] | null | undefined;
+  readonly taskId: string;
+  readonly taskTitle: string;
+  readonly botId: string;
+  readonly botName: string;
+  readonly sourceThreadId: string;
+  readonly sourceConversationId?: string | null | undefined;
+  readonly targetConversationId: string;
+  readonly targetThreadId: string;
+  readonly wakeRound: number;
+  readonly maxAutoWakeRounds: number;
+  readonly inheritedWakeDepth?: number | undefined;
+  readonly outcome: BotvisChatTurnOutcome;
+}
+
+export interface BotTaskCompletionWakeResult {
+  readonly delivered: boolean;
+  readonly skippedReason?: string | undefined;
+  readonly wakeRound?: number | undefined;
+  readonly messageId?: string | undefined;
+}
+
+export function formatBotTaskCompletionWake(input: {
+  readonly taskId: string;
+  readonly taskTitle: string;
+  readonly botId: string;
+  readonly botName: string;
+  readonly targetConversationId: string;
+  readonly targetThreadId: string;
+  readonly wakeRound: number;
+  readonly maxAutoWakeRounds: number;
+  readonly outcome: BotvisChatTurnOutcome;
+}): {
+  readonly text: string;
+  readonly notification: OrchestrationV2Notification;
+} {
+  const { outcome } = input;
+  const header =
+    outcome.status === "completed"
+      ? "[Bot Task Completed]"
+      : outcome.status === "cancelled"
+        ? "[Bot Task Cancelled]"
+        : "[Bot Task Failed]";
+  const statusLabel =
+    outcome.status === "failed" && outcome.error === "timeout"
+      ? "failed (timeout)"
+      : outcome.status;
+  const rawSummary = outcome.text.trim();
+  const clippedSummary = rawSummary.length > 800 ? `${rawSummary.slice(0, 797)}...` : rawSummary;
+
+  const lines = [
+    `${header} Target Bot "${input.botName}" (${input.botId}) finished delegated task "${input.taskTitle}".`,
+    `- taskId: ${input.taskId}`,
+    `- botId: ${input.botId}`,
+    `- botName: ${input.botName}`,
+    `- status: ${statusLabel}`,
+    `- conversationId: ${input.targetConversationId}`,
+    `- threadId: ${input.targetThreadId}`,
+    `- autoWakeRound: ${input.wakeRound}/${input.maxAutoWakeRounds}`,
+  ];
+  if (outcome.error) {
+    lines.push(`- error: ${outcome.error}`);
+  }
+  if (clippedSummary) {
+    lines.push(`- summary: ${clippedSummary}`);
+  }
+  if (input.wakeRound >= input.maxAutoWakeRounds) {
+    lines.push(
+      `Note: this reached the automatic wakeup cap (${input.wakeRound}/${input.maxAutoWakeRounds}) for this thread and Bot pair.`,
+    );
+  }
+  lines.push(
+    `Use t3_thread_read with threadId "${input.targetThreadId}" if you need the full conversation details.`,
+  );
+
+  const text = lines.join("\n");
+  const notificationOutcome: OrchestrationV2Notification["outcome"] =
+    outcome.status === "completed"
+      ? "completed"
+      : outcome.status === "cancelled"
+        ? "cancelled"
+        : "failed";
+  const verb =
+    outcome.status === "completed"
+      ? "completed"
+      : outcome.status === "cancelled"
+        ? "cancelled"
+        : outcome.error === "timeout"
+          ? "timed out"
+          : "failed";
+  const clippedTitle = input.taskTitle.trim().slice(0, 80) || input.taskId;
+  const notification: OrchestrationV2Notification = {
+    source: {
+      kind: "subagent",
+      childThreadId: ThreadId.make(input.targetThreadId),
+    },
+    outcome: notificationOutcome,
+    summary: `Bot "${input.botName}" ${verb}: ${clippedTitle}`,
+    detail: text,
+  };
+  return { text, notification };
+}
+
+export const deliverBotTaskCompletionWake = Effect.fn(
+  "BotvisChatBridge.deliverBotTaskCompletionWake",
+)(function* (input: BotTaskCompletionWakeInput): Effect.fn.Return<BotTaskCompletionWakeResult> {
+  const handled = getHandledBotTaskWakes(input.cp);
+  if (handled.has(input.taskId)) {
+    return { delivered: false, skippedReason: "already_handled" };
+  }
+
+  const existingTask = input.cp.store.inbox.getTask(input.taskId);
+  if (existingTask?.metadata?.wakeDelivered === true) {
+    handled.add(input.taskId);
+    return { delivered: false, skippedReason: "already_delivered" };
+  }
+  if (
+    typeof existingTask?.metadata?.wakeSkippedReason === "string" &&
+    existingTask.metadata.wakeSkippedReason.length > 0
+  ) {
+    handled.add(input.taskId);
+    return { delivered: false, skippedReason: existingTask.metadata.wakeSkippedReason };
+  }
+
+  handled.add(input.taskId);
+
+  const pairDelivered = countDeliveredBotTaskAutoWakes(
+    input.cp,
+    input.sourceThreadId,
+    input.botId,
+    input.taskId,
+  );
+  const priorRounds = Math.max(pairDelivered, input.inheritedWakeDepth ?? 0);
+  if (priorRounds >= input.maxAutoWakeRounds) {
+    patchTaskMetadata(input.cp, input.taskId, {
+      wakeDelivered: false,
+      wakeSkippedReason: "max_auto_wake_rounds_exceeded",
+    });
+    return { delivered: false, skippedReason: "max_auto_wake_rounds_exceeded" };
+  }
+  const effectiveWakeRound = Math.max(input.wakeRound, priorRounds + 1);
+
+  if (input.sourceConversationId) {
+    const conv = input.cp.store.inbox.getConversation(input.sourceConversationId);
+    if (!conv) {
+      patchTaskMetadata(input.cp, input.taskId, {
+        wakeDelivered: false,
+        wakeSkippedReason: "source_thread_deleted",
+      });
+      return { delivered: false, skippedReason: "source_thread_deleted" };
+    }
+    if (conv.archivedAt) {
+      patchTaskMetadata(input.cp, input.taskId, {
+        wakeDelivered: false,
+        wakeSkippedReason: "source_thread_archived",
+      });
+      return { delivered: false, skippedReason: "source_thread_archived" };
+    }
+  }
+
+  const threads =
+    input.threads ?? Option.getOrNull(yield* Effect.serviceOption(ThreadManagementService));
+  if (!threads) {
+    patchTaskMetadata(input.cp, input.taskId, {
+      wakeDelivered: false,
+      wakeSkippedReason: "host_runtime_unavailable",
+    });
+    return { delivered: false, skippedReason: "host_runtime_unavailable" };
+  }
+
+  const sourceThreadId = ThreadId.make(input.sourceThreadId);
+  const shell = yield* Effect.suspend(() => threads.getThreadShell(sourceThreadId)).pipe(
+    Effect.catchDefect(() => Effect.succeed(null)),
+    Effect.orElseSucceed(() => null),
+  );
+  if (!shell || shell.deletedAt != null) {
+    patchTaskMetadata(input.cp, input.taskId, {
+      wakeDelivered: false,
+      wakeSkippedReason: "source_thread_deleted",
+    });
+    return { delivered: false, skippedReason: "source_thread_deleted" };
+  }
+  if (shell.archivedAt != null) {
+    patchTaskMetadata(input.cp, input.taskId, {
+      wakeDelivered: false,
+      wakeSkippedReason: "source_thread_archived",
+    });
+    return { delivered: false, skippedReason: "source_thread_archived" };
+  }
+  const interruptedByShell =
+    shell.latestRunStopRequested === true ||
+    shell.status === "interrupted" ||
+    shell.status === "cancelled";
+  let interruptedByInbox = false;
+  if (!interruptedByShell && input.sourceConversationId && shell.status === undefined) {
+    const recent = input.cp.store.inbox.listRecentConversationMessages(
+      input.sourceConversationId,
+      5,
+    );
+    const latest = recent.at(-1);
+    interruptedByInbox = latest?.metadata?.error === "cancelled_by_user";
+  }
+  if (interruptedByShell || interruptedByInbox) {
+    patchTaskMetadata(input.cp, input.taskId, {
+      wakeDelivered: false,
+      wakeSkippedReason: "source_thread_interrupted",
+    });
+    return { delivered: false, skippedReason: "source_thread_interrupted" };
+  }
+
+  const { text, notification } = formatBotTaskCompletionWake({
+    taskId: input.taskId,
+    taskTitle: input.taskTitle,
+    botId: input.botId,
+    botName: input.botName,
+    targetConversationId: input.targetConversationId,
+    targetThreadId: input.targetThreadId,
+    wakeRound: effectiveWakeRound,
+    maxAutoWakeRounds: input.maxAutoWakeRounds,
+    outcome: input.outcome,
+  });
+
+  const commandId = CommandId.make(`botvis:bot-wake:${input.taskId}`);
+  const messageId = MessageId.make(`botvis:bot-wake:${input.taskId}`);
+  const dispatched = yield* Effect.suspend(() =>
+    threads.dispatch({
+      type: "message.dispatch",
+      createdBy: "agent",
+      creationSource: "server",
+      commandId,
+      threadId: sourceThreadId,
+      messageId,
+      senderThreadId: ThreadId.make(input.targetThreadId),
+      text,
+      attachments: [],
+      notification,
+      dispatchMode: { type: "queue_after_active" },
+    }),
+  ).pipe(
+    Effect.as({ ok: true as const }),
+    Effect.catchCause((cause) =>
+      Effect.succeed({ ok: false as const, error: formatErrorMessage(cause) }),
+    ),
+  );
+
+  if (!dispatched.ok) {
+    patchTaskMetadata(input.cp, input.taskId, {
+      wakeDelivered: false,
+      wakeSkippedReason: "dispatch_failed",
+      wakeError: dispatched.error,
+    });
+    return { delivered: false, skippedReason: "dispatch_failed" };
+  }
+
+  patchTaskMetadata(input.cp, input.taskId, {
+    wakeRound: effectiveWakeRound,
+    wakeDelivered: true,
+    wakeDeliveredAt: new Date().toISOString(),
+    wakeMessageId: String(messageId),
+  });
+  return {
+    delivered: true,
+    wakeRound: effectiveWakeRound,
+    messageId: String(messageId),
+  };
+});
 
 export const launchBotvisTaskSession = Effect.fn("BotvisChatBridge.launchTaskSession")(function* (
   input: BotvisTaskSessionInput,
@@ -3002,6 +3324,14 @@ export const launchBotvisTaskSession = Effect.fn("BotvisChatBridge.launchTaskSes
         ? `${input.task.title}\n\n${input.task.description}\n\n目标项目（${input.targetProjects.length}）：${projectNames}`
         : `${input.task.title}\n\n目标项目（${input.targetProjects.length}）：${projectNames}`;
 
+    const sourceThreadIdMeta =
+      typeof input.task.metadata?.sourceThreadId === "string"
+        ? input.task.metadata.sourceThreadId
+        : undefined;
+    const sourceBotIdMeta =
+      typeof input.task.metadata?.sourceBotId === "string"
+        ? input.task.metadata.sourceBotId
+        : undefined;
     input.cp.store.inbox.addConversationMessage({
       conversationId: targetConversationId,
       senderType: "user",
@@ -3009,6 +3339,14 @@ export const launchBotvisTaskSession = Effect.fn("BotvisChatBridge.launchTaskSes
       taskId: input.task.id,
       kind: "text",
       content: visiblePrompt,
+      ...(sourceThreadIdMeta
+        ? {
+            metadata: {
+              sourceThreadId: sourceThreadIdMeta,
+              ...(sourceBotIdMeta ? { sourceBotId: sourceBotIdMeta } : {}),
+            },
+          }
+        : {}),
     });
     const pendingReply = input.cp.store.inbox.addConversationMessage({
       conversationId: targetConversationId,
@@ -3061,7 +3399,7 @@ export const launchBotvisTaskSession = Effect.fn("BotvisChatBridge.launchTaskSes
           safeTransitionTaskStatus(
             input.cp,
             input.task.id,
-            "failed",
+            outcome.status === "cancelled" ? "cancelled" : "failed",
             outcome.error === "timeout"
               ? "Session timed out"
               : outcome.status === "cancelled"
@@ -3072,6 +3410,7 @@ export const launchBotvisTaskSession = Effect.fn("BotvisChatBridge.launchTaskSes
         if (input.task.parentTaskId) {
           syncParentPortfolioTaskStatus(input.cp, input.task.parentTaskId);
         }
+        return input.onComplete?.(outcome);
       },
     });
   }
@@ -3087,6 +3426,16 @@ export const launchBotvisTaskSession = Effect.fn("BotvisChatBridge.launchTaskSes
   if (input.task.parentTaskId) {
     safeTransitionTaskStatus(input.cp, input.task.parentTaskId, "in_progress");
   }
+
+  let taskOutcomeNotified = false;
+  const notifyTaskOutcome = (outcome: BotvisChatTurnOutcome): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      if (taskOutcomeNotified) return Effect.void;
+      taskOutcomeNotified = true;
+      if (!input.onComplete) return Effect.void;
+      const result = input.onComplete(outcome);
+      return Effect.isEffect(result) ? result.pipe(Effect.ignoreCause) : Effect.void;
+    });
 
   const runInBackground = Effect.gen(function* () {
     const { project } = yield* projects.bootstrap({
@@ -3165,12 +3514,11 @@ export const launchBotvisTaskSession = Effect.fn("BotvisChatBridge.launchTaskSes
     const runMessages = records.messages.filter(
       (m) => m.role === "assistant" && m.runId === sent.run.id && m.text.trim().length > 0,
     );
-    const summary = runMessages
-      .map((m) => m.text.trim())
-      .join("\n")
-      .slice(0, 240);
+    const fullSummaryText = runMessages.map((m) => m.text.trim()).join("\n");
+    const summary = fullSummaryText.slice(0, 240);
     const finalRun = waitResult.run ?? records.runs.find((r) => r.id === sent.run.id) ?? null;
 
+    let outcome: BotvisChatTurnOutcome;
     if (
       waitResult.timedOut ||
       (finalRun &&
@@ -3180,9 +3528,10 @@ export const launchBotvisTaskSession = Effect.fn("BotvisChatBridge.launchTaskSes
     ) {
       const terminalStatus =
         !waitResult.timedOut && finalRun?.status === "cancelled" ? "cancelled" : "failed";
+      const errorCode = waitResult.timedOut ? "timeout" : (finalRun?.status ?? "failed");
       patchTaskMetadata(input.cp, input.task.id, {
         ...(summary ? { resultSummary: summary } : {}),
-        error: waitResult.timedOut ? "timeout" : (finalRun?.status ?? "failed"),
+        error: errorCode,
       });
       safeTransitionTaskStatus(
         input.cp,
@@ -3190,6 +3539,7 @@ export const launchBotvisTaskSession = Effect.fn("BotvisChatBridge.launchTaskSes
         terminalStatus,
         waitResult.timedOut ? "Session timed out" : `Session ${finalRun?.status ?? "failed"}`,
       );
+      outcome = { status: terminalStatus, text: fullSummaryText, error: errorCode };
     } else {
       if (summary) {
         patchTaskMetadata(input.cp, input.task.id, { resultSummary: summary });
@@ -3197,20 +3547,23 @@ export const launchBotvisTaskSession = Effect.fn("BotvisChatBridge.launchTaskSes
       safeTransitionTaskStatus(input.cp, input.task.id, "done");
       if (finalRun?.status === "completed")
         suggestTaskMemory(input.cp, input.task, runMessages.at(-1));
+      outcome = { status: "completed", text: fullSummaryText };
     }
 
     if (input.task.parentTaskId) {
       syncParentPortfolioTaskStatus(input.cp, input.task.parentTaskId);
     }
+    yield* notifyTaskOutcome(outcome);
   }).pipe(
     Effect.catch((cause) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
         const message = formatErrorMessage(cause);
         patchTaskMetadata(input.cp, input.task.id, { error: message });
         safeTransitionTaskStatus(input.cp, input.task.id, "failed", message);
         if (input.task.parentTaskId) {
           syncParentPortfolioTaskStatus(input.cp, input.task.parentTaskId);
         }
+        yield* notifyTaskOutcome({ status: "failed", text: "", error: message });
       }),
     ),
   );

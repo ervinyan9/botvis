@@ -639,15 +639,25 @@ describe("Botvis chatBridge", () => {
           });
 
           const messagesBefore = cp.store.inbox.listConversationMessages(conv.id, 50).length;
+          const callbackDone = yield* Deferred.make<{
+            readonly status: string;
+            readonly text: string;
+          }>();
           const launched = yield* launchBotvisTaskSession({
             cp,
             task: childTask,
             bot: cp.store.getBot("bot-default"),
             targetProjects: [proj],
+            onComplete: (outcome) => Deferred.succeed(callbackDone, outcome).pipe(Effect.asVoid),
           }).pipe(Effect.provide(Layer.mergeAll(fakeProviders, fakeProjects, fakeThreads)));
 
           expect(launched).toBe(true);
           yield* Effect.promise(() => donePromise);
+          const callbackOutcome = yield* Deferred.await(callbackDone);
+          expect(callbackOutcome).toEqual({
+            status: "completed",
+            text: "Completed SEO audit with 0 broken links.",
+          });
 
           const finishedChild = cp.store.inbox.getTask(childTask.id);
           const finishedParent = cp.store.inbox.getTask(parentTask.id);

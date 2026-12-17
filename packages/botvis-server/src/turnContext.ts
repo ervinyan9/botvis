@@ -186,7 +186,7 @@ function formatMentionedBotHintSection(mentionedBots: ReadonlyArray<BotProfile>)
       return `${bot.name} (id: ${bot.id}${desc})`;
     })
     .join("; ");
-  return `[Mentioned Bot Context] Referenced Bot(s): ${details}. Handle the user's request directly in this conversation first using the full current context. If the user wants to sync information, collaborate, or delegate work to a mentioned Bot, synthesize the relevant self-contained context and call \`botvis_dispatch_bot_task\` with that Bot's id.`;
+  return `[Mentioned Bot Context] Referenced Bot(s): ${details}. Handle the user's request directly in this conversation first using the full current context. If the user wants to sync information, collaborate, or delegate work to a mentioned Bot, synthesize the relevant self-contained context and call \`botvis_dispatch_bot_task\` with that Bot's id (pass \`onCompleteMode: "wake_caller"\` if you need its completion summary back automatically).`;
 }
 
 function scheduleMatchesToken(schedule: Schedule, token: string): boolean {
@@ -456,7 +456,7 @@ function buildProjectViewBasePrompt(input: {
     "- `botvis_list_projects`: discover registered local workspace projects across this environment.",
     "- `botvis_list_bots`: discover enabled Bots you can collaborate with or delegate specialized work to.",
     "- `botvis_dispatch_project_task`: dispatch or propose cross-project work to one or more registered projects.",
-    "- `botvis_dispatch_bot_task`: delegate a task directly to an enabled Bot in its own conversation.",
+    '- `botvis_dispatch_bot_task`: delegate a task directly to an enabled Bot in its own conversation (defaults to fire-and-forget; pass `onCompleteMode: "wake_caller"` to wake this thread with a structured completion summary when the target Bot finishes).',
     "- `botvis_manage_webhook`: for incoming hooks or external event triggers, use this in the owning Bot chat to list, create, edit, pause, resume, rotate or delete. Use named request fields like {{body.domain}} as data. Return the name and where to copy the URL, never credentials.",
     "- `botvis_list_schedules` / `botvis_create_schedule` / `botvis_update_schedule` / `botvis_delete_schedule`: ALWAYS use these to inspect, create, update, or delete Bot scheduled tasks (NEVER use thread-level `schedule_task` / `list_scheduled_tasks` / `delete_scheduled_task`).",
     "- `botvis_list_quick_commands` / `botvis_propose_quick_commands`: inspect existing Quick Commands or propose new reusable commands.",

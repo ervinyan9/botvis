@@ -56,6 +56,8 @@ import {
   resultToolkitRegistration,
 } from "../../../apps/server/src/extensionApi.ts";
 import {
+  countDeliveredBotTaskAutoWakes,
+  deliverBotTaskCompletionWake,
   ensureBotvisConversationThread,
   launchBotvisChatTurn,
   launchBotvisTaskSession,
@@ -64,6 +66,7 @@ import {
   readThreadRuntimeMode,
   resolveDispatchedRuntimeMode,
   safeTransitionTaskStatus,
+  type BotvisChatTurnOnComplete,
 } from "./chatBridge.ts";
 import { BotvisControlPlaneService, type BotvisControlPlane } from "./runtime.ts";
 import {
@@ -155,11 +158,21 @@ export interface BotvisDeleteScheduleArgs {
   readonly scheduleId: string;
 }
 
+export type BotDispatchOnCompleteMode = "none" | "wake_caller";
+
+export const BOT_DISPATCH_DEFAULT_MAX_AUTO_WAKE_ROUNDS = 3;
+export const BOT_DISPATCH_MAX_AUTO_WAKE_ROUNDS = 5;
+export const BOT_DISPATCH_WAKE_NEXT =
+  "End your turn and wait for the completion wake. When the target Bot finishes, Botvis will wake this thread with its status, summary, and target threadId. Do not poll.";
+
 export interface BotvisDispatchBotTaskArgs {
   readonly botId: string;
   readonly prompt: string;
   readonly title?: string | undefined;
   readonly projectIds?: ReadonlyArray<string> | undefined;
+  readonly onCompleteMode?: BotDispatchOnCompleteMode | undefined;
+  readonly notifyCallerOnComplete?: boolean | undefined;
+  readonly maxAutoWakeRounds?: number | undefined;
 }
 
 export interface BotvisListQuickCommandsArgs {
@@ -1004,6 +1017,43 @@ function createDispatchConversation(
   return created;
 }
 
+function resolveBotDispatchOnCompleteMode(
+  args: Pick<BotvisDispatchBotTaskArgs, "onCompleteMode" | "notifyCallerOnComplete">,
+): BotDispatchOnCompleteMode {
+  if (args.onCompleteMode === "wake_caller") return "wake_caller";
+  if (args.onCompleteMode === "none") return "none";
+  return args.notifyCallerOnComplete === true ? "wake_caller" : "none";
+}
+
+function resolveBotDispatchMaxAutoWakeRounds(raw?: number | undefined): number {
+  if (typeof raw !== "number" || !Number.isFinite(raw)) {
+    return BOT_DISPATCH_DEFAULT_MAX_AUTO_WAKE_ROUNDS;
+  }
+  return Math.min(BOT_DISPATCH_MAX_AUTO_WAKE_ROUNDS, Math.max(1, Math.trunc(raw)));
+}
+
+function readInheritedBotWakeDepth(cp: BotvisControlPlane, caller: BotvisCallerContext): number {
+  let maxDepth = 0;
+  const inspectTask = (task: Task | null | undefined) => {
+    if (!task?.metadata || task.metadata.onCompleteMode !== "wake_caller") return;
+    const round = task.metadata.wakeRound;
+    if (typeof round === "number" && Number.isFinite(round) && round > maxDepth) {
+      maxDepth = Math.trunc(round);
+    }
+  };
+  if (caller.parentTaskId) {
+    inspectTask(cp.store.inbox.getTask(caller.parentTaskId));
+  }
+  if (caller.conversationId) {
+    for (const candidate of cp.store.inbox.listTasksForThread("", caller.conversationId)) {
+      if (candidate.sourceConversationId === caller.conversationId) {
+        inspectTask(candidate);
+      }
+    }
+  }
+  return maxDepth;
+}
+
 export const dispatchBotvisBotTask = Effect.fn("BotvisMcpTools.dispatchBotTask")(function* (
   cp: BotvisControlPlane,
   args: BotvisDispatchBotTaskArgs,
@@ -1048,6 +1098,7 @@ export const dispatchBotvisBotTask = Effect.fn("BotvisMcpTools.dispatchBotTask")
   }
 
   const caller = yield* resolveCallerContext(cp, callerThreadId);
+  const threadsOpt = yield* Effect.serviceOption(ThreadManagementService);
   const callerRuntimeMode = yield* readThreadRuntimeMode(caller.threadId ?? callerThreadId);
   const systemDefaultRuntimeMode = yield* readSystemDefaultRuntimeMode;
   const dispatchedRuntimeMode = resolveDispatchedRuntimeMode({
@@ -1055,6 +1106,25 @@ export const dispatchBotvisBotTask = Effect.fn("BotvisMcpTools.dispatchBotTask")
     callerRuntimeMode,
     systemDefaultRuntimeMode,
   });
+  const onCompleteMode = resolveBotDispatchOnCompleteMode(args);
+  const maxAutoWakeRounds = resolveBotDispatchMaxAutoWakeRounds(args.maxAutoWakeRounds);
+  const inheritedWakeDepth =
+    onCompleteMode === "wake_caller" ? readInheritedBotWakeDepth(cp, caller) : 0;
+  const pairDeliveredWakes =
+    onCompleteMode === "wake_caller" && caller.threadId
+      ? countDeliveredBotTaskAutoWakes(cp, caller.threadId, targetBot.id)
+      : 0;
+  const priorWakeRounds = Math.max(pairDeliveredWakes, inheritedWakeDepth);
+  const wakeRound =
+    onCompleteMode === "wake_caller" && caller.threadId ? priorWakeRounds + 1 : undefined;
+  const initialWakeSkippedReason =
+    onCompleteMode !== "wake_caller"
+      ? undefined
+      : !caller.threadId
+        ? "missing_source_thread"
+        : priorWakeRounds >= maxAutoWakeRounds
+          ? "max_auto_wake_rounds_exceeded"
+          : undefined;
   const title =
     args.title?.trim() || prompt.split(/\r?\n/)[0]?.trim().slice(0, 80) || targetBot.name;
 
@@ -1084,10 +1154,22 @@ export const dispatchBotvisBotTask = Effect.fn("BotvisMcpTools.dispatchBotTask")
     metadata: {
       dispatchedByAi: true,
       runtimeMode: dispatchedRuntimeMode,
+      onCompleteMode,
       targetBotId: targetBot.id,
       targetConversationId: targetConversation.id,
       threadId: targetThreadId,
       ...(caller.threadId ? { sourceThreadId: caller.threadId } : {}),
+      ...(caller.botId ? { sourceBotId: caller.botId } : {}),
+      ...(caller.conversationId ? { sourceConversationId: caller.conversationId } : {}),
+      ...(onCompleteMode === "wake_caller"
+        ? {
+            maxAutoWakeRounds,
+            ...(wakeRound !== undefined ? { wakeRound } : {}),
+            ...(initialWakeSkippedReason
+              ? { wakeDelivered: false, wakeSkippedReason: initialWakeSkippedReason }
+              : {}),
+          }
+        : {}),
       ...(targetProjects.length > 0 ? { targetProjectIds: targetProjects.map((p) => p.id) } : {}),
     },
   });
@@ -1102,6 +1184,27 @@ export const dispatchBotvisBotTask = Effect.fn("BotvisMcpTools.dispatchBotTask")
   });
   cp.publishDomainEvent("task", task.id, "task.created", { task });
 
+  const onWakeComplete: BotvisChatTurnOnComplete | undefined =
+    onCompleteMode === "wake_caller" && caller.threadId && !initialWakeSkippedReason
+      ? (outcome) =>
+          deliverBotTaskCompletionWake({
+            cp,
+            threads: Option.getOrNull(threadsOpt),
+            taskId: task.id,
+            taskTitle: title,
+            botId: targetBot.id,
+            botName: targetBot.name,
+            sourceThreadId: caller.threadId!,
+            sourceConversationId: caller.conversationId,
+            targetConversationId: targetConversation.id,
+            targetThreadId,
+            wakeRound: wakeRound ?? 1,
+            maxAutoWakeRounds,
+            inheritedWakeDepth,
+            outcome,
+          }).pipe(Effect.asVoid)
+      : undefined;
+
   let launched = false;
   if (targetProjects.length > 0) {
     launched = yield* launchBotvisTaskSession({
@@ -1111,6 +1214,7 @@ export const dispatchBotvisBotTask = Effect.fn("BotvisMcpTools.dispatchBotTask")
       targetProjects,
       targetConversationId: targetConversation.id,
       executorSpec: { runtimeMode: dispatchedRuntimeMode },
+      ...(onWakeComplete ? { onComplete: onWakeComplete } : {}),
     }).pipe(Effect.orElseSucceed(() => false));
   } else {
     const userMsg = cp.store.inbox.addConversationMessage({
@@ -1120,6 +1224,14 @@ export const dispatchBotvisBotTask = Effect.fn("BotvisMcpTools.dispatchBotTask")
       taskId: task.id,
       kind: "text",
       content: prompt,
+      ...(caller.threadId
+        ? {
+            metadata: {
+              sourceThreadId: caller.threadId,
+              ...(caller.botId ? { sourceBotId: caller.botId } : {}),
+            },
+          }
+        : {}),
     });
     const pendingReply = cp.store.inbox.addConversationMessage({
       conversationId: targetConversation.id,
@@ -1161,7 +1273,7 @@ export const dispatchBotvisBotTask = Effect.fn("BotvisMcpTools.dispatchBotTask")
           safeTransitionTaskStatus(
             cp,
             task.id,
-            "failed",
+            outcome.status === "cancelled" ? "cancelled" : "failed",
             outcome.error === "timeout"
               ? "Session timed out"
               : outcome.status === "cancelled"
@@ -1169,6 +1281,7 @@ export const dispatchBotvisBotTask = Effect.fn("BotvisMcpTools.dispatchBotTask")
                 : `Session ${outcome.error ?? "failed"}`,
           );
         }
+        return onWakeComplete?.(outcome);
       },
     }).pipe(Effect.orElseSucceed(() => false));
 
@@ -1188,6 +1301,12 @@ export const dispatchBotvisBotTask = Effect.fn("BotvisMcpTools.dispatchBotTask")
     });
   }
 
+  const wakeArmed =
+    onCompleteMode === "wake_caller" &&
+    launched &&
+    Boolean(caller.threadId) &&
+    !initialWakeSkippedReason;
+
   return {
     ok: true as const,
     taskId: task.id,
@@ -1197,6 +1316,20 @@ export const dispatchBotvisBotTask = Effect.fn("BotvisMcpTools.dispatchBotTask")
     threadId: targetThreadId,
     projectIds: targetProjects.map((p) => p.id),
     launched,
+    onCompleteMode,
+    ...(wakeArmed
+      ? {
+          wakeRound,
+          maxAutoWakeRounds,
+          next: BOT_DISPATCH_WAKE_NEXT,
+        }
+      : onCompleteMode === "wake_caller" && initialWakeSkippedReason
+        ? {
+            ...(wakeRound !== undefined ? { wakeRound } : {}),
+            maxAutoWakeRounds,
+            wakeSkippedReason: initialWakeSkippedReason,
+          }
+        : {}),
   };
 });
 
@@ -2728,6 +2861,23 @@ const DISPATCH_BOT_TASK_SCHEMA: JsonSchema.JsonSchema = {
       items: { type: "string" },
       description: "Optional target project IDs or exact names for project context.",
     },
+    onCompleteMode: {
+      type: "string",
+      enum: ["none", "wake_caller"],
+      description:
+        'Optional completion callback mode (default "none" for fire-and-forget). Set "wake_caller" to automatically wake the calling thread with a structured completion summary when the target Bot finishes.',
+    },
+    notifyCallerOnComplete: {
+      type: "boolean",
+      description:
+        'Convenience boolean alias for onCompleteMode: true enables "wake_caller", false or omitted keeps "none".',
+    },
+    maxAutoWakeRounds: {
+      type: "integer",
+      minimum: 1,
+      maximum: BOT_DISPATCH_MAX_AUTO_WAKE_ROUNDS,
+      description: `Optional maximum automatic wakeup rounds per caller thread and target Bot pair (default ${BOT_DISPATCH_DEFAULT_MAX_AUTO_WAKE_ROUNDS}, max ${BOT_DISPATCH_MAX_AUTO_WAKE_ROUNDS}) to prevent infinite loops.`,
+    },
   },
 };
 
@@ -2968,7 +3118,7 @@ const BotvisListBotsTool = Tool.dynamic("botvis_list_bots", {
 
 const BotvisDispatchBotTaskTool = Tool.dynamic("botvis_dispatch_bot_task", {
   description:
-    "Delegate a task directly to an enabled Botvis Bot, creating a new conversation for each task and tracking the dispatched task against the calling thread.",
+    'Delegate a task directly to an enabled Botvis Bot, creating a new conversation for each task and tracking the dispatched task against the calling thread. Defaults to fire-and-forget (onCompleteMode: "none"); pass onCompleteMode: "wake_caller" when you need a structured completion wake back in this thread.',
   parameters: DISPATCH_BOT_TASK_SCHEMA,
   success: McpSchema.CallToolResult,
   failure: OrchestratorMcpFailure,
@@ -4062,6 +4212,16 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
             projectIds: Array.isArray(raw.projectIds)
               ? raw.projectIds.filter((item): item is string => typeof item === "string")
               : undefined,
+            onCompleteMode:
+              raw.onCompleteMode === "wake_caller" || raw.onCompleteMode === "none"
+                ? raw.onCompleteMode
+                : undefined,
+            notifyCallerOnComplete:
+              typeof raw.notifyCallerOnComplete === "boolean"
+                ? raw.notifyCallerOnComplete
+                : undefined,
+            maxAutoWakeRounds:
+              typeof raw.maxAutoWakeRounds === "number" ? raw.maxAutoWakeRounds : undefined,
           };
           return yield* dispatchBotvisBotTask(cp, args, invocation.thread?.threadId).pipe(
             Effect.match({
