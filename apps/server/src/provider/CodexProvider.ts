@@ -1039,6 +1039,7 @@ const CODEX_TRANSIENT_TIMEOUT_PATTERN =
   /workspace routing discovery timed out|didn't respond in time|timed?\s*out|deadline exceeded/i;
 const CODEX_AUTH_FAILURE_PATTERN =
   /\b401\b|unauthorized|unauthenticated|invalid[_ -]?token|token expired|requires[_ -]?auth/i;
+const CODEX_TRANSIENT_PROBE_RETRY_DELAY = "1500 millis" as const;
 
 function isCodexTransientTimeoutMessage(message: string | undefined): boolean {
   return Boolean(
@@ -1046,6 +1047,19 @@ function isCodexTransientTimeoutMessage(message: string | undefined): boolean {
     CODEX_TRANSIENT_TIMEOUT_PATTERN.test(message) &&
     !CODEX_AUTH_FAILURE_PATTERN.test(message),
   );
+}
+
+function isCodexTransientProbeTimeoutError(
+  error: CodexErrors.CodexAppServerError,
+): error is CodexErrors.CodexAppServerRequestError {
+  if (error._tag !== "CodexAppServerRequestError") {
+    return false;
+  }
+  const method = error.method?.trim();
+  if (method && method !== "account/read") {
+    return false;
+  }
+  return isCodexTransientTimeoutMessage(error.errorMessage.trim() || error.message.trim());
 }
 
 function formatCodexProbeFailureMessage(
@@ -1074,7 +1088,9 @@ function formatCodexProbeFailureMessage(
             : "Codex provider check failed";
       const base = `${prefix}: ${detail}`;
       if (/workspace routing discovery timed out/i.test(detail)) {
-        return `${base}. Disable macOS Auto Proxy Discovery (WPAD) or set \`respect_system_proxy = false\` under \`[features]\` in ~/.codex/config.toml, then refresh.`;
+        const wpadGuidance =
+          "Disable macOS Auto Proxy Discovery (WPAD) or set `respect_system_proxy = false` under `[features]` in ~/.codex/config.toml, then refresh.";
+        return base.endsWith(".") ? `${base} ${wpadGuidance}` : `${base}. ${wpadGuidance}`;
       }
       return base;
     }
@@ -1174,19 +1190,30 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     CODEX_AUTH_PROBE_TIMEOUT_MS,
     resolvedEnvironment,
   );
-  const probeResult = yield* probe({
-    probeTimeoutMs,
-    binaryPath: codexSettings.binaryPath,
-    homePath: codexSettings.homePath,
-    launchArgs: resolveCodexLaunchArgs(codexSettings.launchArgs, resolvedEnvironment),
-    cwd: process.cwd(),
-    environment: resolvedEnvironment,
-  }).pipe(
-    // Process teardown can outlast the work budget without discarding a completed snapshot.
-    Effect.timeoutOption(Duration.millis(probeTimeoutMs)),
-    Effect.scoped,
-    Effect.result,
-  );
+  const runProbeAttempt = () =>
+    probe({
+      probeTimeoutMs,
+      binaryPath: codexSettings.binaryPath,
+      homePath: codexSettings.homePath,
+      launchArgs: resolveCodexLaunchArgs(codexSettings.launchArgs, resolvedEnvironment),
+      cwd: process.cwd(),
+      environment: resolvedEnvironment,
+    }).pipe(
+      // Process teardown can outlast the work budget without discarding a completed snapshot.
+      Effect.timeoutOption(Duration.millis(probeTimeoutMs)),
+      Effect.scoped,
+      Effect.result,
+    );
+
+  let probeResult = yield* runProbeAttempt();
+  if (Result.isFailure(probeResult) && isCodexTransientProbeTimeoutError(probeResult.failure)) {
+    yield* Effect.logDebug("Codex provider probe hit a transient timeout; retrying once.", {
+      method: probeResult.failure.method,
+      error: probeResult.failure.errorMessage,
+    });
+    yield* Effect.sleep(CODEX_TRANSIENT_PROBE_RETRY_DELAY);
+    probeResult = yield* runProbeAttempt();
+  }
 
   if (Result.isFailure(probeResult)) {
     const error = probeResult.failure;
