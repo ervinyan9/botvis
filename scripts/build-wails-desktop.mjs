@@ -351,7 +351,10 @@ function stageServerRuntime({ serverTargetDir, platform, arch, version }) {
     for (const [k, v] of Object.entries(stagePatched)) {
       wsLines.push(`  "${k}": ${v}`);
     }
-    copyDirRecursive(NodePath.join(repoRoot, "patches"), NodePath.join(serverTargetDir, "patches"));
+    NodeFS.cpSync(NodePath.join(repoRoot, "patches"), NodePath.join(serverTargetDir, "patches"), {
+      recursive: true,
+      force: true,
+    });
   }
   NodeFS.writeFileSync(
     NodePath.join(serverTargetDir, "pnpm-workspace.yaml"),
