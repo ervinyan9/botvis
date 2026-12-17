@@ -21,7 +21,7 @@ import {
 import { ProjectService } from "../../../apps/server/src/project/ProjectService.ts";
 import type { BotvisCallerContext } from "./mcpTools.ts";
 import type { BotvisControlPlane } from "./runtime.ts";
-import { fastForward, readBase, readContribution } from "./swarmGit.ts";
+import { fastForward, readBase, readContribution, tryFastMerge } from "./swarmGit.ts";
 
 type Assignment = NonNullable<OrchestrationV2Subagent["swarm"]>;
 type Member = OrchestrationV2Subagent & { readonly swarm: Assignment };
@@ -822,6 +822,10 @@ export const runSwarm = Effect.fn("Botvis.runSwarm")(function* (
       results.push({ projectId, merged: integration.swarm.outcome.detail });
       continue;
     }
+    if (!integration && group.every((m) => m.swarm.outcome?.status === "merged")) {
+      results.push({ projectId, merged: lead.swarm.outcome!.detail, fastMerged: true });
+      continue;
+    }
     const result = yield* Effect.gen(function* () {
       const project = yield* projects.getById(projectId);
       if (
@@ -835,6 +839,19 @@ export const runSwarm = Effect.fn("Botvis.runSwarm")(function* (
       }
       const commits = yield* Effect.forEach(group, (m) => contribution(m));
       if (!integration) {
+        const fastMerge = yield* tryFastMerge(
+          rootOf(project.value),
+          lead.swarm.base,
+          commits,
+          lead.swarm.goal,
+        );
+        if (fastMerge.ok) {
+          const merged = yield* fastForward(rootOf(project.value), lead.swarm, fastMerge.head);
+          for (const member of group) {
+            yield* record(member, "merged", merged);
+          }
+          return { projectId, merged, fastMerged: true };
+        }
         const { outcome: _outcome, ...assignment } = lead.swarm;
         const task = yield* dispatch(
           { ...assignment, role: "integration", attempt: 0 },

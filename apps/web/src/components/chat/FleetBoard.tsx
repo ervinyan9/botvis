@@ -60,9 +60,11 @@ function RoutingGraph({ batch }: { batch: Batch }) {
               fill="none"
               stroke="currentColor"
               className={merged ? swarmColors[swarmPhase(merged)] : undefined}
-              opacity={phase === "done" ? ".65" : ".22"}
+              opacity={phase === "done" || phase === "merged" ? ".65" : ".22"}
               strokeDasharray={
-                merged?.swarm.outcome?.status === "merged" || task?.swarm.role === "research"
+                phase === "merged" ||
+                merged?.swarm.outcome?.status === "merged" ||
+                task?.swarm.role === "research"
                   ? undefined
                   : "3 4"
               }

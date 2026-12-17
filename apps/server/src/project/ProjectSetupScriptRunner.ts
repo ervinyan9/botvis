@@ -20,6 +20,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as ProjectService from "./ProjectService.ts";
+import * as T3ProjectFileLoader from "./T3ProjectFileLoader.ts";
 
 export interface ProjectSetupScriptRunnerResultNoScript {
   readonly status: "no-script";
@@ -259,6 +260,7 @@ function wrapCommandForCompletion(
 /** @public */
 export const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
+  const projectFileLoader = yield* Effect.serviceOption(T3ProjectFileLoader.T3ProjectFileLoader);
   const threads = yield* ProjectionStore.ProjectionStoreV2;
   const terminalManager = yield* TerminalManager.TerminalManager;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
@@ -482,8 +484,40 @@ export const make = Effect.gen(function* () {
     );
     const trigger = input.trigger ?? "setup";
     const scripts = resolveProjectScripts(settings, project);
-    const script =
-      trigger === "settle" ? settleProjectScript(scripts) : setupProjectScript(scripts);
+    const pickScript = (candidates: readonly ProjectScript[]) =>
+      trigger === "settle" ? settleProjectScript(candidates) : setupProjectScript(candidates);
+    const hasExplicitProjectOverride =
+      settings.projectSettingsOverrides[project.id]?.defaultProjectScripts !== undefined ||
+      settings.projectScriptOverrides[project.id] !== undefined;
+    let script = pickScript(scripts);
+    if (!script && !hasExplicitProjectOverride && Option.isSome(projectFileLoader)) {
+      const projectFile = yield* projectFileLoader.value.load(project.workspaceRoot);
+      if (Option.isSome(projectFile) && projectFile.value.scripts?.length) {
+        const fileScripts: readonly ProjectScript[] = projectFile.value.scripts.map(
+          (entry, index) => {
+            const slug = entry.name
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, "-")
+              .replace(/^-+|-+$/g, "");
+            return {
+              id: `t3-json-${slug || index}`,
+              name: entry.name,
+              command: entry.command,
+              icon: entry.icon ?? "play",
+              runOnWorktreeCreate: entry.runOnWorktreeCreate ?? false,
+              ...(entry.runOnSettle !== undefined ? { runOnSettle: entry.runOnSettle } : {}),
+              ...(entry.stopOnSettle !== undefined ? { stopOnSettle: entry.stopOnSettle } : {}),
+              ...(entry.async !== undefined ? { async: entry.async } : {}),
+              ...(entry.previewUrl !== undefined ? { previewUrl: entry.previewUrl } : {}),
+              ...(entry.autoOpenPreview !== undefined
+                ? { autoOpenPreview: entry.autoOpenPreview }
+                : {}),
+            };
+          },
+        );
+        script = pickScript(fileScripts);
+      }
+    }
     if (!script) {
       return {
         status: "no-script",

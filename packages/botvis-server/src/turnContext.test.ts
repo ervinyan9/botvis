@@ -664,6 +664,7 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
             projectStoreOpt,
             threadsOpt,
           );
+          expect(first.text).toContain("[Smart Dispatch Decision (Project View)]");
           expect(fleet.update).toContain("botvis_swarm");
           expect(fleet.update).toContain("omit projectId");
           expect(fleet.update).not.toContain("botvis_list_projects");
@@ -721,6 +722,8 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
             projectStoreOpt,
             threadsOpt,
           );
+          expect(withScheduleMention.text).toContain("[Smart Dispatch Decision (Bot View)]");
+          expect(withScheduleMention.text).toContain(seoBot.id);
           expect(withScheduleMention.text).toContain("[Mentioned Schedule Context]");
           expect(withScheduleMention.text).toContain(botSchedule.id);
           expect(withScheduleMention.text).toContain(botSchedule.name);

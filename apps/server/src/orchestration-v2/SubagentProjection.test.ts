@@ -35,6 +35,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { resolveAutoSettlementAt } from "./ThreadSettlementService.ts";
+import { evaluateSwarmWakeCoalescing } from "./Orchestrator.ts";
 
 const parentThreadId = ThreadId.make("thread:subagent-snoozed-parent");
 const childThreadId = ThreadId.make("thread:subagent-awake-child");
@@ -673,3 +674,72 @@ it.effect("ends a runless root turn's items when its node already ended", () =>
     );
   }),
 );
+
+it("coalesces intermediate clean Fleet worker wakes and bundles deferred siblings on the last completion", () => {
+  const mkWorker = (
+    index: number,
+    status: "running" | "completed" | "failed",
+    options?: {
+      readonly count?: number;
+      readonly result?: string | null;
+      readonly deliveryState?: "pending" | "claimed" | "delivered";
+      readonly role?: "worker" | "research" | "integration";
+    },
+  ) =>
+    ({
+      id: NodeId.make(`node:swarm-${index}`),
+      title: `Worker ${index}`,
+      status,
+      result: options?.result ?? (status === "completed" ? "ok\nSWARM_OK" : null),
+      completionDelivery:
+        options?.deliveryState === undefined
+          ? undefined
+          : { state: options.deliveryState, observedByRunId: null },
+      swarm: {
+        id: "swarm-coalesce",
+        goal: "Test coalescing",
+        count: options?.count ?? 3,
+        index,
+        projectId: ProjectId.make("proj-1"),
+        projectName: "botvis",
+        role: options?.role ?? "research",
+        base: "",
+        branch: "",
+        checkoutKey: "ck",
+      },
+    }) as never;
+
+  // All 3/3 slots dispatched, worker 0 finishes cleanly while workers 1 & 2 still run -> defer wake.
+  const w0Done = mkWorker(0, "completed");
+  const w1Running = mkWorker(1, "running");
+  const w2Running = mkWorker(2, "running");
+  const step1 = evaluateSwarmWakeCoalescing(w0Done, [w0Done, w1Running, w2Running]);
+  assert.isTrue(step1.defer);
+  assert.deepEqual(step1.extraPendingSiblings, []);
+
+  // Worker 1 fails while worker 2 still runs -> wake immediately and bundle pending worker 0.
+  const w0Pending = mkWorker(0, "completed", { deliveryState: "pending" });
+  const w1Failed = mkWorker(1, "failed", { result: "timeout" });
+  const stepFail = evaluateSwarmWakeCoalescing(w1Failed, [w0Pending, w1Failed, w2Running]);
+  assert.isFalse(stepFail.defer);
+  assert.deepEqual(
+    stepFail.extraPendingSiblings.map((t) => t.id),
+    [NodeId.make("node:swarm-0")],
+  );
+
+  // Final worker 2 completes cleanly -> wake immediately and bundle both deferred siblings (0 and 1).
+  const w1Pending = mkWorker(1, "completed", { deliveryState: "pending" });
+  const w2Done = mkWorker(2, "completed");
+  const stepFinal = evaluateSwarmWakeCoalescing(w2Done, [w0Pending, w1Pending, w2Done]);
+  assert.isFalse(stepFinal.defer);
+  assert.deepEqual(
+    stepFinal.extraPendingSiblings.map((t) => t.id),
+    [NodeId.make("node:swarm-0"), NodeId.make("node:swarm-1")],
+  );
+
+  // Batch with queued overflow (count=4, only 2 dispatched) -> wake immediately to promote queued shard.
+  const q0Done = mkWorker(0, "completed", { count: 4 });
+  const q1Running = mkWorker(1, "running", { count: 4 });
+  const stepQueued = evaluateSwarmWakeCoalescing(q0Done, [q0Done, q1Running]);
+  assert.isFalse(stepQueued.defer);
+});

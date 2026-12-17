@@ -46,12 +46,45 @@ if (!projectRoot) {
   throw new Error("T3CODE_PROJECT_ROOT is not set. Run this through the t3.json setup action.");
 }
 
+// Resolve installer command: prefer global `vp`, fall back to main checkout's local `vp`,
+// and finally `pnpm install --frozen-lockfile --prefer-offline` so worktrees work even when
+// `vp` is not on the global PATH.
+function resolveInstallCommand(mainRoot: string): {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly shell: boolean;
+} {
+  const probe = NodeChildProcess.spawnSync("vp", ["--version"], {
+    cwd: worktree,
+    shell: true,
+    stdio: "ignore",
+  });
+  if (probe.status === 0) {
+    return { command: "vp i --frozen-lockfile -- --yes", args: [], shell: true };
+  }
+  const isWindows = NodePath.sep === "\\";
+  const localVp = NodePath.join(mainRoot, "node_modules", ".bin", isWindows ? "vp.cmd" : "vp");
+  if (NodeFS.existsSync(localVp)) {
+    return {
+      command: localVp,
+      args: ["i", "--frozen-lockfile", "--", "--yes"],
+      shell: isWindows,
+    };
+  }
+  return {
+    command: "pnpm install --frozen-lockfile --prefer-offline",
+    args: [],
+    shell: true,
+  };
+}
+
 // Use the shell for Windows vp shims. Unattended installs need pnpm's confirmation
 // flag and closed stdin so other prompts fail. A stale lockfile must fail, not be rewritten.
 // Pipe output so the failure marker can keep its tail.
-const install = NodeChildProcess.spawn("vp i --frozen-lockfile -- --yes", {
+const installSpec = resolveInstallCommand(projectRoot);
+const install = NodeChildProcess.spawn(installSpec.command, [...installSpec.args], {
   cwd: worktree,
-  shell: true,
+  shell: installSpec.shell,
   stdio: ["ignore", "pipe", "pipe"],
 });
 activeInstall = install;
@@ -77,26 +110,32 @@ if (installStatus !== 0 || cancelSignal) {
 
 // pnpm cannot clone or hardlink across filesystems, so a store on another
 // device silently turns every worktree install into a full copy.
-const storeDir: unknown = JSON.parse(
-  NodeFS.readFileSync(NodePath.join(worktree, "node_modules", ".modules.yaml"), "utf8"),
-).storeDir;
-if (
-  typeof storeDir === "string" &&
-  NodeFS.statSync(storeDir).dev !== NodeFS.statSync(NodePath.join(worktree, "node_modules")).dev
-) {
-  process.stderr.write(
-    [
-      "",
-      "WARNING: the pnpm store is on a different filesystem than this worktree.",
-      `  store:    ${storeDir}`,
-      `  worktree: ${worktree}`,
-      "pnpm cannot hardlink or clone across filesystems, so it copied every package into node_modules.",
-      "Fix: put the store on the worktree's filesystem, for example:",
-      `  pnpm config set store-dir ${JSON.stringify(NodePath.join(NodePath.dirname(worktree), ".pnpm-store"))} --global`,
-      "",
-      "",
-    ].join("\n"),
+try {
+  const modulesFile = NodeFS.readFileSync(
+    NodePath.join(worktree, "node_modules", ".modules.yaml"),
+    "utf8",
   );
+  const storeDir: unknown = JSON.parse(modulesFile).storeDir;
+  if (
+    typeof storeDir === "string" &&
+    NodeFS.statSync(storeDir).dev !== NodeFS.statSync(NodePath.join(worktree, "node_modules")).dev
+  ) {
+    process.stderr.write(
+      [
+        "",
+        "WARNING: the pnpm store is on a different filesystem than this worktree.",
+        `  store:    ${storeDir}`,
+        `  worktree: ${worktree}`,
+        "pnpm cannot hardlink or clone across filesystems, so it copied every package into node_modules.",
+        "Fix: put the store on the worktree's filesystem, for example:",
+        `  pnpm config set store-dir ${JSON.stringify(NodePath.join(NodePath.dirname(worktree), ".pnpm-store"))} --global`,
+        "",
+        "",
+      ].join("\n"),
+    );
+  }
+} catch {
+  // Ignore non-JSON .modules.yaml or missing store metadata.
 }
 
 // Worktrees link main-checkout env files; replace only symlinks so real files always survive.

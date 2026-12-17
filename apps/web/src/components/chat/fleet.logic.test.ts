@@ -91,4 +91,17 @@ describe("fleet batch projection logic", () => {
     expect(formatFleetSlot(0)).toBe("01");
     expect(formatFleetSlot(9)).toBe("10");
   });
+
+  it("marks a batch merged when fast-path workers record merged outcome without an integration agent", () => {
+    const baseA = makeTask({ index: 0, count: 2, role: "worker" });
+    const baseB = makeTask({ index: 1, count: 2, role: "worker" });
+    const tasks: OrchestrationV2Subagent[] = [
+      { ...baseA, swarm: { ...baseA.swarm!, outcome: { status: "merged", detail: "abc123" } } },
+      { ...baseB, swarm: { ...baseB.swarm!, outcome: { status: "merged", detail: "abc123" } } },
+    ];
+    const [batch] = swarmBatches(tasks);
+    expect(batch!.done).toBe(2);
+    expect(batch!.merged).toBe(1);
+    expect(batch!.phase).toBe("merged");
+  });
 });

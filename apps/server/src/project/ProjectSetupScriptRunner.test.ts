@@ -21,7 +21,6 @@ import { TestClock } from "effect/testing";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
-import * as Option from "effect/Option";
 import * as ProjectService from "./ProjectService.ts";
 import * as ProjectSetupScriptRunner from "./ProjectSetupScriptRunner.ts";
 import * as T3ProjectFileLoader from "./T3ProjectFileLoader.ts";
@@ -386,18 +385,16 @@ describe("t3.json setup script fallback", () => {
         });
         const loader = Layer.mock(T3ProjectFileLoader.T3ProjectFileLoader)({
           load: () =>
-            Effect.succeed(
-              Option.some({
-                scripts: [
-                  {
-                    name: "Setup Worktree",
-                    command: "node scripts/setup-worktree.ts",
-                    icon: "configure" as const,
-                    runOnWorktreeCreate: true,
-                  },
-                ],
-              }),
-            ),
+            Effect.succeedSome({
+              scripts: [
+                {
+                  name: "Setup Worktree",
+                  command: "node scripts/setup-worktree.ts",
+                  icon: "configure" as const,
+                  runOnWorktreeCreate: true,
+                },
+              ],
+            }),
         });
 
         const projectId = ProjectId.make("project-t3-fallback");
