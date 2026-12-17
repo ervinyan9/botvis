@@ -251,18 +251,43 @@ export interface ScheduleOccurrence {
   silent?: boolean | undefined;
 }
 
+export type BotInboxProposalKind = "finding" | "proposed_task";
+
+export type BotInboxProposalResolution = "accepted" | "acknowledged" | "dismissed";
+
+export type BotInboxProposalDecision = "accept" | "acknowledge" | "dismiss" | "reopen";
+
+export interface BotInboxProposalPayload {
+  readonly kind: BotInboxProposalKind;
+  readonly evidence?: ReadonlyArray<string> | undefined;
+  readonly recommendation?: string | null | undefined;
+  readonly targetProjectIds?: ReadonlyArray<string> | undefined;
+  readonly targetBotId?: string | null | undefined;
+  readonly executionPrompt?: string | null | undefined;
+  readonly sourceLabel?: string | null | undefined;
+  readonly dedupeKey?: string | null | undefined;
+  readonly resolution?: BotInboxProposalResolution | null | undefined;
+  readonly resolvedAt?: string | null | undefined;
+  readonly resolvedNote?: string | null | undefined;
+  readonly dispatchedTaskId?: string | null | undefined;
+  readonly dispatchedConversationId?: string | null | undefined;
+  readonly dispatchedThreadId?: string | null | undefined;
+}
+
 export interface BotInboxTask {
   readonly id: string;
   readonly title: string;
   readonly description?: string | null | undefined;
   readonly status: TaskStatus;
   readonly needsAction: boolean;
+  readonly isRead?: boolean | undefined;
   readonly assignedBotId: string | null;
   readonly primaryProjectId: string | null;
   readonly scope?: string | undefined;
   readonly priority?: string | undefined;
   readonly updatedAt: string;
   readonly createdAt?: string | undefined;
+  readonly archivedAt?: string | null | undefined;
   readonly metadata?: Readonly<Record<string, unknown>> | undefined;
 }
 
@@ -276,5 +301,62 @@ export interface BotApprovalRequest {
   readonly summary: string;
   readonly status: "pending" | "approved" | "rejected";
   readonly riskLevel?: string | undefined;
+  readonly actor?: string | undefined;
+  readonly provider?: string | null | undefined;
+  readonly model?: string | null | undefined;
+  readonly decisionNote?: string | null | undefined;
+  readonly decidedAt?: string | null | undefined;
+  readonly requestPayload?: Readonly<Record<string, unknown>> | undefined;
   readonly createdAt: string;
+}
+
+export interface BotTaskLinkedProject {
+  readonly taskId: string;
+  readonly projectId: string;
+  readonly relation: string;
+  readonly project?:
+    | {
+        readonly id: string;
+        readonly name: string;
+        readonly realPath?: string | undefined;
+      }
+    | null
+    | undefined;
+}
+
+export interface BotTaskRun {
+  readonly id: string;
+  readonly taskId: string;
+  readonly status: string;
+  readonly provider: string;
+  readonly model: string;
+  readonly startedAt: string | null;
+  readonly completedAt: string | null;
+  readonly createdAt?: string | undefined;
+  readonly error?: string | null | undefined;
+}
+
+export interface BotTaskTimelineEntry {
+  readonly id: string;
+  readonly kind: string;
+  readonly occurredAt: string;
+  readonly summary: string;
+}
+
+export interface BotTaskDetail {
+  readonly task: BotInboxTask;
+  readonly parentTask: BotInboxTask | null;
+  readonly childTasks: ReadonlyArray<BotInboxTask>;
+  readonly linkedProjects: ReadonlyArray<BotTaskLinkedProject>;
+  readonly runs: ReadonlyArray<BotTaskRun>;
+  readonly approvals: ReadonlyArray<BotApprovalRequest>;
+  readonly timeline: ReadonlyArray<BotTaskTimelineEntry>;
+}
+
+export interface BotResolveInboxProposalResponse {
+  readonly task: BotInboxTask;
+  readonly decision: BotInboxProposalDecision;
+  readonly dispatchedTaskId: string | null;
+  readonly dispatchedConversationId: string | null;
+  readonly dispatchedThreadId: string | null;
 }

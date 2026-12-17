@@ -4,8 +4,12 @@ import {
   canDismissBotTaskAttention,
   canRetryBotTask,
   extractBotTaskSessionTarget,
+  extractProposalDispatchedSessionTarget,
   filterNeedsActionTasksForBot,
   filterPendingApprovalsForBot,
+  formatApprovalPayloadPreview,
+  isPendingBotInboxProposal,
+  readBotInboxProposal,
 } from "./botPendingActions.logic";
 import type { BotApprovalRequest, BotInboxTask } from "./types";
 
@@ -107,5 +111,81 @@ describe("botPendingActions.logic", () => {
       botTaskIds: new Set(tasks.map((task) => task.id)),
     });
     expect(matchedApprovals.map((item) => item.id)).toEqual(["apr-direct", "apr-by-task"]);
+  });
+
+  it("parses inbox proposals and detects pending finding/proposed_task items", () => {
+    const findingTask = makeTask({
+      status: "idea",
+      needsAction: true,
+      metadata: {
+        inboxProposal: {
+          kind: "finding",
+          recommendation: "Bind an active YouTube channel before publishing.",
+          evidence: ["package:5da9a358", "  ", "package:538d947f"],
+          sourceLabel: "YouTube 运营",
+          resolution: null,
+        },
+      },
+    });
+    const proposal = readBotInboxProposal(findingTask);
+    expect(proposal).toEqual({
+      kind: "finding",
+      recommendation: "Bind an active YouTube channel before publishing.",
+      evidence: ["package:5da9a358", "package:538d947f"],
+      targetBotId: null,
+      executionPrompt: null,
+      sourceLabel: "YouTube 运营",
+      dedupeKey: null,
+      resolution: null,
+      resolvedAt: null,
+      resolvedNote: null,
+      dispatchedTaskId: null,
+      dispatchedConversationId: null,
+      dispatchedThreadId: null,
+    });
+    expect(isPendingBotInboxProposal(findingTask)).toBe(true);
+
+    const resolvedTask = makeTask({
+      status: "idea",
+      needsAction: true,
+      metadata: {
+        inboxProposal: {
+          kind: "proposed_task",
+          resolution: "accepted",
+          dispatchedConversationId: "conv-dispatched",
+        },
+      },
+    });
+    expect(isPendingBotInboxProposal(resolvedTask)).toBe(false);
+    expect(extractProposalDispatchedSessionTarget(readBotInboxProposal(resolvedTask))).toEqual({
+      kind: "conversation",
+      conversationId: "conv-dispatched",
+    });
+
+    expect(readBotInboxProposal(makeTask({ metadata: {} }))).toBeNull();
+    expect(isPendingBotInboxProposal(makeTask({ status: "needs_user" }))).toBe(false);
+  });
+
+  it("formats approval payload previews safely with truncation", () => {
+    expect(formatApprovalPayloadPreview(undefined)).toEqual([]);
+    expect(
+      formatApprovalPayloadPreview(
+        {
+          command: "git push origin main",
+          empty: "   ",
+          ignored: null,
+          retries: 2,
+          nested: { branch: "main" },
+          longText: "x".repeat(30),
+        },
+        4,
+        10,
+      ),
+    ).toEqual([
+      { key: "command", value: "git push …" },
+      { key: "retries", value: "2" },
+      { key: "nested", value: '{"branch"…' },
+      { key: "longText", value: "xxxxxxxxx…" },
+    ]);
   });
 });

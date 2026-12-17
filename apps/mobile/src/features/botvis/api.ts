@@ -30,15 +30,21 @@ import {
 import type {
   BotApprovalRequest,
   BotBatchTaskAction,
+  BotInboxProposalDecision,
   BotInboxTask,
   BotMemoryPolicy,
   BotProfile,
   BotProjectsResponse,
   BotProjectScope,
+  BotResolveInboxProposalResponse,
   BotRosterItem,
   BotSidebarLayout,
   BotSidebarPreferences,
   BotStarterPrompt,
+  BotTaskDetail,
+  BotTaskLinkedProject,
+  BotTaskRun,
+  BotTaskTimelineEntry,
   Conversation,
   EnsureConversationThreadResponse,
   ProjectInstance,
@@ -239,6 +245,65 @@ function normalizeBotRosterItem(raw: Record<string, unknown>, idx = 0): BotRoste
     lastReadAt: typeof raw.lastReadAt === "string" ? raw.lastReadAt : null,
     hasUnreadCompletion:
       typeof raw.hasUnreadCompletion === "boolean" ? raw.hasUnreadCompletion : false,
+  };
+}
+
+function normalizeInboxTask(item: Record<string, unknown>, fallbackId = ""): BotInboxTask {
+  const status = (typeof item.status === "string" ? item.status : "queued") as TaskStatus;
+  const needsAction =
+    typeof item.needsAction === "boolean"
+      ? item.needsAction
+      : status === "needs_user" ||
+        status === "approval" ||
+        status === "blocked" ||
+        status === "failed";
+  const metadata =
+    item.metadata && typeof item.metadata === "object" && !Array.isArray(item.metadata)
+      ? (item.metadata as Readonly<Record<string, unknown>>)
+      : undefined;
+  return {
+    id: String(item.id ?? fallbackId),
+    title: String(item.title ?? ""),
+    description: typeof item.description === "string" ? item.description : null,
+    status,
+    needsAction,
+    isRead: typeof item.isRead === "boolean" ? item.isRead : undefined,
+    assignedBotId: typeof item.assignedBotId === "string" ? item.assignedBotId : null,
+    primaryProjectId: typeof item.primaryProjectId === "string" ? item.primaryProjectId : null,
+    scope:
+      item.scope === "bot" || item.scope === "project" || item.scope === "cross_project"
+        ? item.scope
+        : undefined,
+    priority: typeof item.priority === "string" ? item.priority : undefined,
+    updatedAt: typeof item.updatedAt === "string" ? item.updatedAt : new Date().toISOString(),
+    createdAt: typeof item.createdAt === "string" ? item.createdAt : undefined,
+    archivedAt: typeof item.archivedAt === "string" ? item.archivedAt : null,
+    metadata,
+  };
+}
+
+function normalizeApprovalRequest(item: Record<string, unknown>): BotApprovalRequest {
+  const requestPayload =
+    item.requestPayload &&
+    typeof item.requestPayload === "object" &&
+    !Array.isArray(item.requestPayload)
+      ? (item.requestPayload as Readonly<Record<string, unknown>>)
+      : undefined;
+  return {
+    id: String(item.id ?? ""),
+    taskId: String(item.taskId ?? ""),
+    botId: typeof item.botId === "string" ? item.botId : null,
+    action: String(item.action ?? ""),
+    summary: String(item.summary ?? ""),
+    status: item.status === "approved" || item.status === "rejected" ? item.status : "pending",
+    riskLevel: typeof item.riskLevel === "string" ? item.riskLevel : undefined,
+    actor: typeof item.actor === "string" ? item.actor : undefined,
+    provider: typeof item.provider === "string" ? item.provider : null,
+    model: typeof item.model === "string" ? item.model : null,
+    decisionNote: typeof item.decisionNote === "string" ? item.decisionNote : null,
+    decidedAt: typeof item.decidedAt === "string" ? item.decidedAt : null,
+    requestPayload,
+    createdAt: typeof item.createdAt === "string" ? item.createdAt : new Date().toISOString(),
   };
 }
 
@@ -814,37 +879,127 @@ export const botvisMobileApi = {
       }),
       method: "GET",
     });
-    return unwrapArray<Record<string, unknown>>(raw, "tasks", "inbox").map((item) => {
-      const status = (typeof item.status === "string" ? item.status : "queued") as TaskStatus;
-      const needsAction =
-        typeof item.needsAction === "boolean"
-          ? item.needsAction
-          : status === "needs_user" ||
-            status === "approval" ||
-            status === "blocked" ||
-            status === "failed";
-      const metadata =
-        item.metadata && typeof item.metadata === "object" && !Array.isArray(item.metadata)
-          ? (item.metadata as Readonly<Record<string, unknown>>)
-          : undefined;
+    return unwrapArray<Record<string, unknown>>(raw, "tasks", "inbox").map((item) =>
+      normalizeInboxTask(item),
+    );
+  },
+
+  async getTaskDetail(environmentId: EnvironmentId, taskId: string): Promise<BotTaskDetail> {
+    const raw = asRecord(
+      await requestEnvironmentJson<unknown>(environmentId, {
+        path: `${BOTVIS_HTTP_BASE_PATH}/tasks/${encodeURIComponent(taskId)}/timeline`,
+        method: "GET",
+      }),
+    );
+    const taskRecord = asRecord(raw.task);
+    const parentRaw =
+      raw.parentTask && typeof raw.parentTask === "object" && !Array.isArray(raw.parentTask)
+        ? (raw.parentTask as Record<string, unknown>)
+        : null;
+    const childTasks = unwrapArray<Record<string, unknown>>(
+      raw.childTasks ?? raw.children ?? [],
+      "childTasks",
+    ).map((item) => normalizeInboxTask(item));
+    const linkedProjects: BotTaskLinkedProject[] = unwrapArray<Record<string, unknown>>(
+      raw.linkedProjects ?? raw.projectLinks ?? [],
+      "linkedProjects",
+    ).map((item) => {
+      const projRaw =
+        item.project && typeof item.project === "object" && !Array.isArray(item.project)
+          ? (item.project as Record<string, unknown>)
+          : null;
       return {
-        id: String(item.id ?? ""),
-        title: String(item.title ?? ""),
-        description: typeof item.description === "string" ? item.description : null,
-        status,
-        needsAction,
-        assignedBotId: typeof item.assignedBotId === "string" ? item.assignedBotId : null,
-        primaryProjectId: typeof item.primaryProjectId === "string" ? item.primaryProjectId : null,
-        scope:
-          item.scope === "bot" || item.scope === "project" || item.scope === "cross_project"
-            ? item.scope
-            : undefined,
-        priority: typeof item.priority === "string" ? item.priority : undefined,
-        updatedAt: typeof item.updatedAt === "string" ? item.updatedAt : new Date().toISOString(),
-        createdAt: typeof item.createdAt === "string" ? item.createdAt : undefined,
-        metadata,
+        taskId: String(item.taskId ?? taskId),
+        projectId: String(item.projectId ?? ""),
+        relation: String(item.relation ?? "linked"),
+        project: projRaw
+          ? {
+              id: String(projRaw.id ?? item.projectId ?? ""),
+              name: String(projRaw.name ?? item.projectId ?? ""),
+              realPath: typeof projRaw.realPath === "string" ? projRaw.realPath : undefined,
+            }
+          : null,
       };
     });
+    const runs: BotTaskRun[] = unwrapArray<Record<string, unknown>>(raw.runs ?? [], "runs").map(
+      (item) => ({
+        id: String(item.id ?? ""),
+        taskId: String(item.taskId ?? taskId),
+        status: String(item.status ?? "unknown"),
+        provider: String(item.provider ?? ""),
+        model: String(item.model ?? ""),
+        startedAt: typeof item.startedAt === "string" ? item.startedAt : null,
+        completedAt: typeof item.completedAt === "string" ? item.completedAt : null,
+        createdAt: typeof item.createdAt === "string" ? item.createdAt : undefined,
+        error: typeof item.error === "string" ? item.error : null,
+      }),
+    );
+    const approvals = unwrapArray<Record<string, unknown>>(raw.approvals ?? [], "approvals").map(
+      (item) => normalizeApprovalRequest(item),
+    );
+    const timeline: BotTaskTimelineEntry[] = unwrapArray<Record<string, unknown>>(
+      raw.timeline ?? raw.events ?? [],
+      "timeline",
+    ).map((item, idx) => ({
+      id: String(item.id ?? `event-${idx}`),
+      kind: String(item.kind ?? "event"),
+      occurredAt:
+        typeof item.occurredAt === "string"
+          ? item.occurredAt
+          : typeof item.createdAt === "string"
+            ? item.createdAt
+            : new Date().toISOString(),
+      summary: String(item.summary ?? item.message ?? ""),
+    }));
+
+    return {
+      task: normalizeInboxTask(taskRecord, taskId),
+      parentTask: parentRaw ? normalizeInboxTask(parentRaw) : null,
+      childTasks,
+      linkedProjects,
+      runs,
+      approvals,
+      timeline,
+    };
+  },
+
+  async resolveInboxProposal(
+    environmentId: EnvironmentId,
+    taskId: string,
+    input: {
+      readonly decision: BotInboxProposalDecision;
+      readonly note?: string | undefined;
+    },
+  ): Promise<BotResolveInboxProposalResponse> {
+    const raw = asRecord(
+      await requestEnvironmentJson<unknown>(environmentId, {
+        path: `${BOTVIS_HTTP_BASE_PATH}/tasks/${encodeURIComponent(taskId)}/proposal/resolve`,
+        method: "POST",
+        body: {
+          decision: input.decision,
+          ...(input.note?.trim() ? { note: input.note.trim() } : {}),
+        },
+      }),
+    );
+    const taskRaw =
+      raw.task && typeof raw.task === "object" && !Array.isArray(raw.task)
+        ? (raw.task as Record<string, unknown>)
+        : { id: taskId };
+    return {
+      task: normalizeInboxTask(taskRaw, taskId),
+      decision:
+        raw.decision === "accept" ||
+        raw.decision === "acknowledge" ||
+        raw.decision === "dismiss" ||
+        raw.decision === "reopen"
+          ? raw.decision
+          : input.decision,
+      dispatchedTaskId: typeof raw.dispatchedTaskId === "string" ? raw.dispatchedTaskId : null,
+      dispatchedConversationId:
+        typeof raw.dispatchedConversationId === "string" ? raw.dispatchedConversationId : null,
+      dispatchedThreadId:
+        typeof raw.dispatchedThreadId === "string" ? raw.dispatchedThreadId : null,
+    };
   },
 
   async batchTaskAction(
@@ -890,16 +1045,9 @@ export const botvisMobileApi = {
       }),
       method: "GET",
     });
-    return unwrapArray<Record<string, unknown>>(raw, "approvals").map((item) => ({
-      id: String(item.id ?? ""),
-      taskId: String(item.taskId ?? ""),
-      botId: typeof item.botId === "string" ? item.botId : null,
-      action: String(item.action ?? ""),
-      summary: String(item.summary ?? ""),
-      status: item.status === "approved" || item.status === "rejected" ? item.status : "pending",
-      riskLevel: typeof item.riskLevel === "string" ? item.riskLevel : undefined,
-      createdAt: typeof item.createdAt === "string" ? item.createdAt : new Date().toISOString(),
-    }));
+    return unwrapArray<Record<string, unknown>>(raw, "approvals").map((item) =>
+      normalizeApprovalRequest(item),
+    );
   },
 
   async decideApproval(
