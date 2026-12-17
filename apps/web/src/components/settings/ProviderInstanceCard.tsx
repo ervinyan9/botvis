@@ -46,6 +46,7 @@ import {
 } from "@t3tools/shared/model";
 import { cn } from "../../lib/utils";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
+import { useEnvironmentProviderInstances } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { normalizeProviderAccentColor } from "../../providerInstances";
 import { Badge } from "../ui/badge";
@@ -104,6 +105,8 @@ import {
 import {
   PROVIDER_SUBSCRIPTION_PLAN_OPTIONS,
   type ProviderDetailSection,
+  findDuplicateCodexHomes,
+  formatDuplicateCodexHomeConflictTooltip,
   formatProviderSubscriptionExpiryBadge,
   formatProviderSubscriptionExpiryTitle,
   normalizeProviderSubscriptionExpiresAt,
@@ -850,7 +853,43 @@ export function ProviderInstanceCard({
   const gt = useGT();
   const m = useMessages();
   const [advancedExpanded, setAdvancedExpanded] = useState(false);
+  const environmentProviderInstances = useEnvironmentProviderInstances(environmentId ?? null);
   const enabled = projectOverride?.effectiveEnabled ?? resolveProviderInstanceEnabled(instance);
+  const codexHomeConflict =
+    instance.driver === "codex" && enabled
+      ? findDuplicateCodexHomes(
+          {
+            ...environmentProviderInstances,
+            [instanceId]: { ...instance, enabled },
+          },
+          { includeImplicitDefault: environmentId !== undefined },
+        ).get(instanceId)
+      : undefined;
+  const codexHomeConflictTooltip = codexHomeConflict
+    ? formatDuplicateCodexHomeConflictTooltip(codexHomeConflict, m)
+    : null;
+  const codexHomeConflictBadge =
+    codexHomeConflict && codexHomeConflictTooltip ? (
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Badge
+              variant="warning"
+              size="sm"
+              className="pointer-events-auto"
+              data-codex-home-conflict="true"
+              aria-label={codexHomeConflictTooltip}
+            >
+              <AlertTriangleIcon aria-hidden className="size-3 shrink-0" />
+              <T context="short warning badge when multiple Codex accounts share the same CODEX_HOME directory">
+                Shared home
+              </T>
+            </Badge>
+          }
+        />
+        <TooltipPopup side="top">{codexHomeConflictTooltip}</TooltipPopup>
+      </Tooltip>
+    ) : null;
   const effectiveProvider = liveProvider && { ...liveProvider, enabled };
   const compatibility = enabled ? liveProvider?.compatibilityAdvisory : undefined;
   const statusKey: ProviderStatusKey = getProviderStatusKey(effectiveProvider, enabled);
@@ -1323,6 +1362,7 @@ export function ProviderInstanceCard({
                   </Badge>
                 ) : null}
                 {subscriptionExpiryBadge}
+                {codexHomeConflictBadge}
                 {versionLabel ? (
                   <code className="max-w-24 shrink-0 truncate text-xs text-muted-foreground">
                     {versionLabel}
@@ -1562,6 +1602,16 @@ export function ProviderInstanceCard({
         <p aria-live="polite" className="text-xs leading-snug [overflow-wrap:anywhere]">
           {restartNotice}
         </p>
+      ) : null}
+      {codexHomeConflict && codexHomeConflictTooltip ? (
+        <div
+          role="alert"
+          data-codex-home-conflict="true"
+          className="mt-1.5 flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 px-2.5 py-2 text-xs leading-snug text-warning"
+        >
+          <AlertTriangleIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+          <span className="min-w-0 [overflow-wrap:anywhere]">{codexHomeConflictTooltip}</span>
+        </div>
       ) : null}
       {urlAuthAction && onAcceptUrlAuth ? (
         <div className="grid max-w-xl gap-1.5 pt-1 text-xs">

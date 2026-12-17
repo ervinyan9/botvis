@@ -1,4 +1,9 @@
-import { EnvironmentId, ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ProviderInstanceConfig,
+} from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
@@ -12,13 +17,7 @@ const mockState = vi.hoisted(() => ({
   autoSwitch: true,
   canWriteSettings: true,
   canReadOrchestration: true,
-  providerInstances: {} as Record<
-    string,
-    {
-      readonly subscriptionPlan?: string;
-      readonly subscriptionExpiresAt?: string;
-    }
-  >,
+  providerInstances: {} as Record<string, Partial<ProviderInstanceConfig>>,
   updateSettings: vi.fn(),
   refreshProviders: vi.fn<
     (input: {
@@ -500,4 +499,50 @@ it("formats subscription expiry badges as compact relative countdowns with full-
   const betaExpiry = betaOption.getByText("Expired");
   await expect.element(betaExpiry).toBeVisible();
   await expect.element(betaExpiry).toHaveAttribute("aria-label", "Expired 2026-12-16");
+});
+
+it("warns on Codex accounts that share the same effective CODEX_HOME", async () => {
+  mockState.autoSwitch = false;
+  mockState.canWriteSettings = true;
+  mockState.canReadOrchestration = true;
+
+  const { codexPrimary, codexBackup, group } = makeGroup();
+  mockState.providerInstances = {
+    [codexPrimary]: {
+      driver: ProviderDriverKind.make("codex"),
+      enabled: true,
+      config: {},
+    },
+    [codexBackup]: {
+      driver: ProviderDriverKind.make("codex"),
+      enabled: true,
+      config: { homePath: "~/.codex/" },
+    },
+  };
+
+  await using screen = await render(
+    <ModelPickerAccountSwitcher
+      environmentId={ENV_ID}
+      group={group}
+      selectedInstanceId={codexPrimary}
+      onSelectAccount={vi.fn()}
+    />,
+  );
+
+  const trigger = screen.getByRole("button", { name: "Switch account for Codex" });
+  await expect.element(trigger.getByText("Shared home")).toBeVisible();
+
+  await trigger.click();
+  const listbox = page.getByRole("listbox", { name: "Accounts for Codex" });
+  const alphaBadge = listbox.getByLabelText(
+    "Shares ~/.codex with beta@example.com. Set a separate CODEX_HOME or shadow home path to isolate credentials.",
+  );
+  const betaBadge = listbox.getByLabelText(
+    "Shares ~/.codex with alpha@example.com. Set a separate CODEX_HOME or shadow home path to isolate credentials.",
+  );
+
+  await expect.element(alphaBadge).toBeVisible();
+  await expect.element(alphaBadge).toHaveTextContent("Shared home");
+  await expect.element(betaBadge).toBeVisible();
+  await expect.element(betaBadge).toHaveTextContent("Shared home");
 });

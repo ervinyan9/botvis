@@ -253,6 +253,24 @@ export const layer = McpToolAccess.toLayer(ProviderToolkit, {
           }
         }
 
+        if (input.shadowHomePath !== undefined) {
+          if (driver !== CODEX_DRIVER) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: `\`shadowHomePath\` is only supported for the 'codex' driver, not '${driver}'.`,
+            });
+          }
+          const trimmed = input.shadowHomePath.trim();
+          if (trimmed.length === 0) {
+            delete nextConfig.shadowHomePath;
+          } else {
+            nextConfig.shadowHomePath = trimmed;
+            if (nextConfig.setupMode === undefined || nextConfig.setupMode === "managed") {
+              nextConfig.setupMode = "existing";
+            }
+          }
+        }
+
         if (input.customModels !== undefined) {
           nextConfig.customModels = [...new Set(input.customModels)];
         }

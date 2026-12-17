@@ -1,8 +1,9 @@
 import {
+  ProviderDriverKind,
+  ProviderInstanceId,
   isProviderDriverKind,
-  type ProviderDriverKind,
+  resolveProviderInstanceEnabled,
   type ProviderInstanceConfig,
-  type ProviderInstanceId,
   type ServerProvider,
   type ServerProviderUsageWindow,
 } from "@t3tools/contracts";
@@ -125,6 +126,137 @@ export function resolveProviderAccountDescriptor(input: {
   }
 
   return null;
+}
+
+const DEFAULT_CODEX_HOME = "~/.codex";
+const DEFAULT_CODEX_INSTANCE_ID = ProviderInstanceId.make("codex");
+const CODEX_DRIVER_KIND = ProviderDriverKind.make("codex");
+
+export interface DuplicateCodexHomeSibling {
+  readonly instanceId: ProviderInstanceId;
+  readonly displayName: string;
+}
+
+export interface DuplicateCodexHomeConflict {
+  readonly effectiveHomePath: string;
+  readonly siblings: ReadonlyArray<DuplicateCodexHomeSibling>;
+}
+
+export interface FindDuplicateCodexHomesOptions {
+  /** Include the implicit default "codex" instance when it is absent from `providerInstances`. */
+  readonly includeImplicitDefault?: boolean | undefined;
+  /** Optional display name overrides keyed by instanceId. */
+  readonly displayNames?: Readonly<Record<string, string | undefined>> | undefined;
+}
+
+export function normalizeCodexHomePath(rawPath: string | null | undefined): string {
+  const trimmed = rawPath?.trim() ?? "";
+  if (trimmed.length === 0) {
+    return DEFAULT_CODEX_HOME;
+  }
+  let normalized = trimmed.replaceAll("\\", "/").replace(/\/{2,}/g, "/");
+  while (normalized.includes("/./")) {
+    normalized = normalized.replaceAll("/./", "/");
+  }
+  while (normalized.length > 1 && (normalized.endsWith("/") || normalized.endsWith("/."))) {
+    normalized = normalized.endsWith("/.") ? normalized.slice(0, -2) : normalized.slice(0, -1);
+  }
+  return normalized.length === 0 ? "/" : normalized;
+}
+
+export function resolveEffectiveCodexHomePath(
+  instance: Pick<ProviderInstanceConfig, "config" | "environment">,
+): string {
+  const raw =
+    readNonEmptyConfigString(instance.config, "shadowHomePath") ??
+    readNonEmptyConfigString(instance.config, "homePath") ??
+    readPlainEnvString(instance.environment, "CODEX_HOME") ??
+    DEFAULT_CODEX_HOME;
+  return normalizeCodexHomePath(raw);
+}
+
+/**
+ * Finds enabled Codex instances that resolve to the same effective CODEX_HOME credential store.
+ * Returns a map from each conflicting instanceId to the shared path and sibling instances.
+ */
+export function findDuplicateCodexHomes(
+  providerInstances: Readonly<Record<string, ProviderInstanceConfig>>,
+  options?: FindDuplicateCodexHomesOptions,
+): ReadonlyMap<ProviderInstanceId, DuplicateCodexHomeConflict> {
+  const entries: Array<{
+    readonly instanceId: ProviderInstanceId;
+    readonly displayName: string;
+    readonly effectiveHomePath: string;
+  }> = [];
+
+  let hasExplicitDefaultCodex = false;
+  for (const [rawId, instance] of Object.entries(providerInstances)) {
+    if (rawId === DEFAULT_CODEX_INSTANCE_ID) {
+      hasExplicitDefaultCodex = true;
+    }
+    if (instance.driver !== CODEX_DRIVER_KIND) continue;
+    if (!resolveProviderInstanceEnabled(instance)) continue;
+
+    const instanceId = ProviderInstanceId.make(rawId);
+    const displayName =
+      options?.displayNames?.[rawId]?.trim() ||
+      instance.displayName?.trim() ||
+      (instanceId === DEFAULT_CODEX_INSTANCE_ID ? "Codex" : rawId);
+    entries.push({
+      instanceId,
+      displayName,
+      effectiveHomePath: resolveEffectiveCodexHomePath(instance),
+    });
+  }
+
+  if (options?.includeImplicitDefault && !hasExplicitDefaultCodex) {
+    const displayName = options.displayNames?.[DEFAULT_CODEX_INSTANCE_ID]?.trim() || "Codex";
+    entries.unshift({
+      instanceId: DEFAULT_CODEX_INSTANCE_ID,
+      displayName,
+      effectiveHomePath: DEFAULT_CODEX_HOME,
+    });
+  }
+
+  const byEffectiveHome = new Map<string, Array<(typeof entries)[number]>>();
+  for (const entry of entries) {
+    const group = byEffectiveHome.get(entry.effectiveHomePath);
+    if (group) {
+      group.push(entry);
+    } else {
+      byEffectiveHome.set(entry.effectiveHomePath, [entry]);
+    }
+  }
+
+  const conflicts = new Map<ProviderInstanceId, DuplicateCodexHomeConflict>();
+  for (const [effectiveHomePath, group] of byEffectiveHome) {
+    if (group.length < 2) continue;
+    for (const entry of group) {
+      conflicts.set(entry.instanceId, {
+        effectiveHomePath,
+        siblings: group
+          .filter((other) => other.instanceId !== entry.instanceId)
+          .map(({ instanceId, displayName }) => ({ instanceId, displayName })),
+      });
+    }
+  }
+
+  return conflicts;
+}
+
+export function formatDuplicateCodexHomeConflictTooltip(
+  conflict: DuplicateCodexHomeConflict,
+  resolve: MessageResolver = m,
+): string {
+  return resolve(
+    msg(
+      "Shares {path} with {others}. Set a separate CODEX_HOME or shadow home path to isolate credentials.",
+      {
+        path: conflict.effectiveHomePath,
+        others: conflict.siblings.map((sibling) => sibling.displayName).join(", "),
+      },
+    ),
+  );
 }
 
 export const PROVIDER_SUBSCRIPTION_PLAN_OPTIONS = [

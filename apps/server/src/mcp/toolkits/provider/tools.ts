@@ -150,6 +150,12 @@ const ProviderConfigureTool = Tool.make("t3_provider_configure", {
     displayName: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
     binaryPath: Schema.optionalKey(Schema.String),
     homePath: Schema.optionalKey(Schema.String),
+    shadowHomePath: Schema.optionalKey(
+      Schema.String.annotate({
+        description:
+          "Codex-only account-specific shadow home path (keeps auth.json separate while sharing state from CODEX_HOME). Pass an empty string to clear.",
+      }),
+    ),
     customModels: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
     disabledModels: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
     setDefaultModel: Schema.optionalKey(

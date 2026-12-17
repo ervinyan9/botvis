@@ -291,6 +291,138 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect(
+    "isolates legacy managed Codex instances without explicit homes into distinct shadow homes and persists the migration",
+    () =>
+      Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+
+        yield* fs.writeFileString(
+          config.settingsPath,
+          JSON.stringify(
+            {
+              providerInstances: {
+                codex: {
+                  driver: "codex",
+                  enabled: true,
+                  config: {},
+                },
+                codex_legacy_a: {
+                  driver: "codex",
+                  displayName: "ChatGPT - Ervin",
+                  enabled: true,
+                  config: { setupMode: "managed", binaryPath: "/usr/local/bin/codex" },
+                },
+                codex_legacy_b: {
+                  driver: "codex",
+                  displayName: "ChatGPT - Blank Paths",
+                  enabled: false,
+                  config: { setupMode: "managed", homePath: "   ", shadowHomePath: "" },
+                },
+                codex_legacy_explicit_home: {
+                  driver: "codex",
+                  enabled: true,
+                  config: { setupMode: "managed", homePath: "~/.codex-work" },
+                },
+                codex_legacy_explicit_shadow: {
+                  driver: "codex",
+                  enabled: true,
+                  config: { setupMode: "managed", shadowHomePath: "~/.codex-shadow" },
+                },
+                codex_existing: {
+                  driver: "codex",
+                  enabled: true,
+                  config: { setupMode: "existing" },
+                },
+              },
+            },
+            null,
+            2,
+          ),
+        );
+
+        const settings = yield* service.getSettings;
+        const expectedShadowA = path.join(
+          config.stateDir,
+          "providers",
+          "codex",
+          "codex_legacy_a",
+          "shadow",
+        );
+        const expectedShadowB = path.join(
+          config.stateDir,
+          "providers",
+          "codex",
+          "codex_legacy_b",
+          "shadow",
+        );
+
+        assert.deepEqual(
+          settings.providerInstances[ProviderInstanceId.make("codex_legacy_a")]?.config,
+          {
+            setupMode: "existing",
+            binaryPath: "/usr/local/bin/codex",
+            shadowHomePath: expectedShadowA,
+          },
+        );
+        assert.deepEqual(
+          settings.providerInstances[ProviderInstanceId.make("codex_legacy_b")]?.config,
+          {
+            setupMode: "existing",
+            homePath: "   ",
+            shadowHomePath: expectedShadowB,
+          },
+        );
+        assert.notEqual(expectedShadowA, expectedShadowB);
+        assert.deepEqual(
+          settings.providerInstances[ProviderInstanceId.make("codex_legacy_explicit_home")]?.config,
+          { setupMode: "managed", homePath: "~/.codex-work" },
+        );
+        assert.deepEqual(
+          settings.providerInstances[ProviderInstanceId.make("codex_legacy_explicit_shadow")]
+            ?.config,
+          { setupMode: "managed", shadowHomePath: "~/.codex-shadow" },
+        );
+        assert.deepEqual(
+          settings.providerInstances[ProviderInstanceId.make("codex_existing")]?.config,
+          {
+            setupMode: "existing",
+          },
+        );
+        assert.deepEqual(settings.providerInstances[ProviderInstanceId.make("codex")]?.config, {});
+
+        // Verify the migrated shadowHomePath and normalized setupMode were written back to settings.json.
+        const persisted = JSON.parse(yield* fs.readFileString(config.settingsPath)) as {
+          readonly providerInstances: Record<string, { readonly config?: Record<string, unknown> }>;
+        };
+        assert.deepEqual(persisted.providerInstances.codex_legacy_a?.config, {
+          setupMode: "existing",
+          binaryPath: "/usr/local/bin/codex",
+          shadowHomePath: expectedShadowA,
+        });
+        assert.deepEqual(persisted.providerInstances.codex_legacy_b?.config, {
+          setupMode: "existing",
+          homePath: "   ",
+          shadowHomePath: expectedShadowB,
+        });
+        assert.deepEqual(persisted.providerInstances.codex_legacy_explicit_home?.config, {
+          setupMode: "managed",
+          homePath: "~/.codex-work",
+        });
+        assert.deepEqual(persisted.providerInstances.codex_legacy_explicit_shadow?.config, {
+          setupMode: "managed",
+          shadowHomePath: "~/.codex-shadow",
+        });
+        assert.deepEqual(persisted.providerInstances.codex_existing?.config, {
+          setupMode: "existing",
+        });
+        assert.deepEqual(persisted.providerInstances.codex?.config, {});
+      }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect("keeps an override key a newer server saved when a project setting is edited", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;
