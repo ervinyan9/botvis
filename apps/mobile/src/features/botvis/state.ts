@@ -912,6 +912,30 @@ function commitSharedEnvSnapshotEntry(entry: SharedEnvSnapshotEntry): void {
   notifySharedEnvSnapshotListeners();
 }
 
+function isWorkspaceSnapshotDataEqual(
+  left: WorkspaceSnapshotData,
+  right: WorkspaceSnapshotData,
+): boolean {
+  if (left === right) return true;
+  if (
+    left.environmentId !== right.environmentId ||
+    left.bots.length !== right.bots.length ||
+    left.conversations.length !== right.conversations.length ||
+    left.projects.length !== right.projects.length ||
+    left.schedules.length !== right.schedules.length ||
+    left.occurrences.length !== right.occurrences.length
+  ) {
+    return false;
+  }
+  return (
+    JSON.stringify(left.bots) === JSON.stringify(right.bots) &&
+    JSON.stringify(left.conversations) === JSON.stringify(right.conversations) &&
+    JSON.stringify(left.projects) === JSON.stringify(right.projects) &&
+    JSON.stringify(left.schedules) === JSON.stringify(right.schedules) &&
+    JSON.stringify(left.occurrences) === JSON.stringify(right.occurrences)
+  );
+}
+
 function runSharedEnvSnapshotFetch(
   environmentId: EnvironmentId,
   options: { readonly manual: boolean; readonly targetVersion: number },
@@ -966,11 +990,17 @@ function runSharedEnvSnapshotFetch(
               schedules: result.schedules,
               occurrences: entry.data.occurrences,
             };
-            entry.data = nextSnapshot;
+            const snapshotChanged = !isWorkspaceSnapshotDataEqual(entry.data, nextSnapshot);
+            const metaChanged = entry.settledVersion !== targetVersion || entry.error !== null;
+            if (snapshotChanged) {
+              entry.data = nextSnapshot;
+              publishWorkspaceSnapshotCache(nextSnapshot);
+            }
             entry.settledVersion = targetVersion;
             entry.error = null;
-            publishWorkspaceSnapshotCache(nextSnapshot);
-            commitSharedEnvSnapshotEntry(entry);
+            if (snapshotChanged || metaChanged) {
+              commitSharedEnvSnapshotEntry(entry);
+            }
             if (refreshOccurrences) {
               entry.lastOccurrencesFetchAt = Date.now();
               const occurrences = await botvisMobileApi
@@ -980,9 +1010,14 @@ function runSharedEnvSnapshotFetch(
                 })
                 .catch(() => null);
               if (occurrences && seq === entry.requestSeq) {
-                entry.data = { ...entry.data, occurrences };
-                publishWorkspaceSnapshotCache(entry.data);
-                commitSharedEnvSnapshotEntry(entry);
+                const occurrencesChanged =
+                  occurrences.length !== entry.data.occurrences.length ||
+                  JSON.stringify(occurrences) !== JSON.stringify(entry.data.occurrences);
+                if (occurrencesChanged) {
+                  entry.data = { ...entry.data, occurrences };
+                  publishWorkspaceSnapshotCache(entry.data);
+                  commitSharedEnvSnapshotEntry(entry);
+                }
               }
             }
           } else if (manual || entry.settledVersion < 0) {
@@ -1575,7 +1610,7 @@ async function fetchWorkspaceSnapshotResult(
   try {
     const [bots, conversations, rawProjects, schedules, sidebarPreferences] = await Promise.all([
       botvisMobileApi.listBots(environmentId),
-      botvisMobileApi.listConversations(environmentId),
+      botvisMobileApi.listConversations(environmentId, { limit: 300 }),
       botvisMobileApi.listProjects(environmentId),
       botvisMobileApi.listSchedules(environmentId),
       botvisMobileApi.getBotSidebarPreferences(environmentId),
@@ -1675,7 +1710,10 @@ async function performOpenLatestOrCreateBotConversation(
     conversation = cachedSelection.conversation;
     threadId = cachedSelection.cachedThread.id;
   } else {
-    const existing = await botvisMobileApi.listConversations(environmentId, { botId: bot.id });
+    const existing = await botvisMobileApi.listConversations(environmentId, {
+      botId: bot.id,
+      limit: 50,
+    });
     const preferred = selectPreferredBotConversation({
       environmentId,
       conversations: existing,

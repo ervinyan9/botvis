@@ -142,12 +142,22 @@ export function markdownHtmlTags(content: string): RegExpExecArray[] {
     const tag = tags[tagIndex];
     return !tag || delimiter.index < tag.index;
   });
+  // Pre-track the last index of each inline backtick run length so unmatched
+  // backticks skip in O(1) instead of scanning all remaining delimiters.
+  const lastInlineDelimiterByLength = new Map<number, number>();
+  for (let index = 0; index < delimiters.length; index += 1) {
+    const token = delimiters[index]![0];
+    if (token[0] === "`") {
+      lastInlineDelimiterByLength.set(token.length, index);
+    }
+  }
   for (let index = 0; index < delimiters.length; index += 1) {
     const opening = delimiters[index]!;
     const lineStart = content.lastIndexOf("\n", opening.index - 1) + 1;
     const fenced =
       opening[0].length >= 3 && /^ {0,3}$/.test(content.slice(lineStart, opening.index));
     if (opening[0][0] === "~" && !fenced) continue;
+    if (!fenced && (lastInlineDelimiterByLength.get(opening[0].length) ?? -1) <= index) continue;
     let closingIndex = -1;
     for (let candidate = index + 1; candidate < delimiters.length; candidate += 1) {
       const closing = delimiters[candidate]!;
@@ -178,9 +188,19 @@ export function markdownHtmlTags(content: string): RegExpExecArray[] {
     codeRanges.push({ start: opening.index, end: closing.index + closing[0].length });
     index = closingIndex;
   }
-  return tags.filter(
-    (tag) => !codeRanges.some((range) => tag.index >= range.start && tag.index < range.end),
-  );
+  if (codeRanges.length === 0) return tags;
+  const visibleTags: RegExpExecArray[] = [];
+  let rangeIndex = 0;
+  for (const tag of tags) {
+    while (rangeIndex < codeRanges.length && codeRanges[rangeIndex]!.end <= tag.index) {
+      rangeIndex += 1;
+    }
+    const range = codeRanges[rangeIndex];
+    if (!range || tag.index < range.start) {
+      visibleTags.push(tag);
+    }
+  }
+  return visibleTags;
 }
 
 /**
@@ -335,7 +355,23 @@ const CLOSING_TO_OPENING_BRACKET: Readonly<Record<string, string>> = {
   "}": "{",
 };
 
-const UNCLOSED_HTML_TAG_BEFORE = /<[a-z][^>]*$/i;
+/**
+ * Equivalent to `/<[a-z][^>]*$/i.test(markdown.slice(0, offset))`, scanning only
+ * back to the nearest `>` so long messages with many URLs stay linear.
+ */
+function hasUnclosedHtmlTagBefore(markdown: string, offset: number): boolean {
+  if (offset <= 1) return false;
+  const lastClose = markdown.lastIndexOf(">", offset - 1);
+  let lt = markdown.indexOf("<", lastClose + 1);
+  while (lt !== -1 && lt < offset - 1) {
+    const next = markdown.charCodeAt(lt + 1);
+    if ((next >= 65 && next <= 90) || (next >= 97 && next <= 122)) {
+      return true;
+    }
+    lt = markdown.indexOf("<", lt + 1);
+  }
+  return false;
+}
 
 function isValidHttpUrl(candidate: string): boolean {
   if (!/^https?:\/\/[^\s<>]+$/i.test(candidate)) return false;
@@ -347,10 +383,7 @@ function isValidHttpUrl(candidate: string): boolean {
     // Require a dotted host, localhost, IPv6 literal, or explicit port so partial streaming prefixes
     // like `https://e` do not prematurely turn into links.
     return (
-      host === "localhost" ||
-      host.includes(".") ||
-      host.startsWith("[") ||
-      parsed.port.length > 0
+      host === "localhost" || host.includes(".") || host.startsWith("[") || parsed.port.length > 0
     );
   } catch {
     return false;
@@ -473,7 +506,7 @@ function transformNativeMarkdown(
       for (const { index, url } of urlMatches) {
         if (raw !== node.value && /[\\&]/.test(url)) continue;
         if (bangBefore(markdown, start + index)) continue;
-        if (UNCLOSED_HTML_TAG_BEFORE.test(markdown.slice(0, start + index))) continue;
+        if (hasUnclosedHtmlTagBefore(markdown, start + index)) continue;
         const escaped = url.replace(/[\\[\]&]/g, "\\$&");
         textEdits.push({
           start: start + index,
@@ -515,7 +548,7 @@ function transformNativeMarkdown(
       if (
         /^https?:\/\//i.test(raw) &&
         !bangBefore(markdown, start) &&
-        !UNCLOSED_HTML_TAG_BEFORE.test(markdown.slice(0, start))
+        !hasUnclosedHtmlTagBefore(markdown, start)
       ) {
         const match = proseUrlMatches(raw)[0];
         if (match && match.index === 0) {

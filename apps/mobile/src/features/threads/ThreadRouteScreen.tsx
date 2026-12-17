@@ -131,6 +131,7 @@ import { BotConversationsDrawer } from "../botvis/BotConversationsDrawer";
 import { BotPendingActionsBanner } from "../botvis/BotPendingActionsBanner";
 import type { BotPendingTaskSessionTarget } from "../botvis/botPendingActions.logic";
 import { ProjectSessionsDrawer } from "../botvis/ProjectSessionsDrawer";
+import { useAfterModalDismiss } from "../botvis/useAfterModalDismiss";
 import {
   extractBotConversationIdFromThread,
   extractBotConversationIdFromThreadId,
@@ -401,7 +402,11 @@ function ThreadRouteContent(
   } = useThreadSelection();
   useRememberThreadProject(selectedThreadProject);
   const [botConversationsVisible, setBotConversationsVisible] = useState(false);
+  const [botConversationsFastClose, setBotConversationsFastClose] = useState(false);
   const [projectSessionsVisible, setProjectSessionsVisible] = useState(false);
+  const [projectSessionsFastClose, setProjectSessionsFastClose] = useState(false);
+  const botDrawerDismiss = useAfterModalDismiss(300);
+  const projectDrawerDismiss = useAfterModalDismiss(300);
   const allThreadShells = useAtomValue(steadyNavigationThreadShellsAtom);
   const directBotConversationId = extractBotConversationIdFromThread(
     selectedThread,
@@ -430,25 +435,41 @@ function ThreadRouteContent(
         )
       : [];
   const handleSwitchProjectThread = (thread: EnvironmentThreadShell) => {
-    setProjectSessionsVisible(false);
-    navigation.dispatch(
-      StackActions.replace("Thread", {
-        environmentId: String(thread.environmentId),
-        threadId: String(thread.id),
-      }),
-    );
+    const replaceThread = () => {
+      navigation.dispatch(
+        StackActions.replace("Thread", {
+          environmentId: String(thread.environmentId),
+          threadId: String(thread.id),
+        }),
+      );
+    };
+    if (projectSessionsVisible) {
+      setProjectSessionsFastClose(true);
+      setProjectSessionsVisible(false);
+      projectDrawerDismiss.schedule(replaceThread);
+      return;
+    }
+    replaceThread();
   };
   const handleStartNewProjectSession = (project: EnvironmentProject) => {
-    setProjectSessionsVisible(false);
-    navigation.dispatch(
-      StackActions.replace("Thread", {
-        draft: {
-          requestId: uuidv4(),
-          environmentId: String(project.environmentId),
-          projectId: String(project.id),
-        },
-      }),
-    );
+    const replaceDraft = () => {
+      navigation.dispatch(
+        StackActions.replace("Thread", {
+          draft: {
+            requestId: uuidv4(),
+            environmentId: String(project.environmentId),
+            projectId: String(project.id),
+          },
+        }),
+      );
+    };
+    if (projectSessionsVisible) {
+      setProjectSessionsFastClose(true);
+      setProjectSessionsVisible(false);
+      projectDrawerDismiss.schedule(replaceDraft);
+      return;
+    }
+    replaceDraft();
   };
   const openBotConversation = useOpenBotConversation();
   const fallbackLineageConvId =
@@ -473,13 +494,21 @@ function ThreadRouteContent(
       : (botWorkspace.bots[0] ?? null);
   const handleOpenBotThreadById = (nextThreadId: ThreadId) => {
     if (!selectedThread) return;
-    setBotConversationsVisible(false);
-    navigation.dispatch(
-      StackActions.replace("Thread", {
-        environmentId: String(selectedThread.environmentId),
-        threadId: nextThreadId,
-      }),
-    );
+    const replaceThread = () => {
+      navigation.dispatch(
+        StackActions.replace("Thread", {
+          environmentId: String(selectedThread.environmentId),
+          threadId: nextThreadId,
+        }),
+      );
+    };
+    if (botConversationsVisible) {
+      setBotConversationsFastClose(true);
+      setBotConversationsVisible(false);
+      botDrawerDismiss.schedule(replaceThread);
+      return;
+    }
+    replaceThread();
   };
   const handleCreateNewBotConversation = async () => {
     if (!activeBot || !selectedThread) return;
@@ -1183,12 +1212,20 @@ function ThreadRouteContent(
                 onReturnToThread={props.onReturnToThread}
                 botMode={isBotThread}
                 onOpenBotConversations={
-                  isBotThread ? () => setBotConversationsVisible(true) : undefined
+                  isBotThread
+                    ? () => {
+                        setBotConversationsFastClose(false);
+                        setBotConversationsVisible(true);
+                      }
+                    : undefined
                 }
                 botConversationsOpen={botConversationsVisible}
                 onOpenProjectSessions={
                   !isBotThread && selectedThreadProject
-                    ? () => setProjectSessionsVisible(true)
+                    ? () => {
+                        setProjectSessionsFastClose(false);
+                        setProjectSessionsVisible(true);
+                      }
                     : undefined
                 }
                 projectSessionsOpen={projectSessionsVisible}
@@ -1335,12 +1372,17 @@ function ThreadRouteContent(
       {isBotThread && selectedThread ? (
         <BotConversationsDrawer
           visible={botConversationsVisible}
+          dismissImmediately={botConversationsFastClose}
           bot={activeBot}
           botId={activeBot?.id ?? null}
           botName={activeBot?.name ?? selectedThread.title}
           currentConversationId={botConversationId}
           environmentId={selectedThread.environmentId}
-          onClose={() => setBotConversationsVisible(false)}
+          onClose={() => {
+            setBotConversationsFastClose(false);
+            setBotConversationsVisible(false);
+          }}
+          onDismiss={botDrawerDismiss.onDismiss}
           onSelectConversation={async (conversation) => {
             const opened = await openBotConversation.openExistingConversation(conversation);
             if (opened) {
@@ -1353,10 +1395,15 @@ function ThreadRouteContent(
       {!isBotThread && selectedThread && selectedThreadProject ? (
         <ProjectSessionsDrawer
           visible={projectSessionsVisible}
+          dismissImmediately={projectSessionsFastClose}
           project={selectedThreadProject}
           threads={projectThreads}
           currentThreadId={selectedThread.id}
-          onClose={() => setProjectSessionsVisible(false)}
+          onClose={() => {
+            setProjectSessionsFastClose(false);
+            setProjectSessionsVisible(false);
+          }}
+          onDismiss={projectDrawerDismiss.onDismiss}
           onSelectThread={handleSwitchProjectThread}
           onStartNewSession={handleStartNewProjectSession}
         />

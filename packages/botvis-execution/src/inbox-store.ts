@@ -1532,6 +1532,60 @@ export class InboxStore {
     return rows.map((r) => this.rowToConversationMessage(r)).reverse();
   }
 
+  /**
+   * Fetches the latest visible message preview per conversation using the `(conversation_id, sequence)`
+   * index without loading full message bodies or parsing JSON metadata.
+   */
+  getLatestConversationMessagePreviews(conversationIds: ReadonlyArray<string>): Map<
+    string,
+    {
+      readonly preview: string;
+      readonly role: "user" | "assistant" | "system";
+      readonly createdAt: string;
+    }
+  > {
+    const result = new Map<
+      string,
+      {
+        readonly preview: string;
+        readonly role: "user" | "assistant" | "system";
+        readonly createdAt: string;
+      }
+    >();
+    if (conversationIds.length === 0) return result;
+    const stmt = this.db.prepare(
+      `SELECT sender_type, substr(content, 1, 512) AS content_prefix, created_at
+       FROM conversation_messages
+       WHERE conversation_id = ?
+         AND kind NOT IN ('status', 'handoff_event')
+         AND content IS NOT NULL
+         AND trim(content, char(9, 10, 13, 32)) != ''
+       ORDER BY sequence DESC
+       LIMIT 1`,
+    );
+    for (const conversationId of conversationIds) {
+      if (result.has(conversationId)) continue;
+      const row = stmt.get(conversationId) as
+        | {
+            readonly sender_type?: unknown;
+            readonly content_prefix?: unknown;
+            readonly created_at?: unknown;
+          }
+        | undefined;
+      if (!row || typeof row.content_prefix !== "string") continue;
+      const text = row.content_prefix.replace(/\s+/g, " ").trim();
+      if (!text) continue;
+      const role =
+        row.sender_type === "user" ? "user" : row.sender_type === "system" ? "system" : "assistant";
+      result.set(conversationId, {
+        preview: text.length > 220 ? `${text.slice(0, 220)}…` : text,
+        role,
+        createdAt: typeof row.created_at === "string" ? row.created_at : "",
+      });
+    }
+    return result;
+  }
+
   listInFlightConversationMessages(limit = 200): ConversationMessage[] {
     const rows = this.db
       .prepare(

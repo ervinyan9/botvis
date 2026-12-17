@@ -88,6 +88,7 @@ import {
 import { BotvisMobileBotAvatar } from "./BotvisMobileBotAvatar";
 import { CreateBotSheet } from "./CreateBotSheet";
 import { DemoConversationModal } from "./DemoConversationModal";
+import { useAfterModalDismiss } from "./useAfterModalDismiss";
 import {
   disableBotvisDemoMode,
   enableBotvisDemoMode,
@@ -918,6 +919,7 @@ function BotActionSheetModal(props: {
   readonly hasGroups: boolean;
   readonly inGroup: boolean;
   readonly onClose: () => void;
+  readonly onDismiss?: (() => void) | undefined;
   readonly onNewConversation: (bot: BotRosterItem) => void;
   readonly onOpenHistory: (bot: BotRosterItem) => void;
   readonly onTogglePin: (bot: BotRosterItem) => void;
@@ -939,7 +941,13 @@ function BotActionSheetModal(props: {
   );
 
   return (
-    <Modal visible={entry !== null} transparent animationType="fade" onRequestClose={props.onClose}>
+    <Modal
+      visible={entry !== null}
+      transparent
+      animationType="fade"
+      onRequestClose={props.onClose}
+      onDismiss={props.onDismiss}
+    >
       <View className="flex-1 justify-end bg-backdrop">
         <Pressable className="flex-1" onPress={props.onClose} />
         <View className="rounded-t-[26px] border-t border-border bg-sheet">
@@ -1119,6 +1127,7 @@ function GroupActionSheetModal(props: {
   readonly group: BotSidebarGroup | null;
   readonly depth: 1 | 2 | null;
   readonly onClose: () => void;
+  readonly onDismiss?: (() => void) | undefined;
   readonly onNewSubgroup: (group: BotSidebarGroup) => void;
   readonly onRename: (group: BotSidebarGroup) => void;
   readonly onToggleCollapse: (group: BotSidebarGroup) => void;
@@ -1128,7 +1137,13 @@ function GroupActionSheetModal(props: {
   const group = props.group;
 
   return (
-    <Modal visible={group !== null} transparent animationType="fade" onRequestClose={props.onClose}>
+    <Modal
+      visible={group !== null}
+      transparent
+      animationType="fade"
+      onRequestClose={props.onClose}
+      onDismiss={props.onDismiss}
+    >
       <View className="flex-1 justify-end bg-backdrop">
         <Pressable className="flex-1" onPress={props.onClose} />
         <View className="rounded-t-[26px] border-t border-border bg-sheet">
@@ -1514,6 +1529,9 @@ export function BotsTabScreen(
   const [moveBotTarget, setMoveBotTarget] = useState<BotRosterItem | null>(null);
   const [demoModalBot, setDemoModalBot] = useState<BotRosterItem | null>(null);
   const [createBotSheetOpen, setCreateBotSheetOpen] = useState(false);
+  const botActionSheetDismiss = useAfterModalDismiss();
+  const groupActionSheetDismiss = useAfterModalDismiss();
+  const conversationsSheetDismiss = useAfterModalDismiss();
   const [allSessionsExpanded, setAllSessionsExpanded] = useState(true);
   const [openingSessionId, setOpeningSessionId] = useState<string | null>(null);
   const createBotRequestVersion = useCreateBotSheetRequestVersion();
@@ -2684,19 +2702,36 @@ export function BotsTabScreen(
         currentConversationId={null}
         environmentId={primaryEnv.environmentId}
         onClose={() => setConversationsSheetBot(null)}
+        onDismiss={conversationsSheetDismiss.onDismiss}
         onSelectConversation={async (conversation) => {
+          const opened = await openExistingConversation(conversation).catch((error) => {
+            Dialog.alert(
+              t("Could not open conversation", "无法打开对话"),
+              resolveErrorMessage(error, t("Request failed", "请求失败")),
+            );
+            return null;
+          });
+          if (!opened) return;
           setConversationsSheetBot(null);
-          const opened = await openExistingConversation(conversation);
-          if (opened) {
+          conversationsSheetDismiss.schedule(() => {
             navigateToThread(opened.environmentId, String(opened.threadId));
-          }
+          });
         }}
         onNewConversation={async () => {
           const target = conversationsSheetBot;
+          if (!target) return;
+          const res = await startNewBotConversation(target).catch((error) => {
+            Dialog.alert(
+              t("Could not start conversation", "无法新建对话"),
+              resolveErrorMessage(error, t("Request failed", "请求失败")),
+            );
+            return null;
+          });
+          if (!res) return;
           setConversationsSheetBot(null);
-          if (target) {
-            await handleNewConversation(target);
-          }
+          conversationsSheetDismiss.schedule(() => {
+            navigateToThread(res.environmentId, String(res.threadId));
+          });
         }}
       />
 
@@ -2741,13 +2776,24 @@ export function BotsTabScreen(
             : false
         }
         onClose={() => setActionSheetEntry(null)}
-        onNewConversation={(bot) => void handleNewConversation(bot)}
+        onDismiss={botActionSheetDismiss.onDismiss}
+        onNewConversation={(bot) => {
+          botActionSheetDismiss.schedule(() => {
+            void handleNewConversation(bot);
+          });
+        }}
         onOpenHistory={(bot) => {
           void Haptics.selectionAsync();
-          setConversationsSheetBot(bot);
+          botActionSheetDismiss.schedule(() => {
+            setConversationsSheetBot(bot);
+          });
         }}
         onTogglePin={handleTogglePin}
-        onMoveToGroup={(bot) => setMoveBotTarget(bot)}
+        onMoveToGroup={(bot) => {
+          botActionSheetDismiss.schedule(() => {
+            setMoveBotTarget(bot);
+          });
+        }}
         onRemoveFromGroup={(bot) => handleMoveBotToGroup(bot.id, null)}
         onMarkRead={handleMarkRead}
         onMarkUnread={handleMarkUnread}
@@ -2761,8 +2807,17 @@ export function BotsTabScreen(
             : null
         }
         onClose={() => setGroupActionSheetTarget(null)}
-        onNewSubgroup={(group) => openCreateGroupModal(group.id)}
-        onRename={(group) => openRenameGroupModal(group)}
+        onDismiss={groupActionSheetDismiss.onDismiss}
+        onNewSubgroup={(group) => {
+          groupActionSheetDismiss.schedule(() => {
+            openCreateGroupModal(group.id);
+          });
+        }}
+        onRename={(group) => {
+          groupActionSheetDismiss.schedule(() => {
+            openRenameGroupModal(group);
+          });
+        }}
         onToggleCollapse={(group) => handleToggleGroupCollapsed(group)}
         onDelete={(group) => handleDeleteGroup(group)}
       />

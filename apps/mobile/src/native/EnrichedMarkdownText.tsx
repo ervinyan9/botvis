@@ -288,9 +288,11 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
         : "",
     [markdown, textLinkRegex],
   );
-  const linkUrls = textLinkKey
-    ? [...new Set([...parsedLinkUrls, ...textLinkKey.split("\n")])]
-    : parsedLinkUrls;
+  const linkUrls = useMemo(
+    () =>
+      textLinkKey ? [...new Set([...parsedLinkUrls, ...textLinkKey.split("\n")])] : parsedLinkUrls,
+    [parsedLinkUrls, textLinkKey],
+  );
   const { linkVariants, linkPillContent } = useEnrichedLinkVariants(linkUrls, props, fileHrefs);
   const linkRecognition = useMemo(() => ({ text: textLinkRegex ?? undefined }), [textLinkRegex]);
   const [activeMenu, setActiveMenu] = useState<{

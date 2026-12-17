@@ -26,7 +26,9 @@ import {
   buildBoundedThreadProjection,
   decodeThreadHistoryCursor,
   InvalidThreadHistoryCursorError,
-  THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+  parseBoundedSnapshotQueryInt,
+  resolveBoundedThreadSnapshotPolicy,
+  type ThreadHistoryPagePolicy,
   THREAD_HISTORY_PAGE_POLICY,
   OLDER_THREAD_USER_TURN_LIMIT,
 } from "./threadHistoryPaging.ts";
@@ -161,14 +163,15 @@ export const layer = HttpApiBuilder.group(
           typeof threadManagement.getThreadSnapshotWindow
         >[1]["anchorThreadId"],
         deferWork = false,
+        policy: ThreadHistoryPagePolicy = THREAD_HISTORY_PAGE_POLICY,
       ) {
         return yield* threadManagement
           .getThreadSnapshotWindow(threadId, {
-            rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+            rowLimit: policy.maxItems + 2,
             deferWork,
             userTurnLimit:
               anchorItemId === undefined
-                ? THREAD_HISTORY_PAGE_POLICY.maxUserTurns
+                ? (policy.maxUserTurns ?? THREAD_HISTORY_PAGE_POLICY.maxUserTurns)
                 : OLDER_THREAD_USER_TURN_LIMIT,
             ...(anchorItemId === undefined ? {} : { anchorItemId }),
             ...(anchorThreadId === undefined ? {} : { anchorThreadId }),
@@ -249,15 +252,22 @@ export const layer = HttpApiBuilder.group(
         Effect.fn("environment.orchestration.threadBoundedSnapshot")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.name);
           yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          const boundedPolicy = resolveBoundedThreadSnapshotPolicy({
+            maxUserTurns: parseBoundedSnapshotQueryInt(args.query.maxUserTurns),
+            maxTurnItems: parseBoundedSnapshotQueryInt(args.query.maxTurnItems),
+            maxEncodedBytes: parseBoundedSnapshotQueryInt(args.query.maxEncodedBytes),
+          });
           const snapshot = yield* loadThreadSnapshotWindow(
             args.params.threadId,
             undefined,
             undefined,
             args.query.deferWork === "1",
+            boundedPolicy,
           ).pipe(traceLocalHandlerWork);
           const bounded = buildBoundedThreadProjection({
             projection: snapshot.projection,
             snapshotSequence: snapshot.snapshotSequence,
+            policy: boundedPolicy,
           });
           return {
             snapshotSequence: snapshot.snapshotSequence,

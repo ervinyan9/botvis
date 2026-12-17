@@ -967,4 +967,51 @@ describe("@botvis/execution: Projections, Schedules, Governance, Backup/Restore"
 
     store.close();
   });
+
+  it("extracts latest non-status conversation previews without reading full message rows", () => {
+    let clockMs = Date.parse("2026-05-01T12:00:00.000Z");
+    const store = new BotvisProjectionsStore({ now: () => new Date(clockMs) });
+    const convA = store.inbox.createConversation({ title: "Conv A", botId: "bot-a" });
+    const convB = store.inbox.createConversation({ title: "Conv B", botId: "bot-b" });
+
+    store.inbox.addConversationMessage({
+      conversationId: convA.id,
+      senderType: "user",
+      senderId: "local-user",
+      kind: "text",
+      content: "  hello\n\tworld  ",
+    });
+    clockMs += 1_000;
+    store.inbox.addConversationMessage({
+      conversationId: convA.id,
+      senderType: "bot",
+      senderId: "bot-a",
+      kind: "text",
+      content: "x".repeat(260),
+    });
+    clockMs += 1_000;
+    store.inbox.addConversationMessage({
+      conversationId: convA.id,
+      senderType: "bot",
+      senderId: "bot-a",
+      kind: "status",
+      content: "Running step...",
+    });
+    store.inbox.addConversationMessage({
+      conversationId: convB.id,
+      senderType: "bot",
+      senderId: "bot-b",
+      kind: "handoff_event",
+      content: "delegated",
+    });
+
+    const previews = store.inbox.getLatestConversationMessagePreviews([convA.id, convB.id]);
+    const previewA = previews.get(convA.id);
+    expect(previewA).toBeDefined();
+    expect(previewA?.role).toBe("assistant");
+    expect(previewA?.preview).toBe(`${"x".repeat(220)}…`);
+    expect(previews.has(convB.id)).toBe(false);
+
+    store.close();
+  });
 });

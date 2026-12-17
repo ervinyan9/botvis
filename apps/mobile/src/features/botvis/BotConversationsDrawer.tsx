@@ -41,72 +41,129 @@ type DrawerFilterMode = "all" | "priority";
 
 export interface BotConversationsDrawerProps {
   readonly visible: boolean;
+  readonly dismissImmediately?: boolean | undefined;
   readonly bot: BotRosterItem | null;
   readonly botId: string | null;
   readonly botName: string;
   readonly currentConversationId: string | null;
   readonly environmentId: EnvironmentId | null;
   readonly onClose: () => void;
+  readonly onDismiss?: (() => void) | undefined;
   readonly onSelectConversation: (conversation: Conversation) => void | Promise<void>;
   readonly onNewConversation: () => void | Promise<void>;
 }
 
+const DRAWER_CLOSE_DURATION_MS = 180;
+const DRAWER_CLOSE_FALLBACK_MS = DRAWER_CLOSE_DURATION_MS + 100;
+
 export function BotConversationsDrawer(props: BotConversationsDrawerProps) {
+  const [mounted, setMounted] = useState(props.visible);
+  const [progress] = useState(() => new Animated.Value(props.visible ? 1 : 0));
+
+  if (props.visible && !mounted) {
+    setMounted(true);
+  } else if (!props.visible && props.dismissImmediately && mounted) {
+    setMounted(false);
+  }
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drives drawer slide animation and guarantees Modal unmount on close
+  useEffect(() => {
+    let cancelled = false;
+    let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+
+    if (props.visible) {
+      const animation = Animated.timing(progress, {
+        toValue: 1,
+        duration: 220,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      });
+      animation.start();
+      return () => {
+        cancelled = true;
+        animation.stop();
+      };
+    }
+
+    if (!mounted) {
+      progress.setValue(0);
+      return undefined;
+    }
+
+    const finishClose = () => {
+      if (cancelled) return;
+      if (fallbackTimer !== null) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+      setMounted(false);
+    };
+
+    const animation = Animated.timing(progress, {
+      toValue: 0,
+      duration: DRAWER_CLOSE_DURATION_MS,
+      easing: Easing.in(Easing.cubic),
+      useNativeDriver: true,
+    });
+    animation.start(finishClose);
+    fallbackTimer = setTimeout(finishClose, DRAWER_CLOSE_FALLBACK_MS);
+
+    return () => {
+      cancelled = true;
+      animation.stop();
+      if (fallbackTimer !== null) {
+        clearTimeout(fallbackTimer);
+      }
+    };
+  }, [mounted, progress, props.visible]);
+
+  return (
+    <Modal
+      visible={mounted}
+      transparent
+      animationType="none"
+      statusBarTranslucent
+      onRequestClose={props.onClose}
+      onDismiss={props.onDismiss}
+    >
+      {mounted ? <BotConversationsDrawerContent {...props} progress={progress} /> : null}
+    </Modal>
+  );
+}
+
+function BotConversationsDrawerContent(
+  props: BotConversationsDrawerProps & { readonly progress: Animated.Value },
+) {
   const t = useBotvisMobileText();
   const locale = useBotvisMobileLocale();
   const { width: windowWidth } = useWindowDimensions();
   const drawerWidth = Math.min(Math.round(windowWidth * 0.84), 340);
 
-  const [mounted, setMounted] = useState(props.visible);
   const [filterMode, setFilterMode] = useState<DrawerFilterMode>("all");
-  const [progress] = useState(() => new Animated.Value(props.visible ? 1 : 0));
-  const [fetchedConversations, setFetchedConversations] = useState<Conversation[] | null>(null);
+  const [fetchedState, setFetchedState] = useState<{
+    readonly botId: string;
+    readonly list: Conversation[];
+  } | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [creatingNew, setCreatingNew] = useState(false);
 
-  const snapshot = useBotvisWorkspaceSnapshot(mounted ? props.environmentId : null);
+  const snapshot = useBotvisWorkspaceSnapshot(props.environmentId);
   const threadShells = useThreadShells();
 
-  if (props.visible && !mounted) {
-    setMounted(true);
-  }
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drives drawer slide animation and unmounts on close completion
-  useEffect(() => {
-    if (props.visible) {
-      Animated.timing(progress, {
-        toValue: 1,
-        duration: 220,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }).start();
-    } else if (mounted) {
-      Animated.timing(progress, {
-        toValue: 0,
-        duration: 180,
-        easing: Easing.in(Easing.cubic),
-        useNativeDriver: true,
-      }).start(({ finished }) => {
-        if (finished) {
-          setMounted(false);
-        }
-      });
-    }
-  }, [mounted, progress, props.visible]);
-
   const loadConversations = useCallback(async () => {
-    if (!props.environmentId || !props.botId) {
+    const botId = props.botId;
+    if (!props.environmentId || !botId) {
       return;
     }
     setIsRefreshing(true);
     await botvisMobileApi
       .listConversations(props.environmentId, {
-        botId: props.botId,
+        botId,
         limit: 50,
       })
       .then((list) => {
-        setFetchedConversations(list);
+        setFetchedState({ botId, list });
       })
       .catch(() => {
         // Fall back to workspace snapshot conversations when direct fetch fails.
@@ -116,18 +173,19 @@ export function BotConversationsDrawer(props: BotConversationsDrawerProps) {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches the bot's latest conversation list whenever the drawer opens
   useEffect(() => {
-    if (!props.visible || !props.environmentId || !props.botId) {
+    const botId = props.botId;
+    if (!props.visible || !props.environmentId || !botId) {
       return;
     }
     let cancelled = false;
     void botvisMobileApi
       .listConversations(props.environmentId, {
-        botId: props.botId,
+        botId,
         limit: 50,
       })
       .then((list) => {
         if (!cancelled) {
-          setFetchedConversations(list);
+          setFetchedState({ botId, list });
         }
       })
       .catch(() => {
@@ -138,8 +196,11 @@ export function BotConversationsDrawer(props: BotConversationsDrawerProps) {
     };
   }, [props.botId, props.environmentId, props.visible]);
 
+  const fetchedConversations =
+    fetchedState !== null && fetchedState.botId === props.botId ? fetchedState.list : null;
+
   const summary = useMemo(() => {
-    if (!mounted || !props.botId || !props.environmentId) {
+    if (!props.botId || !props.environmentId) {
       return {
         sortedItems: [],
         activeCount: 0,
@@ -162,16 +223,11 @@ export function BotConversationsDrawer(props: BotConversationsDrawerProps) {
     });
   }, [
     fetchedConversations,
-    mounted,
     props.botId,
     props.environmentId,
     snapshot.conversations,
     threadShells,
   ]);
-
-  if (!mounted) {
-    return null;
-  }
 
   const effectiveFilterMode: DrawerFilterMode =
     filterMode === "priority" && summary.priorityCount > 0 ? "priority" : "all";
@@ -185,11 +241,11 @@ export function BotConversationsDrawer(props: BotConversationsDrawerProps) {
     props.bot?.customRoleLabel?.trim() ||
     t("{count} sessions", "{count} 个会话").replace("{count}", String(summary.sortedItems.length));
 
-  const backdropOpacity = progress.interpolate({
+  const backdropOpacity = props.progress.interpolate({
     inputRange: [0, 1],
     outputRange: [0, 1],
   });
-  const translateX = progress.interpolate({
+  const translateX = props.progress.interpolate({
     inputRange: [0, 1],
     outputRange: [drawerWidth, 0],
   });
@@ -209,266 +265,254 @@ export function BotConversationsDrawer(props: BotConversationsDrawerProps) {
   };
 
   return (
-    <Modal
-      visible={mounted}
-      transparent
-      animationType="none"
-      statusBarTranslucent
-      onRequestClose={props.onClose}
-    >
-      <SafeAreaProvider style={{ flex: 1 }}>
-        <View className="flex-1 flex-row justify-end">
-          <Animated.View
-            style={[
-              StyleSheet.absoluteFill,
-              { backgroundColor: "rgba(0, 0, 0, 0.42)", opacity: backdropOpacity },
-            ]}
-          >
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("Close Bot sessions drawer", "关闭 Bot 会话抽屉")}
-              onPress={props.onClose}
-              style={StyleSheet.absoluteFill}
-            />
-          </Animated.View>
+    <SafeAreaProvider style={{ flex: 1 }}>
+      <View pointerEvents={props.visible ? "auto" : "none"} className="flex-1 flex-row justify-end">
+        <Animated.View
+          style={[
+            StyleSheet.absoluteFill,
+            { backgroundColor: "rgba(0, 0, 0, 0.42)", opacity: backdropOpacity },
+          ]}
+        >
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("Close Bot sessions drawer", "关闭 Bot 会话抽屉")}
+            onPress={props.onClose}
+            style={StyleSheet.absoluteFill}
+          />
+        </Animated.View>
 
-          <Animated.View
-            style={{
-              width: drawerWidth,
-              transform: [{ translateX }],
-            }}
-            className="h-full border-l border-border bg-sheet shadow-2xl"
-          >
-            <SafeAreaView style={{ flex: 1 }} edges={["top", "bottom", "right"]}>
-              <View className="flex-row items-center gap-2.5 border-b border-border-subtle px-4 py-3">
-                <BotvisMobileBotAvatar
-                  avatar={props.bot?.avatar ?? null}
-                  botId={props.botId ?? "bot"}
-                  size={34}
-                  state={botCharacterState}
-                />
-                <View className="min-w-0 flex-1">
-                  <Text
-                    textRole="headline"
-                    className="font-t3-bold text-foreground"
-                    numberOfLines={1}
-                  >
-                    {props.botName || t("Bot", "Bot")}
-                  </Text>
-                  {headerSubtitle.length > 0 ? (
-                    <Text className="text-2xs text-foreground-muted" numberOfLines={1}>
-                      {headerSubtitle}
-                    </Text>
-                  ) : null}
-                </View>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t("Close", "关闭")}
-                  onPress={props.onClose}
-                  className="size-8 items-center justify-center rounded-full bg-grouped-card active:opacity-70"
+        <Animated.View
+          style={{
+            width: drawerWidth,
+            transform: [{ translateX }],
+          }}
+          className="h-full border-l border-border bg-sheet shadow-2xl"
+        >
+          <SafeAreaView style={{ flex: 1 }} edges={["top", "bottom", "right"]}>
+            <View className="flex-row items-center gap-2.5 border-b border-border-subtle px-4 py-3">
+              <BotvisMobileBotAvatar
+                avatar={props.bot?.avatar ?? null}
+                botId={props.botId ?? "bot"}
+                size={34}
+                state={botCharacterState}
+              />
+              <View className="min-w-0 flex-1">
+                <Text
+                  textRole="headline"
+                  className="font-t3-bold text-foreground"
+                  numberOfLines={1}
                 >
-                  <SymbolView
-                    name="xmark"
-                    size={14}
-                    tintColorClassName="accent-foreground"
-                    type="monochrome"
-                  />
-                </Pressable>
-              </View>
-
-              <View className="flex-row flex-wrap items-center gap-2 border-b border-border-subtle px-4 py-2.5">
-                <Chip
-                  label={t(
-                    `All (${summary.sortedItems.length})`,
-                    `全部 (${summary.sortedItems.length})`,
-                  )}
-                  selected={effectiveFilterMode === "all"}
-                  onPress={() => {
-                    void Haptics.selectionAsync().catch(() => {});
-                    setFilterMode("all");
-                  }}
-                />
-                {summary.priorityCount > 0 ? (
-                  <Chip
-                    label={t(
-                      `Active & Unread (${summary.priorityCount})`,
-                      `运行/未读/异常 (${summary.priorityCount})`,
-                    )}
-                    selected={effectiveFilterMode === "priority"}
-                    onPress={() => {
-                      void Haptics.selectionAsync().catch(() => {});
-                      setFilterMode("priority");
-                    }}
-                  />
+                  {props.botName || t("Bot", "Bot")}
+                </Text>
+                {headerSubtitle.length > 0 ? (
+                  <Text className="text-2xs text-foreground-muted" numberOfLines={1}>
+                    {headerSubtitle}
+                  </Text>
                 ) : null}
               </View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("Close", "关闭")}
+                onPress={props.onClose}
+                className="size-8 items-center justify-center rounded-full bg-grouped-card active:opacity-70"
+              >
+                <SymbolView
+                  name="xmark"
+                  size={14}
+                  tintColorClassName="accent-foreground"
+                  type="monochrome"
+                />
+              </Pressable>
+            </View>
 
-              {/* oxlint-disable-next-line t3code/require-registered-list-scroll -- drawer modal renders its own scroll surface */}
-              <LegendList
-                data={visibleItems}
-                extraData={{
-                  effectiveFilterMode,
-                  locale,
-                  currentConversationId: props.currentConversationId,
-                  busyId,
-                  creatingNew,
+            <View className="flex-row flex-wrap items-center gap-2 border-b border-border-subtle px-4 py-2.5">
+              <Chip
+                label={t(
+                  `All (${summary.sortedItems.length})`,
+                  `全部 (${summary.sortedItems.length})`,
+                )}
+                selected={effectiveFilterMode === "all"}
+                onPress={() => {
+                  void Haptics.selectionAsync().catch(() => {});
+                  setFilterMode("all");
                 }}
-                keyExtractor={(item) => item.conversation.id}
-                className="flex-1"
-                contentContainerStyle={{ paddingHorizontal: 12, paddingTop: 10, paddingBottom: 16 }}
-                refreshControl={
-                  <RefreshControl
-                    refreshing={isRefreshing}
-                    onRefresh={() => void loadConversations()}
-                  />
-                }
-                renderItem={({ item }) => {
-                  const isCurrent = props.currentConversationId === item.conversation.id;
-                  const isBusy = busyId === item.conversation.id || creatingNew;
-                  const tone = resolveBotConversationStatusTone(item.cachedThread, t);
-                  const titlePresentation = resolveBotConversationTitlePresentation(
-                    item.cachedThread,
-                    { selected: isCurrent },
-                  );
-                  const metaTag = resolveBotConversationMetaTag(item.conversation, t);
-                  const preview = resolveBotConversationPreview(
-                    item.conversation,
-                    item.cachedThread,
-                  );
-
-                  return (
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={
-                        item.conversation.title || t("Untitled session", "未命名会话")
-                      }
-                      accessibilityState={{ selected: isCurrent, disabled: isBusy }}
-                      disabled={isBusy}
-                      onPress={() => {
-                        void Haptics.selectionAsync().catch(() => {});
-                        if (isCurrent) {
-                          props.onClose();
-                        } else {
-                          void handleSelectConversation(item.conversation);
-                        }
-                      }}
-                      className={cn(
-                        "mb-2 gap-1.5 rounded-[16px] border p-3 active:opacity-75",
-                        isCurrent ? "border-primary bg-primary/10" : "border-border-subtle bg-card",
-                      )}
-                    >
-                      <View className="flex-row items-center justify-between gap-2">
-                        <View className="flex-row items-center gap-1.5">
-                          <StatusPill {...tone} size="compact" />
-                          {isCurrent ? (
-                            <StatusPill
-                              size="compact"
-                              label={t("Current", "当前")}
-                              pillClassName="bg-primary"
-                              textClassName="text-primary-foreground"
-                            />
-                          ) : null}
-                        </View>
-                        <Text className="text-2xs tabular-nums text-foreground-muted">
-                          {formatRelativeTime(item.activityAt, locale)}
-                        </Text>
-                      </View>
-
-                      <Text
-                        textRole="footnote"
-                        className={cn(
-                          isCurrent
-                            ? "font-t3-bold text-primary-text"
-                            : cn(
-                                titlePresentation.bold && "font-t3-medium",
-                                titlePresentation.colorClassName,
-                              ),
-                        )}
-                        numberOfLines={1}
-                      >
-                        {item.conversation.title || t("Untitled session", "未命名会话")}
-                      </Text>
-
-                      {metaTag || preview.length > 0 ? (
-                        <View className="flex-row items-center gap-1.5">
-                          {metaTag ? (
-                            <View className="flex-row items-center gap-1 rounded bg-grouped-card px-1.5 py-0.5">
-                              <SymbolView
-                                name={metaTag.icon}
-                                size={10}
-                                tintColorClassName="accent-icon-muted"
-                              />
-                              <Text
-                                className="max-w-24 text-2xs text-foreground-muted"
-                                numberOfLines={1}
-                              >
-                                {metaTag.label}
-                              </Text>
-                            </View>
-                          ) : null}
-                          {preview.length > 0 ? (
-                            <Text
-                              textRole="caption"
-                              className="min-w-0 flex-1 text-foreground-muted"
-                              numberOfLines={1}
-                            >
-                              {preview}
-                            </Text>
-                          ) : null}
-                        </View>
-                      ) : null}
-                    </Pressable>
-                  );
-                }}
-                ListEmptyComponent={
-                  snapshot.isLoading && summary.sortedItems.length === 0 ? (
-                    <View className="items-center py-10">
-                      <AppActivityIndicator colorClassName="accent-icon-muted" />
-                    </View>
-                  ) : (
-                    <View className="pt-8">
-                      <EmptyState
-                        variant="plain"
-                        title={
-                          effectiveFilterMode === "priority"
-                            ? t(
-                                "No active, unread, or error sessions",
-                                "暂无运行中、未读或异常会话",
-                              )
-                            : t("No sessions with this Bot", "该 Bot 暂无会话")
-                        }
-                        detail={
-                          effectiveFilterMode === "priority"
-                            ? t(
-                                "Switch to All to see other sessions.",
-                                "切换到「全部」查看其他会话。",
-                              )
-                            : t("Start a new session below.", "点击下方按钮发起新会话。")
-                        }
-                      />
-                    </View>
-                  )
-                }
               />
-
-              <View className="border-t border-border-subtle px-4 pt-3 pb-3">
-                <Button
-                  tone="primary"
-                  fullWidth
-                  icon="plus"
-                  loading={creatingNew}
-                  disabled={!props.botId || busyId !== null}
-                  label={t("New session", "在此 Bot 发起新会话")}
+              {summary.priorityCount > 0 ? (
+                <Chip
+                  label={t(
+                    `Active & Unread (${summary.priorityCount})`,
+                    `运行/未读/异常 (${summary.priorityCount})`,
+                  )}
+                  selected={effectiveFilterMode === "priority"}
                   onPress={() => {
-                    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                    void handleNewConversation();
+                    void Haptics.selectionAsync().catch(() => {});
+                    setFilterMode("priority");
                   }}
                 />
-              </View>
-            </SafeAreaView>
-          </Animated.View>
-        </View>
-      </SafeAreaProvider>
-    </Modal>
+              ) : null}
+            </View>
+
+            {/* oxlint-disable-next-line t3code/require-registered-list-scroll -- drawer modal renders its own scroll surface */}
+            <LegendList
+              data={visibleItems}
+              extraData={{
+                effectiveFilterMode,
+                locale,
+                currentConversationId: props.currentConversationId,
+                busyId,
+                creatingNew,
+              }}
+              keyExtractor={(item) => item.conversation.id}
+              estimatedItemSize={88}
+              recycleItems
+              className="flex-1"
+              contentContainerStyle={{ paddingHorizontal: 12, paddingTop: 10, paddingBottom: 16 }}
+              refreshControl={
+                <RefreshControl
+                  refreshing={isRefreshing}
+                  onRefresh={() => void loadConversations()}
+                />
+              }
+              renderItem={({ item }) => {
+                const isCurrent = props.currentConversationId === item.conversation.id;
+                const isBusy = busyId === item.conversation.id || creatingNew;
+                const tone = resolveBotConversationStatusTone(item.cachedThread, t);
+                const titlePresentation = resolveBotConversationTitlePresentation(
+                  item.cachedThread,
+                  { selected: isCurrent },
+                );
+                const metaTag = resolveBotConversationMetaTag(item.conversation, t);
+                const preview = resolveBotConversationPreview(item.conversation, item.cachedThread);
+
+                return (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      item.conversation.title || t("Untitled session", "未命名会话")
+                    }
+                    accessibilityState={{ selected: isCurrent, disabled: isBusy }}
+                    disabled={isBusy}
+                    onPress={() => {
+                      void Haptics.selectionAsync().catch(() => {});
+                      if (isCurrent) {
+                        props.onClose();
+                      } else {
+                        void handleSelectConversation(item.conversation);
+                      }
+                    }}
+                    className={cn(
+                      "mb-2 gap-1.5 rounded-[16px] border p-3 active:opacity-75",
+                      isCurrent ? "border-primary bg-primary/10" : "border-border-subtle bg-card",
+                    )}
+                  >
+                    <View className="flex-row items-center justify-between gap-2">
+                      <View className="flex-row items-center gap-1.5">
+                        <StatusPill {...tone} size="compact" />
+                        {isCurrent ? (
+                          <StatusPill
+                            size="compact"
+                            label={t("Current", "当前")}
+                            pillClassName="bg-primary"
+                            textClassName="text-primary-foreground"
+                          />
+                        ) : null}
+                      </View>
+                      <Text className="text-2xs tabular-nums text-foreground-muted">
+                        {formatRelativeTime(item.activityAt, locale)}
+                      </Text>
+                    </View>
+
+                    <Text
+                      textRole="footnote"
+                      className={cn(
+                        isCurrent
+                          ? "font-t3-bold text-primary-text"
+                          : cn(
+                              titlePresentation.bold && "font-t3-medium",
+                              titlePresentation.colorClassName,
+                            ),
+                      )}
+                      numberOfLines={1}
+                    >
+                      {item.conversation.title || t("Untitled session", "未命名会话")}
+                    </Text>
+
+                    {metaTag || preview.length > 0 ? (
+                      <View className="flex-row items-center gap-1.5">
+                        {metaTag ? (
+                          <View className="flex-row items-center gap-1 rounded bg-grouped-card px-1.5 py-0.5">
+                            <SymbolView
+                              name={metaTag.icon}
+                              size={10}
+                              tintColorClassName="accent-icon-muted"
+                            />
+                            <Text
+                              className="max-w-24 text-2xs text-foreground-muted"
+                              numberOfLines={1}
+                            >
+                              {metaTag.label}
+                            </Text>
+                          </View>
+                        ) : null}
+                        {preview.length > 0 ? (
+                          <Text
+                            textRole="caption"
+                            className="min-w-0 flex-1 text-foreground-muted"
+                            numberOfLines={1}
+                          >
+                            {preview}
+                          </Text>
+                        ) : null}
+                      </View>
+                    ) : null}
+                  </Pressable>
+                );
+              }}
+              ListEmptyComponent={
+                snapshot.isLoading && summary.sortedItems.length === 0 ? (
+                  <View className="items-center py-10">
+                    <AppActivityIndicator colorClassName="accent-icon-muted" />
+                  </View>
+                ) : (
+                  <View className="pt-8">
+                    <EmptyState
+                      variant="plain"
+                      title={
+                        effectiveFilterMode === "priority"
+                          ? t("No active, unread, or error sessions", "暂无运行中、未读或异常会话")
+                          : t("No sessions with this Bot", "该 Bot 暂无会话")
+                      }
+                      detail={
+                        effectiveFilterMode === "priority"
+                          ? t(
+                              "Switch to All to see other sessions.",
+                              "切换到「全部」查看其他会话。",
+                            )
+                          : t("Start a new session below.", "点击下方按钮发起新会话。")
+                      }
+                    />
+                  </View>
+                )
+              }
+            />
+
+            <View className="border-t border-border-subtle px-4 pt-3 pb-3">
+              <Button
+                tone="primary"
+                fullWidth
+                icon="plus"
+                loading={creatingNew}
+                disabled={!props.botId || busyId !== null}
+                label={t("New session", "在此 Bot 发起新会话")}
+                onPress={() => {
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                  void handleNewConversation();
+                }}
+              />
+            </View>
+          </SafeAreaView>
+        </Animated.View>
+      </View>
+    </SafeAreaProvider>
   );
 }

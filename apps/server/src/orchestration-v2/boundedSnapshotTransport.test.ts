@@ -528,6 +528,29 @@ it.layer(TestLayer)("compact bounded snapshot transport", (it) => {
       }),
     );
 
+    if (threadId === LONG) {
+      it.effect("HTTP: honors tighter bounded window query parameters", () =>
+        withHttp(async (get) => {
+          const base = `/api/orchestration/threads/${encodeURIComponent(LONG)}/bounded?compactTurnItems=1`;
+          const defaultBody = await (await get(base)).text();
+          const tightBody = await (
+            await get(`${base}&maxUserTurns=3&maxTurnItems=12&maxEncodedBytes=65536`)
+          ).text();
+
+          const defaultSnapshot = decodeBounded(defaultBody);
+          const tightSnapshot = decodeBounded(tightBody);
+
+          assert.isBelow(
+            tightSnapshot.projection.visibleTurnItems.length,
+            defaultSnapshot.projection.visibleTurnItems.length,
+          );
+          assert.isAtMost(tightSnapshot.projection.visibleTurnItems.length, 12);
+          assert.isTrue(tightSnapshot.hasMoreHistory);
+          assert.isNotNull(tightSnapshot.historyCursor);
+        }),
+      );
+    }
+
     it.effect("WS: the ID table is opt-in and decodes to the same snapshot", () =>
       Effect.gen(function* () {
         const input = { threadId, acceptBoundedSnapshot: true, acceptCompactTurnItems: true };

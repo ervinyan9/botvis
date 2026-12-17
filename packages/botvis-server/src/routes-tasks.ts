@@ -498,8 +498,29 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       if (limit !== null && conversations.length > limit) {
         conversations = conversations.slice(0, limit);
       }
+      const activeIds = conversations.filter((conv) => !conv.archivedAt).map((conv) => conv.id);
+      const latestPreviewMap =
+        typeof cp.store.inbox.getLatestConversationMessagePreviews === "function"
+          ? (() => {
+              try {
+                return cp.store.inbox.getLatestConversationMessagePreviews(activeIds);
+              } catch {
+                return null;
+              }
+            })()
+          : null;
       const enrichedConversations = conversations.map((conv) => {
         if (conv.archivedAt) return conv;
+        if (latestPreviewMap !== null) {
+          const preview = latestPreviewMap.get(conv.id);
+          if (!preview) return conv;
+          return {
+            ...conv,
+            lastMessagePreview: preview.preview,
+            lastMessageRole: preview.role,
+            lastMessageAt: preview.createdAt,
+          };
+        }
         try {
           const recent =
             typeof cp.store.inbox.listRecentConversationMessages === "function"

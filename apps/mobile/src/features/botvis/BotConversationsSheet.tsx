@@ -37,6 +37,7 @@ export interface BotConversationsSheetProps {
   readonly currentConversationId: string | null;
   readonly environmentId: EnvironmentId | null;
   readonly onClose: () => void;
+  readonly onDismiss?: (() => void) | undefined;
   readonly onSelectConversation: (conversation: Conversation) => void | Promise<void>;
   readonly onNewConversation: () => void | Promise<void>;
 }
@@ -48,23 +49,27 @@ export function BotConversationsSheet(props: BotConversationsSheetProps) {
   const threadShells = useThreadShells();
 
   const [filterMode, setFilterMode] = useState<SessionFilterMode>("all");
-  const [fetchedConversations, setFetchedConversations] = useState<Conversation[] | null>(null);
+  const [fetchedState, setFetchedState] = useState<{
+    readonly botId: string;
+    readonly list: Conversation[];
+  } | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [creatingNew, setCreatingNew] = useState(false);
 
   const loadConversations = useCallback(async () => {
-    if (!props.environmentId || !props.botId) {
+    const botId = props.botId;
+    if (!props.environmentId || !botId) {
       return;
     }
     setIsRefreshing(true);
     await botvisMobileApi
       .listConversations(props.environmentId, {
-        botId: props.botId,
+        botId,
         limit: 50,
       })
       .then((list) => {
-        setFetchedConversations(list);
+        setFetchedState({ botId, list });
       })
       .catch(() => {
         // Fall back to workspace snapshot conversations when direct fetch fails.
@@ -74,18 +79,19 @@ export function BotConversationsSheet(props: BotConversationsSheetProps) {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches the bot's latest conversation list whenever the sheet opens
   useEffect(() => {
-    if (!props.visible || !props.environmentId || !props.botId) {
+    const botId = props.botId;
+    if (!props.visible || !props.environmentId || !botId) {
       return;
     }
     let cancelled = false;
     void botvisMobileApi
       .listConversations(props.environmentId, {
-        botId: props.botId,
+        botId,
         limit: 50,
       })
       .then((list) => {
         if (!cancelled) {
-          setFetchedConversations(list);
+          setFetchedState({ botId, list });
         }
       })
       .catch(() => {
@@ -95,6 +101,9 @@ export function BotConversationsSheet(props: BotConversationsSheetProps) {
       cancelled = true;
     };
   }, [props.botId, props.environmentId, props.visible]);
+
+  const fetchedConversations =
+    fetchedState !== null && fetchedState.botId === props.botId ? fetchedState.list : null;
 
   const summary = useMemo(() => {
     if (!props.visible || !props.botId || !props.environmentId) {
@@ -159,6 +168,7 @@ export function BotConversationsSheet(props: BotConversationsSheetProps) {
       animationType="slide"
       presentationStyle={Platform.OS === "ios" ? "pageSheet" : "fullScreen"}
       onRequestClose={props.onClose}
+      onDismiss={props.onDismiss}
     >
       <SafeAreaProvider style={{ flex: 1 }}>
         <View className="flex-1 bg-sheet">
