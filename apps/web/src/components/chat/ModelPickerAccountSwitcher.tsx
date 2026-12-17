@@ -13,7 +13,13 @@ import {
 import { formatResetsIn } from "@t3tools/shared/usageLimitsCopy";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
-import { CheckIcon, ChevronDownIcon, RefreshCwIcon, Settings2Icon } from "lucide-react";
+import {
+  AlertTriangleIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  RefreshCwIcon,
+  Settings2Icon,
+} from "lucide-react";
 import { memo, useRef, useState } from "react";
 
 import {
@@ -29,6 +35,8 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { Badge } from "../ui/badge";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
+  findDuplicateCodexHomes,
+  formatDuplicateCodexHomeConflictTooltip,
   formatProviderSubscriptionExpiryBadge,
   formatProviderSubscriptionExpiryTitle,
   resolveProviderPlanBadge,
@@ -258,6 +266,27 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
   const selectedEntry =
     props.group.entries.find((entry) => entry.instanceId === props.selectedInstanceId) ??
     props.group.representative;
+  const hasConfiguredCodexInstance =
+    props.group.driverKind === "codex" &&
+    Object.values(providerInstances).some((instance) => instance.driver === "codex");
+  const duplicateCodexHomes =
+    props.group.driverKind === "codex" && hasConfiguredCodexInstance
+      ? findDuplicateCodexHomes(providerInstances, {
+          includeImplicitDefault: props.group.entries.some(
+            (entry) => entry.instanceId === "codex" && entry.enabled,
+          ),
+          displayNames: Object.fromEntries(
+            props.group.entries.map((entry) => [
+              entry.instanceId,
+              formatAccountShortLabel(entry, props.group.label),
+            ]),
+          ),
+        })
+      : null;
+  const selectedCodexHomeConflict = duplicateCodexHomes?.get(selectedEntry.instanceId);
+  const selectedCodexHomeConflictTooltip = selectedCodexHomeConflict
+    ? formatDuplicateCodexHomeConflictTooltip(selectedCodexHomeConflict, m)
+    : null;
   const selectedLabel = formatAccountShortLabel(selectedEntry, props.group.label);
   const selectedPlanBadge = resolveProviderPlanBadge(
     selectedEntry.snapshot,
@@ -333,6 +362,28 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
             Cooldown
           </T>
         </Badge>
+      ) : null}
+      {selectedCodexHomeConflict && selectedCodexHomeConflictTooltip ? (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Badge
+                variant="warning"
+                size="sm"
+                data-codex-home-conflict="true"
+                aria-label={selectedCodexHomeConflictTooltip}
+              >
+                <AlertTriangleIcon aria-hidden="true" className="size-2.5 shrink-0" />
+                <T context="short warning badge when multiple Codex accounts share the same CODEX_HOME directory">
+                  Shared home
+                </T>
+              </Badge>
+            }
+          />
+          <TooltipPopup side="top" sideOffset={6}>
+            {selectedCodexHomeConflictTooltip}
+          </TooltipPopup>
+        </Tooltip>
       ) : null}
       {selectedPlanBadge ? (
         <Badge variant="secondary" size="sm">
@@ -509,6 +560,10 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
                 });
                 const instanceConfig = providerInstances[entry.instanceId];
                 const planBadge = resolveProviderPlanBadge(entry.snapshot, instanceConfig);
+                const codexHomeConflict = duplicateCodexHomes?.get(entry.instanceId);
+                const codexHomeConflictTooltip = codexHomeConflict
+                  ? formatDuplicateCodexHomeConflictTooltip(codexHomeConflict, m)
+                  : null;
                 const subscriptionExpiry = resolveProviderSubscriptionExpiry(
                   instanceConfig?.subscriptionExpiresAt,
                   effectiveNow,
@@ -551,6 +606,31 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
                               Cooldown
                             </T>
                           </Badge>
+                        ) : null}
+                        {codexHomeConflict && codexHomeConflictTooltip ? (
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Badge
+                                  variant="warning"
+                                  size="sm"
+                                  data-codex-home-conflict="true"
+                                  aria-label={codexHomeConflictTooltip}
+                                >
+                                  <AlertTriangleIcon
+                                    aria-hidden="true"
+                                    className="size-2.5 shrink-0"
+                                  />
+                                  <T context="short warning badge when multiple Codex accounts share the same CODEX_HOME directory">
+                                    Shared home
+                                  </T>
+                                </Badge>
+                              }
+                            />
+                            <TooltipPopup side="top" sideOffset={6}>
+                              {codexHomeConflictTooltip}
+                            </TooltipPopup>
+                          </Tooltip>
                         ) : null}
                         {isAutoSelected && isAccountActive ? (
                           <Badge variant="outline" size="sm">

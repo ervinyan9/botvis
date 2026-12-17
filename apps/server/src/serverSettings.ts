@@ -525,6 +525,62 @@ function migrateLegacyProviderSettings(
 }
 
 const ACP_REGISTRY_DRIVER = ProviderDriverKind.make("acpRegistry");
+const CODEX_DRIVER = ProviderDriverKind.make("codex");
+
+const hasNonEmptyConfigString = (value: unknown): boolean =>
+  typeof value === "string" && value.trim().length > 0;
+
+/**
+ * Legacy "managed" Codex instances relied on a runtime-assigned shadow home directory.
+ * Isolate any such entry without an explicit home/shadow home so upgrading never silently
+ * aliases ~/.codex/auth.json once CodexSetupMode decodes "managed" as "existing".
+ */
+function migrateLegacyManagedCodexInstances(
+  settings: ServerSettings,
+  stateDir: string,
+  pathService: Path.Path,
+): ServerSettings {
+  let changed = false;
+  const providerInstances: Record<string, ProviderInstanceConfig> = {};
+
+  for (const [instanceId, instance] of Object.entries(settings.providerInstances)) {
+    const config = instance.config;
+    if (
+      instance.driver === CODEX_DRIVER &&
+      config !== null &&
+      typeof config === "object" &&
+      !Array.isArray(config)
+    ) {
+      const record = config as Record<string, unknown>;
+      if (
+        record.setupMode === "managed" &&
+        !hasNonEmptyConfigString(record.homePath) &&
+        !hasNonEmptyConfigString(record.shadowHomePath)
+      ) {
+        changed = true;
+        providerInstances[instanceId] = {
+          ...instance,
+          config: {
+            ...record,
+            setupMode: "existing",
+            shadowHomePath: pathService.join(stateDir, "providers", "codex", instanceId, "shadow"),
+          },
+        } satisfies ProviderInstanceConfig;
+        continue;
+      }
+    }
+    providerInstances[instanceId] = instance;
+  }
+
+  if (!changed) {
+    return settings;
+  }
+
+  return {
+    ...settings,
+    providerInstances: providerInstances as ServerSettings["providerInstances"],
+  };
+}
 
 function selectionSupportsTextGeneration(
   settings: ServerSettings,
@@ -697,7 +753,7 @@ function foldLegacyProjectSettings(
 }
 
 const make = Effect.gen(function* () {
-  const { settingsPath } = yield* ServerConfig.ServerConfig;
+  const { settingsPath, stateDir } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
   const secretStore = yield* ServerSecretStore.ServerSecretStore;
@@ -927,9 +983,12 @@ const make = Effect.gen(function* () {
         ? settings
         : migrateLegacyProviderSettings(settings, legacyProviders, providerHistory),
     );
-    const folded = settingsFileTrusted
-      ? foldLegacyProjectSettings(loaded, legacyProjectRows)
+    const isolatedLegacyCodex = settingsFileTrusted
+      ? migrateLegacyManagedCodexInstances(loaded, stateDir, pathService)
       : loaded;
+    const folded = settingsFileTrusted
+      ? foldLegacyProjectSettings(isolatedLegacyCodex, legacyProjectRows)
+      : isolatedLegacyCodex;
     // Remove retired keys only after copying secrets and writing the new file; failures retry on next load.
     const legacySecretsCopied = yield* Effect.forEach(
       settingsFileTrusted

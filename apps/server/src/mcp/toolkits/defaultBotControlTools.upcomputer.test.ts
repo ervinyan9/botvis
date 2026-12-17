@@ -535,6 +535,40 @@ describe("default bot software-control MCP tools", () => {
               binaryPath: "/usr/local/bin/codex",
             },
           });
+
+          // 7. Set and clear shadowHomePath on Codex, and reject it for non-Codex drivers.
+          const nonCodexShadow = yield* callTool("t3_provider_configure", {
+            instanceId: "antigravity",
+            shadowHomePath: "~/.codex-shadow",
+          });
+          expect(declaredFailure(nonCodexShadow)).toMatchObject({ code: "invalid_request" });
+
+          const withShadow = yield* callTool("t3_provider_configure", {
+            instanceId: accounts[0]!.suggestedInstanceId,
+            shadowHomePath: "  ~/.codex-t3/work  ",
+          });
+          expect(withShadow.isError).not.toBe(true);
+          const settingsWithShadow = yield* (yield* ServerSettings.ServerSettingsService)
+            .getSettings;
+          expect(settingsWithShadow.providerInstances[workId]?.config).toMatchObject({
+            setupMode: "existing",
+            homePath: "~/.codex-work",
+            shadowHomePath: "~/.codex-t3/work",
+            binaryPath: "/usr/local/bin/codex",
+          });
+
+          const clearedShadow = yield* callTool("t3_provider_configure", {
+            instanceId: accounts[0]!.suggestedInstanceId,
+            shadowHomePath: "   ",
+          });
+          expect(clearedShadow.isError).not.toBe(true);
+          const settingsAfterClear = yield* (yield* ServerSettings.ServerSettingsService)
+            .getSettings;
+          expect(settingsAfterClear.providerInstances[workId]?.config).toEqual({
+            setupMode: "existing",
+            homePath: "~/.codex-work",
+            binaryPath: "/usr/local/bin/codex",
+          });
         }).pipe(
           Effect.provide(providerLayer),
           Effect.provideService(HostProcess.HomeDirectory, fakeHome),

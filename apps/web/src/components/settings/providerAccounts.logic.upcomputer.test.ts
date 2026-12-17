@@ -2,13 +2,16 @@ import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  findDuplicateCodexHomes,
   formatProviderSubscriptionExpiryBadge,
   formatProviderSubscriptionExpiryTitle,
   groupProviderAccountEntries,
+  normalizeCodexHomePath,
   normalizeProviderSubscriptionExpiresAt,
   orderProviderUsageWindows,
   parseProviderSettingsViewSearch,
   parseUsageWindowDisplay,
+  resolveEffectiveCodexHomePath,
   resolveProviderAccountDescriptor,
   resolveProviderPlanBadge,
   resolveProviderSettingsView,
@@ -342,5 +345,106 @@ describe("provider quota window ordering and display parsing", () => {
       scopeLabel: null,
       horizon: { kind: "days", value: 7 },
     });
+  });
+});
+
+describe("findDuplicateCodexHomes", () => {
+  it("normalizes CODEX_HOME paths and prefers shadowHomePath over homePath", () => {
+    expect(normalizeCodexHomePath(undefined)).toBe("~/.codex");
+    expect(normalizeCodexHomePath("   ")).toBe("~/.codex");
+    expect(normalizeCodexHomePath("~/.codex/")).toBe("~/.codex");
+    expect(normalizeCodexHomePath("~//.codex//.")).toBe("~/.codex");
+    expect(normalizeCodexHomePath("  /Users/alice//.codex-work/  ")).toBe(
+      "/Users/alice/.codex-work",
+    );
+
+    expect(
+      resolveEffectiveCodexHomePath({
+        config: { homePath: "~/.codex-shared", shadowHomePath: "~/.codex-shadow/" },
+      }),
+    ).toBe("~/.codex-shadow");
+    expect(
+      resolveEffectiveCodexHomePath({
+        config: { homePath: "~/.codex-work/" },
+      }),
+    ).toBe("~/.codex-work");
+    expect(resolveEffectiveCodexHomePath({ config: {} })).toBe("~/.codex");
+  });
+
+  it("flags two enabled Codex instances that both implicitly resolve to ~/.codex", () => {
+    const codexId = ProviderInstanceId.make("codex");
+    const backupId = ProviderInstanceId.make("codex_backup");
+    const conflicts = findDuplicateCodexHomes({
+      [codexId]: { driver: codex, enabled: true, config: {} },
+      [backupId]: { driver: codex, displayName: "Backup Codex", enabled: true, config: {} },
+    });
+
+    expect(conflicts.get(codexId)).toEqual({
+      effectiveHomePath: "~/.codex",
+      siblings: [{ instanceId: backupId, displayName: "Backup Codex" }],
+    });
+    expect(conflicts.get(backupId)).toEqual({
+      effectiveHomePath: "~/.codex",
+      siblings: [{ instanceId: codexId, displayName: "Codex" }],
+    });
+  });
+
+  it("flags explicit ~/.codex against the implicit default codex instance", () => {
+    const codexId = ProviderInstanceId.make("codex");
+    const workId = ProviderInstanceId.make("codex_work");
+    const conflicts = findDuplicateCodexHomes(
+      {
+        [workId]: {
+          driver: codex,
+          displayName: "Work Codex",
+          enabled: true,
+          config: { homePath: "  ~//.codex/  " },
+        },
+      },
+      { includeImplicitDefault: true },
+    );
+
+    expect(conflicts.get(codexId)).toEqual({
+      effectiveHomePath: "~/.codex",
+      siblings: [{ instanceId: workId, displayName: "Work Codex" }],
+    });
+    expect(conflicts.get(workId)).toEqual({
+      effectiveHomePath: "~/.codex",
+      siblings: [{ instanceId: codexId, displayName: "Codex" }],
+    });
+  });
+
+  it("does not flag distinct shadow homes, non-codex drivers, or disabled instances", () => {
+    const codexId = ProviderInstanceId.make("codex");
+    const workId = ProviderInstanceId.make("codex_work");
+    const personalId = ProviderInstanceId.make("codex_personal");
+    const disabledId = ProviderInstanceId.make("codex_disabled");
+    const claudeId = ProviderInstanceId.make("claudeAgent");
+
+    const conflicts = findDuplicateCodexHomes({
+      [codexId]: { driver: codex, enabled: true, config: {} },
+      [workId]: {
+        driver: codex,
+        enabled: true,
+        config: { homePath: "~/.codex", shadowHomePath: "~/.codex-t3/work" },
+      },
+      [personalId]: {
+        driver: codex,
+        enabled: true,
+        config: { homePath: "~/.codex", shadowHomePath: "~/.codex-t3/personal" },
+      },
+      [disabledId]: {
+        driver: codex,
+        enabled: false,
+        config: {},
+      },
+      [claudeId]: {
+        driver: claude,
+        enabled: true,
+        config: { homePath: "~/.codex" },
+      },
+    });
+
+    expect(conflicts.size).toBe(0);
   });
 });
