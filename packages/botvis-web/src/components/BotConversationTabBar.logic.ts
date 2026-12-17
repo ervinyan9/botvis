@@ -99,6 +99,7 @@ export interface PartitionedHiddenConversations {
  *   for non-today items, caps to at most 3 total (filling up to 3 when today has fewer than 3).
  */
 export function partitionHiddenConversationsForMenu(input: {
+  readonly primaryConversationId?: string | null | undefined;
   readonly hiddenConversations: ReadonlyArray<Conversation>;
   readonly conversationStatusById: ReadonlyMap<string, BotSidebarStatusKind>;
   readonly latestActivityAtByConversationId?: ReadonlyMap<string, string> | undefined;
@@ -145,7 +146,9 @@ export function partitionHiddenConversationsForMenu(input: {
     visibleHidden,
     overflowHiddenCount: Math.max(0, input.hiddenConversations.length - visibleHidden.length),
     priorityHiddenCount: priorityHidden.length,
-    clearableIdleIds: idleHidden.map((conv) => conv.id),
+    clearableIdleIds: idleHidden
+      .filter((conv) => conv.id !== input.primaryConversationId)
+      .map((conv) => conv.id),
   };
 }
 

@@ -228,9 +228,6 @@ function BotvisHubViewContent() {
   const [closedConversationIds, setClosedConversationIds] = useState<Set<string>>(() =>
     loadClosedConversationIds(),
   );
-  const [openedChildConversationIds, setOpenedChildConversationIds] = useState<Set<string>>(
-    () => new Set(),
-  );
   const [composerText, setComposerText] = useState("");
   const [changedFilesOpen, setChangedFilesOpen] = useState(false);
   const [historyDialogOpen, setHistoryDialogOpen] = useState(false);
@@ -409,26 +406,11 @@ function BotvisHubViewContent() {
     [liveThreads, threadLastVisitedAtById],
   );
 
-  const activeConversationIds = useMemo(() => {
-    const active = new Set<string>();
-    for (const [convId, status] of baseConversationStatusById) {
-      if (isActiveConversationStatus(status)) {
-        active.add(convId);
-      }
-    }
-    return active;
-  }, [baseConversationStatusById]);
-
-  const effectiveOpenedChildIds = useMemo(() => {
-    const preferred = activeBot ? (selectedConversationByBot[activeBot.id] ?? null) : null;
-    if (preferred && isScheduleChildConversationId(preferred)) {
-      if (openedChildConversationIds.has(preferred)) return openedChildConversationIds;
-      const next = new Set(openedChildConversationIds);
-      next.add(preferred);
-      return next;
-    }
-    return openedChildConversationIds;
-  }, [activeBot, openedChildConversationIds, selectedConversationByBot]);
+  const firstConversationId = sortedActiveBotConversations[0]?.id;
+  const primaryConversationId =
+    firstConversationId && !isScheduleChildConversationId(firstConversationId)
+      ? firstConversationId
+      : null;
 
   const effectiveClosedConversationIds = useMemo(() => {
     const preferred = activeBot ? (selectedConversationByBot[activeBot.id] ?? null) : null;
@@ -445,19 +427,50 @@ function BotvisHubViewContent() {
     [liveThreads],
   );
 
+  const selectedConversationId = useMemo(() => {
+    if (!activeBot) return null;
+    const preferred = selectedConversationByBot[activeBot.id] ?? null;
+    return pickConversationForBot(effectiveConversations, activeBot.id, preferred, {
+      botName: activeBot.name,
+      closedConversationIds: effectiveClosedConversationIds,
+      conversationStatusById: baseConversationStatusById,
+      latestActivityAtByConversationId,
+    });
+  }, [
+    activeBot,
+    effectiveConversations,
+    selectedConversationByBot,
+    effectiveClosedConversationIds,
+    baseConversationStatusById,
+    latestActivityAtByConversationId,
+  ]);
+
+  const isDraftConversation = Boolean(
+    activeBot && (draftConversationByBot[activeBot.id] || !selectedConversationId),
+  );
+  const currentTabId = isDraftConversation ? null : selectedConversationId;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- persist the initial selection before marking it read changes the landing candidates
+  useEffect(() => {
+    if (workspaceMode !== "bot" || settingsOpen || !activeBot || !currentTabId) return;
+    if (!selectedConversationByBot[activeBot.id]) {
+      selectBotvisConversation(activeBot.id, currentTabId);
+    }
+  }, [activeBot, currentTabId, selectedConversationByBot, settingsOpen, workspaceMode]);
+
   const activeBotConversations = useMemo(
     () =>
       getVisibleBotConversations(
         sortedActiveBotConversations,
         effectiveClosedConversationIds,
-        effectiveOpenedChildIds,
-        activeConversationIds,
+        currentTabId,
+        baseConversationStatusById,
       ),
     [
       sortedActiveBotConversations,
       effectiveClosedConversationIds,
-      effectiveOpenedChildIds,
-      activeConversationIds,
+      currentTabId,
+      baseConversationStatusById,
     ],
   );
 
@@ -471,36 +484,7 @@ function BotvisHubViewContent() {
     [sortedActiveBotConversations, activeBotConversations, latestActivityAtByConversationId],
   );
 
-  const selectedConversationId = useMemo(() => {
-    if (!activeBot) return null;
-    const preferred = selectedConversationByBot[activeBot.id] ?? null;
-    return pickConversationForBot(effectiveConversations, activeBot.id, preferred, {
-      botName: activeBot.name,
-      closedConversationIds: effectiveClosedConversationIds,
-      openedChildConversationIds: effectiveOpenedChildIds,
-      activeConversationIds,
-      latestActivityAtByConversationId,
-    });
-  }, [
-    activeBot,
-    effectiveConversations,
-    selectedConversationByBot,
-    effectiveClosedConversationIds,
-    effectiveOpenedChildIds,
-    activeConversationIds,
-    latestActivityAtByConversationId,
-  ]);
-
   const reopenConversationTab = useCallback((convId: string) => {
-    if (isScheduleChildConversationId(convId)) {
-      setOpenedChildConversationIds((prev) => {
-        if (prev.has(convId)) return prev;
-        const next = new Set(prev);
-        next.add(convId);
-        return next;
-      });
-      return;
-    }
     setClosedConversationIds((prev) => {
       if (!prev.has(convId)) return prev;
       const next = new Set(prev);
@@ -512,27 +496,21 @@ function BotvisHubViewContent() {
 
   const closeConversationTab = useCallback(
     (botId: string, convId: string) => {
-      if (activeConversationIds.has(convId)) return;
-      const isChildConv = isScheduleChildConversationId(convId);
-      const currentIndex = activeBotConversations.findIndex((c) => c.id === convId);
-      // Never close the pinned main conversation tab (index 0) unless it is a child tab.
-      if (!isChildConv && currentIndex <= 0) return;
-
-      if (isChildConv) {
-        setOpenedChildConversationIds((prev) => {
-          if (!prev.has(convId)) return prev;
-          const next = new Set(prev);
-          next.delete(convId);
-          return next;
-        });
-      } else {
-        setClosedConversationIds((prev) => {
-          const next = new Set(prev);
-          next.add(convId);
-          saveClosedConversationIds(next);
-          return next;
-        });
+      if (
+        convId === primaryConversationId ||
+        isActiveConversationStatus(baseConversationStatusById.get(convId))
+      ) {
+        return;
       }
+      const currentIndex = activeBotConversations.findIndex((c) => c.id === convId);
+      if (currentIndex < 0) return;
+
+      setClosedConversationIds((prev) => {
+        const next = new Set(prev);
+        next.add(convId);
+        saveClosedConversationIds(next);
+        return next;
+      });
 
       if (selectedConversationId === convId) {
         const fallback =
@@ -543,7 +521,12 @@ function BotvisHubViewContent() {
       }
       setInspectedArchivedConversation((prev) => (prev?.id === convId ? null : prev));
     },
-    [activeBotConversations, activeConversationIds, selectedConversationId],
+    [
+      activeBotConversations,
+      baseConversationStatusById,
+      primaryConversationId,
+      selectedConversationId,
+    ],
   );
 
   const handleArchiveConversation = useCallback(
@@ -560,12 +543,6 @@ function BotvisHubViewContent() {
           ...prev,
           [activeBot.id]: (prev[activeBot.id] ?? 0) + 1,
         }));
-        setOpenedChildConversationIds((prev) => {
-          if (!prev.has(convId)) return prev;
-          const next = new Set(prev);
-          next.delete(convId);
-          return next;
-        });
         setInspectedArchivedConversation((prev) => (prev?.id === convId ? null : prev));
         if (selectedConversationId === convId) {
           const fallback = activeBotConversations.find((c) => c.id !== convId)?.id ?? null;
@@ -633,14 +610,6 @@ function BotvisHubViewContent() {
           ...prev,
           [activeBot.id]: (prev[activeBot.id] ?? 0) + res.archivedIds.length,
         }));
-        setOpenedChildConversationIds((prev) => {
-          let changed = false;
-          const next = new Set(prev);
-          for (const id of archivedSet) {
-            if (next.delete(id)) changed = true;
-          }
-          return changed ? next : prev;
-        });
         if (selectedConversationId && archivedSet.has(selectedConversationId)) {
           const fallback = activeBotConversations.find((c) => !archivedSet.has(c.id))?.id ?? null;
           selectBotvisConversation(activeBot.id, fallback);
@@ -669,10 +638,6 @@ function BotvisHubViewContent() {
       selectBotvisConversation(activeBot.id, conv.id);
     },
     [activeBot, reopenConversationTab],
-  );
-
-  const isDraftConversation = Boolean(
-    activeBot && (draftConversationByBot[activeBot.id] || activeBotConversations.length === 0),
   );
 
   const markActiveBotReadOnInteraction = useCallback(
@@ -988,6 +953,7 @@ function BotvisHubViewContent() {
         <>
           <BotConversationTabBar
             conversations={activeBotConversations}
+            primaryConversationId={primaryConversationId}
             hiddenConversations={hiddenBotConversations}
             latestActivityAtByConversationId={latestActivityAtByConversationId}
             archivedConversationCount={archivedCountByBot[activeBot.id] ?? 0}
@@ -1480,7 +1446,7 @@ function BotvisHubViewContent() {
           onOpenChange={setHistoryDialogOpen}
           botId={activeBot.id}
           botName={activeBot.name}
-          primaryConversationId={sortedActiveBotConversations[0]?.id ?? null}
+          primaryConversationId={primaryConversationId}
           conversationStatusById={conversationStatusById}
           onOpenConversation={handleOpenHistoryConversation}
           onArchiveConversation={handleArchiveConversation}

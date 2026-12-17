@@ -73,6 +73,7 @@ interface BotConversationTabBarProps {
   readonly hiddenConversations?: ReadonlyArray<Conversation> | undefined;
   readonly latestActivityAtByConversationId?: ReadonlyMap<string, string> | undefined;
   readonly archivedConversationCount?: number | undefined;
+  readonly primaryConversationId: string | null;
   readonly selectedConversationId: string | null;
   readonly isDraftConversation: boolean;
   readonly conversationStatusById: ReadonlyMap<string, BotSidebarStatusKind>;
@@ -92,6 +93,7 @@ export function BotConversationTabBar({
   hiddenConversations = [],
   latestActivityAtByConversationId,
   archivedConversationCount = 0,
+  primaryConversationId,
   selectedConversationId,
   isDraftConversation,
   conversationStatusById,
@@ -192,12 +194,12 @@ export function BotConversationTabBar({
             ? t("New completed reply", "有新的已完成结果")
             : null;
 
-  const tabs = conversations.map((conv, index) => {
+  const tabs = conversations.map((conv) => {
     const child = isScheduleChildConversationId(conv.id);
     const status = conversationStatusById.get(conv.id) ?? "idle";
     const label = resolveStatusLabel(status);
     const Icon = child ? CalendarClockIcon : MessageSquareIcon;
-    const canClose = (index > 0 || child) && !isActiveConversationStatus(status);
+    const canClose = conv.id !== primaryConversationId && !isActiveConversationStatus(status);
     return {
       id: conv.id,
       title: conv.title,
@@ -222,13 +224,14 @@ export function BotConversationTabBar({
       status: "idle",
       icon: <MessageSquareIcon className="size-3 shrink-0 opacity-70" />,
       select: onOpenNewChat,
-      close: conversations.length > 0 ? onCloseNewChat : undefined,
+      close: selectedConversationId ? onCloseNewChat : undefined,
       closeLabel: gt("Close new chat tab"),
     });
   }
 
   const partitionedHidden = partitionHiddenConversationsForMenu({
     hiddenConversations,
+    primaryConversationId,
     conversationStatusById,
     latestActivityAtByConversationId,
   });
@@ -238,7 +241,10 @@ export function BotConversationTabBar({
     const status = conversationStatusById.get(conv.id) ?? "idle";
     const label = resolveStatusLabel(status);
     const Icon = child ? CalendarClockIcon : MessageSquareIcon;
-    const canArchive = Boolean(onArchiveConversation) && !isActiveConversationStatus(status);
+    const canArchive =
+      Boolean(onArchiveConversation) &&
+      conv.id !== primaryConversationId &&
+      !isActiveConversationStatus(status);
     return {
       id: conv.id,
       title: conv.title,

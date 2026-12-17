@@ -110,7 +110,40 @@ describe("resolveHubSelection", () => {
     });
   });
 
-  it("places spawned newer conversations after the main conversation and allows closing secondary tabs only", () => {
+  it("keeps current, busy and unread tabs and folds read conversations back into history", () => {
+    const sorted = ["main", "read", "busy", "queued", "approval", "done", "conv_sched_result"].map(
+      (id) => makeConv(id, "bot-ops"),
+    );
+    const statuses = new Map([
+      ["busy", "running"],
+      ["queued", "waiting"],
+      ["approval", "attention"],
+      ["done", "unread"],
+      ["conv_sched_result", "unread"],
+    ] as const);
+    const closed = new Set(["busy"]);
+    const tabs = (selected: string | null) =>
+      getVisibleBotConversations(sorted, closed, selected, statuses);
+    expect(tabs("read").map((c) => c.id)).toEqual([
+      "read",
+      "busy",
+      "queued",
+      "approval",
+      "done",
+      "conv_sched_result",
+    ]);
+    statuses.delete("done");
+    expect(tabs("done").map((c) => c.id)).toContain("done");
+    expect(getHiddenBotConversations(sorted, tabs("busy")).map((c) => c.id)).toEqual([
+      "main",
+      "read",
+      "done",
+    ]);
+    closed.add("conv_sched_result");
+    expect(tabs(null).map((c) => c.id)).toEqual(["busy", "queued", "approval"]);
+  });
+
+  it("orders the main conversation first and falls back to the most recent available chat", () => {
     // Backend returns conversations ordered by updatedAt DESC (spawned task session first).
     const convs = [
       makeConv("conv-task-2", "bot-ops", "Task 2", "2026-12-05T17:00:00Z", "2026-12-05T17:30:00Z"),
@@ -127,10 +160,10 @@ describe("resolveHubSelection", () => {
     const sorted = sortBotConversations(convs, "bot-ops", "网站统一运维");
     expect(sorted.map((c) => c.id)).toEqual(["conv-main", "conv-task-1", "conv-task-2"]);
 
-    // Main tab (index 0) cannot be hidden even if present in closedIds; secondary tabs can.
     const closed = new Set(["conv-main", "conv-task-1"]);
-    const visible = getVisibleBotConversations(sorted, closed);
-    expect(visible.map((c) => c.id)).toEqual(["conv-main", "conv-task-2"]);
+    expect(
+      getVisibleBotConversations(sorted, closed, "conv-task-2", new Map()).map((c) => c.id),
+    ).toEqual(["conv-task-2"]);
 
     // Default selection picks the most recently active / newest visible tab.
     expect(pickConversationForBot(convs, "bot-ops", null, { botName: "网站统一运维" })).toBe(
@@ -164,7 +197,7 @@ describe("resolveHubSelection", () => {
     ).toBe("conv-main");
   });
 
-  it("hides schedule child conversations by default and opens them only when requested", () => {
+  it("shows scheduled conversations when selected, active or unread", () => {
     const convs = [
       // Even if a schedule child conversation has an earlier createdAt, main chat stays pinned first.
       makeConv(
@@ -189,24 +222,17 @@ describe("resolveHubSelection", () => {
     const sorted = sortBotConversations(convs, "bot-ops", "reddit养号");
     expect(sorted.map((c) => c.id)).toEqual(["conv-main", "conv_sched_task-1"]);
 
-    // Hidden from top tab bar by default.
-    expect(getVisibleBotConversations(sorted, new Set()).map((c) => c.id)).toEqual(["conv-main"]);
+    expect(pickConversationForBot(convs, "bot-ops", null)).toBe("conv-main");
+    const childId = "conv_sched_task-1";
+    expect(pickConversationForBot(convs, "bot-ops", childId)).toBe(childId);
     expect(
-      pickConversationForBot(convs, "bot-ops", "conv_sched_task-1", { botName: "reddit养号" }),
-    ).toBe("conv-main");
-
-    // Visible and selectable once opened by clicking "Open Session".
-    const opened = new Set(["conv_sched_task-1"]);
-    expect(getVisibleBotConversations(sorted, new Set(), opened).map((c) => c.id)).toEqual([
-      "conv-main",
-      "conv_sched_task-1",
-    ]);
+      getVisibleBotConversations(sorted, new Set(), childId, new Map()).map((c) => c.id),
+    ).toEqual([childId]);
     expect(
-      pickConversationForBot(convs, "bot-ops", "conv_sched_task-1", {
-        botName: "reddit养号",
-        openedChildConversationIds: opened,
+      pickConversationForBot(convs, "bot-ops", null, {
+        conversationStatusById: new Map([[childId, "unread"]]),
       }),
-    ).toBe("conv_sched_task-1");
+    ).toBe(childId);
 
     // Actively running schedule child and closed secondary conversations are always forced visible.
     const withClosed = [
@@ -228,12 +254,15 @@ describe("resolveHubSelection", () => {
     ];
     const sortedWithClosed = sortBotConversations(withClosed, "bot-ops", "reddit养号");
     const closedIds = new Set(["conv-closed-active", "conv-closed-idle"]);
-    const activeIds = new Set(["conv_sched_task-1", "conv-closed-active"]);
+    const statuses = new Map([
+      [childId, "running"],
+      ["conv-closed-active", "attention"],
+    ] as const);
     const visibleWithActive = getVisibleBotConversations(
       sortedWithClosed,
       closedIds,
-      new Set(),
-      activeIds,
+      "conv-main",
+      statuses,
     );
     expect(visibleWithActive.map((c) => c.id)).toEqual([
       "conv-main",
@@ -244,12 +273,17 @@ describe("resolveHubSelection", () => {
       pickConversationForBot(withClosed, "bot-ops", "conv_sched_task-1", {
         botName: "reddit养号",
         closedConversationIds: closedIds,
-        activeConversationIds: activeIds,
+        conversationStatusById: statuses,
       }),
     ).toBe("conv_sched_task-1");
 
     // Hidden conversations are ordered by latest activity descending for the tab bar dropdown.
-    const visibleIdle = getVisibleBotConversations(sortedWithClosed, closedIds);
+    const visibleIdle = getVisibleBotConversations(
+      sortedWithClosed,
+      closedIds,
+      "conv-main",
+      new Map(),
+    );
     const hidden = getHiddenBotConversations(sortedWithClosed, visibleIdle, {
       "conv-closed-active": "2026-12-08T01:00:00Z",
     });

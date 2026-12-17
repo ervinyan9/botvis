@@ -1,6 +1,8 @@
 import type { Conversation } from "@botvis/contracts";
 
 import type { BotRosterItem } from "./api.ts";
+import { isActiveConversationStatus } from "./components/botLiveStatus.logic.ts";
+import type { BotSidebarStatusKind } from "./components/BotvisSidebarSection.logic.ts";
 import { hashAvatarKey } from "./customBotAvatar.ts";
 import { conversationIdForHostThread } from "./scheduledTasksAdapter.ts";
 
@@ -110,24 +112,19 @@ function lookupActivityTimestamp(
   return (map as Readonly<Record<string, string>>)[convId] ?? null;
 }
 
-/**
- * Keeps the main tab (index 0) and any actively running/waiting/attention tab visible.
- * Closed secondary tabs and idle schedule child tabs stay hidden until reopened.
- */
 export function getVisibleBotConversations(
   sortedConversations: ReadonlyArray<Conversation>,
   closedConversationIds: ReadonlySet<string>,
-  openedChildConversationIds?: ReadonlySet<string>,
-  activeConversationIds?: ReadonlySet<string>,
+  selectedConversationId: string | null,
+  conversationStatusById: ReadonlyMap<string, BotSidebarStatusKind>,
 ): Conversation[] {
-  return sortedConversations.filter((conv, index) => {
-    if (activeConversationIds?.has(conv.id)) {
-      return true;
-    }
-    if (isScheduleChildConversationId(conv.id)) {
-      return Boolean(openedChildConversationIds?.has(conv.id));
-    }
-    return index === 0 || !closedConversationIds.has(conv.id);
+  return sortedConversations.filter(({ id }) => {
+    const status = conversationStatusById.get(id);
+    return (
+      id === selectedConversationId ||
+      isActiveConversationStatus(status) ||
+      (status === "unread" && !closedConversationIds.has(id))
+    );
   });
 }
 
@@ -146,7 +143,7 @@ export function getHiddenBotConversations(
 ): Conversation[] {
   const visibleIds = new Set(visibleConversations.map((conv) => conv.id));
   return sortedConversations
-    .filter((conv) => !visibleIds.has(conv.id))
+    .filter((conv) => !conv.archivedAt && !visibleIds.has(conv.id))
     .map((conv, index) => ({
       conv,
       index,
@@ -173,8 +170,7 @@ export function pickConversationForBot(
   options?: {
     readonly botName?: string | null | undefined;
     readonly closedConversationIds?: ReadonlySet<string> | undefined;
-    readonly openedChildConversationIds?: ReadonlySet<string> | undefined;
-    readonly activeConversationIds?: ReadonlySet<string> | undefined;
+    readonly conversationStatusById?: ReadonlyMap<string, BotSidebarStatusKind> | undefined;
     readonly latestActivityAtByConversationId?:
       | ReadonlyMap<string, string>
       | Readonly<Record<string, string>>
@@ -182,20 +178,24 @@ export function pickConversationForBot(
   },
 ): string | null {
   const sorted = sortBotConversations(conversations, botId, options?.botName);
-  const visible =
-    options?.closedConversationIds ||
-    options?.openedChildConversationIds ||
-    options?.activeConversationIds
-      ? getVisibleBotConversations(
-          sorted,
-          options.closedConversationIds ?? new Set<string>(),
-          options.openedChildConversationIds,
-          options.activeConversationIds,
-        )
-      : getVisibleBotConversations(sorted, new Set<string>());
-  if (preferredConversationId && visible.some((c) => c.id === preferredConversationId)) {
+  const closed = options?.closedConversationIds ?? new Set<string>();
+  if (
+    preferredConversationId &&
+    !closed.has(preferredConversationId) &&
+    sorted.some((c) => c.id === preferredConversationId)
+  ) {
     return preferredConversationId;
   }
+  const priority = options?.conversationStatusById
+    ? getVisibleBotConversations(sorted, closed, null, options.conversationStatusById)
+    : [];
+  const visible =
+    priority.length > 0
+      ? priority
+      : sorted.filter(
+          (conv, index) =>
+            !isScheduleChildConversationId(conv.id) && (index === 0 || !closed.has(conv.id)),
+        );
   if (visible.length === 0) return null;
 
   let best = visible[0]!;

@@ -80,7 +80,7 @@ describe("BotConversationTabBar.logic", () => {
     const yesterday = new Date(2026, 11, 14, 10, 0, 0).toISOString();
     const hidden = [
       makeConv("conv_sched_unread", yesterday),
-      makeConv("conv_sched_old_1", yesterday),
+      makeConv("conv-main", yesterday),
       makeConv("conv_sched_old_2", yesterday),
       makeConv("conv_sched_old_3", yesterday),
       makeConv("conv_sched_old_4", yesterday),
@@ -88,6 +88,7 @@ describe("BotConversationTabBar.logic", () => {
     ];
     const statuses = new Map<string, BotSidebarStatusKind>([["conv_sched_unread", "unread"]]);
     const result = partitionHiddenConversationsForMenu({
+      primaryConversationId: "conv-main",
       hiddenConversations: hidden,
       conversationStatusById: statuses,
       now,
@@ -95,14 +96,13 @@ describe("BotConversationTabBar.logic", () => {
 
     expect(result.visibleHidden.map((c) => c.id)).toEqual([
       "conv_sched_unread",
-      "conv_sched_old_1",
+      "conv-main",
       "conv_sched_old_2",
       "conv_sched_old_3",
     ]);
     expect(result.overflowHiddenCount).toBe(2);
     expect(result.priorityHiddenCount).toBe(1);
     expect(result.clearableIdleIds).toEqual([
-      "conv_sched_old_1",
       "conv_sched_old_2",
       "conv_sched_old_3",
       "conv_sched_old_4",
