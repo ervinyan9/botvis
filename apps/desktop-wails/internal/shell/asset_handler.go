@@ -1560,16 +1560,11 @@ func (h *AssetHandler) serveIPC(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, h.updater.State())
 
 	case "setUpdateChannel":
-		var req struct {
-			Channel string `json:"channel"`
-		}
-		_ = decodeOptionalJSON(body, &req)
-		if req.Channel == "latest" || req.Channel == "nightly" {
-			settings := h.loadDesktopSettings()
-			settings.UpdateChannel = req.Channel
-			_ = h.saveDesktopSettings(settings)
-		}
-		writeJSON(w, http.StatusOK, h.updater.SetChannel(r.Context(), req.Channel))
+		// Botvis only ships the stable ("latest") update channel.
+		settings := h.loadDesktopSettings()
+		settings.UpdateChannel = "latest"
+		_ = h.saveDesktopSettings(settings)
+		writeJSON(w, http.StatusOK, h.updater.SetChannel(r.Context(), "latest"))
 
 	case "checkForUpdate":
 		writeJSON(w, http.StatusOK, h.updater.CheckForUpdate(r.Context()))
@@ -2026,9 +2021,8 @@ func (h *AssetHandler) loadDesktopSettings() persistedDesktopSettings {
 	if parsed.TailscaleServePort > 0 && parsed.TailscaleServePort <= 65535 {
 		settings.TailscaleServePort = parsed.TailscaleServePort
 	}
-	if parsed.UpdateChannel == "latest" || parsed.UpdateChannel == "nightly" {
-		settings.UpdateChannel = parsed.UpdateChannel
-	}
+	// Botvis only ships the stable ("latest") update channel; ignore legacy "nightly" settings.
+	settings.UpdateChannel = "latest"
 	if parsed.Theme != "" {
 		settings.Theme = parsed.Theme
 	}
@@ -2293,21 +2287,9 @@ func (h *AssetHandler) serveUpdateEvents(w http.ResponseWriter, r *http.Request)
 }
 
 func detectCLICommandState() DesktopCLICommandState {
-	var launcherPath *string
-	if exe, err := os.Executable(); err == nil && exe != "" {
-		launcherPath = &exe
-	}
-	var installedPath *string
-	onPath := false
-	if found, err := exec.LookPath("botvis"); err == nil && found != "" {
-		installedPath = &found
-		onPath = true
-	}
+	// Botvis desktop does not bundle or install an `up` CLI command.
 	return DesktopCLICommandState{
-		Supported:     runtime.GOOS != "windows",
-		InstalledPath: installedPath,
-		OnPath:        onPath,
-		LauncherPath:  launcherPath,
+		Supported: false,
 	}
 }
 

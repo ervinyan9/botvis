@@ -462,8 +462,31 @@ function buildProjectViewBasePrompt(input: {
     "- `botvis_list_quick_commands` / `botvis_propose_quick_commands`: inspect existing Quick Commands or propose new reusable commands.",
     "- `botvis_submit_inbox_item`: submit a proactive Finding (cross-source insight) or Proposed Task (awaiting one-click Accept) to the Botvis Decision Inbox.",
     "- `botvis_list_ssh_hosts` / `botvis_ssh_exec` / `botvis_ssh_read_file` / `botvis_ssh_write_file`: inspect and operate on saved lightweight (no-install) SSH servers.",
+    '- `botvis_save_memory` / `botvis_forget_memory`: save, refine, or forget durable file-backed memories (defaults to this project\'s shared memory in Project chats; use `scope: "global"` only when the user explicitly asks for a rule across all Bots and projects, which creates a confirmation proposal). Do NOT write project or Bot preferences into global `instructions_update` (`allChats`).',
     "- `botvis_list_secrets` / `botvis_save_secret` / `botvis_resolve_secret`: manage Botvis's encrypted Secret Vault. ALWAYS save newly created or reusable API keys, tokens, passwords, and credentials via `botvis_save_secret` (NEVER store them in macOS Keychain); if `request_secret` returns an `expiresAt` chosen by the user, pass it to `botvis_save_secret`. Retrieve secrets strictly via `botvis_resolve_secret` as 0600 ephemeral files/env files for commands and scripts, never print secret values in chat, and if a secret is marked expired, explicitly inform the user it has expired and needs to be renewed.",
   ].join("\n");
+}
+
+function buildBotMemoryGuidance(): string {
+  return [
+    "[Botvis Layered Memory]",
+    "Botvis automatically loads file-backed layered memory on every turn (global shared rules under assets/memories/global/, this Bot's memory, and active/referenced project memory).",
+    'When the user asks you to remember a preference, habit, workflow rule, constraint, fact, or lesson in this Bot chat, ALWAYS use `botvis_save_memory` (defaults to this Bot\'s `bot` memory; pass `scope: "project"` only for a project-specific rule) and `botvis_forget_memory` to remove outdated unlocked entries.',
+    'NEVER write Bot-specific or project-specific memories/rules into global `Settings -> Instructions -> All chats` (`instructions_update`). Only pass `scope: "global"` to `botvis_save_memory` when the user explicitly asks to share a rule across all Bots and projects (which submits a confirmation proposal), and only call `instructions_update` when the user explicitly asks to edit `Settings -> Instructions`.',
+  ].join("\n");
+}
+
+function formatCapturedMemoryNote(captured: {
+  readonly recorded: BotMemoryEntry | null;
+  readonly proposal: { readonly id: string; readonly targetScope: string } | null;
+}): string {
+  if (captured.recorded) {
+    return `[Botvis Memory Note] The user's request in this turn was already saved to ${captured.recorded.scope} memory (id: ${captured.recorded.id}). Confirm what was saved to the user, or refine its wording in place via \`botvis_save_memory\` with \`memoryId: "${captured.recorded.id}"\` if needed. Do not create a duplicate entry and do not write it to global \`instructions_update\`.`;
+  }
+  if (captured.proposal) {
+    return `[Botvis Memory Note] A pending ${captured.proposal.targetScope} memory proposal (id: ${captured.proposal.id}) was created for the user's request in this turn. Inform the user it is awaiting confirmation in Settings -> Memories (or Ontology & Memory). Do not duplicate it or write it to global \`instructions_update\`.`;
+  }
+  return "";
 }
 
 function buildBotVaultGuidance(): string {
@@ -625,7 +648,12 @@ function recordTurnMemory(
   bot: BotProfile | null,
   conversationId: string | null,
   projectId: string | null,
-) {
+): {
+  readonly recorded: BotMemoryEntry | null;
+  readonly proposal: { readonly id: string; readonly targetScope: string } | null;
+  readonly proposalIds: string[];
+} {
+  const empty = { recorded: null, proposal: null, proposalIds: [] as string[] };
   // The bridge submits scheduled, delegated and already-captured HTTP messages as user turns.
   if (
     input.createdBy !== "user" ||
@@ -633,13 +661,13 @@ function recordTurnMemory(
     /^(?:botvis:|scheduled-task-message:)/u.test(String(input.messageId)) ||
     String(input.threadId).startsWith("botvis:task:")
   )
-    return [];
+    return empty;
   if (
     bot?.tags?.includes("source:tasks-bot") &&
     !String(input.threadId).startsWith("botvis:conv:") &&
     /^remember\s*:/iu.test(input.text.trim())
   )
-    return [];
+    return empty;
   const { recorded, proposal } = captureUserMemory(cp.store, {
     bot,
     projectId,
@@ -650,9 +678,9 @@ function recordTurnMemory(
   if (recorded) {
     cp.publishDomainEvent("memory", recorded.id, "memory.saved", { memory: recorded });
   }
-  if (!proposal) return [];
+  if (!proposal) return { recorded, proposal: null, proposalIds: [] };
   cp.publishDomainEvent("memory_proposal", proposal.id, "memory_proposal.created", { proposal });
-  return [proposal.id];
+  return { recorded, proposal, proposalIds: [proposal.id] };
 }
 
 function resolveBotMemoryScope(
@@ -832,10 +860,12 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
     const botSchedules = target.bot ? cp.store.schedules.listSchedules(target.bot.id) : [];
     const mentionedSchedules = extractScheduleHintsFromText(input.text, botSchedules);
     const activeProjectId = scope.projectId;
-    const proposalIds =
+    const capturedMemory =
       scheduled || ambiguousProject
-        ? []
+        ? { recorded: null, proposal: null, proposalIds: [] as string[] }
         : recordTurnMemory(cp, input, target.bot, scope.conversationId, captureProjectId);
+    const proposalIds = capturedMemory.proposalIds;
+    const captureNote = formatCapturedMemoryNote(capturedMemory);
     const rendered = cp.contextAssembler.assembleForTurn(scope);
     const assembled = rendered.context;
 
@@ -853,6 +883,7 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
     const stableSections: string[] = [
       fleetGuidance,
       "In Bot chat, select a managed projectId for each Fleet task via botvis_list_projects.",
+      buildBotMemoryGuidance(),
     ];
     const instructions = target.bot?.instructions?.trim();
     if (instructions) {
@@ -890,11 +921,15 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
 
     const stableText = stableSections.join("\n\n");
     const dynamicText = dynamicSections.join("\n\n");
-    const text = [stableText, dynamicText].filter((s) => s.length > 0).join("\n\n");
+    const text = [stableText, dynamicText, captureNote].filter((s) => s.length > 0).join("\n\n");
     if (!text && !input.deliveredMarker) return { text: "" };
 
     const marker = composeMarker(stableText, dynamicText);
-    const update = resolveDeltaUpdate(input.deliveredMarker, stableText, dynamicText);
+    const baseUpdate = resolveDeltaUpdate(input.deliveredMarker, stableText, dynamicText);
+    const update =
+      baseUpdate === undefined
+        ? undefined
+        : [baseUpdate, captureNote].filter((s) => s.length > 0).join("\n\n");
     return {
       text,
       marker,
@@ -911,7 +946,9 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
   );
   const mentionedBots = extractBotHintsFromText(input.text, allBots, activeProjects);
 
-  const proposalIds = recordTurnMemory(cp, input, null, null, activeProjectId);
+  const capturedProjectMemory = recordTurnMemory(cp, input, null, null, activeProjectId);
+  const proposalIds = capturedProjectMemory.proposalIds;
+  const projectCaptureNote = formatCapturedMemoryNote(capturedProjectMemory);
   const rendered = cp.contextAssembler.assembleForTurn({
     bot: makeSyntheticProjectThreadBot(),
     projectId: activeProjectId,
@@ -960,9 +997,15 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
   }
 
   const dynamicText = dynamicSections.join("\n\n");
-  const text = [stableText, dynamicText].filter((s) => s.length > 0).join("\n\n");
+  const text = [stableText, dynamicText, projectCaptureNote]
+    .filter((s) => s.length > 0)
+    .join("\n\n");
   const marker = composeMarker(stableText, dynamicText);
-  const update = resolveDeltaUpdate(input.deliveredMarker, stableText, dynamicText);
+  const baseUpdate = resolveDeltaUpdate(input.deliveredMarker, stableText, dynamicText);
+  const update =
+    baseUpdate === undefined
+      ? undefined
+      : [baseUpdate, projectCaptureNote].filter((s) => s.length > 0).join("\n\n");
 
   return {
     text,

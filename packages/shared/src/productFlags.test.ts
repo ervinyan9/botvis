@@ -17,6 +17,8 @@ describe("product flags", () => {
     }
     expect(isProductKeybindingCommandShown(UPSTREAM_PRODUCT_FLAGS, "thread.settle")).toBe(true);
     expect(isProductSettingsSearchItemShown(UPSTREAM_PRODUCT_FLAGS, "terminal-font")).toBe(true);
+    expect(isProductSettingsSearchItemShown(UPSTREAM_PRODUCT_FLAGS, "update-track")).toBe(true);
+    expect(isProductSettingsSearchItemShown(UPSTREAM_PRODUCT_FLAGS, "cli-command")).toBe(true);
     expect(isProductRightPanelSurfaceShown(UPSTREAM_PRODUCT_FLAGS, "Device")).toBe(true);
   });
 
@@ -77,7 +79,12 @@ describe("product flags", () => {
 
   it("filters settings search items and right-panel launchers by flag", () => {
     expect(isProductSettingsSearchItemShown(UPCOMPUTER_PRODUCT_FLAGS, "terminal-font")).toBe(true);
-    for (const id of ["mobile-app", "keep-threads-with-pull-requests"]) {
+    for (const id of [
+      "mobile-app",
+      "keep-threads-with-pull-requests",
+      "update-track",
+      "cli-command",
+    ]) {
       expect(isProductSettingsSearchItemShown(UPCOMPUTER_PRODUCT_FLAGS, id)).toBe(false);
     }
     expect(isProductSettingsSearchItemShown(UPCOMPUTER_PRODUCT_FLAGS, "device-hub")).toBe(true);

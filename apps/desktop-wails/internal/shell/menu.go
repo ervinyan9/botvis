@@ -14,6 +14,7 @@ const (
 	menuUpdateActionDownload    = "download"
 	menuUpdateActionDownloading = "downloading"
 	menuUpdateActionInstall     = "install"
+	menuUpdateActionInstalling  = "installing"
 	menuUpdateActionDisabled    = "disabled"
 )
 
@@ -85,6 +86,8 @@ func normalizeMenuUpdateActionKind(raw string) string {
 		return menuUpdateActionDownloading
 	case menuUpdateActionInstall:
 		return menuUpdateActionInstall
+	case menuUpdateActionInstalling:
+		return menuUpdateActionInstalling
 	case menuUpdateActionDisabled:
 		return menuUpdateActionDisabled
 	default:
@@ -94,7 +97,7 @@ func normalizeMenuUpdateActionKind(raw string) string {
 
 func isMenuUpdateActionEnabled(kind string) bool {
 	switch kind {
-	case menuUpdateActionChecking, menuUpdateActionDownloading, menuUpdateActionDisabled:
+	case menuUpdateActionChecking, menuUpdateActionDownloading, menuUpdateActionInstalling, menuUpdateActionDisabled:
 		return false
 	default:
 		return true
@@ -144,6 +147,8 @@ func resolveApplicationMenuLabels(
 		defaultUpdateLabel = "Downloading Update..."
 	case menuUpdateActionInstall:
 		defaultUpdateLabel = "Restart to Update..."
+	case menuUpdateActionInstalling:
+		defaultUpdateLabel = "Installing Update..."
 	case menuUpdateActionDisabled:
 		defaultUpdateLabel = "Updates Unavailable"
 	}

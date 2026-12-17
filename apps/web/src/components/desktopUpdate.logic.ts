@@ -79,7 +79,7 @@ export function shouldShowArm64IntelBuildWarning(state: DesktopUpdateState | nul
 }
 
 export function isDesktopUpdateButtonDisabled(state: DesktopUpdateState | null): boolean {
-  return state?.status === "downloading";
+  return state?.status === "downloading" || Boolean(state?.installing);
 }
 
 export function getArm64IntelBuildWarningDescription(
@@ -148,6 +148,15 @@ export function getDesktopUpdateButtonTooltip(
   }
   if (state.status === "downloaded") {
     const version = state.downloadedVersion ?? state.availableVersion;
+    if (state.installing) {
+      return version === null
+        ? resolve(msg("Installing update… Botvis will restart automatically."))
+        : resolve(
+            msg("Installing update {version}… Botvis will restart automatically.", {
+              version,
+            }),
+          );
+    }
     if (state.installPendingIdle) {
       return version === null
         ? resolve(msg("Update downloaded. Will install automatically when tasks finish."))
@@ -222,14 +231,47 @@ export function shouldToastDesktopUpdateActionResult(result: DesktopUpdateAction
   return getDesktopUpdateActionError(result) !== null;
 }
 
+export type DesktopInstallOutcome =
+  | { readonly kind: "ok" }
+  | { readonly kind: "error"; readonly message: string }
+  | { readonly kind: "remind-downloaded" };
+
+export function resolveDesktopInstallOutcome(
+  result: DesktopUpdateActionResult,
+  resolve: MessageResolver = m,
+): DesktopInstallOutcome {
+  if (result.state.installing) {
+    return { kind: "ok" };
+  }
+  if (result.state.status === "error" && result.state.errorContext === "install") {
+    const message = result.state.message?.trim();
+    return {
+      kind: "error",
+      message: message && message.length > 0 ? message : resolve(msg("Install failed.")),
+    };
+  }
+  if (!result.accepted) {
+    return { kind: "remind-downloaded" };
+  }
+  const actionError = shouldToastDesktopUpdateActionResult(result)
+    ? getDesktopUpdateActionError(result)
+    : null;
+  if (actionError) {
+    return { kind: "error", message: actionError };
+  }
+  return { kind: "ok" };
+}
+
 export function isDesktopUpdateCheckBusy(
-  state: Pick<DesktopUpdateState, "status"> | null | undefined,
+  state: Pick<DesktopUpdateState, "status" | "installing"> | null | undefined,
 ): boolean {
-  return state?.status === "checking" || state?.status === "downloading";
+  return (
+    state?.status === "checking" || state?.status === "downloading" || Boolean(state?.installing)
+  );
 }
 
 export function canCheckForUpdate(state: DesktopUpdateState | null): boolean {
-  if (!state || !state.enabled) return false;
+  if (!state || !state.enabled || state.installing) return false;
   return (
     state.status !== "checking" && state.status !== "downloading" && state.status !== "disabled"
   );

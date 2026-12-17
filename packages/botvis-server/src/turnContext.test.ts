@@ -149,6 +149,9 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
             }),
           );
 
+          expect(first.text).toContain("[Botvis Layered Memory]");
+          expect(first.text).toContain("botvis_save_memory");
+          expect(first.text).toContain("[Botvis Memory Note]");
           expect(first.text).toContain("[Role: Ops Bot]");
           expect(first.text).toContain("Coordinate deployments and verify CI.");
           expect(first.text).toContain("Never force push to main.");
@@ -501,6 +504,30 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
           yield* resolveBotvisTurnContext(cp, global);
           yield* resolveBotvisTurnContext(cp, global);
           expect(cp.store.governance.listMemoryProposals()).toHaveLength(1);
+
+          // Colloquial Chinese "你帮我记住..." saves into the current Bot's memory (not global)
+          // and notifies the turn context so the model confirms or refines in place without duplicating.
+          const colloquial = yield* resolveBotvisTurnContext(
+            cp,
+            ask(
+              "colloquial",
+              "你帮我记住，以后打开页面制作录屏的话，全部在 ego-lite 里面操作，不要新开浏览器",
+            ),
+          );
+          const botMems = cp.store.governance.listBotMemories({
+            botId: bot.id,
+            scope: "bot",
+            status: "active",
+          });
+          const egoMem = botMems.find((m) => m.content?.includes("ego-lite"));
+          expect(egoMem).toBeDefined();
+          expect(egoMem?.scope).toBe("bot");
+          expect(egoMem?.category).toBe("preference");
+          expect(colloquial.text).toContain("[Botvis Memory Note]");
+          expect(colloquial.text).toContain(egoMem!.id);
+          expect(colloquial.text).toContain("do not write it to global `instructions_update`");
+          expect(cp.store.governance.listBotMemories({ scope: "global" })).toHaveLength(0);
+          expect(cp.store.governance.listMemoryProposals()).toHaveLength(1);
         } finally {
           cp.close();
           NodeFS.rmSync(tmpDir, { recursive: true, force: true });
@@ -587,6 +614,8 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
           expect(first.text).toContain("botvis_dispatch_bot_task");
           expect(first.text).toContain("botvis_list_quick_commands");
           expect(first.text).toContain("botvis_propose_quick_commands");
+          expect(first.text).toContain("botvis_save_memory");
+          expect(first.text).toContain("botvis_forget_memory");
           expect(first.text).toContain("Always run vp lint before finishing.");
           expect(first.text).toContain("Alpha uses Astro");
           expect(first.text).not.toContain("alpha-web is built with Astro and Vite.");

@@ -69,7 +69,7 @@ function WelcomeRouteView() {
       {...(backTarget !== undefined
         ? {
             onBack: () => {
-              void navigate({ href: backTarget });
+              void navigate({ href: backTarget, replace: true });
             },
           }
         : {})}

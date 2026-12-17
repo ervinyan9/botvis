@@ -96,6 +96,7 @@ type State struct {
 	AutoDownload                 bool          `json:"autoDownload"`
 	AutoInstallOnIdle            bool          `json:"autoInstallOnIdle"`
 	InstallPendingIdle           bool          `json:"installPendingIdle"`
+	Installing                   bool          `json:"installing"`
 }
 
 // CheckResult matches @t3tools/contracts DesktopUpdateCheckResult.
@@ -673,7 +674,7 @@ func (m *Manager) CheckForUpdate(ctx context.Context) CheckResult {
 	}
 
 	m.mu.Lock()
-	if m.downloading || m.checking {
+	if m.downloading || m.checking || m.installing {
 		snap := cloneState(m.state)
 		m.mu.Unlock()
 		return CheckResult{Checked: false, State: snap}
@@ -796,15 +797,18 @@ func (m *Manager) failCheck(message string) CheckResult {
 	return CheckResult{Checked: false, State: snap}
 }
 
-// SetChannel switches between "latest" and "nightly", resets stale downloaded state,
+// SetChannel normalizes the update track to the stable "latest" channel, resets stale downloaded state,
 // and triggers an update check when enabled.
 func (m *Manager) SetChannel(ctx context.Context, channel string) State {
-	if channel != "latest" && channel != "nightly" {
-		return m.State()
-	}
+	normalized := normalizeChannel(channel)
 
 	m.mu.Lock()
-	m.state.Channel = channel
+	if m.installing {
+		snap := cloneState(m.state)
+		m.mu.Unlock()
+		return snap
+	}
+	m.state.Channel = normalized
 	m.availableRelease = nil
 	m.downloadedPath = ""
 	m.lastAutoDownloadFailedVer = ""
@@ -1056,43 +1060,72 @@ func (m *Manager) InstallUpdate(ctx context.Context, expectedVersion string) Act
 	}
 
 	m.mu.Lock()
-	if m.installing {
-		snap := cloneState(m.state)
-		m.mu.Unlock()
-		return ActionResult{Accepted: false, Completed: false, State: snap}
-	}
-	filePath := m.downloadedPath
 	var downloadedVer string
 	if m.state.DownloadedVersion != nil {
 		downloadedVer = *m.state.DownloadedVersion
 	}
-	m.installing = true
-	m.mu.Unlock()
-
-	defer func() {
-		m.mu.Lock()
-		m.installing = false
+	if m.installing {
+		snap := cloneState(m.state)
 		m.mu.Unlock()
-	}()
-
+		if exp := strings.TrimSpace(expectedVersion); exp != "" && downloadedVer != "" && exp != downloadedVer {
+			return ActionResult{Accepted: false, Completed: false, State: snap}
+		}
+		return ActionResult{Accepted: true, Completed: false, State: snap}
+	}
+	filePath := m.downloadedPath
 	if filePath == "" || downloadedVer == "" {
+		m.mu.Unlock()
 		return m.failInstall("No downloaded update is ready to install.", false)
 	}
 	if exp := strings.TrimSpace(expectedVersion); exp != "" && exp != downloadedVer {
+		m.mu.Unlock()
 		return m.failInstall(
 			fmt.Sprintf("Downloaded update version (%s) does not match requested version (%s).", downloadedVer, exp),
 			false,
 		)
 	}
 	if !regularFileExists(filePath) {
+		m.mu.Unlock()
 		return m.failInstall("Downloaded update file is missing. Please download the update again.", true)
 	}
+	m.installing = true
+	m.state.Status = "downloaded"
+	m.state.Installing = true
+	m.state.InstallPendingIdle = false
+	m.state.Message = nil
+	m.state.ErrorContext = nil
+	m.state.CanRetry = false
+	startSnap := cloneState(m.state)
+	m.mu.Unlock()
+
+	m.publish(startSnap)
+
+	keepInstalling := false
+	defer func() {
+		if keepInstalling {
+			return
+		}
+		m.mu.Lock()
+		m.installing = false
+		changed := m.state.Installing
+		m.state.Installing = false
+		snap := cloneState(m.state)
+		m.mu.Unlock()
+		if changed {
+			m.publish(snap)
+		}
+	}()
 
 	if m.selfInstall != nil {
 		err := m.selfInstall(ctx, filePath)
 		if err == nil {
 			m.mu.Lock()
 			m.state.InstallPendingIdle = false
+			if m.requestQuit != nil {
+				keepInstalling = true
+			} else {
+				m.state.Installing = false
+			}
 			snap := cloneState(m.state)
 			m.mu.Unlock()
 			m.publish(snap)
@@ -1112,6 +1145,7 @@ func (m *Manager) InstallUpdate(ctx context.Context, expectedVersion string) Act
 
 	m.mu.Lock()
 	m.state.InstallPendingIdle = false
+	m.state.Installing = false
 	snap := cloneState(m.state)
 	m.mu.Unlock()
 	m.publish(snap)
@@ -1122,6 +1156,7 @@ func (m *Manager) failInstall(message string, canRetry bool) ActionResult {
 	errCtx := "install"
 	m.mu.Lock()
 	m.state.Status = "error"
+	m.state.Installing = false
 	m.state.Message = &message
 	m.state.ErrorContext = &errCtx
 	m.state.CanRetry = canRetry
@@ -1186,15 +1221,12 @@ type staticReleaseManifestObject struct {
 	DirectURL string `json:"directUrl"`
 }
 
-func (m *Manager) resolveFallbackManifestURL(channel string) string {
+func (m *Manager) resolveFallbackManifestURL(_ string) string {
 	if m.fallbackManifestURL != "" {
 		return m.fallbackManifestURL
 	}
 	if !strings.EqualFold(m.backendURL, defaultPublicBackendURL) {
 		return ""
-	}
-	if normalizeChannel(channel) == "nightly" {
-		return defaultFallbackManifestBase + "/nightly.json"
 	}
 	return defaultFallbackManifestBase + "/latest.json"
 }
@@ -1435,10 +1467,7 @@ func sanitizeFilename(raw, fallback string) string {
 	return out
 }
 
-func normalizeChannel(raw string) string {
-	if strings.EqualFold(strings.TrimSpace(raw), "nightly") {
-		return "nightly"
-	}
+func normalizeChannel(_ string) string {
 	return "latest"
 }
 
@@ -1559,6 +1588,7 @@ func cloneState(s State) State {
 		AutoDownload:                 s.AutoDownload,
 		AutoInstallOnIdle:            s.AutoInstallOnIdle,
 		InstallPendingIdle:           s.InstallPendingIdle,
+		Installing:                   s.Installing,
 	}
 }
 

@@ -52,6 +52,11 @@ export interface ProductFlags {
   /** Triage an issue from the command palette; its playbook files reports upstream. */
   readonly triage: boolean;
   /**
+   * Switching between release tracks (Stable / Nightly) from Settings.
+   * Off when a product only ships the stable channel.
+   */
+  readonly updateTrackSwitch: boolean;
+  /**
    * Switching every connected machine along with this app's update track. It
    * looks up the target release of the `t3` package on npm.
    */
@@ -88,6 +93,7 @@ export const UPSTREAM_PRODUCT_FLAGS: ProductFlags = Object.freeze({
   usageDataNotice: true,
   t3Chat: true,
   triage: true,
+  updateTrackSwitch: true,
   fleetTrackSwitch: true,
   mobileApp: true,
   standaloneCli: true,
@@ -104,11 +110,12 @@ export const UPCOMPUTER_PRODUCT_FLAGS: ProductFlags = Object.freeze({
   mcpOAuth: true,
   scheduledTaskWebhooks: true,
   defaultBrowser: true,
-  cliCommand: true,
+  cliCommand: false,
   mcpApps: true,
   usageDataNotice: true,
   t3Chat: false,
   triage: false,
+  updateTrackSwitch: false,
   fleetTrackSwitch: false,
   mobileApp: false,
   standaloneCli: false,
@@ -351,6 +358,12 @@ const HIDDEN_PIECES: Readonly<Record<ProductFlag, HiddenPieces>> = {
     capabilities: ["triage"],
     keybindingCommands: [],
     settingsSearchIds: [],
+    rightPanelSurfaces: [],
+  },
+  updateTrackSwitch: {
+    capabilities: [],
+    keybindingCommands: [],
+    settingsSearchIds: ["update-track"],
     rightPanelSurfaces: [],
   },
   fleetTrackSwitch: {

@@ -5,9 +5,11 @@ import {
   defineExperimentalServerFeature,
   eraseExperimentalServerLayer,
   forkParked,
+  ServerSettingsService,
   ThreadManagementService,
 } from "../../../apps/server/src/extensionApi.ts";
 import { ScheduledTaskService } from "../../../apps/server/src/scheduledTasks/ScheduledTaskService.ts";
+import { migrateAllChatsToGlobalMemory } from "./allChatsMemoryMigration.ts";
 import {
   makeBotWebhookHandler,
   watchBotvisHostThreads,
@@ -37,6 +39,25 @@ const BotvisHostThreadWatcherLive = Layer.effectDiscard(
         ...handler,
         launch: (input) => handler.launch(input).pipe(Effect.provideContext(context)),
       });
+    }
+    const serverSettings = yield* Effect.serviceOption(ServerSettingsService);
+    if (serverSettings._tag === "Some") {
+      yield* migrateAllChatsToGlobalMemory(cp, serverSettings.value).pipe(
+        Effect.tap((result) =>
+          !result.skipped && result.migratedIds.length > 0
+            ? Effect.logInfo(
+                "Migrated Settings -> Instructions -> All chats rules into global shared memory",
+                {
+                  migratedCount: result.migratedIds.length,
+                  retainedBlocks: result.retainedBlocks,
+                },
+              )
+            : Effect.void,
+        ),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Botvis allChats global memory migration failed", { cause }),
+        ),
+      );
     }
     const threads = yield* Effect.serviceOption(ThreadManagementService);
     if (threads._tag === "Some") {

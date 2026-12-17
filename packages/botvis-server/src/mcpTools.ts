@@ -66,6 +66,14 @@ import {
   safeTransitionTaskStatus,
 } from "./chatBridge.ts";
 import { BotvisControlPlaneService, type BotvisControlPlane } from "./runtime.ts";
+import {
+  forgetBotvisMemory,
+  saveBotvisMemory,
+  type BotvisForgetMemoryArgs,
+  type BotvisSaveMemoryArgs,
+  type WritableMemoryScope,
+} from "./memoryTools.ts";
+import type { BotMemoryCategory, BotMemoryRecallMode } from "@botvis/contracts";
 import { searchThreadMemories, lookupThreadMemories } from "./turnContext.ts";
 import { explicitlyMentionedProjectIds } from "./projectMentions.ts";
 import { isPlausibleFiveFieldCron } from "./scheduleAiRefine.ts";
@@ -2828,6 +2836,91 @@ const BotvisSearchMemoriesTool = Tool.dynamic("botvis_search_memories", {
   .addDependency(McpInvocationContext)
   .addDependency(BotvisControlPlaneService);
 
+const BotvisSaveMemoryTool = Tool.dynamic("botvis_save_memory", {
+  description:
+    "Save or refine a durable memory in Botvis's file-backed layered memory (mirrored under assets/memories/). ALWAYS use this instead of global instructions_update (allChats) when the user asks you to remember a preference, habit, workflow rule, constraint, fact, or lesson in a Bot or Project chat. Defaults to 'bot' scope (this Bot's own memory) in Bot chats and 'project' scope (shared project memory) in Project chats. Pass scope 'project' with projectId/name for a project-specific rule in a Bot chat. Pass scope 'global' ONLY when the user explicitly asks to share a rule across all Bots and projects (submits a confirmation proposal). Pass memoryId to refine an existing unlocked memory in place without duplicating it. Never store secrets (use botvis_save_secret). Unavailable in plan mode, subagents, webhooks, or scheduled/background runs.",
+  parameters: {
+    type: "object",
+    additionalProperties: false,
+    required: ["content"],
+    properties: {
+      content: {
+        type: "string",
+        minLength: 1,
+        maxLength: 4000,
+        description: "Clear, concise memory content to save.",
+      },
+      scope: {
+        type: "string",
+        enum: ["bot", "project", "conversation", "global"],
+        description:
+          "Optional memory layer. Defaults to 'bot' in Bot chats and 'project' in Project chats. Use 'global' only when the user explicitly asks to apply it across all Bots/projects (creates a pending proposal).",
+      },
+      category: {
+        type: "string",
+        enum: ["preference", "constraint", "fact", "lesson"],
+        description:
+          "Memory category: 'preference' or 'constraint' stays loaded automatically; 'fact' and 'lesson' load on demand unless recallMode is 'always'.",
+      },
+      summary: {
+        type: "string",
+        maxLength: 200,
+        description: "Optional short title/summary.",
+      },
+      recallMode: {
+        type: "string",
+        enum: ["auto", "always", "on_demand"],
+        description: "Optional recall mode (defaults to 'auto').",
+      },
+      projectId: {
+        type: "string",
+        description: "Target project ID or name when saving with scope 'project' from a Bot chat.",
+      },
+      topics: {
+        type: "array",
+        items: { type: "string" },
+        maxItems: 12,
+        description: "Optional topic paths such as ['Video/Recording'].",
+      },
+      memoryId: {
+        type: "string",
+        description:
+          "Optional ID of an existing unlocked memory in this scope to refine/update in place.",
+      },
+      reason: {
+        type: "string",
+        description: "Optional short reason for audit log or global memory proposal.",
+      },
+    },
+  },
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients)
+  .annotate(Tool.Readonly, false)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisForgetMemoryTool = Tool.dynamic("botvis_forget_memory", {
+  description:
+    "Forget (deactivate) an outdated unlocked memory in the current Bot or Project scope by ID (from botvis_search_memories or botvis_read_memory). Locked user memories and global memories must be managed by the user in Settings -> Memories or Ontology & Memory.",
+  parameters: {
+    type: "object",
+    additionalProperties: false,
+    required: ["id"],
+    properties: {
+      id: { type: "string", minLength: 1, maxLength: 200 },
+      reason: { type: "string", maxLength: 300 },
+    },
+  },
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients)
+  .annotate(Tool.Readonly, false)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
 const BotvisSwarmTool = Tool.dynamic("botvis_swarm", {
   description:
     "Launch a Fleet batch with goal and 2-24 independent tasks; the server manages concurrent execution slots (default maxConcurrency 6, up to 12) and queues overflow automatically. In project threads omit projectId to use the thread's current checkout; in Bot chat use projectId from botvis_list_projects. Use research:true for read-only or data-processing tasks; depth-1 research subagents may fan out one additional research layer (max depth 2). Edits get isolated worktrees, verification, and local merge at depth 1 only. On completion wakes pass swarmId to advance, promote queued tasks, and auto-retry transient failures; pass retryFailed:true or retryIndices to retry specific failed tasks.",
@@ -3590,6 +3683,8 @@ export const BotvisMcpToolkit = Toolkit.make(
   readMemory,
   relatedMemories,
   BotvisSearchMemoriesTool,
+  BotvisSaveMemoryTool,
+  BotvisForgetMemoryTool,
   BotvisListProjectsTool,
   BotvisSwarmTool,
   BotvisDispatchProjectTaskTool,
@@ -3748,6 +3843,157 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
             content: [{ type: "text", text: JSON.stringify({ items }) }],
           });
         }),
+      ),
+      botvis_save_memory: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const { thread } = yield* McpInvocationContext;
+          const caller = yield* resolveCallerContext(cp, thread?.threadId);
+          if (!thread) {
+            return yield* Effect.fail(
+              new Error("Memories can only be saved from an active Bot or Project chat."),
+            );
+          }
+          if (thread.subagent) {
+            return yield* Effect.fail(new Error("Subagents cannot save memories directly."));
+          }
+          if (
+            caller.parentTaskId ||
+            caller.threadId?.startsWith("botvis:task:") ||
+            caller.conversationId?.startsWith("conv_sched_") ||
+            caller.conversationId?.startsWith("conv_hook_")
+          ) {
+            return yield* Effect.fail(
+              new Error(
+                "Background, scheduled, and webhook runs cannot save memories directly. Mention suggestions in your reply instead.",
+              ),
+            );
+          }
+          if (Option.isSome(threads)) {
+            const shell = yield* threads.value
+              .getThreadShell(thread.threadId)
+              .pipe(Effect.orElseSucceed(() => null));
+            if (shell?.interactionMode === "plan") {
+              return yield* Effect.fail(new Error("Memory writes are unavailable in plan mode."));
+            }
+            if (shell?.activeRunId) {
+              const turn = yield* activeDispatchTurn(cp, caller).pipe(
+                Effect.provideService(ThreadManagementService, threads.value),
+              );
+              if (!turn) {
+                return yield* Effect.fail(
+                  new Error(
+                    "Background, scheduled, and delegated runs cannot save memories directly. Mention suggestions in your reply instead.",
+                  ),
+                );
+              }
+            }
+          }
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const args: BotvisSaveMemoryArgs = {
+            content: typeof raw.content === "string" ? raw.content : "",
+            scope: typeof raw.scope === "string" ? (raw.scope as WritableMemoryScope) : undefined,
+            category:
+              typeof raw.category === "string" ? (raw.category as BotMemoryCategory) : undefined,
+            summary: typeof raw.summary === "string" ? raw.summary : undefined,
+            recallMode:
+              typeof raw.recallMode === "string"
+                ? (raw.recallMode as BotMemoryRecallMode)
+                : undefined,
+            projectId: typeof raw.projectId === "string" ? raw.projectId : undefined,
+            topics: Array.isArray(raw.topics)
+              ? raw.topics.filter((item): item is string => typeof item === "string")
+              : undefined,
+            memoryId: typeof raw.memoryId === "string" ? raw.memoryId : undefined,
+            reason: typeof raw.reason === "string" ? raw.reason : undefined,
+          };
+          const tried = trySyncValue(() => saveBotvisMemory(cp, caller, args));
+          if (!tried.ok) return yield* Effect.fail(tried.error);
+          return tried.value;
+        }).pipe(
+          Effect.match({
+            onSuccess: (result) =>
+              new McpSchema.CallToolResult({
+                isError: false,
+                content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+              }),
+            onFailure: (error) =>
+              new McpSchema.CallToolResult({
+                isError: true,
+                content: [{ type: "text", text: error.message }],
+              }),
+          }),
+        ),
+      ),
+      botvis_forget_memory: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const { thread } = yield* McpInvocationContext;
+          const caller = yield* resolveCallerContext(cp, thread?.threadId);
+          if (!thread) {
+            return yield* Effect.fail(
+              new Error("Memories can only be removed from an active Bot or Project chat."),
+            );
+          }
+          if (thread.subagent) {
+            return yield* Effect.fail(new Error("Subagents cannot remove memories directly."));
+          }
+          if (
+            caller.parentTaskId ||
+            caller.threadId?.startsWith("botvis:task:") ||
+            caller.conversationId?.startsWith("conv_sched_") ||
+            caller.conversationId?.startsWith("conv_hook_")
+          ) {
+            return yield* Effect.fail(
+              new Error("Background, scheduled, and webhook runs cannot remove memories directly."),
+            );
+          }
+          if (Option.isSome(threads)) {
+            const shell = yield* threads.value
+              .getThreadShell(thread.threadId)
+              .pipe(Effect.orElseSucceed(() => null));
+            if (shell?.interactionMode === "plan") {
+              return yield* Effect.fail(new Error("Memory writes are unavailable in plan mode."));
+            }
+            if (shell?.activeRunId) {
+              const turn = yield* activeDispatchTurn(cp, caller).pipe(
+                Effect.provideService(ThreadManagementService, threads.value),
+              );
+              if (!turn) {
+                return yield* Effect.fail(
+                  new Error(
+                    "Background, scheduled, and delegated runs cannot remove memories directly.",
+                  ),
+                );
+              }
+            }
+          }
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const args: BotvisForgetMemoryArgs = {
+            id: typeof raw.id === "string" ? raw.id : "",
+            reason: typeof raw.reason === "string" ? raw.reason : undefined,
+          };
+          const tried = trySyncValue(() => forgetBotvisMemory(cp, caller, args));
+          if (!tried.ok) return yield* Effect.fail(tried.error);
+          return tried.value;
+        }).pipe(
+          Effect.match({
+            onSuccess: (result) =>
+              new McpSchema.CallToolResult({
+                isError: false,
+                content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+              }),
+            onFailure: (error) =>
+              new McpSchema.CallToolResult({
+                isError: true,
+                content: [{ type: "text", text: error.message }],
+              }),
+          }),
+        ),
       ),
       botvis_swarm: McpToolAccess.actsAsCaller((args: unknown) =>
         Effect.gen(function* () {

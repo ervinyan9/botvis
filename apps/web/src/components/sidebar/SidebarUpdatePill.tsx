@@ -24,6 +24,7 @@ import {
   getDesktopUpdateInstallConfirmationMessage,
   isDesktopUpdateButtonDisabled,
   isDesktopUpdateCheckBusy,
+  resolveDesktopInstallOutcome,
   resolveDesktopUpdateButtonAction,
   shouldShowArm64IntelBuildWarning,
   shouldToastDesktopUpdateActionResult,
@@ -176,15 +177,13 @@ export async function installLocalUpdate(
 ): Promise<boolean> {
   try {
     const result = await bridge.installUpdate(expectedVersion);
-    if (!result.accepted) {
+    const outcome = resolveDesktopInstallOutcome(result);
+    if (outcome.kind === "ok") return true;
+    if (outcome.kind === "remind-downloaded") {
       showDesktopUpdateDownloadedToast(bridge, result.state);
       return false;
     }
-    const actionError = shouldToastDesktopUpdateActionResult(result)
-      ? getDesktopUpdateActionError(result)
-      : null;
-    if (!actionError) return true;
-    reportError(m(msg("Could not install update")), actionError);
+    reportError(m(msg("Could not install update")), outcome.message);
     return false;
   } catch (error) {
     reportError(m(msg("Could not install update")), plainErrorSentence(error));

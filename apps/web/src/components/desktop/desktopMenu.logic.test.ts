@@ -71,6 +71,16 @@ describe("desktopMenu.logic", () => {
     });
 
     expect(
+      resolveDesktopMenuUpdateItem(
+        makeUpdateState({ status: "downloaded", downloadedVersion: "0.3.0", installing: true }),
+        false,
+      ),
+    ).toEqual({
+      action: "installing",
+      label: "Installing Update...",
+    });
+
+    expect(
       resolveDesktopMenuUpdateItem(makeUpdateState({ enabled: false, status: "disabled" }), false),
     ).toEqual({
       action: "disabled",

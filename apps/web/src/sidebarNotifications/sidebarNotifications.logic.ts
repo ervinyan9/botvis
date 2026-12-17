@@ -220,6 +220,18 @@ export function describeAppUpdateCard(
     detail: state.message ?? gt("Try again in a moment."),
     action: cardAction,
   });
+  if (state.installing) {
+    return {
+      kind: "ready",
+      title: gt("Updating…"),
+      detail: downloadedVersion
+        ? gt("Installing update {version}… Botvis will restart automatically.", {
+            version: downloadedVersion,
+          })
+        : gt("Installing update… Botvis will restart automatically."),
+      action: null,
+    };
+  }
   if (state.status === "downloading") {
     return {
       kind: "downloading",

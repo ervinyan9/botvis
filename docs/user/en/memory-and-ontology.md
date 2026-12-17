@@ -42,12 +42,14 @@ On the web and on desktop with the bundled server, open `assets/memories` in the
 
 Each turn has limited context space. Expand **Memory Citations** under a reply to see the topics and why entries matched. You can also ask, “List memories under Release, read the iOS rollback steps, and find related decisions.” The Bot can use these tools within the current conversation’s scope.
 
-| Tool                        | Purpose                                             |
-| --------------------------- | --------------------------------------------------- |
-| `botvis_list_memory_topics` | Browse topics and subtopics                         |
-| `botvis_get_memory_topic`   | See summaries and IDs for a topic and its subtopics |
-| `botvis_read_memory`        | Read a memory by ID                                 |
-| `botvis_related_memories`   | Find related memories by entity or relation         |
+| Tool                        | Purpose                                                                                       |
+| --------------------------- | --------------------------------------------------------------------------------------------- |
+| `botvis_list_memory_topics` | Browse topics and subtopics                                                                   |
+| `botvis_get_memory_topic`   | See summaries and IDs for a topic and its subtopics                                           |
+| `botvis_read_memory`        | Read a memory by ID                                                                           |
+| `botvis_related_memories`   | Find related memories by entity or relation                                                   |
+| `botvis_save_memory`        | Save or refine a memory in the current Bot or project scope (global scope creates a proposal) |
+| `botvis_forget_memory`      | Forget an outdated unlocked memory in the current Bot or project scope                        |
 
 Subsequent lookups reflect saved edits and changes to links. Unlinking an entity keeps the memory and its original scope. **Forget** stops recall and clears manual topics and entity links. If you restore the entry, Botvis assigns topics automatically. You can add manual topics and links again. **Delete** removes the entry and its links. Previous messages remain unchanged.
 

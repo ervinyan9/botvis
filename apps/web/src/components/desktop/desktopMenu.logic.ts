@@ -42,6 +42,13 @@ export function resolveDesktopMenuUpdateItem(
     };
   }
 
+  if (updateState?.installing) {
+    return {
+      action: "installing",
+      label: resolve(msg("Installing Update...")),
+    };
+  }
+
   if (updateState?.status === "downloading") {
     const label =
       typeof updateState.downloadPercent === "number"

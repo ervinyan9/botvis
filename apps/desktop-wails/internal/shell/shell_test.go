@@ -872,7 +872,7 @@ func TestUpdateIPCAndSSEStream(t *testing.T) {
 		}
 	}
 
-	// 4. Switch channel via setUpdateChannel
+	// 4. setUpdateChannel normalizes nightly requests back to stable ("latest")
 	chReq, _ := http.NewRequest(http.MethodPost, srv.URL+IPCPrefix+"setUpdateChannel", strings.NewReader(`{"channel":"nightly"}`))
 	chReq.Header.Set(BridgeNonceHeader, "sse-nonce-1")
 	chResp, err := http.DefaultClient.Do(chReq)
@@ -885,8 +885,25 @@ func TestUpdateIPCAndSSEStream(t *testing.T) {
 		t.Fatalf("decode setUpdateChannel: %v", err)
 	}
 	chResp.Body.Close()
-	if chState.Channel != "nightly" || chState.AvailableVersion == nil || *chState.AvailableVersion != "0.2.0-nightly.1" {
+	if chState.Channel != "latest" || chState.AvailableVersion == nil || *chState.AvailableVersion != "0.2.0" {
 		t.Fatalf("unexpected setUpdateChannel state: %+v", chState)
+	}
+
+	// 5. cliCommand reports unsupported on Botvis desktop
+	cliReq, _ := http.NewRequest(http.MethodPost, srv.URL+IPCPrefix+"cliCommand.getState", strings.NewReader(`{}`))
+	cliReq.Header.Set(BridgeNonceHeader, "sse-nonce-1")
+	cliResp, err := http.DefaultClient.Do(cliReq)
+	if err != nil {
+		t.Fatalf("POST cliCommand.getState: %v", err)
+	}
+	var cliState DesktopCLICommandState
+	if err := json.NewDecoder(cliResp.Body).Decode(&cliState); err != nil {
+		cliResp.Body.Close()
+		t.Fatalf("decode cliCommand.getState: %v", err)
+	}
+	cliResp.Body.Close()
+	if cliState.Supported || cliState.InstalledPath != nil || cliState.LauncherPath != nil {
+		t.Fatalf("expected cliCommand unsupported, got %+v", cliState)
 	}
 }
 

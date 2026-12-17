@@ -3,10 +3,12 @@ import type { DesktopUpdateState } from "@t3tools/contracts";
 
 import {
   canCheckForUpdate,
+  isDesktopUpdateButtonDisabled,
   isDesktopUpdateCheckBusy,
   getDesktopUpdateButtonTooltip,
   getDesktopUpdateReleaseHistoryUrl,
   getDesktopUpdateReleaseUrl,
+  resolveDesktopInstallOutcome,
   resolveDesktopUpdateButtonAction,
 } from "./desktopUpdate.logic";
 
@@ -124,10 +126,72 @@ describe("canCheckForUpdate", () => {
 });
 
 describe("isDesktopUpdateCheckBusy", () => {
-  it("treats checking and downloading as busy rather than an updater failure", () => {
+  it("treats checking, downloading, and installing as busy rather than an updater failure", () => {
     expect(isDesktopUpdateCheckBusy({ status: "checking" })).toBe(true);
     expect(isDesktopUpdateCheckBusy({ status: "downloading" })).toBe(true);
+    expect(isDesktopUpdateCheckBusy({ status: "downloaded", installing: true })).toBe(true);
     expect(isDesktopUpdateCheckBusy({ status: "error" })).toBe(false);
     expect(isDesktopUpdateCheckBusy({ status: "disabled" })).toBe(false);
+  });
+
+  it("disables update actions and shows installing tooltip while installing", () => {
+    const installingState: DesktopUpdateState = {
+      ...baseState,
+      status: "downloaded",
+      availableVersion: "1.1.25",
+      downloadedVersion: "1.1.25",
+      installing: true,
+    };
+    expect(isDesktopUpdateButtonDisabled(installingState)).toBe(true);
+    expect(canCheckForUpdate(installingState)).toBe(false);
+    expect(getDesktopUpdateButtonTooltip(installingState)).toBe(
+      "Installing update 1.1.25… Botvis will restart automatically.",
+    );
+  });
+});
+
+describe("resolveDesktopInstallOutcome", () => {
+  it("treats an already-installing state as accepted instead of showing a downloaded reminder", () => {
+    expect(
+      resolveDesktopInstallOutcome({
+        accepted: false,
+        completed: false,
+        state: {
+          ...baseState,
+          status: "downloaded",
+          downloadedVersion: "1.1.25",
+          installing: true,
+        },
+      }),
+    ).toEqual({ kind: "ok" });
+  });
+
+  it("reports install errors even when accepted is false", () => {
+    expect(
+      resolveDesktopInstallOutcome({
+        accepted: false,
+        completed: false,
+        state: {
+          ...baseState,
+          status: "error",
+          errorContext: "install",
+          message: "Failed to mount DMG",
+        },
+      }),
+    ).toEqual({ kind: "error", message: "Failed to mount DMG" });
+  });
+
+  it("falls back to downloaded reminder only when unaccepted without installing or error", () => {
+    expect(
+      resolveDesktopInstallOutcome({
+        accepted: false,
+        completed: false,
+        state: {
+          ...baseState,
+          status: "downloaded",
+          downloadedVersion: "1.1.25",
+        },
+      }),
+    ).toEqual({ kind: "remind-downloaded" });
   });
 });

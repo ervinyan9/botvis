@@ -70,6 +70,11 @@ func TestResolveApplicationMenuLabelsLocalizedAndUpdateStates(t *testing.T) {
 		t.Fatal("expected downloading action to be disabled")
 	}
 
+	installing := resolveApplicationMenuLabels(ApplicationMenuState{UpdateAction: menuUpdateActionInstalling}, "0.3.0", "")
+	if installing.UpdateEnabled || menuUpdateActionEventName(installing.UpdateActionKind) != "" || installing.UpdateAction != "Installing Update..." {
+		t.Fatalf("expected installing action to be disabled, got %+v", installing)
+	}
+
 	disabled := resolveApplicationMenuLabels(ApplicationMenuState{UpdateAction: menuUpdateActionDisabled}, "0.3.0", "")
 	if disabled.UpdateEnabled {
 		t.Fatal("expected disabled action to be disabled")

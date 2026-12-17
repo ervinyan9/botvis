@@ -1,5 +1,5 @@
 import { useGT } from "gt-react";
-import { ArrowDownToLineIcon, ClockIcon, TriangleAlertIcon } from "lucide-react";
+import { ArrowDownToLineIcon, ClockIcon, Loader2Icon, TriangleAlertIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { useDesktopUpdateState } from "../../state/desktopUpdate";
@@ -66,9 +66,13 @@ export function DesktopUpdatePromptCoordinator() {
 
     window.addEventListener("pointerdown", handleActivity, { passive: true });
     window.addEventListener("keydown", handleActivity, { passive: true });
+    window.addEventListener("wheel", handleActivity, { passive: true });
+    window.addEventListener("focus", handleActivity);
     return () => {
       window.removeEventListener("pointerdown", handleActivity);
       window.removeEventListener("keydown", handleActivity);
+      window.removeEventListener("wheel", handleActivity);
+      window.removeEventListener("focus", handleActivity);
     };
   }, []);
 
@@ -93,7 +97,12 @@ export function DesktopUpdatePromptCoordinator() {
     };
   }, [targetVersion, snooze]);
 
-  const open = promptTarget !== null && dismissedVersion !== promptTarget.version;
+  const isRemoteInstalling = Boolean(state?.installing);
+  const isInstalling = installing || isRemoteInstalling;
+  const open =
+    promptTarget !== null &&
+    (dismissedVersion !== promptTarget.version ||
+      (promptTarget.mode === "install" && isInstalling));
 
   if (!open || !state || !promptTarget) {
     return null;
@@ -102,7 +111,7 @@ export function DesktopUpdatePromptCoordinator() {
   const promptVersion = promptTarget.version;
   const isInstallPrompt = promptTarget.mode === "install";
   const isFailedDownload = promptTarget.mode === "download" && promptTarget.failedDownload;
-  const isBusy = installing || downloading || schedulingIdle;
+  const isBusy = isInstalling || downloading || schedulingIdle;
   const releaseNote = state.releaseNotes[0] ?? null;
   const releaseUrl = getDesktopUpdateReleaseUrl(promptVersion);
   const canScheduleIdle = typeof window.desktopBridge?.scheduleInstallWhenIdle === "function";
@@ -171,11 +180,15 @@ export function DesktopUpdatePromptCoordinator() {
         }
       }}
     >
-      <DialogPopup className="max-w-md">
+      <DialogPopup className="max-w-md" showCloseButton={!isBusy}>
         <DialogHeader>
           <DialogTitle>
             <span className="inline-flex items-center gap-2">
-              <ArrowDownToLineIcon className="size-4 text-primary" />
+              {isInstallPrompt && isInstalling ? (
+                <Loader2Icon className="size-4 animate-spin text-primary" />
+              ) : (
+                <ArrowDownToLineIcon className="size-4 text-primary" />
+              )}
               <span>
                 {isInstallPrompt
                   ? gt("Update {version} ready to install", { version: promptVersion })
@@ -185,7 +198,11 @@ export function DesktopUpdatePromptCoordinator() {
           </DialogTitle>
           <DialogDescription>
             {isInstallPrompt
-              ? gt("A new version of Botvis has been downloaded and verified.")
+              ? isInstalling
+                ? gt("Installing update {version}… Botvis will restart automatically.", {
+                    version: promptVersion,
+                  })
+                : gt("A new version of Botvis has been downloaded and verified.")
               : isFailedDownload
                 ? (state.message ??
                   gt("Download failed for {version}. Click to retry.", {
@@ -223,7 +240,7 @@ export function DesktopUpdatePromptCoordinator() {
               </div>
             ) : null}
 
-            {isInstallPrompt && runningTaskCount > 0 ? (
+            {isInstallPrompt && !isInstalling && runningTaskCount > 0 ? (
               <Alert variant="warning">
                 <TriangleAlertIcon />
                 <AlertDescription>
@@ -241,7 +258,7 @@ export function DesktopUpdatePromptCoordinator() {
           <Button type="button" variant="outline" disabled={isBusy} onClick={handleLater}>
             {gt("Later")}
           </Button>
-          {isInstallPrompt && runningTaskCount > 0 && canScheduleIdle ? (
+          {isInstallPrompt && !isInstalling && runningTaskCount > 0 && canScheduleIdle ? (
             <Button
               type="button"
               variant="secondary"
@@ -254,7 +271,14 @@ export function DesktopUpdatePromptCoordinator() {
           ) : null}
           {isInstallPrompt ? (
             <Button type="button" disabled={isBusy} onClick={() => void handleUpdateNow()}>
-              {installing ? gt("Updating…") : gt("Update now")}
+              {isInstalling ? (
+                <>
+                  <Loader2Icon className="size-3.5 animate-spin" />
+                  {gt("Updating…")}
+                </>
+              ) : (
+                gt("Update now")
+              )}
             </Button>
           ) : (
             <Button type="button" disabled={isBusy} onClick={() => void handleDownloadNow()}>

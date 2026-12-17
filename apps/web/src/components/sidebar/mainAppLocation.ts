@@ -19,10 +19,18 @@ export function isSidebarUtilityPage(pathname: string) {
   );
 }
 
-// Pages the root route always renders without the app shell, so they are never
-// a page to return to. Other paths seen before auth or on a prompt-link landing
-// are still recorded; they are real app URLs, so returning to one is harmless.
-const SHELL_LESS_PATHS = new Set(["/pair", "/connect", "/connect-agent", GUEST_PAGE_PATH]);
+// Pages the root route renders without the full app shell (plus onboarding setup,
+// which Settings can reopen mid-session), so they are never a page to return to.
+// Other paths seen before auth or on a prompt-link landing are still recorded;
+// they are real app URLs, so returning to one is harmless.
+const NON_RETURN_PATHS = new Set([
+  "/pair",
+  "/connect",
+  "/connect-agent",
+  "/approve-agent",
+  "/welcome",
+  GUEST_PAGE_PATH,
+]);
 
 let mainAppHref: string | null = null;
 let appModalReturnHref: string | null = null;
@@ -32,10 +40,14 @@ let initialHistoryIndex = 0;
 
 /** Remembers where Settings, Usage, and the utility pages lead back to. */
 export function startMainAppLocationTracking(router: AnyRouter): () => void {
+  mainAppHref = null;
+  appModalReturnHref = null;
+  appModalReturnHistoryIndex = null;
+  appModalReturnThreadTarget = null;
   initialHistoryIndex = router.state.location.state.__TSR_index;
   const record = () => {
     const { pathname } = router.state.location;
-    if (isAppModalPage(pathname) || SHELL_LESS_PATHS.has(pathname)) return;
+    if (isAppModalPage(pathname) || NON_RETURN_PATHS.has(pathname)) return;
     const href = withoutAssistantCitationHash(router.state.location.href);
     appModalReturnHref = href;
     // Only an entry that is exactly the return location can be stepped back to.

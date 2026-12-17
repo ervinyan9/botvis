@@ -51,9 +51,9 @@ export function inheritedSchedulePolicy(
 }
 
 const GLOBAL_PREFIX =
-  /^(?:please\s+|请\s*)?(?:全局记住|(?:让)?所有\s*(?:bot|机器人|助手)\s*(?:都)?(?:要)?记住|跨\s*bot\s*记住|remember\s+globally\b|global\s+memory\b|for\s+all\s+bots\b|all\s+bots\s+(?:should\s+)?(?:know|remember)(?:\s+that)?\b)\s*[:：,，]?\s*/iu;
+  /^(?:(?:please\s+|can\s+you\s+)?|(?:(?:请|麻烦)\s*)?(?:你)?(?:帮我|替我)?\s*)?(?:全局记住|(?:让)?所有\s*(?:bot|机器人|助手)\s*(?:都)?(?:要)?记住|跨\s*bot\s*记住|remember\s+globally\b|global\s+memory\b|for\s+all\s+bots\b|all\s+bots\s+(?:should\s+)?(?:know|remember)(?:\s+that)?\b)\s*[:：,，。]?\s*/iu;
 const ROUTINE_PREFIX =
-  /^(?:please\s+|请\s*)?(记住|我偏好|以后统一用|默认使用|remember(?:\s+that)?\b|note\s+that\b|always\s+use\b|(?:i|we)\s+prefer\b)\s*[:：,，]?\s*/iu;
+  /^(?:(?:please\s+|can\s+you\s+)?|(?:(?:请|麻烦)\s*)?(?:你)?(?:帮我|替我)?\s*)?(记住|记一下|记下来|以后记住|我偏好|以后统一用|默认使用|remember(?:\s+that)?\b|note\s+that\b|always\s+use\b|(?:i|we)\s+prefer\b)\s*[:：,，。]?\s*/iu;
 const PREFERENCE = /^(?:我偏好|默认|以后|始终|优先|一律|(?:i|we)\s+prefer\b|always\b|prefer\b)/iu;
 const CONSTRAINT = /必须|禁止|不得|绝不|务必|严禁|\b(?:never|must|do not)\b/iu;
 
@@ -100,6 +100,26 @@ export function captureUserMemory(
   const botId = bot?.id ?? "global";
   try {
     if (intent.global) {
+      const normalized = normalizedMemoryText(content);
+      if (!normalized) return empty;
+      const activeGlobals = store.governance.listBotMemories({
+        scope: "global",
+        status: "active",
+      });
+      if (
+        activeGlobals.some(
+          (entry) => normalizedMemoryText(entry.content ?? entry.summary ?? "") === normalized,
+        )
+      ) {
+        return empty;
+      }
+      const pendingGlobals = store.governance.listMemoryProposals({
+        targetScope: "global",
+        status: "pending",
+      });
+      if (pendingGlobals.some((p) => normalizedMemoryText(p.proposedContent) === normalized)) {
+        return empty;
+      }
       const proposal = store.governance.createMemoryProposal({
         botId,
         conversationId,

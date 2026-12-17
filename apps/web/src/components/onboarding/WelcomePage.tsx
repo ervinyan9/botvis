@@ -715,7 +715,7 @@ function AgentsSection({
           ) : null}
         </CollapsiblePanel>
       </Collapsible>
-      {isPrimary ? <CliPathSetup /> : null}
+      {isPrimary && isProductFeatureShown("cliCommand") ? <CliPathSetup /> : null}
       {terminalSession !== null ? (
         <AgentInstallTerminal
           key={`${terminalSession.environmentId}:${terminalSession.providerInstanceId}:${terminalSession.driver}`}

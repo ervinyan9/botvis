@@ -262,7 +262,7 @@ export class AssetFileMirror {
     return store.onMemoriesChanged(sync);
   }
 
-  private memoryDetailPath(memory: BotMemoryEntry) {
+  memoryDetailPath(memory: BotMemoryEntry): string {
     const scopeDir =
       memory.scope === "global" || !memory.botId
         ? memory.scope === "project" && memory.projectId

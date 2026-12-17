@@ -298,6 +298,8 @@ export interface DesktopUpdateState {
   autoInstallOnIdle?: boolean;
   /** Whether an update is queued to install automatically once active tasks finish. */
   installPendingIdle?: boolean;
+  /** Whether the downloaded update is currently being staged/installed before restarting. */
+  installing?: boolean;
 }
 
 export interface DesktopUpdateReleaseNote {
@@ -345,6 +347,7 @@ export const DesktopUpdateStateSchema = Schema.Struct({
   autoDownload: Schema.optionalKey(Schema.Boolean),
   autoInstallOnIdle: Schema.optionalKey(Schema.Boolean),
   installPendingIdle: Schema.optionalKey(Schema.Boolean),
+  installing: Schema.optionalKey(Schema.Boolean),
 });
 
 /** The desktop app's `up` command on PATH, managed from Settings. */
@@ -1169,6 +1172,7 @@ export type DesktopApplicationMenuUpdateAction =
   | "download"
   | "downloading"
   | "install"
+  | "installing"
   | "disabled";
 
 export interface DesktopApplicationMenuLabels {

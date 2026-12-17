@@ -219,7 +219,7 @@ func TestCheckAvailableDownloadVerifyAndInstall(t *testing.T) {
 		"enabled", "status", "channel", "currentVersion", "hostArch", "appArch",
 		"runningUnderArm64Translation", "availableVersion", "downloadedVersion",
 		"releaseNotes", "omittedReleaseCount", "downloadPercent", "checkedAt",
-		"message", "errorContext", "canRetry",
+		"message", "errorContext", "canRetry", "installing",
 	} {
 		if _, ok := obj[key]; !ok {
 			t.Fatalf("state JSON missing contract field %q: %s", key, string(rawJSON))
@@ -335,6 +335,7 @@ func TestDownloadSHA256MismatchRejectsAndCleansPartFile(t *testing.T) {
 
 func TestUpToDateAndChannelSwitchAndRetry(t *testing.T) {
 	var failCheck atomic.Bool
+	var returnReleaseWithoutArtifact atomic.Bool
 	failCheck.Store(true)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -346,15 +347,17 @@ func TestUpToDateAndChannelSwitchAndRetry(t *testing.T) {
 			http.Error(w, "upstream failure", http.StatusInternalServerError)
 			return
 		}
-		ch := r.URL.Query().Get("channel")
-		if ch == "nightly" {
+		if r.URL.Query().Get("channel") != "latest" {
+			t.Errorf("expected stable channel=latest, got %q", r.URL.Query().Get("channel"))
+		}
+		if returnReleaseWithoutArtifact.Load() {
 			_ = json.NewEncoder(w).Encode(LatestReleaseResponse{
 				UpdateAvailable: true,
 				CurrentVersion:  "0.2.0",
-				LatestVersion:   "0.3.0-nightly.1",
-				Channel:         "nightly",
-				ReleaseNotes:    "- Nightly build",
-				ReleaseURL:      "https://github.com/yaakua/botvis/releases/tag/nightly-20261205",
+				LatestVersion:   "0.3.0",
+				Channel:         "latest",
+				ReleaseNotes:    "- Stable release",
+				ReleaseURL:      "https://github.com/yaakua/botvis/releases/tag/v0.3.0",
 			})
 			return
 		}
@@ -372,7 +375,7 @@ func TestUpToDateAndChannelSwitchAndRetry(t *testing.T) {
 	mgr := NewManager(Options{
 		BackendURL:         srv.URL,
 		CurrentVersion:     "0.2.0",
-		Channel:            "latest",
+		Channel:            "nightly",
 		StateDir:           t.TempDir(),
 		AutoUpdateDisabled: &autoDisabled,
 		OpenExternalFunc: func(u string) error {
@@ -380,6 +383,9 @@ func TestUpToDateAndChannelSwitchAndRetry(t *testing.T) {
 			return nil
 		},
 	})
+	if st := mgr.State(); st.Channel != "latest" {
+		t.Fatalf("expected initial channel normalized to latest, got %+v", st)
+	}
 
 	// 1. Error & retry on check
 	errRes := mgr.CheckForUpdate(context.Background())
@@ -393,19 +399,21 @@ func TestUpToDateAndChannelSwitchAndRetry(t *testing.T) {
 		t.Fatalf("expected up-to-date after retry, got %+v", okRes)
 	}
 
-	// 2. Switch to nightly triggers check and finds prerelease
-	nightlyState := mgr.SetChannel(context.Background(), "nightly")
-	if nightlyState.Channel != "nightly" || nightlyState.Status != "available" || nightlyState.AvailableVersion == nil || *nightlyState.AvailableVersion != "0.3.0-nightly.1" {
-		t.Fatalf("expected nightly available state, got %+v", nightlyState)
+	// 2. Requesting nightly stays on latest (stable-only) and triggers a clean check
+	returnReleaseWithoutArtifact.Store(true)
+	stableState := mgr.SetChannel(context.Background(), "nightly")
+	if stableState.Channel != "latest" || stableState.Status != "available" || stableState.AvailableVersion == nil || *stableState.AvailableVersion != "0.3.0" {
+		t.Fatalf("expected stable latest available state, got %+v", stableState)
 	}
 
 	// 3. No direct artifact -> DownloadUpdate opens releaseUrl externally and keeps state clean
 	dlRes := mgr.DownloadUpdate(context.Background())
-	if !dlRes.Accepted || !dlRes.Completed || openedExternalURL != "https://github.com/yaakua/botvis/releases/tag/nightly-20261205" {
+	if !dlRes.Accepted || !dlRes.Completed || openedExternalURL != "https://github.com/yaakua/botvis/releases/tag/v0.3.0" {
 		t.Fatalf("expected releaseUrl external open, got res=%+v url=%q", dlRes, openedExternalURL)
 	}
 
-	// 4. Switch back to latest resets stale available version and checks again
+	// 4. Subsequent SetChannel("latest") resets stale available version and checks again
+	returnReleaseWithoutArtifact.Store(false)
 	latestState := mgr.SetChannel(context.Background(), "latest")
 	if latestState.Channel != "latest" || latestState.Status != "up-to-date" || latestState.AvailableVersion != nil || latestState.DownloadedVersion != nil {
 		t.Fatalf("expected clean up-to-date on latest, got %+v", latestState)
@@ -1123,5 +1131,110 @@ func TestCheckForUpdateUsesSemverSafetyNetWhenFlagFalse(t *testing.T) {
 	res := mgr.CheckForUpdate(context.Background())
 	if !res.Checked || res.State.Status != "available" || res.State.AvailableVersion == nil || *res.State.AvailableVersion != "1.1.24" {
 		t.Fatalf("expected available via semver comparison, got %+v", res)
+	}
+}
+
+func TestInstallUpdateExposesInstallingStateAndCoalescesConcurrentRequests(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/updates/latest" {
+			_ = json.NewEncoder(w).Encode(LatestReleaseResponse{
+				UpdateAvailable: true,
+				CurrentVersion:  "1.1.24",
+				LatestVersion:   "1.1.25",
+				Channel:         "latest",
+				Artifact: &Artifact{
+					URL:      "http://" + r.Host + "/Botvis-1.1.25.dmg",
+					Filename: "Botvis-1.1.25.dmg",
+				},
+			})
+			return
+		}
+		_, _ = w.Write([]byte("dmg-bytes"))
+	}))
+	defer srv.Close()
+
+	installStarted := make(chan struct{})
+	releaseInstall := make(chan struct{})
+	quitCh := make(chan struct{}, 1)
+	autoDisabled := false
+	mgr := NewManager(Options{
+		BackendURL:         srv.URL,
+		CurrentVersion:     "1.1.24",
+		StateDir:           t.TempDir(),
+		AutoUpdateDisabled: &autoDisabled,
+		SelfInstallFunc: func(_ context.Context, _ string) error {
+			close(installStarted)
+			<-releaseInstall
+			return nil
+		},
+		RequestQuitFunc: func() {
+			select {
+			case quitCh <- struct{}{}:
+			default:
+			}
+		},
+	})
+
+	if res := mgr.CheckForUpdate(context.Background()); !res.Checked {
+		t.Fatalf("CheckForUpdate failed: %+v", res)
+	}
+	if res := mgr.DownloadUpdate(context.Background()); !res.Completed {
+		t.Fatalf("DownloadUpdate failed: %+v", res)
+	}
+
+	subCh, unsub := mgr.Subscribe()
+	defer unsub()
+
+	firstResultCh := make(chan ActionResult, 1)
+	go func() {
+		firstResultCh <- mgr.InstallUpdate(context.Background(), "1.1.25")
+	}()
+
+	select {
+	case <-installStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for selfInstall to start")
+	}
+
+	// State immediately exposes installing=true and subscribers receive it.
+	if !mgr.State().Installing {
+		t.Fatal("expected mgr.State().Installing=true while selfInstall is running")
+	}
+	select {
+	case snap := <-subCh:
+		if !snap.Installing {
+			t.Fatalf("expected published installing snapshot, got %+v", snap)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for installing state broadcast")
+	}
+
+	// Concurrent user click while background/idle install is already running joins cleanly.
+	concurrent := mgr.InstallUpdate(context.Background(), "1.1.25")
+	if !concurrent.Accepted || concurrent.Completed || !concurrent.State.Installing {
+		t.Fatalf("expected concurrent InstallUpdate to be accepted in-progress, got %+v", concurrent)
+	}
+
+	// Version mismatch is still rejected even while another install is running.
+	mismatch := mgr.InstallUpdate(context.Background(), "9.9.9")
+	if mismatch.Accepted {
+		t.Fatalf("expected mismatched concurrent InstallUpdate to be rejected, got %+v", mismatch)
+	}
+
+	// CheckForUpdate does not clobber installing state.
+	checkWhileInstalling := mgr.CheckForUpdate(context.Background())
+	if checkWhileInstalling.Checked || checkWhileInstalling.State.Status != "downloaded" || !checkWhileInstalling.State.Installing {
+		t.Fatalf("expected CheckForUpdate to be skipped while installing, got %+v", checkWhileInstalling)
+	}
+
+	close(releaseInstall)
+	firstRes := <-firstResultCh
+	if !firstRes.Accepted || !firstRes.Completed || !firstRes.State.Installing {
+		t.Fatalf("expected completed selfInstall to keep Installing=true while quitting, got %+v", firstRes)
+	}
+	select {
+	case <-quitCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected RequestQuitFunc to be called after selfInstall")
 	}
 }

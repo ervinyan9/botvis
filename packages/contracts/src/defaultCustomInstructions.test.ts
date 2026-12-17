@@ -36,6 +36,7 @@ it("ships minimal default instructions without legacy UpComputer delegation or o
   expect(DEFAULT_CUSTOM_INSTRUCTIONS).toMatch(
     /^Change these shared instructions only when the user explicitly asks/,
   );
+  expect(DEFAULT_CUSTOM_INSTRUCTIONS).toContain("botvis_save_memory");
   expect(upgradeCustomInstructions(DEFAULT_CUSTOM_INSTRUCTIONS)).toBe(DEFAULT_CUSTOM_INSTRUCTIONS);
 });
 

@@ -79,6 +79,8 @@ describe("botvis MCP tools & clean prompt builders", () => {
           "botvis_read_memory",
           "botvis_related_memories",
           "botvis_search_memories",
+          "botvis_save_memory",
+          "botvis_forget_memory",
           "botvis_list_secrets",
           "botvis_save_secret",
           "botvis_resolve_secret",
@@ -1389,6 +1391,274 @@ describe("botvis MCP tools & clean prompt builders", () => {
             toRestrictedBot.threadId,
           ).pipe(Effect.provide(layer));
           expect(confirmFromTransferredSupervised.awaitingConfirmation).toBe(true);
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.effect(
+    "saves, refines, and forgets layered file-backed memories in the current Bot or Project scope while gating global and background writes",
+    () =>
+      Effect.gen(function* () {
+        const { tmpDir, cp, alpha } = setupControlPlaneWithProjects();
+        try {
+          const videoBot = cp.store.saveBot({
+            id: "bot-video",
+            name: "Video Producer",
+            enabled: true,
+            projectScope: { mode: "all" },
+          });
+          const botConv = cp.store.inbox.createConversation({
+            title: "Shorts Production",
+            scope: "bot",
+            botId: videoBot.id,
+          });
+          const hookConv = cp.store.inbox.createConversation({
+            id: "conv_hook_video",
+            title: "Webhook",
+            scope: "bot",
+            botId: videoBot.id,
+          });
+          const schedConv = cp.store.inbox.createConversation({
+            id: "conv_sched_video",
+            title: "Scheduled",
+            scope: "bot",
+            botId: videoBot.id,
+          });
+          const projectThreadId = ThreadId.make("thread-proj-alpha");
+          const planThreadId = ThreadId.make(`botvis:conv:${botConv.id}:plan`);
+
+          const info = { name: "test", version: "1" };
+          const protocolVersion = "2025-06-18";
+          const client = McpSchema.McpServerClient.of({
+            clientId: 1,
+            clientInfo: info,
+            protocolVersion,
+            clientCapabilities: {},
+            initializePayload: { protocolVersion, capabilities: {}, clientInfo: info },
+            getClient: Effect.die("unused"),
+          });
+
+          const invoke = (
+            toolName: "botvis_save_memory" | "botvis_forget_memory",
+            args: Record<string, unknown>,
+            threadId: ThreadId,
+            options?: { subagent?: boolean },
+          ) =>
+            Effect.gen(function* () {
+              const server = yield* McpServer.McpServer;
+              return yield* server.callTool({ name: toolName, arguments: args }).pipe(
+                Effect.provideService(McpInvocationContext, {
+                  environmentId: EnvironmentId.make("local"),
+                  requestNamespace: "bot-chat",
+                  thread: {
+                    threadId,
+                    providerSessionId: "bot-chat",
+                    providerInstanceId: ProviderInstanceId.make("codex"),
+                    ...(options?.subagent ? { subagent: true } : {}),
+                  },
+                  client: undefined,
+                  capabilities: new Set(["orchestration"] as const),
+                  issuedAt: 1,
+                }),
+                Effect.provideService(McpSchema.McpServerClient, client),
+              );
+            });
+
+          const layer = BotvisMcpToolsLive.pipe(
+            Layer.provideMerge(McpServer.McpServer.layer),
+            Layer.provideMerge(Layer.succeed(BotvisControlPlaneService, cp)),
+            Layer.provideMerge(
+              Layer.mock(ThreadManagementService)({
+                getThreadShell: (tid) => {
+                  if (tid === projectThreadId) {
+                    return Effect.succeed({
+                      ...liveThreadShell(tid),
+                      projectId: ProjectId.make(alpha.id),
+                      worktreePath: alpha.realPath,
+                    });
+                  }
+                  if (tid === planThreadId) {
+                    return Effect.succeed({
+                      ...liveThreadShell(tid),
+                      interactionMode: "plan" as const,
+                    });
+                  }
+                  return Effect.succeed(liveThreadShell(tid));
+                },
+                getThreadRecords: () =>
+                  Effect.succeed({
+                    runs: [{ id: "run:mcp-test", userMessageId: "message" }],
+                    messages: [
+                      {
+                        id: "message",
+                        role: "user",
+                        createdBy: "user",
+                        text: "Remember this workflow rule",
+                      },
+                    ],
+                  } as never),
+              }),
+            ),
+            Layer.provideMerge(
+              Layer.mock(ProjectStoreV2)({
+                get: (pid) =>
+                  Effect.succeed(
+                    String(pid) === alpha.id
+                      ? Option.some({ workspaceRoot: alpha.realPath, title: alpha.name } as never)
+                      : Option.none(),
+                  ),
+              }),
+            ),
+          );
+
+          const botThreadId = ThreadId.make(`botvis:conv:${botConv.id}`);
+          yield* Effect.gen(function* () {
+            // 1. Bot chat defaults to current Bot scope and mirrors to assets/memories/<botId>/bot/
+            const savedRes = yield* invoke(
+              "botvis_save_memory",
+              {
+                content: "录屏与网页实操统一在 ego-lite 中完成，不另开新浏览器窗口。",
+                category: "preference",
+                summary: "录屏统一使用 ego-lite",
+              },
+              botThreadId,
+            );
+            expect(savedRes.isError).toBe(false);
+            const savedPayload = JSON.parse((savedRes.content[0] as { text: string }).text) as {
+              status: string;
+              memory: { id: string; scope: string; botId: string; filePath: string };
+            };
+            expect(savedPayload.status).toBe("saved");
+            expect(savedPayload.memory.scope).toBe("bot");
+            expect(savedPayload.memory.botId).toBe(videoBot.id);
+            expect(NodeFS.existsSync(savedPayload.memory.filePath)).toBe(true);
+            expect(cp.store.governance.listBotMemories({ scope: "global" })).toHaveLength(0);
+
+            // 2. Duplicate save is a no-op; refining via memoryId updates in place
+            const dupRes = yield* invoke(
+              "botvis_save_memory",
+              { content: "录屏与网页实操统一在 ego-lite 中完成，不另开新浏览器窗口。" },
+              botThreadId,
+            );
+            expect(JSON.parse((dupRes.content[0] as { text: string }).text).status).toBe(
+              "unchanged",
+            );
+
+            const refinedRes = yield* invoke(
+              "botvis_save_memory",
+              {
+                memoryId: savedPayload.memory.id,
+                content:
+                  "制作视频需要录屏或打开网页实操时，全部在 ego-lite 内操作，禁止新开浏览器。",
+                category: "constraint",
+              },
+              botThreadId,
+            );
+            expect(refinedRes.isError).toBe(false);
+            expect(JSON.parse((refinedRes.content[0] as { text: string }).text).status).toBe(
+              "updated",
+            );
+            expect(
+              cp.store.governance.listBotMemories({ botId: videoBot.id, scope: "bot" }),
+            ).toHaveLength(1);
+
+            // 3. Global scope creates a pending proposal instead of silently writing global memory
+            const globalRes = yield* invoke(
+              "botvis_save_memory",
+              {
+                scope: "global",
+                content: "所有跨项目脚本统一通过 Secret Vault 读取凭据。",
+              },
+              botThreadId,
+            );
+            expect(globalRes.isError).toBe(false);
+            const globalPayload = JSON.parse((globalRes.content[0] as { text: string }).text) as {
+              status: string;
+              proposalId: string;
+            };
+            expect(globalPayload.status).toBe("pending_proposal");
+            expect(cp.store.governance.listBotMemories({ scope: "global" })).toHaveLength(0);
+            expect(
+              cp.store.governance.listMemoryProposals({ targetScope: "global", status: "pending" }),
+            ).toHaveLength(1);
+
+            // 4. Project chat defaults to shared project scope and rejects bot scope
+            const projSave = yield* invoke(
+              "botvis_save_memory",
+              { content: "alpha-web 构建统一使用 pnpm build" },
+              projectThreadId,
+            );
+            expect(projSave.isError).toBe(false);
+            const projPayload = JSON.parse((projSave.content[0] as { text: string }).text) as {
+              status: string;
+              memory: { scope: string; projectId: string; botId: string | null; filePath: string };
+            };
+            expect(projPayload.memory.scope).toBe("project");
+            expect(projPayload.memory.projectId).toBe(alpha.id);
+            expect(projPayload.memory.botId).toBeNull();
+            expect(projPayload.memory.filePath).toContain(
+              NodePath.join("shared", "projects", alpha.id),
+            );
+
+            const projAsBot = yield* invoke(
+              "botvis_save_memory",
+              { scope: "bot", content: "Invalid bot memory in project thread" },
+              projectThreadId,
+            );
+            expect(projAsBot.isError).toBe(true);
+
+            // 5. Rejects secrets, locked edits/forgets, plan mode, subagents, webhooks, schedules
+            const secretRes = yield* invoke(
+              "botvis_save_memory",
+              { content: "API key is sk-1234567890abcdefghijklmnop" },
+              botThreadId,
+            );
+            expect(secretRes.isError).toBe(true);
+
+            const locked = cp.store.governance.saveBotMemory({
+              botId: videoBot.id,
+              scope: "bot",
+              category: "constraint",
+              content: "User locked guardrail",
+              sourceRef: "manual",
+              contentRef: "inline:locked",
+              userLocked: true,
+            });
+            const forgetLocked = yield* invoke(
+              "botvis_forget_memory",
+              { id: locked.id },
+              botThreadId,
+            );
+            expect(forgetLocked.isError).toBe(true);
+
+            const forgetUnlocked = yield* invoke(
+              "botvis_forget_memory",
+              { id: savedPayload.memory.id, reason: "Replaced by new workflow" },
+              botThreadId,
+            );
+            expect(forgetUnlocked.isError).toBe(false);
+            expect(cp.store.governance.getBotMemory(savedPayload.memory.id)?.status).toBe(
+              "forgotten",
+            );
+
+            for (const [label, tid, opts] of [
+              ["plan", planThreadId, undefined],
+              ["subagent", botThreadId, { subagent: true }],
+              ["webhook", ThreadId.make(`botvis:conv:${hookConv.id}`), undefined],
+              ["schedule", ThreadId.make(`botvis:conv:${schedConv.id}`), undefined],
+            ] as const) {
+              const blocked = yield* invoke(
+                "botvis_save_memory",
+                { content: `Should block in ${label}` },
+                tid,
+                opts,
+              );
+              expect(blocked.isError).toBe(true);
+            }
+          }).pipe(Effect.provide(layer));
         } finally {
           cp.close();
           NodeFS.rmSync(tmpDir, { recursive: true, force: true });
