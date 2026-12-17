@@ -243,8 +243,13 @@ export function mergeBotsWithLiveThreads(
       thread.hasPendingApprovals ||
       thread.hasPendingUserInput ||
       thread.pendingSubagentRequest != null;
-    const running = !attention && isThreadStatusRunning(runtimeStatus);
-    const waiting = !attention && !running && isThreadStatusWaiting(runtimeStatus);
+    const running =
+      !attention && isThreadStatusRunning(runtimeStatus) && thread.blockedOnThreadWait !== true;
+    const waiting =
+      !attention &&
+      !running &&
+      (isThreadStatusWaiting(runtimeStatus) ||
+        (isThreadStatusRunning(runtimeStatus) && thread.blockedOnThreadWait === true));
 
     if (running) {
       agg.runningCount += 1;
@@ -322,7 +327,10 @@ export function mergeBotsWithLiveThreads(
     const live = aggregates.get(bot.id);
     if (!live) return bot;
 
-    const nextRunning = Math.max(bot.running ?? 0, live.runningCount);
+    // Live host thread shells are authoritative for active running sessions so a
+    // stale REST roster snapshot (or orphaned streaming message) never pins a Bot
+    // in "Running" once all of its host threads have settled.
+    const nextRunning = live.runningCount;
     const nextWaiting = Math.max(bot.waiting ?? 0, live.waitingCount);
     const nextApprovals = Math.max(bot.approvals ?? 0, live.attentionCount);
     const liveHasNewerMessage = isLaterIso(live.bestLatestMessageAt, bot.lastMessageAt);
@@ -344,11 +352,12 @@ export function mergeBotsWithLiveThreads(
     const nextLastRunStatus = liveHasNewerCompletion
       ? (live.bestCompletedStatus ?? bot.lastRunStatus)
       : bot.lastRunStatus;
+    const serverRunningCleared = (bot.running ?? 0) > 0 && nextRunning === 0;
     const nextHasUnreadCompletion =
       nextRunning > 0 || nextWaiting > 0
         ? false
-        : liveHasNewerCompletion
-          ? isLaterIso(nextLastCompletedAt, bot.lastReadAt)
+        : liveHasNewerCompletion || serverRunningCleared
+          ? nextLastCompletedAt !== null && isLaterIso(nextLastCompletedAt, bot.lastReadAt)
           : bot.hasUnreadCompletion;
 
     if (
@@ -385,6 +394,14 @@ const CONVERSATION_STATUS_PRIORITY: Readonly<Record<BotSidebarStatusKind, number
   unread: 1,
   waiting: 2,
   running: 3,
+  attention: 4,
+};
+
+const BOT_LANDING_STATUS_PRIORITY: Readonly<Record<BotSidebarStatusKind, number>> = {
+  idle: 0,
+  waiting: 1,
+  running: 2,
+  unread: 3,
   attention: 4,
 };
 
@@ -477,17 +494,25 @@ export function isActiveConversationStatus(
 }
 
 /**
- * Resolves the highest-priority actively running, waiting, or attention-needing
- * conversation for a Bot so clicking an active Bot in the sidebar lands directly
- * on its live session (even if that session is a schedule child or closed tab).
+ * Picks the landing conversation when opening a Bot:
+ * attention > unread (earliest completedAt first) > running > waiting.
  */
 export function resolveActiveConversationForBot(input: {
   readonly botId: string;
   readonly conversations: ReadonlyArray<Pick<Conversation, "id" | "botId">>;
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
   readonly currentConversationId?: string | null | undefined;
+  readonly activeConversationId?: string | null | undefined;
+  readonly threadLastVisitedAtById?: Readonly<Record<string, string>> | undefined;
 }): string | null {
-  const { botId, conversations, threads, currentConversationId } = input;
+  const {
+    botId,
+    conversations,
+    threads,
+    currentConversationId,
+    activeConversationId,
+    threadLastVisitedAtById,
+  } = input;
   if (threads.length === 0) return null;
 
   const botConvIds = new Set<string>();
@@ -498,7 +523,14 @@ export function resolveActiveConversationForBot(input: {
   }
   if (botConvIds.size === 0) return null;
 
-  const bestByConvId = new Map<string, { priority: number; sortMs: number }>();
+  const bestByConvId = new Map<
+    string,
+    {
+      status: Exclude<BotSidebarStatusKind, "idle">;
+      convStatusPriority: number;
+      sortMs: number;
+    }
+  >();
   for (const thread of threads) {
     if (!isListedBotHostThread(thread)) continue;
     const convId = conversationIdForHostThread(thread);
@@ -519,42 +551,55 @@ export function resolveActiveConversationForBot(input: {
       (runtimeStatus === "running" && thread.blockedOnThreadWait === true)
     ) {
       status = "waiting";
+    } else if (convId !== activeConversationId) {
+      const localVisitedAt = threadLastVisitedAtById?.[`${thread.environmentId}:${thread.id}`];
+      if (hasUnreadConversationThreadCompletion(thread, localVisitedAt)) {
+        status = "unread";
+      }
     }
 
-    if (!isActiveConversationStatus(status)) continue;
+    if (status === "idle") continue;
 
-    const priority = CONVERSATION_STATUS_PRIORITY[status];
-    const updatedMs = parseTimestampMs(thread.updatedAt);
-    const sortMs = Number.isNaN(updatedMs) ? 0 : updatedMs;
+    const convStatusPriority = CONVERSATION_STATUS_PRIORITY[status];
+    const rawSortMs =
+      status === "unread"
+        ? parseTimestampMs(thread.latestRun?.completedAt ?? thread.updatedAt)
+        : parseTimestampMs(thread.updatedAt);
+    const sortMs = Number.isNaN(rawSortMs) ? 0 : rawSortMs;
     const existing = bestByConvId.get(convId);
     if (
       !existing ||
-      priority > existing.priority ||
-      (priority === existing.priority && sortMs > existing.sortMs)
+      convStatusPriority > existing.convStatusPriority ||
+      (convStatusPriority === existing.convStatusPriority && sortMs > existing.sortMs)
     ) {
-      bestByConvId.set(convId, { priority, sortMs });
+      bestByConvId.set(convId, { status, convStatusPriority, sortMs });
     }
   }
 
   if (bestByConvId.size === 0) return null;
 
   let bestConvId: string | null = null;
-  let bestPriority = -1;
-  let bestSortMs = -Infinity;
+  let bestStatus: Exclude<BotSidebarStatusKind, "idle"> | null = null;
+  let bestLandingPriority = -1;
+  let bestSortMs = 0;
   for (const [convId, entry] of bestByConvId) {
-    if (
-      entry.priority > bestPriority ||
-      (entry.priority === bestPriority && entry.sortMs > bestSortMs)
-    ) {
+    const landingPriority = BOT_LANDING_STATUS_PRIORITY[entry.status];
+    const isBetter =
+      bestConvId === null ||
+      landingPriority > bestLandingPriority ||
+      (landingPriority === bestLandingPriority &&
+        (entry.status === "unread" ? entry.sortMs < bestSortMs : entry.sortMs > bestSortMs));
+    if (isBetter) {
       bestConvId = convId;
-      bestPriority = entry.priority;
+      bestStatus = entry.status;
+      bestLandingPriority = landingPriority;
       bestSortMs = entry.sortMs;
     }
   }
 
-  if (currentConversationId) {
+  if (bestStatus !== "unread" && currentConversationId) {
     const currentEntry = bestByConvId.get(currentConversationId);
-    if (currentEntry && currentEntry.priority >= bestPriority) {
+    if (currentEntry && BOT_LANDING_STATUS_PRIORITY[currentEntry.status] >= bestLandingPriority) {
       return currentConversationId;
     }
   }

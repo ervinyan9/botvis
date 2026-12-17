@@ -53,6 +53,7 @@ import type {
   ExperimentalWebComposerRecipient,
   ExperimentalWebComposerRecipientContext,
 } from "~/product/WebFeature";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useProjects, useQuietThreadProjection } from "~/state/entities";
 import { createEnvironmentFetch } from "~/state/environmentFetch";
 import { useEnvironmentHttpBaseUrl } from "~/state/environments";
@@ -65,9 +66,10 @@ import {
   pushSessionNavOrigin,
   type SessionNavEntry,
 } from "~/state/sessionNavStack";
-import { threadEnvironment } from "~/state/threads";
+import { environmentThreadShells, threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
+import { useUiStateStore } from "~/uiStateStore";
 
 import {
   createBotvisApiClient,
@@ -109,6 +111,7 @@ import {
 } from "../scheduledTasksAdapter.ts";
 import { abandonTask, dismissTasksAttention } from "../taskActions.ts";
 import { BotChoiceCardView, extractMessageChoiceCard } from "./BotChoiceCard.tsx";
+import { resolveActiveConversationForBot } from "./botLiveStatus.logic.ts";
 import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
 import { BotvisProjectIcon, type BotvisProjectIconTarget } from "./BotvisProjectIdentity.tsx";
 import {
@@ -661,6 +664,22 @@ export function botvisComposerRecipients(
     getProjectIcon: (project) => getProjectRecipientIcon(project, context.environmentId),
     scheduleIcon: CalendarClockIcon,
     openBot: (bot, actionCtx) => {
+      const currentStore = getBotvisStoreSnapshot();
+      const allThreads = appAtomRegistry.get(environmentThreadShells.threadShellsAtom);
+      const scopedThreads = currentStore.activeEnvironmentId
+        ? allThreads.filter((thread) => thread.environmentId === currentStore.activeEnvironmentId)
+        : allThreads;
+      const targetConversationId = resolveActiveConversationForBot({
+        botId: bot.id,
+        conversations: currentStore.conversations,
+        threads: scopedThreads,
+        currentConversationId: currentStore.selectedConversationByBot[bot.id] ?? null,
+        threadLastVisitedAtById: useUiStateStore.getState().threadLastVisitedAtById,
+      });
+      if (targetConversationId) {
+        setBotvisDraftConversation(bot.id, false);
+        selectBotvisConversation(bot.id, targetConversationId);
+      }
       selectBotvisBot(bot.id);
       setBotvisWorkspaceMode("bot");
       void actionCtx.navigate({ to: "/$", params: { _splat: "botvis" } });

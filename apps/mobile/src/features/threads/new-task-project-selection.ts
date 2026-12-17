@@ -1,6 +1,7 @@
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import { availableScratchWorkspaceRoot } from "@t3tools/client-runtime/operations/projects";
 import { isPickableProjectMember } from "@t3tools/client-runtime/state/project-grouping";
+import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { repositoryGroupingKeyOf, type EnvironmentId, type ServerConfig } from "@t3tools/contracts";
 
@@ -13,6 +14,8 @@ type ProjectRef = { readonly environmentId: string; readonly projectId: string }
 type DraftProjectSelectionResolution =
   | { readonly kind: "preserve" }
   | { readonly kind: "select"; readonly project: EnvironmentProject }
+  | { readonly kind: "openScratch"; readonly environmentId: EnvironmentId }
+  | { readonly kind: "wait" }
   | { readonly kind: "pick" }
   | { readonly kind: "dismiss" };
 
@@ -154,13 +157,24 @@ export function isSameRepository(
 export function resolveDraftProjectSelection(
   selectedProjectKey: string | null,
   projects: ReadonlyArray<EnvironmentProject>,
-  projectScopes: ReadonlyArray<HomeProjectScope>,
   draft: {
     readonly incomingShareId: string | undefined;
+    readonly incomingShareDestination?: ProjectRef | undefined;
+    readonly incomingShareLoading?: boolean | undefined;
     /** The draft's first project picker closed and the draft is showing again. */
     readonly pickerClosed: boolean;
-    readonly useLastProject?: boolean | undefined;
-    readonly lastProject?: ProjectRef | undefined;
+    readonly environments?:
+      | ReadonlyArray<{
+          readonly environmentId: EnvironmentId;
+          readonly connectionState: EnvironmentConnectionPhase;
+        }>
+      | undefined;
+    readonly serverConfigs?:
+      | ReadonlyMap<EnvironmentId, Pick<ServerConfig, "scratchWorkspaceRoot">>
+      | undefined;
+    readonly preferredEnvironmentId?: EnvironmentId | null | undefined;
+    readonly waitingForEnvironments?: boolean | undefined;
+    readonly scratchUnavailable?: boolean | undefined;
   },
 ): DraftProjectSelectionResolution {
   const hasExplicitProjectSelection =
@@ -179,20 +193,66 @@ export function resolveDraftProjectSelection(
   if (draft.incomingShareId === undefined) {
     return { kind: "pick" };
   }
-  const last =
-    draft.useLastProject === false
-      ? undefined
-      : projects.find(
-          (project) =>
-            project.environmentId === draft.lastProject?.environmentId &&
-            project.id === draft.lastProject.projectId &&
-            project.archivedAt == null,
-        );
-  if (last) {
-    return { kind: "select", project: last };
+  if (draft.incomingShareLoading) {
+    return { kind: "wait" };
   }
-  const onlyScope = projectScopes.length === 1 ? projectScopes[0] : null;
-  return onlyScope ? { kind: "select", project: onlyScope.representative } : { kind: "pick" };
+  if (draft.incomingShareDestination) {
+    const reserved = projects.find(
+      (project) =>
+        project.environmentId === draft.incomingShareDestination?.environmentId &&
+        project.id === draft.incomingShareDestination.projectId,
+    );
+    if (reserved) {
+      return { kind: "select", project: reserved };
+    }
+    return draft.waitingForEnvironments ? { kind: "wait" } : { kind: "pick" };
+  }
+
+  // Content shared from another app defaults to No project (scratch) so it never lands in an unrelated repository.
+  if (!draft.scratchUnavailable) {
+    const serverConfigs = draft.serverConfigs;
+    const isAvailableScratch = (project: EnvironmentProject) =>
+      project.archivedAt == null &&
+      isScratchProject(project, serverConfigs?.get(project.environmentId)?.scratchWorkspaceRoot);
+    const findScratchInEnvironment = (environmentId: EnvironmentId) =>
+      projects.find(
+        (project) => project.environmentId === environmentId && isAvailableScratch(project),
+      );
+    const scratchOption =
+      draft.environments && serverConfigs
+        ? resolveNewTaskScratchOption({
+            environments: draft.environments,
+            serverConfigs,
+            selectedEnvironmentId: draft.preferredEnvironmentId ?? null,
+          })
+        : null;
+
+    if (scratchOption !== null) {
+      const existingOnTarget = findScratchInEnvironment(scratchOption.environmentId);
+      if (existingOnTarget) {
+        return { kind: "select", project: existingOnTarget };
+      }
+      if (scratchOption.ready) {
+        return { kind: "openScratch", environmentId: scratchOption.environmentId };
+      }
+      if (draft.waitingForEnvironments) {
+        return { kind: "wait" };
+      }
+    }
+
+    const existingScratch =
+      (draft.preferredEnvironmentId != null
+        ? findScratchInEnvironment(draft.preferredEnvironmentId)
+        : undefined) ?? projects.find(isAvailableScratch);
+    if (existingScratch) {
+      return { kind: "select", project: existingScratch };
+    }
+    if (draft.waitingForEnvironments) {
+      return { kind: "wait" };
+    }
+  }
+
+  return { kind: "pick" };
 }
 
 /** The live copy of the thread list's filtered project a new thread starts in: the remembered one if it is a copy. */

@@ -244,6 +244,52 @@ describe("botLiveStatus.logic", () => {
     expect(remerged[1]?.hasUnreadCompletion).toBe(false);
   });
 
+  it("clears stale server running count when all live host threads for the bot are idle", () => {
+    const bots = [
+      makeBot({
+        id: "bot-video",
+        name: "视频制作",
+        running: 1,
+        waiting: 0,
+        lastCompletedAt: "2026-12-16T09:00:00.000Z",
+        lastReadAt: "2026-12-16T08:00:00.000Z",
+        hasUnreadCompletion: false,
+        lastMessagePreview: "处理中",
+      }),
+    ];
+    const conversations = [
+      { id: "conv_sched_task-video", botId: "bot-video", title: "PAH 历史视频全量重做" },
+    ];
+    const threads = [
+      makeBotThread({
+        id: "botvis:conv:conv_sched_task-video",
+        title: "PAH 历史视频全量重做",
+        latestMessageText: "已更新全局指令 allChats。",
+        updatedAt: "2026-12-16T10:00:00.000Z",
+        runtime: {
+          status: "idle",
+          activeRunId: null,
+          activityStartedAt: null,
+          providerInstanceId: "provider-1" as EnvironmentThreadShell["providerInstanceId"],
+          providerName: "Antigravity",
+          lastError: null,
+          updatedAt: "2026-12-16T10:00:00.000Z",
+        },
+        latestRun: {
+          runId: "run-done",
+          status: "completed",
+          completedAt: "2026-12-16T10:00:00.000Z",
+        } as unknown as EnvironmentThreadShell["latestRun"],
+      }),
+    ];
+
+    const merged = mergeBotsWithLiveThreads({ bots, conversations, threads });
+    expect(merged[0]?.running).toBe(0);
+    expect(merged[0]?.waiting).toBe(0);
+    expect(merged[0]?.hasUnreadCompletion).toBe(true);
+    expect(merged[0]?.lastMessagePreview).toBe("已更新全局指令 allChats。");
+  });
+
   it("extracts live progress from active turn items and streaming assistant text", () => {
     const turnItems = [
       {
@@ -466,5 +512,117 @@ describe("botLiveStatus.logic", () => {
         currentConversationId: "conv-main",
       }),
     ).toBeNull();
+  });
+
+  it("prioritizes unread completed conversations ahead of running, ordered by earliest completedAt", () => {
+    const baseRuntime = {
+      activeRunId: "run-1" as NonNullable<EnvironmentThreadShell["runtime"]>["activeRunId"],
+      activityStartedAt: "2026-12-08T02:00:00.000Z",
+      providerInstanceId: "provider-1" as EnvironmentThreadShell["providerInstanceId"],
+      providerName: "Antigravity",
+      lastError: null,
+      lastErrorClass: null,
+      updatedAt: "2026-12-08T02:00:10.000Z",
+    };
+    const conversations = [
+      { id: "conv-main", botId: "bot-1" },
+      { id: "conv-done-early", botId: "bot-1" },
+      { id: "conv-done-late", botId: "bot-1" },
+      { id: "conv-running", botId: "bot-1" },
+      { id: "conv-attention", botId: "bot-1" },
+    ];
+    const unreadEarly = makeBotThread({
+      id: "botvis:conv:conv-done-early",
+      title: "Earlier finished tab",
+      lastVisitedAt: "2026-12-08T01:00:00.000Z",
+      updatedAt: "2026-12-08T02:00:00.000Z",
+      latestRun: {
+        runId: "run-early" as NonNullable<EnvironmentThreadShell["latestRun"]>["runId"],
+        status: "completed",
+        completedAt: "2026-12-08T02:00:00.000Z",
+      } as NonNullable<EnvironmentThreadShell["latestRun"]>,
+    });
+    const unreadLate = makeBotThread({
+      id: "botvis:conv:conv-done-late",
+      title: "Later finished tab",
+      lastVisitedAt: null,
+      updatedAt: "2026-12-08T02:10:00.000Z",
+      latestRun: {
+        runId: "run-late" as NonNullable<EnvironmentThreadShell["latestRun"]>["runId"],
+        status: "completed",
+        completedAt: "2026-12-08T02:10:00.000Z",
+      } as NonNullable<EnvironmentThreadShell["latestRun"]>,
+    });
+    const runningTab = makeBotThread({
+      id: "botvis:conv:conv-running",
+      title: "Running tab",
+      updatedAt: "2026-12-08T02:15:00.000Z",
+      runtime: { ...baseRuntime, status: "running" },
+    });
+    const attentionTab = makeBotThread({
+      id: "botvis:conv:conv-attention",
+      title: "Attention tab",
+      updatedAt: "2026-12-08T02:05:00.000Z",
+      hasPendingApprovals: true,
+    });
+    const localVisits = {
+      "env-1:botvis:conv:conv-done-late": "2026-12-08T01:50:00.000Z",
+    };
+
+    // Unread completed takes precedence over running, and multiple unread pick earliest completedAt
+    // even when currentConversationId points to a later-completed or running tab.
+    expect(
+      resolveActiveConversationForBot({
+        botId: "bot-1",
+        conversations,
+        threads: [unreadLate, runningTab, unreadEarly],
+        currentConversationId: "conv-done-late",
+        threadLastVisitedAtById: localVisits,
+      }),
+    ).toBe("conv-done-early");
+
+    expect(
+      resolveActiveConversationForBot({
+        botId: "bot-1",
+        conversations,
+        threads: [runningTab, unreadLate],
+        currentConversationId: "conv-running",
+        threadLastVisitedAtById: localVisits,
+      }),
+    ).toBe("conv-done-late");
+
+    // When already viewing the earliest unread tab on this Bot, clicking again advances to the next unread tab.
+    expect(
+      resolveActiveConversationForBot({
+        botId: "bot-1",
+        conversations,
+        threads: [unreadLate, runningTab, unreadEarly],
+        currentConversationId: "conv-done-early",
+        activeConversationId: "conv-done-early",
+        threadLastVisitedAtById: localVisits,
+      }),
+    ).toBe("conv-done-late");
+
+    // Once all completed tabs are read, falls back to the running conversation.
+    const readEarly = { ...unreadEarly, lastVisitedAt: "2026-12-08T02:01:00.000Z" };
+    const readLate = { ...unreadLate, lastVisitedAt: "2026-12-08T02:11:00.000Z" };
+    expect(
+      resolveActiveConversationForBot({
+        botId: "bot-1",
+        conversations,
+        threads: [readEarly, readLate, runningTab],
+        currentConversationId: "conv-main",
+      }),
+    ).toBe("conv-running");
+
+    // Pending approvals / input (attention) still takes precedence over unread completions.
+    expect(
+      resolveActiveConversationForBot({
+        botId: "bot-1",
+        conversations,
+        threads: [unreadEarly, attentionTab, runningTab],
+        currentConversationId: "conv-main",
+      }),
+    ).toBe("conv-attention");
   });
 });

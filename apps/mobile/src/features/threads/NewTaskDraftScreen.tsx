@@ -14,14 +14,17 @@ import { scopedProjectKey } from "../../lib/scopedEntities";
 import { connectionTone } from "../connection/connectionTone";
 import { runtimeConnectionErrorText } from "../connection/environmentStatusText";
 import { AppBar } from "../../components/ui/AppBar";
-import { ThreadId } from "@t3tools/contracts";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
 
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomValue } from "@effect/atom-react";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
-import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
-import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import {
+  isAtomCommandInterrupted,
+  settlePromise,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import {
   CommonActions,
   StackActions,
@@ -66,11 +69,12 @@ import {
   updateComposerDraftSettings,
   scheduleUnusedComposerAttachmentCleanup,
 } from "../../state/use-composer-drafts";
-import { useEnvironmentServerConfig, useProjects } from "../../state/entities";
+import { useEnvironmentServerConfig, useProjects, useServerConfigs } from "../../state/entities";
 import { useProjectClone } from "../../state/projectClones";
 import { projectEnvironment } from "../../state/projects";
 import { sourceControlEnvironment } from "../../state/sourceControl";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useWorkspaceState } from "../../state/workspace";
 import { ProjectCloneBanner } from "./ProjectCloneBanner";
 import {
   describeUnavailableModelSelection,
@@ -80,6 +84,7 @@ import {
 import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
 import {
   useRemoteConnections,
+  useRemoteConnectionStatus,
   useRemoteEnvironmentRuntime,
 } from "../../state/use-remote-environment-registry";
 import { useNewTaskFlow } from "./new-task-flow-provider";
@@ -168,6 +173,10 @@ export function NewTaskDraftScreen(props: {
   const m = useMessages();
   const [creationMetadata] = useState(makeTurnCommandMetadata);
   const projects = useProjects();
+  const serverConfigs = useServerConfigs();
+  const { connectedEnvironments } = useRemoteConnectionStatus();
+  const { state: catalogState } = useWorkspaceState();
+  const preferences = useAtomValue(mobilePreferencesAtom);
   const flow = useNewTaskFlow();
   const navigation = useNavigation();
   const isFocused = useIsFocused();
@@ -175,7 +184,9 @@ export function NewTaskDraftScreen(props: {
   const currentRoute = useRoute();
   const flowKey = newTaskFlowKey(currentRoute);
   const { getShare, isLoading: isIncomingShareInboxLoading } = useIncomingShare();
-  const { projectScopes, selectedProject, selectedProjectKey, setProject } = flow;
+  const { getSelectedProjectKey, projectScopes, selectedProject, selectedProjectKey, setProject } =
+    flow;
+  const openScratch = useAtomCommand(projectEnvironment.openScratch, { reportFailure: false });
   // selectedProject falls back to the environment's first project; remember only a chosen one.
   useRememberThreadProject(
     selectedProject &&
@@ -417,10 +428,60 @@ export function NewTaskDraftScreen(props: {
 
   const lastInitialProjectRefRef = useRef(props.initialProjectRef);
   const initialPickerRef = useRef<"open" | "dismissed" | null>(null);
+  const pendingScratchRef = useRef<{
+    readonly environmentId: EnvironmentId;
+    readonly shareId: string | null;
+    readonly request: object;
+  } | null>(null);
+  const [failedScratchShareId, setFailedScratchShareId] = useState<string | null>(null);
+
+  const savedPreferences = AsyncResult.isSuccess(preferences) ? preferences.value : undefined;
+  const lastProjectEnvironmentId = savedPreferences?.lastThreadProject?.environmentId;
+  const preferredScratchEnvironmentId =
+    connectedEnvironments.find(
+      (environment) => environment.environmentId === lastProjectEnvironmentId,
+    )?.environmentId ?? flow.selectedEnvironmentId;
+  const waitingForEnvironments =
+    catalogState.isLoadingConnections ||
+    catalogState.hasPendingShellSnapshot ||
+    catalogState.connectingEnvironments.some(
+      (environment) =>
+        environment.connectionState === "connecting" || environment.connectionError === null,
+    ) ||
+    connectedEnvironments.some(
+      (environment) =>
+        environment.connectionState === "connected" &&
+        !serverConfigs.has(environment.environmentId),
+    );
+  const incomingShareResolution =
+    props.draftId === undefined &&
+    !(props.initialProjectRef?.environmentId && props.initialProjectRef?.projectId) &&
+    props.incomingShareId !== undefined
+      ? resolveDraftProjectSelection(selectedProjectKey, projects, {
+          incomingShareId: props.incomingShareId,
+          incomingShareDestination: incomingShare?.destination,
+          incomingShareLoading: isIncomingShareInboxLoading && incomingShare === null,
+          pickerClosed: false,
+          environments: connectedEnvironments,
+          serverConfigs,
+          preferredEnvironmentId: preferredScratchEnvironmentId,
+          waitingForEnvironments,
+          scratchUnavailable: failedScratchShareId === props.incomingShareId,
+        })
+      : null;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- ignores an in-flight scratch creation after the draft screen unmounts
+  useEffect(
+    () => () => {
+      pendingScratchRef.current = null;
+    },
+    [],
+  );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- applies the route or catalog project to the draft once projects load, or opens the picker in the navigator
   useEffect(() => {
     if (props.draftId) {
+      pendingScratchRef.current = null;
       return;
     }
     if (lastInitialProjectRefRef.current !== props.initialProjectRef) {
@@ -430,6 +491,7 @@ export function NewTaskDraftScreen(props: {
     const initialEnvironmentId = props.initialProjectRef?.environmentId;
     const initialProjectId = props.initialProjectRef?.projectId;
     if (initialEnvironmentId && initialProjectId) {
+      pendingScratchRef.current = null;
       const directProject =
         projects.find(
           (project) =>
@@ -475,25 +537,58 @@ export function NewTaskDraftScreen(props: {
       return;
     }
 
-    const preferences = appAtomRegistry.get(mobilePreferencesAtom);
-    const saved = AsyncResult.isSuccess(preferences) ? preferences.value : undefined;
-    const selection = resolveDraftProjectSelection(
-      selectedProjectKey,
-      projects,
-      pickableProjectGroups(projectScopes),
-      {
-        incomingShareId: props.incomingShareId,
-        pickerClosed: initialPickerRef.current === "open" && isFocused,
-        useLastProject: saved?.useLastProjectForNewThreads,
-        lastProject: saved?.lastThreadProject,
-      },
-    );
+    const selection = resolveDraftProjectSelection(selectedProjectKey, projects, {
+      incomingShareId: props.incomingShareId,
+      incomingShareDestination: incomingShare?.destination,
+      incomingShareLoading: isIncomingShareInboxLoading && incomingShare === null,
+      pickerClosed: initialPickerRef.current === "open" && isFocused,
+      environments: connectedEnvironments,
+      serverConfigs,
+      preferredEnvironmentId: preferredScratchEnvironmentId,
+      waitingForEnvironments,
+      scratchUnavailable:
+        props.incomingShareId !== undefined && failedScratchShareId === props.incomingShareId,
+    });
+    if (selection.kind !== "openScratch") {
+      pendingScratchRef.current = null;
+    }
     if (selection.kind === "preserve") {
       initialPickerRef.current = null;
       return;
     }
+    if (selection.kind === "wait") {
+      return;
+    }
     if (selection.kind === "select") {
       setProject(selection.project);
+      return;
+    }
+    if (selection.kind === "openScratch") {
+      const shareId = props.incomingShareId ?? null;
+      if (
+        pendingScratchRef.current?.environmentId === selection.environmentId &&
+        pendingScratchRef.current.shareId === shareId
+      ) {
+        return;
+      }
+      const request = {};
+      pendingScratchRef.current = {
+        environmentId: selection.environmentId,
+        shareId,
+        request,
+      };
+      void openScratch({ environmentId: selection.environmentId, input: {} }).then((result) => {
+        if (pendingScratchRef.current?.request !== request) return;
+        pendingScratchRef.current = null;
+        if (getSelectedProjectKey() !== null) return;
+        if (result._tag === "Success") {
+          setProject(result.value);
+          return;
+        }
+        if (!isAtomCommandInterrupted(result) && shareId !== null) {
+          setFailedScratchShareId(shareId);
+        }
+      });
       return;
     }
     if (selection.kind === "dismiss") {
@@ -506,20 +601,33 @@ export function NewTaskDraftScreen(props: {
       return;
     }
     initialPickerRef.current = "open";
-    navigation.dispatch(CommonActions.navigate("NewTaskProject"));
+    navigation.dispatch(
+      CommonActions.navigate(
+        "NewTaskProject",
+        props.incomingShareId ? { incomingShareId: props.incomingShareId } : undefined,
+      ),
+    );
   }, [
-    goBack,
-    isFocused,
-    projectScopes,
-    projects,
+    connectedEnvironments,
+    failedScratchShareId,
     flow.draftKey,
-    props.initialProjectRef,
-    props.incomingShareId,
-    props.draftId,
+    getSelectedProjectKey,
+    goBack,
+    incomingShare,
+    isFocused,
+    isIncomingShareInboxLoading,
     navigation,
+    openScratch,
+    preferredScratchEnvironmentId,
+    projects,
+    props.draftId,
+    props.incomingShareId,
+    props.initialProjectRef,
     selectedProject,
     selectedProjectKey,
+    serverConfigs,
     setProject,
+    waitingForEnvironments,
   ]);
 
   const { loadBranches } = flow;
@@ -722,7 +830,11 @@ export function NewTaskDraftScreen(props: {
 
   // Keep the current surface until the local draft selection is ready. Publishing
   // an empty loading surface here flashes between two already-cached threads.
-  if (!selectedProject) return null;
+  const awaitingIncomingShareScratch =
+    incomingShareResolution?.kind === "wait" ||
+    incomingShareResolution?.kind === "openScratch" ||
+    incomingShareResolution?.kind === "select";
+  if (!selectedProject || awaitingIncomingShareScratch) return null;
 
   const setupBlockReason =
     isIncomingShareReady && !isImportingShare

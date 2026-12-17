@@ -209,11 +209,7 @@ function resolveExistingCodexHomePath(
   ) {
     return path.resolve(expandHomePath(envCodexHome.value, homeDirectory));
   }
-  const setupMode = nonEmptyString(config?.setupMode);
-  if (setupMode !== "managed") {
-    return path.resolve(path.join(homeDirectory, ".codex"));
-  }
-  return undefined;
+  return path.resolve(path.join(homeDirectory, ".codex"));
 }
 
 const collectExistingCodexInstances = Effect.fn("CodexAccountImport.collectExistingCodexInstances")(
@@ -566,8 +562,7 @@ export const importCodexAccounts = Effect.fn("CodexAccountImport.import")(functi
         } else if (
           needsNewHome ||
           matched.configEntry?.enabled === false ||
-          existingConfig.enabled === false ||
-          existingConfig.setupMode === "managed"
+          existingConfig.enabled === false
         ) {
           const nextInstance: ProviderInstanceConfig = {
             ...(matched.configEntry ?? { driver: CODEX_DRIVER }),
@@ -741,9 +736,6 @@ export const cleanupRemovedCodexAccountHome = Effect.fn("CodexAccountImport.clea
     const config = isRecord(input.removedInstance.config)
       ? input.removedInstance.config
       : undefined;
-    if (nonEmptyString(config?.setupMode) === "managed") {
-      return { removed: false } as const;
-    }
     const configuredHome =
       nonEmptyString(config?.shadowHomePath) ?? nonEmptyString(config?.homePath);
     if (!configuredHome) {

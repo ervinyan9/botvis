@@ -757,7 +757,6 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
   readonly launchArgs?: string;
   readonly cwd: string;
   readonly environment?: NodeJS.ProcessEnv;
-  readonly skipNativeUsage?: boolean;
 }) {
   const spawnedAtMs = DateTime.toEpochMillis(yield* DateTime.now);
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -813,7 +812,6 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
         Effect.flatMap((config) => {
           // Only a confirmed native route may probe or publish the login's quota.
           const nativeUsage =
-            !input.skipNativeUsage &&
             config !== undefined &&
             codexRoutesSpendNativeQuota(accountResponse, config.config, input.environment);
           const readUsage: Effect.Effect<CodexRateLimitsProbe | undefined> = nativeUsage
@@ -837,7 +835,7 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
     (input.homePath ? expandHomePath(input.homePath, yield* HostProcess.HomeDirectory) : undefined);
   const remainingDiscoveryMs = deadlineMs - DateTime.toEpochMillis(yield* DateTime.now);
   const customEndpointModels =
-    !input.skipNativeUsage && remainingDiscoveryMs > 0
+    remainingDiscoveryMs > 0
       ? yield* discoverCodexCustomEndpointModels({
           config,
           codexHome: resolvedCodexHome,
@@ -905,21 +903,6 @@ const probeCodexCliVersion = Effect.fn("probeCodexCliVersion")(
     Effect.logDebug("Codex --version fallback failed.", { cause }).pipe(Effect.as(null)),
   ),
 );
-
-export const probeCodexSkillsForCwd = Effect.fn("probeCodexSkillsForCwd")(function* (input: {
-  readonly binaryPath: string;
-  readonly homePath?: string;
-  readonly launchArgs?: string;
-  readonly cwd: string;
-  readonly environment?: NodeJS.ProcessEnv;
-}) {
-  const { client } = yield* withCodexAppServerClient({
-    ...input,
-    environment: providerProbeEnvironment(input.environment ?? process.env),
-  });
-  const skillsResponse = yield* client.request("skills/list", { cwds: [input.cwd] });
-  return parseCodexSkillsListResponse(skillsResponse, input.cwd);
-});
 
 // Long enough for a burst of workspace switches; short because the helper holds the user's
 // binary open, and Windows refuses to overwrite or delete a running executable.
@@ -1061,14 +1044,12 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     readonly launchArgs?: string;
     readonly cwd: string;
     readonly environment?: NodeJS.ProcessEnv;
-    readonly skipNativeUsage?: boolean;
   }) => Effect.Effect<
     CodexAppServerProviderSnapshot,
     CodexErrors.CodexAppServerError,
     ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path | Scope.Scope
   > = probeCodexAppServerProvider,
   environment?: NodeJS.ProcessEnv,
-  managedAuth?: ServerProvider["auth"],
 ): Effect.fn.Return<
   ServerProviderDraft,
   ServerSettingsError,
@@ -1107,7 +1088,6 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     launchArgs: resolveCodexLaunchArgs(codexSettings.launchArgs, resolvedEnvironment),
     cwd: process.cwd(),
     environment: resolvedEnvironment,
-    ...(managedAuth ? { skipNativeUsage: true } : {}),
   }).pipe(
     // Process teardown can outlast the work budget without discarding a completed snapshot.
     Effect.timeoutOption(Duration.millis(probeTimeoutMs)),
@@ -1166,14 +1146,12 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
   }
 
   const snapshot = probeResult.success.value;
-  const accountStatus = managedAuth
-    ? { status: "ready" as const, auth: managedAuth, message: undefined }
-    : accountProbeStatus(
-        snapshot,
-        codexSettings.homePath
-          ? expandHomePath(codexSettings.homePath, yield* HostProcess.HomeDirectory)
-          : undefined,
-      );
+  const accountStatus = accountProbeStatus(
+    snapshot,
+    codexSettings.homePath
+      ? expandHomePath(codexSettings.homePath, yield* HostProcess.HomeDirectory)
+      : undefined,
+  );
   // Sign-in guidance still applies when Codex itself says it needs an OpenAI login.
   const usageLimits =
     !snapshot.nativeUsage && !accountStatus.message
@@ -1229,7 +1207,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
         : snapshot.models === undefined
           ? { message: "Codex did not return its model catalog in time." }
           : {}),
-      ...(managedAuth ? {} : { usageLimits }),
+      usageLimits,
     },
   });
 });

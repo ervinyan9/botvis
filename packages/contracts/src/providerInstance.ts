@@ -185,7 +185,6 @@ export function resolveRemovableProviderLocalConfigPath(
   allInstances: Readonly<Record<string, ProviderInstanceConfig>>,
 ): string | null {
   if (instanceId === defaultInstanceIdForDriver(instance.driver)) return null;
-  if (readNonEmptyConfigString(instance.config, "setupMode") === "managed") return null;
 
   const rawPath =
     readNonEmptyConfigString(instance.config, "shadowHomePath") ??

@@ -375,44 +375,6 @@ function BotvisHubViewContent() {
     }
   }, [activeBotForReadCheck, conversations, liveThreads]);
 
-  const markActiveBotReadOnInteraction = useCallback(() => {
-    if (!activeBotForReadCheck) return;
-    const activeBotId = activeBotForReadCheck.id;
-    const override = localBotReadState[activeBotId];
-    const isUnread = isBotCompletionUnread(activeBotForReadCheck, override);
-    const hasUnreadOverride = override?.mode === "unread";
-    if (!isUnread && !hasUnreadOverride) return;
-    const readAt = resolveMarkReadTimestamp(activeBotForReadCheck.lastCompletedAt);
-    markBotvisBotReadOptimistic(activeBotId, readAt);
-    void api.markBotRead(activeBotId, { readAt }).catch(() => {});
-  }, [activeBotForReadCheck, api, localBotReadState]);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- auto-clears unread completion while user actively views the Bot chat when window is visible and focused
-  useEffect(() => {
-    if (workspaceMode !== "bot" || settingsOpen || !activeBotForReadCheck) return;
-    const activeBotId = activeBotForReadCheck.id;
-    const override = localBotReadState[activeBotId];
-    if (override?.mode === "unread") return;
-
-    const markVisibleBotRead = () => {
-      if (
-        typeof document !== "undefined" &&
-        (document.visibilityState !== "visible" || !document.hasFocus())
-      ) {
-        return;
-      }
-      if (!isBotCompletionUnread(activeBotForReadCheck, override)) {
-        return;
-      }
-      const readAt = resolveMarkReadTimestamp(activeBotForReadCheck.lastCompletedAt);
-      markBotvisBotReadOptimistic(activeBotId, readAt);
-      void api.markBotRead(activeBotId, { readAt }).catch(() => {});
-    };
-
-    markVisibleBotRead();
-    return subscribeDocumentReturn(markVisibleBotRead);
-  }, [activeBotForReadCheck, api, localBotReadState, settingsOpen, workspaceMode]);
-
   const effectiveConversations = useMemo(() => {
     const base =
       storeConversations.length === 0
@@ -713,6 +675,76 @@ function BotvisHubViewContent() {
     activeBot && (draftConversationByBot[activeBot.id] || activeBotConversations.length === 0),
   );
 
+  const markActiveBotReadOnInteraction = useCallback(
+    (targetConversationId?: string | null) => {
+      if (!activeBotForReadCheck) return;
+      const activeBotId = activeBotForReadCheck.id;
+      const override = localBotReadState[activeBotId];
+      const isUnread = isBotCompletionUnread(activeBotForReadCheck, override);
+      const hasUnreadOverride = override?.mode === "unread";
+      if (!isUnread && !hasUnreadOverride) return;
+      const readAt = resolveMarkReadTimestamp(activeBotForReadCheck.lastCompletedAt);
+      const scopedConversationId =
+        targetConversationId !== undefined
+          ? targetConversationId
+          : isDraftConversation
+            ? null
+            : selectedConversationId;
+      markBotvisBotReadOptimistic(activeBotId, readAt);
+      void api
+        .markBotRead(
+          activeBotId,
+          scopedConversationId
+            ? { readAt, conversationId: scopedConversationId }
+            : { readAt, syncThreads: false },
+        )
+        .catch(() => {});
+    },
+    [activeBotForReadCheck, api, isDraftConversation, localBotReadState, selectedConversationId],
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- auto-clears unread completion while user actively views the Bot chat when window is visible and focused
+  useEffect(() => {
+    if (workspaceMode !== "bot" || settingsOpen || !activeBotForReadCheck) return;
+    const activeBotId = activeBotForReadCheck.id;
+    const override = localBotReadState[activeBotId];
+    if (override?.mode === "unread") return;
+
+    const markVisibleBotRead = () => {
+      if (
+        typeof document !== "undefined" &&
+        (document.visibilityState !== "visible" || !document.hasFocus())
+      ) {
+        return;
+      }
+      if (!isBotCompletionUnread(activeBotForReadCheck, override)) {
+        return;
+      }
+      const readAt = resolveMarkReadTimestamp(activeBotForReadCheck.lastCompletedAt);
+      const scopedConversationId = isDraftConversation ? null : selectedConversationId;
+      markBotvisBotReadOptimistic(activeBotId, readAt);
+      void api
+        .markBotRead(
+          activeBotId,
+          scopedConversationId
+            ? { readAt, conversationId: scopedConversationId }
+            : { readAt, syncThreads: false },
+        )
+        .catch(() => {});
+    };
+
+    markVisibleBotRead();
+    return subscribeDocumentReturn(markVisibleBotRead);
+  }, [
+    activeBotForReadCheck,
+    api,
+    isDraftConversation,
+    localBotReadState,
+    selectedConversationId,
+    settingsOpen,
+    workspaceMode,
+  ]);
+
   const conversationStatusById = useMemo(() => {
     const activeConvId = isDraftConversation || settingsOpen ? null : selectedConversationId;
     if (!activeConvId || baseConversationStatusById.get(activeConvId) !== "unread") {
@@ -794,7 +826,7 @@ function BotvisHubViewContent() {
   const handleSelectConversation = useCallback(
     (convId: string | null) => {
       if (!activeBot) return;
-      markActiveBotReadOnInteraction();
+      markActiveBotReadOnInteraction(convId);
       if (convId) {
         reopenConversationTab(convId);
         if (!conversations.some((existing) => existing.id === convId)) {

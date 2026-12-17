@@ -16,8 +16,6 @@ import {
   type CodexTurnTokenUsageState,
 } from "../../provider/CodexTurnTokenUsage.ts";
 import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
-import type { CodexEffectiveRuntime } from "../../provider/CodexManagedRuntime.ts";
-import { classifyCodexManagedError } from "../../provider/CodexManagedErrors.ts";
 import {
   buildCodexInitializeParams,
   codexAppServerEnvironment,
@@ -40,7 +38,6 @@ import {
   parseGoalCommand,
   ProviderDriverKind,
   providerMcpStatusEqual,
-  ProviderSetupError,
   type ServerProviderCompatibilityAdvisory,
   type ServerProviderModel,
   isDelegatedAppThread,
@@ -197,18 +194,6 @@ function codexTurnFailure(input: {
     (input.class === undefined
       ? input.code === "usageLimitExceeded" || input.code === "rateLimitExceeded"
       : input.class === "usage_limit");
-  const managed = input.text === undefined ? undefined : classifyCodexManagedError(input.text);
-  if (managed !== undefined) {
-    return makeProviderFailure({
-      driver: CODEX_PROVIDER,
-      message: managed.message,
-      code: managed.code,
-      // Sharing allowance limits get the usage-limit recovery; failureResetAt gives them no reset.
-      class: managed.usageLimit ? "usage_limit" : "permission_error",
-      ...(input.retrying ? { retryable: true } : {}),
-      detail: input.text,
-    });
-  }
   if (usageLimit) {
     return makeProviderFailure({
       driver: CODEX_PROVIDER,
@@ -935,8 +920,6 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
     readonly deviceToolsAvailable?: boolean;
     readonly orchestrationInstructions?: boolean;
     readonly toolCallHints?: ReadonlyArray<ToolCallHint>;
-    /** ChatGPT token sharing does not accept service tiers. */
-    readonly omitServiceTier?: boolean;
     readonly appContext?: ProviderAdapter.ProviderAdapterV2TurnInput["appContext"];
     readonly turnInstructions?: string;
     /** Set only for a model that offers Cyber Access; custom models never do. */
@@ -963,10 +946,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
       codexDefaultReasoningEffortOverride(input.modelSelection.model);
     const effort =
       selectedEffort === undefined ? undefined : yield* decodeTurnReasoningEffort(selectedEffort);
-    const serviceTier =
-      input.omitServiceTier === true
-        ? undefined
-        : getCodexServiceTierOptionValue(input.modelSelection);
+    const serviceTier = getCodexServiceTierOptionValue(input.modelSelection);
     // A chosen program goes as is, even one the model lacks, so Codex rejects it visibly.
     const cyberAccessProgram =
       input.cyberAccess === undefined
@@ -1390,7 +1370,6 @@ function isCodexCapacityFailure(input: {
     code: input.code,
     isUsageLimit: codexUsageLimitError(input.code ?? null, input.errorInfo),
     texts: input.texts,
-    isManagedError: (text) => classifyCodexManagedError(text) !== undefined,
   });
 }
 
@@ -1410,8 +1389,6 @@ function failureResetAt(
   /** Read the failure text against when Codex reported it; omit to use the snapshot only. */
   text?: { readonly failedAt: DateTime.Utc; readonly zone: DateTime.TimeZone },
 ) {
-  // Sharing caps have no reset timestamp in the ordinary Codex allowance snapshot.
-  if (classifyCodexManagedError(failure.code)?.usageLimit) return null;
   return (
     codexUsageLimitResetAt(snapshot) ??
     (text === undefined
@@ -2082,7 +2059,7 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
   { instanceId, environment, enabled, config }: ProviderAdapterDriverCreateInput<CodexSettings>,
   hooks: Pick<
     CodexAdapterV2Options,
-    "onUsageLimits" | "resolveRuntime" | "resolveBinaryPath" | "compatibility" | "models"
+    "onUsageLimits" | "resolveBinaryPath" | "compatibility" | "models"
   > = {},
 ) {
   const clientFactory = yield* CodexAppServerClientFactory;
@@ -2138,8 +2115,7 @@ export interface CodexAdapterV2Options {
   readonly onUsageLimits?: ManagedServerProvider["applyUsageLimits"];
   /** The provider's published models, read per turn for catalog defaults. */
   readonly models?: Effect.Effect<ReadonlyArray<ServerProviderModel>>;
-  readonly resolveRuntime?: Effect.Effect<CodexEffectiveRuntime, ProviderSetupError, Scope.Scope>;
-  /** Resolves the effective CLI executable for non-managed instances (e.g. falling back to Botvis's managed Codex install). */
+  /** Resolves the effective CLI executable (e.g. falling back to Botvis's managed Codex install). */
   readonly resolveBinaryPath?: Effect.Effect<string, never, Scope.Scope>;
   readonly compatibility?: (
     version: string,
@@ -2183,37 +2159,23 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
     openSession: Effect.fn("CodexAdapterV2.openSession")(
       function* (input) {
         const scope = yield* Scope.Scope;
-        const resolvedRuntime =
-          adapterOptions.resolveRuntime === undefined
-            ? undefined
-            : yield* adapterOptions.resolveRuntime.pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderAdapter.ProviderAdapterOpenSessionError({
-                      driver: CODEX_PROVIDER,
-                      providerSessionId: input.providerSessionId,
-                      cause,
-                    }),
-                ),
-              );
         const resolvedBinaryPath =
-          resolvedRuntime === undefined && adapterOptions.resolveBinaryPath !== undefined
+          adapterOptions.resolveBinaryPath !== undefined
             ? yield* adapterOptions.resolveBinaryPath
             : undefined;
         const effectiveSettings =
-          resolvedRuntime?.config ??
-          (resolvedBinaryPath !== undefined
+          resolvedBinaryPath !== undefined
             ? { ...adapterOptions.settings, binaryPath: resolvedBinaryPath }
-            : adapterOptions.settings);
+            : adapterOptions.settings;
         const client = yield* clientFactory.open({
           instanceId: adapterOptions.instanceId,
           threadId: input.threadId,
           providerSessionId: input.providerSessionId,
           runtimePolicy: input.runtimePolicy,
           settings: effectiveSettings,
-          environment: resolvedRuntime?.environment ?? adapterOptions.environment,
+          environment: adapterOptions.environment,
         });
-        const codexZone = codexTimeZone(resolvedRuntime?.environment ?? adapterOptions.environment);
+        const codexZone = codexTimeZone(adapterOptions.environment);
         const additionalContextByThread = yield* Ref.make(
           new Map<string, NonNullable<CodexTurnStartParams["additionalContext"]>>(),
         );
@@ -6855,8 +6817,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             event.status === "failed" &&
             event.failure.class === "usage_limit" &&
             event.failure.resetAt == null &&
-            // The account read only reports the ordinary allowance, never a sharing cap's reset.
-            !classifyCodexManagedError(event.failure.code)?.usageLimit &&
             codexUsageLimitResetAt(yield* Ref.get(rateLimitSnapshot)) === null;
           if (!awaitsReset) yield* publishRootTerminal(context, event);
           const continued = continuedRuns.get(context.providerTurnId) ?? [context];
@@ -8000,7 +7960,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               orchestrationInstructions:
                 McpProviderSession.wantsOrchestrationInstructions(mcpSession),
               ...(mcpSession?.toolCallHints ? { toolCallHints: mcpSession.toolCallHints } : {}),
-              omitServiceTier: adapterOptions.resolveRuntime !== undefined,
               ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
               ...(turnInput.turnInstructions === undefined
                 ? {}
@@ -8314,10 +8273,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           threadId: string,
           modelSelection: ModelSelection | undefined,
         ) {
-          const serviceTier =
-            adapterOptions.resolveRuntime === undefined
-              ? getCodexServiceTierOptionValue(modelSelection)
-              : undefined;
+          const serviceTier = getCodexServiceTierOptionValue(modelSelection);
           if (serviceTier === undefined) return;
           const applied = yield* client
             .request("thread/settings/update", { threadId, serviceTier })

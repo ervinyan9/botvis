@@ -216,6 +216,58 @@ describe("buildBotRoster", () => {
     expect(bot?.waiting).toBe(0);
   });
 
+  it("ignores orphaned streaming messages superseded by newer completed replies or archived conversations", () => {
+    const { store, orchestrator } = createTestStore();
+    store.saveBot({ id: "bot-video", name: "视频制作", enabled: true });
+
+    const activeConv = store.inbox.createConversation({
+      id: "conv_sched_video-1",
+      botId: "bot-video",
+      title: "历史视频重做",
+      scope: "bot",
+    });
+    store.inbox.addConversationMessage({
+      conversationId: activeConv.id,
+      senderType: "bot",
+      senderId: "bot-video",
+      content: "",
+      metadata: { status: "streaming" },
+    });
+    store.inbox.addConversationMessage({
+      conversationId: activeConv.id,
+      senderType: "user",
+      senderId: "local-user",
+      content: "YouTube b站视频也要这么做",
+    });
+    store.inbox.addConversationMessage({
+      conversationId: activeConv.id,
+      senderType: "bot",
+      senderId: "bot-video",
+      content: "已更新全局指令 allChats。",
+      metadata: { status: "completed" },
+    });
+
+    const archivedConv = store.inbox.createConversation({
+      id: "conv-video-archived",
+      botId: "bot-video",
+      title: "已归档会话",
+      scope: "bot",
+    });
+    store.inbox.addConversationMessage({
+      conversationId: archivedConv.id,
+      senderType: "bot",
+      senderId: "bot-video",
+      content: "",
+      metadata: { status: "streaming" },
+    });
+    store.inbox.archiveConversation(archivedConv.id);
+
+    const roster = buildBotRoster(store, orchestrator);
+    const bot = roster.find((b) => b.id === "bot-video");
+    expect(bot?.running).toBe(0);
+    expect(bot?.waiting).toBe(0);
+  });
+
   it("reads past the first 50 messages and skips system/cancelled noise for lastMessagePreview", () => {
     const { store, orchestrator } = createTestStore();
     store.saveBot({ id: "bot-long", name: "长会话 Bot", enabled: true });

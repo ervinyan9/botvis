@@ -178,27 +178,156 @@ describe("resolveEnvironmentProjectMatch", () => {
 });
 
 describe("resolveDraftProjectSelection", () => {
+  const environmentId = EnvironmentId.make("environment");
+  const otherEnvironmentId = EnvironmentId.make("other");
   const projects = [makeProject("t3code"), makeProject("t3code-2")];
+  const scratchProject: EnvironmentProject = {
+    ...makeProject("scratch", "environment", { title: "No project", workspaceRoot: "/scratch" }),
+    isScratch: true,
+  };
+  const otherScratchProject: EnvironmentProject = {
+    ...makeProject("other-scratch", "other", {
+      title: "No project",
+      workspaceRoot: "/other-scratch",
+    }),
+    isScratch: true,
+  };
+  const connectedEnvironments = [{ environmentId, connectionState: "connected" as const }];
+  const scratchConfigs = new Map([[environmentId, { scratchWorkspaceRoot: "/scratch" }]]);
   const draft = { incomingShareId: undefined, pickerClosed: false };
 
   it("opens the picker instead of auto-selecting the only project", () => {
-    expect(resolveDraftProjectSelection(null, projects, [makeScope(projects)], draft)).toEqual({
+    expect(resolveDraftProjectSelection(null, projects, draft)).toEqual({
       kind: "pick",
     });
   });
 
-  it("selects the only logical project for shared content", () => {
+  it("defaults shared content to the existing No project (scratch) project", () => {
     expect(
-      resolveDraftProjectSelection(null, projects, [makeScope(projects)], {
+      resolveDraftProjectSelection(null, [...projects, scratchProject], {
         ...draft,
         incomingShareId: "share",
+        environments: connectedEnvironments,
+        serverConfigs: scratchConfigs,
+        preferredEnvironmentId: environmentId,
       }),
-    ).toEqual({ kind: "select", project: projects[0] });
+    ).toEqual({ kind: "select", project: scratchProject });
+  });
+
+  it("opens No project (scratch) on the connected environment when it does not exist yet", () => {
+    expect(
+      resolveDraftProjectSelection(null, projects, {
+        ...draft,
+        incomingShareId: "share",
+        environments: connectedEnvironments,
+        serverConfigs: scratchConfigs,
+        preferredEnvironmentId: environmentId,
+      }),
+    ).toEqual({ kind: "openScratch", environmentId });
+  });
+
+  it("prefers the preferred connected environment's No project across multiple hosts", () => {
+    const environments = [
+      { environmentId, connectionState: "connected" as const },
+      { environmentId: otherEnvironmentId, connectionState: "connected" as const },
+    ];
+    const serverConfigs = new Map([
+      [environmentId, { scratchWorkspaceRoot: "/scratch" }],
+      [otherEnvironmentId, { scratchWorkspaceRoot: "/other-scratch" }],
+    ]);
+    expect(
+      resolveDraftProjectSelection(null, [...projects, scratchProject, otherScratchProject], {
+        ...draft,
+        incomingShareId: "share",
+        environments,
+        serverConfigs,
+        preferredEnvironmentId: otherEnvironmentId,
+      }),
+    ).toEqual({ kind: "select", project: otherScratchProject });
+  });
+
+  it("opens No project on a connected host rather than reusing an offline host's scratch", () => {
+    const environments = [
+      { environmentId, connectionState: "offline" as const },
+      { environmentId: otherEnvironmentId, connectionState: "connected" as const },
+    ];
+    const serverConfigs = new Map([
+      [environmentId, { scratchWorkspaceRoot: "/scratch" }],
+      [otherEnvironmentId, { scratchWorkspaceRoot: "/other-scratch" }],
+    ]);
+    expect(
+      resolveDraftProjectSelection(null, [...projects, scratchProject], {
+        ...draft,
+        incomingShareId: "share",
+        environments,
+        serverConfigs,
+        preferredEnvironmentId: environmentId,
+      }),
+    ).toEqual({ kind: "openScratch", environmentId: otherEnvironmentId });
+  });
+
+  it("waits while environments or incoming shares are loading and falls back to pick when scratch is unavailable", () => {
+    expect(
+      resolveDraftProjectSelection(null, [], {
+        ...draft,
+        incomingShareId: "share",
+        incomingShareLoading: true,
+      }),
+    ).toEqual({ kind: "wait" });
+    expect(
+      resolveDraftProjectSelection(null, projects, {
+        ...draft,
+        incomingShareId: "share",
+        environments: [{ environmentId, connectionState: "connecting" }],
+        serverConfigs: scratchConfigs,
+        waitingForEnvironments: true,
+      }),
+    ).toEqual({ kind: "wait" });
+    expect(
+      resolveDraftProjectSelection(null, projects, {
+        ...draft,
+        incomingShareId: "share",
+        environments: connectedEnvironments,
+        serverConfigs: new Map([[environmentId, {}]]),
+        waitingForEnvironments: false,
+      }),
+    ).toEqual({ kind: "pick" });
+    expect(
+      resolveDraftProjectSelection(null, [...projects, scratchProject], {
+        ...draft,
+        incomingShareId: "share",
+        environments: connectedEnvironments,
+        serverConfigs: scratchConfigs,
+        scratchUnavailable: true,
+      }),
+    ).toEqual({ kind: "pick" });
+  });
+
+  it("resumes an already-reserved destination project for an interrupted share import", () => {
+    expect(
+      resolveDraftProjectSelection(null, [...projects, scratchProject], {
+        ...draft,
+        incomingShareId: "share",
+        incomingShareDestination: { environmentId: "environment", projectId: "t3code-2" },
+        environments: connectedEnvironments,
+        serverConfigs: scratchConfigs,
+      }),
+    ).toEqual({ kind: "select", project: projects[1] });
+    expect(
+      resolveDraftProjectSelection(null, [...projects, scratchProject], {
+        ...draft,
+        incomingShareId: "share",
+        incomingShareDestination: { environmentId: "environment", projectId: "deleted" },
+        environments: connectedEnvironments,
+        serverConfigs: scratchConfigs,
+        waitingForEnvironments: false,
+      }),
+    ).toEqual({ kind: "pick" });
   });
 
   it("dismisses the draft when the first picker closes without a choice", () => {
     expect(
-      resolveDraftProjectSelection(null, projects, [makeScope(projects)], {
+      resolveDraftProjectSelection(null, projects, {
         ...draft,
         pickerClosed: true,
       }),
@@ -207,7 +336,7 @@ describe("resolveDraftProjectSelection", () => {
 
   it("keeps the draft when the picker closes after a choice", () => {
     expect(
-      resolveDraftProjectSelection("environment:t3code-2", projects, [makeScope(projects)], {
+      resolveDraftProjectSelection("environment:t3code-2", projects, {
         ...draft,
         pickerClosed: true,
       }),
@@ -215,37 +344,12 @@ describe("resolveDraftProjectSelection", () => {
   });
 
   it("keeps a share draft asking for a project when its picker closes without a choice", () => {
-    const scopes = [makeScope([projects[0]!]), makeScope([projects[1]!])];
     expect(
-      resolveDraftProjectSelection(null, projects, scopes, {
+      resolveDraftProjectSelection(null, projects, {
         incomingShareId: "share",
         pickerClosed: true,
       }),
     ).toEqual({ kind: "pick" });
-  });
-
-  it("starts a share draft in the last project when Use last project is on", () => {
-    const scopes = [makeScope([projects[0]!]), makeScope([projects[1]!])];
-    const shareDraft = {
-      incomingShareId: "share",
-      pickerClosed: false,
-      useLastProject: undefined,
-      lastProject: { environmentId: "environment", projectId: "t3code-2" },
-    };
-    expect(resolveDraftProjectSelection(null, projects, scopes, shareDraft)).toEqual({
-      kind: "select",
-      project: projects[1],
-    });
-    expect(
-      resolveDraftProjectSelection(null, projects, scopes, {
-        ...shareDraft,
-        useLastProject: false,
-      }),
-    ).toEqual({ kind: "pick" });
-    const archived = [projects[0]!, { ...projects[1]!, archivedAt: "2026-07-02T00:00:00.000Z" }];
-    expect(resolveDraftProjectSelection(null, archived, scopes, shareDraft)).toEqual({
-      kind: "pick",
-    });
   });
 });
 

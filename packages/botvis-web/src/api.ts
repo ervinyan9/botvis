@@ -1368,7 +1368,12 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
 
     async markBotRead(
       botId: string,
-      input?: { readonly readAt?: string | undefined; readonly unread?: boolean | undefined },
+      input?: {
+        readonly readAt?: string | undefined;
+        readonly unread?: boolean | undefined;
+        readonly conversationId?: string | null | undefined;
+        readonly syncThreads?: boolean | undefined;
+      },
     ): Promise<{
       readonly botId: string;
       readonly lastReadAt: string | null;
@@ -1383,6 +1388,8 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         body: {
           ...(input?.readAt ? { readAt: input.readAt } : {}),
           ...(input?.unread ? { unread: true } : {}),
+          ...(input?.conversationId ? { conversationId: input.conversationId } : {}),
+          ...(input?.syncThreads !== undefined ? { syncThreads: input.syncThreads } : {}),
         },
       });
     },

@@ -45,6 +45,7 @@ import {
   reconcileStaleBotvisChatMessages,
   resolveHostModelSelection,
   retryBotvisChatMessage,
+  syncBotReadWatermarkToHostThreads,
   watchBotvisHostThreads,
   watchBotvisRestartContinuations,
 } from "./chatBridge.ts";
@@ -3439,6 +3440,25 @@ describe("Botvis chatBridge", () => {
           });
 
           yield* Deferred.await(completionEventSeen);
+          // A late assistant message update after completion (e.g. replayed or out-of-order)
+          // must never revert the completed reply back to "streaming".
+          yield* Queue.offer(eventQueue, {
+            ...baseEvent,
+            sequence: 5,
+            type: "message.updated",
+            payload: {
+              id: assistantHostMsgId,
+              threadId,
+              runId,
+              nodeId: null,
+              role: "assistant",
+              text: `${completionResponseText}\n`,
+              attachments: [],
+              streaming: false,
+              createdAt: "2026-05-01T10:00:01.000Z",
+              updatedAt: "2026-05-01T10:00:04.000Z",
+            },
+          });
           yield* Queue.shutdown(eventQueue);
           yield* Deferred.await(watcherFinished);
           void watchFiber;
@@ -4015,6 +4035,70 @@ describe("Botvis chatBridge", () => {
           expect(statusEvents).toContain("in_progress");
           expect(statusEvents).toContain("done");
           expect(statusEvents).toContain("cancelled");
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.effect(
+    "scopes syncBotReadWatermarkToHostThreads to a single conversation when conversationId is provided",
+    () =>
+      Effect.gen(function* () {
+        const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-read-sync-"));
+        const cp = new BotvisControlPlane({ dataDir: tmpDir });
+        try {
+          const bot = cp.createBot({ name: "Read Scope Bot" });
+          const convA = cp.store.inbox.createConversation({
+            botId: bot.id,
+            title: "Conv A",
+            scope: "bot",
+          });
+          const convB = cp.store.inbox.createConversation({
+            botId: bot.id,
+            title: "Conv B",
+            scope: "bot",
+          });
+
+          const dispatched: Array<{ type: string; threadId: string }> = [];
+          const threadsLayer = Layer.succeed(ThreadManagementService, {
+            dispatch: (cmd: { type: string; threadId: ThreadId }) =>
+              Effect.sync(() => {
+                dispatched.push({ type: cmd.type, threadId: String(cmd.threadId) });
+              }),
+          } as unknown as (typeof ThreadManagementService)["Service"]);
+
+          // Single conversation scope only visits Conv A, preserving Conv B's unread state.
+          yield* syncBotReadWatermarkToHostThreads(cp, bot.id, {
+            readAt: "2026-12-16T10:00:00.000Z",
+            conversationId: convA.id,
+          }).pipe(Effect.provide(threadsLayer));
+          expect(dispatched).toEqual([
+            { type: "thread.visit", threadId: `botvis:conv:${convA.id}` },
+          ]);
+
+          // syncThreads: false skips host thread dispatches entirely.
+          dispatched.length = 0;
+          yield* syncBotReadWatermarkToHostThreads(cp, bot.id, {
+            readAt: "2026-12-16T10:01:00.000Z",
+            syncThreads: false,
+          }).pipe(Effect.provide(threadsLayer));
+          expect(dispatched).toEqual([]);
+
+          // Omitting conversationId (explicit Bot-level "Mark as read") visits all conversations.
+          dispatched.length = 0;
+          yield* syncBotReadWatermarkToHostThreads(cp, bot.id, {
+            readAt: "2026-12-16T10:02:00.000Z",
+          }).pipe(Effect.provide(threadsLayer));
+          const allBotThreadIds = cp.store.inbox
+            .listConversations()
+            .filter((conv) => conv.botId === bot.id)
+            .map((conv) => `botvis:conv:${conv.id}`)
+            .toSorted();
+          expect(allBotThreadIds).toContain(`botvis:conv:${convA.id}`);
+          expect(allBotThreadIds).toContain(`botvis:conv:${convB.id}`);
+          expect(dispatched.map((entry) => entry.threadId).toSorted()).toEqual(allBotThreadIds);
         } finally {
           cp.close();
           NodeFS.rmSync(tmpDir, { recursive: true, force: true });

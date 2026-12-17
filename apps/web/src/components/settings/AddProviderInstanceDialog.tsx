@@ -42,7 +42,6 @@ import { serverEnvironment } from "../../state/server";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
-import { ChatGptConnectionButton } from "./ChatGptConnectionButton";
 import { Dialog } from "../ui/dialog";
 import { Badge } from "../ui/badge";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
@@ -64,7 +63,6 @@ import { AddProviderInstanceWizardSteps } from "./AddProviderInstanceWizardSteps
 import { AcpRegistrySearchStep, useAcpRegistrySearch } from "./AcpRegistrySearchStep";
 import { ProviderWizardAuthenticationStep } from "./ProviderWizardAuthenticationStep";
 import { resolveOfficialAcpRegistryIconUrl } from "./AcpRegistryIcon";
-import { AddManagedCodexAccountDialog } from "./CodexSetupSection";
 import { CodexJsonImportSection, type LoadedJsonFile } from "./CodexJsonImportSection";
 import {
   buildCodexJsonImportPreview,
@@ -86,6 +84,7 @@ import { useSecretSources } from "./SecretSourceInput";
 const DEFAULT_DRIVER_KIND = ProviderDriverKind.make("codex");
 const ACP_REGISTRY_DRIVER_KIND = ProviderDriverKind.make("acpRegistry");
 const GUIDED_SIGN_IN_DRIVERS = new Set<string>([
+  "codex",
   "antigravity",
   "cursor",
   "claudeAgent",
@@ -191,7 +190,6 @@ export function AddProviderInstanceDialog({
 
   const [wizardStep, setWizardStep] = useState(0);
   const [addMode, setAddMode] = useState<"local" | "json" | "new">("local");
-  const [addingChatGptAccount, setAddingChatGptAccount] = useState(false);
   const [jsonFiles, setJsonFiles] = useState<ReadonlyArray<LoadedJsonFile>>([]);
   const [jsonPastedText, setJsonPastedText] = useState("");
   const [jsonSelectionOverrides, setJsonSelectionOverrides] = useState<
@@ -252,10 +250,7 @@ export function AddProviderInstanceDialog({
   const driverOption = providerClients.get(driver) ?? DEFAULT_DRIVER_OPTION;
   const isAcpRegistry = driver === ACP_REGISTRY_DRIVER_KIND;
   const showRegistrySearch =
-    !createdInstanceId &&
-    !addingChatGptAccount &&
-    wizardStep === 0 &&
-    !(isAcpRegistry && isManualAcpConfiguration);
+    !createdInstanceId && wizardStep === 0 && !(isAcpRegistry && isManualAcpConfiguration);
   // Searches while Show more is closed, so the fold opens on results.
   const registry = useAcpRegistrySearch(environmentId, showRegistrySearch);
   const isPreparingRegistryAgent = registry.preparingId !== null;
@@ -639,16 +634,6 @@ export function AddProviderInstanceDialog({
       providerLabel: driverOption.label,
     });
   };
-
-  if (addingChatGptAccount) {
-    return (
-      <AddManagedCodexAccountDialog
-        environmentId={environmentId}
-        onClose={() => onOpenChange(false)}
-        onAccountCreated={(instanceId) => onCreated?.(instanceId, ProviderDriverKind.make("codex"))}
-      />
-    );
-  }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -1078,32 +1063,6 @@ export function AddProviderInstanceDialog({
                         <T>Import selected</T>
                       )}
                     </Button>
-                  ) : wizardStep === 0 && driver === "codex" ? (
-                    <>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={isSaving || isPreparingRegistryAgent}
-                        onClick={() => navigateToStep(1)}
-                      >
-                        <T>Configure manually</T>
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={isSaving || isPreparingRegistryAgent || !canManageProviders}
-                        onClick={() => void handleSave({ forceSignIn: true })}
-                      >
-                        {isSaving ? gt("Adding...") : gt("Use existing CLI")}
-                      </Button>
-                      {driverLocks?.configKeys.has("setupMode") ? null : (
-                        <ChatGptConnectionButton
-                          size="sm"
-                          disabled={isSaving || isPreparingRegistryAgent || !canManageProviders}
-                          onClick={() => setAddingChatGptAccount(true)}
-                        />
-                      )}
-                    </>
                   ) : wizardStep === 0 && supportsGuidedSignIn ? (
                     <>
                       {hasConfigStep ? (

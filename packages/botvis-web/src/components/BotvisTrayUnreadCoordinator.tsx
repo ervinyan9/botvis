@@ -60,7 +60,7 @@ function BotvisTrayUnreadCoordinatorActive() {
   const t = useBotvisText();
   const activeEnvironmentId = useBotvisEnvironmentId();
 
-  const { badges, localBotReadState } = useBotvisStore();
+  const { badges, localBotReadState, selectedConversationByBot } = useBotvisStore();
   const { bots, conversations, threads, livePreviewByThreadKey } = useLiveBotRoster();
   const projects = useProjects();
   const claimedThreadKeys = useClaimedSidebarThreadKeys();
@@ -265,24 +265,35 @@ function BotvisTrayUnreadCoordinatorActive() {
     return onTrayUnreadItemClick((item: DesktopTrayUnreadItem) => {
       if (item.kind === "bot" && item.botId) {
         const targetBot = bots.find((entry) => entry.id === item.botId);
-        if (targetBot) {
-          const isUnread = isBotCompletionUnread(targetBot, localBotReadState[targetBot.id]);
-          const hasUnreadOverride = localBotReadState[targetBot.id]?.mode === "unread";
-          if (isUnread || hasUnreadOverride) {
-            const readAt = resolveMarkReadTimestamp(targetBot.lastCompletedAt);
-            markBotvisBotReadOptimistic(targetBot.id, readAt);
-            void api.markBotRead(targetBot.id, { readAt }).catch(() => undefined);
-          }
-        }
-        setSidebarViewMode("bots");
-        selectBotvisBot(item.botId);
+        const currentConversationId = selectedConversationByBot[item.botId] ?? null;
         const targetConversationId =
           item.conversationId ??
           resolveActiveConversationForBot({
             botId: item.botId,
             conversations,
             threads,
+            currentConversationId,
+            threadLastVisitedAtById,
           });
+        if (targetBot) {
+          const isUnread = isBotCompletionUnread(targetBot, localBotReadState[targetBot.id]);
+          const hasUnreadOverride = localBotReadState[targetBot.id]?.mode === "unread";
+          if (isUnread || hasUnreadOverride) {
+            const readAt = resolveMarkReadTimestamp(targetBot.lastCompletedAt);
+            const scopedReadConvId = targetConversationId ?? currentConversationId;
+            markBotvisBotReadOptimistic(targetBot.id, readAt);
+            void api
+              .markBotRead(
+                targetBot.id,
+                scopedReadConvId
+                  ? { readAt, conversationId: scopedReadConvId }
+                  : { readAt, syncThreads: false },
+              )
+              .catch(() => undefined);
+          }
+        }
+        setSidebarViewMode("bots");
+        selectBotvisBot(item.botId);
         if (targetConversationId) {
           setBotvisDraftConversation(item.botId, false);
           selectBotvisConversation(item.botId, targetConversationId);
@@ -307,7 +318,18 @@ function BotvisTrayUnreadCoordinatorActive() {
         });
       }
     });
-  }, [api, bots, conversations, localBotReadState, navigate, pathname, projects, threads]);
+  }, [
+    api,
+    bots,
+    conversations,
+    localBotReadState,
+    navigate,
+    pathname,
+    projects,
+    selectedConversationByBot,
+    threadLastVisitedAtById,
+    threads,
+  ]);
 
   return null;
 }

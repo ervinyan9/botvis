@@ -1832,7 +1832,7 @@ describe("UsageService", () => {
                 [ProviderInstanceId.make("codex")]: {
                   driver: ProviderDriverKind.make("codex"),
                   config: {
-                    setupMode: "managed",
+                    setupMode: "existing",
                     homePath: NodePath.join(home, "shared-codex"),
                   },
                 },
@@ -1840,7 +1840,7 @@ describe("UsageService", () => {
                   driver: ProviderDriverKind.make("codex"),
                   enabled: false,
                   config: {
-                    setupMode: "managed",
+                    setupMode: "existing",
                     homePath: NodePath.join(home, "shared-codex"),
                     shadowHomePath: NodePath.join(home, "personal-shadow"),
                   },

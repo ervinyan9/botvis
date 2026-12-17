@@ -1854,7 +1854,10 @@ export const reconcileStaleBotvisChatMessages = Effect.fn("BotvisChatBridge.reco
     for (const { msg, wasInFlight } of candidates) {
       if (activeChatTurns.has(msg.id)) continue;
 
-      const rawThreadId = typeof msg.metadata?.threadId === "string" ? msg.metadata.threadId : null;
+      const rawThreadId =
+        typeof msg.metadata?.threadId === "string" && msg.metadata.threadId.trim().length > 0
+          ? msg.metadata.threadId
+          : botConversationThreadId(msg.conversationId);
       const rawRunId =
         msg.runId ?? (typeof msg.metadata?.runId === "string" ? msg.metadata.runId : null);
 
@@ -4952,6 +4955,11 @@ function ensureWatchedHostRun(
     });
   }
 
+  const existingStatus =
+    typeof existingRow?.metadata?.status === "string" ? existingRow.metadata.status : null;
+  const existingTerminal =
+    existingStatus === "completed" || existingStatus === "failed" || existingStatus === "cancelled";
+
   const runState: WatchedHostRunState = {
     conversationId: input.conversationId,
     threadId: input.threadId,
@@ -4963,8 +4971,8 @@ function ensureWatchedHostRun(
     syncedTaskId: undefined,
     lastText: existingRow?.content ?? "",
     lastBroadcastAt: 0,
-    status: input.initialStatus,
-    completed: false,
+    status: existingTerminal ? existingStatus : input.initialStatus,
+    completed: existingTerminal,
   };
   state.mirroredRuns.set(key, runState);
   state.latestRunByThread.set(String(input.threadId), input.runId);
@@ -4984,14 +4992,24 @@ export const syncBotReadWatermarkToHostThreads = Effect.fn(
 )(function* (
   cp: BotvisControlPlane,
   botId: string,
-  options: { readonly readAt?: string | null | undefined; readonly unread?: boolean | undefined },
+  options: {
+    readonly readAt?: string | null | undefined;
+    readonly unread?: boolean | undefined;
+    readonly conversationId?: string | null | undefined;
+    readonly syncThreads?: boolean | undefined;
+  },
 ) {
+  if (options.syncThreads === false) return;
   const threadsOpt = yield* Effect.serviceOption(ThreadManagementService);
   if (Option.isNone(threadsOpt)) return;
   const threads = threadsOpt.value;
+  const targetConversationId = options.conversationId?.trim() || null;
   const botConversations = cp.store.inbox
     .listConversations()
-    .filter((conv) => conv.botId === botId);
+    .filter(
+      (conv) =>
+        conv.botId === botId && (targetConversationId === null || conv.id === targetConversationId),
+    );
   if (botConversations.length === 0) return;
 
   const nonce = Date.now().toString(36);
@@ -5414,6 +5432,15 @@ const processWatchedHostThreadEvent = Effect.fn("BotvisChatBridge.processWatched
       const item = event.payload;
       const runId = item.runId ?? state.latestRunByThread.get(threadIdStr);
       if (!runId) return;
+      const runKey = `${convId}:${String(runId)}`;
+      if (!state.mirroredRuns.has(runKey) && typeof threads.getThreadShell === "function") {
+        const shell = yield* threads
+          .getThreadShell(event.threadId)
+          .pipe(Effect.catchCause(() => Effect.succeed(null)));
+        if (shell && shell.activeRunId !== runId) {
+          return;
+        }
+      }
       const runState = ensureWatchedHostRun(cp, state, {
         conversationId: convId,
         threadId: event.threadId,
@@ -5448,6 +5475,15 @@ const processWatchedHostThreadEvent = Effect.fn("BotvisChatBridge.processWatched
       const msg = event.payload;
       const runId = msg.runId ?? state.latestRunByThread.get(threadIdStr);
       if (!runId) return;
+      const runKey = `${convId}:${String(runId)}`;
+      if (!state.mirroredRuns.has(runKey) && typeof threads.getThreadShell === "function") {
+        const shell = yield* threads
+          .getThreadShell(event.threadId)
+          .pipe(Effect.catchCause(() => Effect.succeed(null)));
+        if (shell && shell.activeRunId !== runId) {
+          return;
+        }
+      }
       const runState = ensureWatchedHostRun(cp, state, {
         conversationId: convId,
         threadId: event.threadId,

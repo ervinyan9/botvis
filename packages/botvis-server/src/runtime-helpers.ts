@@ -547,16 +547,19 @@ export function buildBotRoster(
       ? store.inbox.listInFlightConversationMessages(500)
       : [];
 
-  const inFlightByConv = new Map<string, Set<string>>();
+  const inFlightByConv = new Map<
+    string,
+    Array<{ readonly status: "streaming" | "pending" | "queued"; readonly sequence: number }>
+  >();
   for (const msg of inFlightMessages) {
     const status = typeof msg.metadata?.status === "string" ? msg.metadata.status : null;
     if (status !== "streaming" && status !== "pending" && status !== "queued") continue;
-    let statuses = inFlightByConv.get(msg.conversationId);
-    if (!statuses) {
-      statuses = new Set();
-      inFlightByConv.set(msg.conversationId, statuses);
+    let list = inFlightByConv.get(msg.conversationId);
+    if (!list) {
+      list = [];
+      inFlightByConv.set(msg.conversationId, list);
     }
-    statuses.add(status);
+    list.push({ status, sequence: msg.sequence ?? -1 });
   }
 
   return bots.map((bot) => {
@@ -568,18 +571,63 @@ export function buildBotRoster(
         (b.updatedAt ?? b.startedAt ?? "").localeCompare(a.updatedAt ?? a.startedAt ?? ""),
       );
     const botConvs = conversations
-      .filter((c) => c.botId === bot.id)
+      .filter((c) => c.botId === bot.id && !c.archivedAt)
       .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
 
     const streamingConvIds = new Set<string>();
     const pendingConvIds = new Set<string>();
     const awaitingInputConvIds = new Set<string>();
+    const recentMsgsByConv = new Map<
+      string,
+      ReturnType<typeof store.inbox.listConversationMessages>
+    >();
+
+    const loadRecentMsgs = (convId: string) => {
+      const cached = recentMsgsByConv.get(convId);
+      if (cached) return cached;
+      const loaded =
+        typeof store.inbox.listRecentConversationMessages === "function"
+          ? store.inbox.listRecentConversationMessages(convId, 20)
+          : store.inbox.listConversationMessages(convId, 50);
+      recentMsgsByConv.set(convId, loaded);
+      return loaded;
+    };
 
     for (const conv of botConvs) {
-      const statuses = inFlightByConv.get(conv.id);
-      if (statuses?.has("streaming")) {
+      const entries = inFlightByConv.get(conv.id);
+      if (!entries || entries.length === 0) continue;
+
+      // Find the latest terminal bot reply sequence in this conversation so an
+      // orphaned earlier streaming/pending row cannot pin the Bot as running
+      // after newer turns have already completed.
+      const msgs = loadRecentMsgs(conv.id);
+      let latestTerminalSeq = -1;
+      for (const msg of msgs) {
+        if (msg.senderType === "user" || msg.senderType === "system") continue;
+        if (msg.kind === "status" || msg.kind === "handoff_event" || msg.kind === "task_card") {
+          continue;
+        }
+        const status = typeof msg.metadata?.status === "string" ? msg.metadata.status : null;
+        if (status === "completed" || status === "failed" || status === "cancelled") {
+          const seq = msg.sequence ?? -1;
+          if (seq > latestTerminalSeq) {
+            latestTerminalSeq = seq;
+          }
+        }
+      }
+
+      let hasStreaming = false;
+      let hasPending = false;
+      for (const entry of entries) {
+        if (latestTerminalSeq >= 0 && entry.sequence >= 0 && entry.sequence < latestTerminalSeq) {
+          continue;
+        }
+        if (entry.status === "streaming") hasStreaming = true;
+        else hasPending = true;
+      }
+      if (hasStreaming) {
         streamingConvIds.add(conv.id);
-      } else if (statuses?.has("pending") || statuses?.has("queued")) {
+      } else if (hasPending) {
         pendingConvIds.add(conv.id);
       }
     }
@@ -598,10 +646,7 @@ export function buildBotRoster(
         : recentConvs;
 
     for (const conv of orderedRecentConvs) {
-      const msgs =
-        typeof store.inbox.listRecentConversationMessages === "function"
-          ? store.inbox.listRecentConversationMessages(conv.id, 20)
-          : store.inbox.listConversationMessages(conv.id, 50);
+      const msgs = loadRecentMsgs(conv.id);
 
       if (msgs.length === 0) continue;
 

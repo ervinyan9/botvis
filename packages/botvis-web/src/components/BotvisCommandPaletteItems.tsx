@@ -11,11 +11,14 @@ import {
   ShieldCheckIcon,
 } from "lucide-react";
 
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import {
   getSidebarViewUnreadCounts,
   setSidebarViewMode,
   subscribeSidebarViewUnreadCounts,
 } from "~/sidebarViewMode/sidebarViewMode";
+import { environmentThreadShells } from "~/state/threads";
+import { useUiStateStore } from "~/uiStateStore";
 import type {
   ExperimentalWebCommandPaletteContext,
   ExperimentalWebCommandPaletteItem,
@@ -28,10 +31,12 @@ import {
   openBotvisScheduleDrawer,
   selectBotvisBot,
   selectBotvisConversation,
+  setBotvisDraftConversation,
   subscribeBotvisStore,
 } from "../context/BotvisContext.tsx";
 import { normalizeBotvisLocale } from "../i18n.ts";
 import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
+import { resolveActiveConversationForBot } from "./botLiveStatus.logic.ts";
 import {
   isBotCompletionUnread,
   resolveBotCharacterState,
@@ -179,16 +184,40 @@ export function buildBotvisCommandPaletteItems(
       ),
       run: async ({ navigate }) => {
         const currentStore = getBotvisStoreSnapshot();
+        const allThreads = appAtomRegistry.get(environmentThreadShells.threadShellsAtom);
+        const scopedThreads = currentStore.activeEnvironmentId
+          ? allThreads.filter((thread) => thread.environmentId === currentStore.activeEnvironmentId)
+          : allThreads;
+        const effectiveConversations =
+          currentStore.conversations.length > 0 ? currentStore.conversations : conversations;
+        const currentConversationId = currentStore.selectedConversationByBot[bot.id] ?? null;
+        const targetConversationId = resolveActiveConversationForBot({
+          botId: bot.id,
+          conversations: effectiveConversations,
+          threads: scopedThreads,
+          currentConversationId,
+          threadLastVisitedAtById: useUiStateStore.getState().threadLastVisitedAtById,
+        });
         const unreadNow = isBotCompletionUnread(bot, currentStore.localBotReadState[bot.id]);
         const hasUnreadOverride = currentStore.localBotReadState[bot.id]?.mode === "unread";
         if (unreadNow || hasUnreadOverride) {
           const readAt = resolveMarkReadTimestamp(bot.lastCompletedAt);
+          const scopedReadConvId = targetConversationId ?? currentConversationId;
           markBotvisBotReadOptimistic(bot.id, readAt);
           void createBotvisApiClient({ baseUrl })
-            .markBotRead(bot.id, { readAt })
+            .markBotRead(
+              bot.id,
+              scopedReadConvId
+                ? { readAt, conversationId: scopedReadConvId }
+                : { readAt, syncThreads: false },
+            )
             .catch(() => {});
         }
         setSidebarViewMode("bots");
+        if (targetConversationId) {
+          setBotvisDraftConversation(bot.id, false);
+          selectBotvisConversation(bot.id, targetConversationId);
+        }
         selectBotvisBot(bot.id);
         await navigate({ to: "/$", params: { _splat: "botvis" } });
       },

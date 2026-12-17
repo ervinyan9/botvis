@@ -733,9 +733,20 @@ export function makeProviderSettingsSchema<const Fields extends Schema.Struct.Fi
   );
 }
 
+// Legacy persisted "managed" (ChatGPT Token Sharing) settings decode as direct CLI ("existing").
+const CodexSetupMode = Schema.Literals(["managed", "existing"]).pipe(
+  Schema.decodeTo(
+    Schema.Literal("existing"),
+    SchemaTransformation.transform({
+      decode: (_mode: "managed" | "existing"): "existing" => "existing",
+      encode: (mode: "existing"): "managed" | "existing" => mode,
+    }),
+  ),
+);
+
 export const CodexSettings = makeProviderSettingsSchema(
   {
-    setupMode: Schema.optionalKey(Schema.Literals(["managed", "existing"])).pipe(
+    setupMode: Schema.optionalKey(CodexSetupMode).pipe(
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
     ),
     enabled: Schema.Boolean.pipe(

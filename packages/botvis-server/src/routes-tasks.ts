@@ -360,6 +360,8 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         const body = (rawText.trim() ? parseJsonString(rawText) : {}) as {
           readAt?: unknown;
           unread?: unknown;
+          conversationId?: unknown;
+          syncThreads?: unknown;
         };
         const readAt = typeof body.readAt === "string" ? body.readAt : undefined;
         if (readAt !== undefined && Number.isNaN(Date.parse(readAt))) {
@@ -368,6 +370,11 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           );
         }
         const unread = body.unread === true;
+        const conversationId =
+          typeof body.conversationId === "string" && body.conversationId.trim().length > 0
+            ? body.conversationId.trim()
+            : undefined;
+        const syncThreads = typeof body.syncThreads === "boolean" ? body.syncThreads : undefined;
         const res = yield* Effect.try({
           try: () =>
             cp.markBotRead(botId, {
@@ -379,6 +386,8 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         yield* syncBotReadWatermarkToHostThreads(cp, botId, {
           readAt: res.lastReadAt ?? readAt,
           unread,
+          conversationId,
+          syncThreads,
         });
         return jsonResponse(res, 200);
       }).pipe(

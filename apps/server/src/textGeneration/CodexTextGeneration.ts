@@ -69,11 +69,6 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
   codexConfig: CodexSettings,
   environment?: NodeJS.ProcessEnv,
   getModels: Effect.Effect<ReadonlyArray<ServerProviderModel>> = Effect.succeed([]),
-  resolveRuntime?: Effect.Effect<
-    import("../provider/CodexManagedRuntime.ts").CodexEffectiveRuntime,
-    import("@t3tools/contracts").ProviderSetupError,
-    Scope.Scope
-  >,
   resolveBinaryPath?: Effect.Effect<string, never, Scope.Scope>,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -252,15 +247,8 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
     );
 
     const runCodexCommand = Effect.fn("runCodexJson.runCodexCommand")(function* () {
-      const resolved = resolveRuntime
-        ? yield* resolveRuntime.pipe(
-            Effect.mapError(
-              (cause) => new TextGenerationError({ operation, detail: cause.detail }),
-            ),
-          )
-        : undefined;
-      const effectiveConfig = resolved?.config ?? codexConfig;
-      const effectiveEnvironment = resolved?.environment ?? resolvedEnvironment;
+      const effectiveConfig = codexConfig;
+      const effectiveEnvironment = resolvedEnvironment;
       const models = yield* getModels;
       const requestedModel = modelSelection.model;
       const listed = models.filter((candidate) => !candidate.isCustom);
@@ -287,12 +275,8 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           ? undefined
           : getModelSelectionStringOptionValue(modelSelection, "reasoningEffort")) ??
         DEFAULT_TEXT_GENERATION_REASONING_EFFORT;
-      const serviceTier =
-        resolved || fellBack ? undefined : getCodexServiceTierOptionValue(modelSelection);
-      const fallbackBinary =
-        resolved === undefined && resolveBinaryPath !== undefined
-          ? yield* resolveBinaryPath
-          : undefined;
+      const serviceTier = fellBack ? undefined : getCodexServiceTierOptionValue(modelSelection);
+      const fallbackBinary = resolveBinaryPath !== undefined ? yield* resolveBinaryPath : undefined;
       const binary = fallbackBinary || effectiveConfig.binaryPath || "codex";
       const env = {
         ...codexAppServerEnvironment(effectiveEnvironment),

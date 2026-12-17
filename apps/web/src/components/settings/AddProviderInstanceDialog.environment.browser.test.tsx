@@ -217,12 +217,16 @@ function setup() {
 }
 
 describe("AddProviderInstanceDialog environment routing", () => {
-  it("keeps Continue with ChatGPT as the primary Codex option while also offering Use existing CLI", async () => {
+  it("offers Continue to sign-in for Codex without managed ChatGPT sign-in", async () => {
     setup();
     await using _screen = await render(dialog());
-    expect(button("Continue with ChatGPT")).toBeDefined();
+    expect(
+      [...document.querySelectorAll("button")].find(
+        (element) => element.textContent?.trim() === "Continue with ChatGPT",
+      ),
+    ).toBeUndefined();
     expect(button("Configure manually")).toBeDefined();
-    await click("Use existing CLI");
+    await click("Continue to sign-in");
 
     expect(settingsHooks.mutate).toHaveBeenCalledWith({
       operation: "create",

@@ -53,8 +53,10 @@ import { isElectron } from "~/env";
 import { cn, isMacPlatform } from "~/lib/utils";
 import { readLocalApi } from "~/localApi";
 import { useSidebarViewMode } from "~/sidebarViewMode/sidebarViewMode";
+import { useUiStateStore } from "~/uiStateStore";
 
 import type { BotRosterItem } from "../api.ts";
+import { pickConversationForBot } from "../hubSelection.ts";
 import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
 import { BotvisTasksSidebarSection } from "./BotvisTasksSidebarSection.tsx";
 import {
@@ -214,6 +216,7 @@ function BotvisBotsSidebarSection() {
     workspaceMode,
   } = useBotvisStore();
   const { bots, conversations, threads } = useLiveBotRoster();
+  const threadLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
   const gt = useGT();
   const t = useBotvisText();
 
@@ -384,14 +387,26 @@ function BotvisBotsSidebarSection() {
     }
   };
 
-  const markReadNow = (bot: BotRosterItem | undefined) => {
+  const markReadNow = (
+    bot: BotRosterItem | undefined,
+    options?: {
+      readonly conversationId?: string | null | undefined;
+      readonly syncThreads?: boolean | undefined;
+    },
+  ) => {
     if (!bot) return;
     const isUnread = isBotCompletionUnread(bot, localBotReadState[bot.id]);
     const hasUnreadOverride = localBotReadState[bot.id]?.mode === "unread";
     if (!isUnread && !hasUnreadOverride) return;
     const readAt = resolveMarkReadTimestamp(bot.lastCompletedAt);
     markBotvisBotReadOptimistic(bot.id, readAt);
-    void api.markBotRead(bot.id, { readAt }).catch(() => {});
+    void api
+      .markBotRead(bot.id, {
+        readAt,
+        ...(options?.conversationId ? { conversationId: options.conversationId } : {}),
+        ...(options?.syncThreads !== undefined ? { syncThreads: options.syncThreads } : {}),
+      })
+      .catch(() => {});
   };
 
   const markUnreadNow = (bot: BotRosterItem) => {
@@ -402,17 +417,30 @@ function BotvisBotsSidebarSection() {
 
   const openBot = (botId: string) => {
     const clickedBot = bots.find((entry) => entry.id === botId);
-    markReadNow(clickedBot);
-    clearSessionNavStack();
-    const activeConvId = resolveActiveConversationForBot({
+    const currentConvId = selectedConversationByBot[botId] ?? null;
+    const isAlreadyViewingBot =
+      pathname === "/botvis" && workspaceMode === "bot" && selectedBotId === botId;
+    const activeConvIdOnScreen = isAlreadyViewingBot
+      ? (currentConvId ??
+        pickConversationForBot(conversations, botId, null, { botName: clickedBot?.name }))
+      : null;
+    const targetConvId = resolveActiveConversationForBot({
       botId,
       conversations,
       threads,
-      currentConversationId: selectedConversationByBot[botId] ?? null,
+      currentConversationId: currentConvId,
+      activeConversationId: activeConvIdOnScreen,
+      threadLastVisitedAtById,
     });
-    if (activeConvId) {
+    const scopedReadConvId = targetConvId ?? currentConvId;
+    markReadNow(
+      clickedBot,
+      scopedReadConvId ? { conversationId: scopedReadConvId } : { syncThreads: false },
+    );
+    clearSessionNavStack();
+    if (targetConvId) {
       setBotvisDraftConversation(botId, false);
-      selectBotvisConversation(botId, activeConvId);
+      selectBotvisConversation(botId, targetConvId);
     }
     selectBotvisBot(botId);
     if (pathname !== "/botvis") {
@@ -479,7 +507,7 @@ function BotvisBotsSidebarSection() {
   };
 
   const startNewChatForBot = (bot: BotRosterItem) => {
-    markReadNow(bot);
+    markReadNow(bot, { syncThreads: false });
     clearSessionNavStack();
     startBotvisNewChat(bot.id);
     if (pathname !== "/botvis") {

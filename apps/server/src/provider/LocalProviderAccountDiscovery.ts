@@ -250,14 +250,13 @@ function collectConfiguredHomes(
     const config = isRecord(entry.config) ? entry.config : undefined;
 
     if (entry.driver === CODEX_DRIVER) {
-      const setupMode = nonEmptyString(config?.setupMode);
       const homePath = nonEmptyString(config?.homePath);
       const shadowHomePath = nonEmptyString(config?.shadowHomePath);
       if (shadowHomePath) {
         register(CODEX_DRIVER, shadowHomePath, instanceId);
       } else if (homePath) {
         register(CODEX_DRIVER, homePath, instanceId);
-      } else if (setupMode !== "managed") {
+      } else {
         register(CODEX_DRIVER, path.join(homeDirectory, ".codex"), instanceId);
       }
     } else if (entry.driver === CLAUDE_DRIVER) {

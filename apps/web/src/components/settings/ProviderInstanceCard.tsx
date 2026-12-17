@@ -80,7 +80,6 @@ import { ProviderAccountQuotaPanel } from "./ProviderAccountQuotaPanel";
 import { RedactedSensitiveText } from "./RedactedSensitiveText";
 import { SettingResetButton, SettingsRow, SettingsSection } from "./settingsLayout";
 import { AcpSessionManagementSection } from "./AcpSessionManagementSection";
-import { readCodexSetupMode } from "./CodexSetupSection.logic";
 import {
   type CustomModelSave,
   customModelsKey,
@@ -1607,9 +1606,7 @@ export function ProviderInstanceCard({
   );
 
   const hasRuntimeSection =
-    (instance.driver === "codex" && readCodexSetupMode(instance.config) === "managed") ||
-    !driverOption ||
-    deriveProviderSettingsFields(driverOption, undefined, m).length > 0;
+    !driverOption || deriveProviderSettingsFields(driverOption, undefined, m).length > 0;
   const hasSessionsSection = environmentId !== undefined && liveProvider?.driver === "acpRegistry";
 
   const selectedSubscriptionPlan = instance.subscriptionPlan?.trim() || "__auto__";

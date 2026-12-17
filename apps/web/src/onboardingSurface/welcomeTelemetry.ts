@@ -66,12 +66,6 @@ export function useWelcomeTelemetry(environmentId: EnvironmentId) {
         authStatus: provider.auth.status,
       });
     },
-    codexModeChosen: (setupMode: "managed" | "existing") =>
-      recordClientEvent(environmentId, {
-        event: "onboarding.agent.action",
-        provider: "codex",
-        action: setupMode === "managed" ? "continue_with_chatgpt" : "use_existing_cli",
-      }),
     /** Start, or Start without an agent: who leaves the page with no agent ready. */
     started: (readyProviders: number) =>
       recordClientEvent(environmentId, {

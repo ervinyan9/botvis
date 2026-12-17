@@ -12,6 +12,7 @@ import {
   ClientSettingsPatch,
   ClientServerSettingsPatch,
   ClaudeSettings,
+  CodexSettings,
   DEFAULT_SERVER_SETTINGS,
   globalIdleCompaction,
   idleCompactionPatch,
@@ -589,5 +590,14 @@ describe("server model preferences", () => {
     const input = { favorites: [], providerModelPreferences: {} };
     expect(encodeServerSettings(decodeServerSettings(input))).toMatchObject(input);
     expect(decodeServerSettingsPatch(input)).toEqual(input);
+  });
+});
+
+describe("CodexSettings", () => {
+  it("normalizes legacy managed setupMode to existing", () => {
+    const decodeCodexSettings = Schema.decodeUnknownSync(CodexSettings);
+    expect(decodeCodexSettings({ setupMode: "managed" }).setupMode).toBe("existing");
+    expect(decodeCodexSettings({ setupMode: "existing" }).setupMode).toBe("existing");
+    expect(decodeCodexSettings({}).setupMode).toBeUndefined();
   });
 });

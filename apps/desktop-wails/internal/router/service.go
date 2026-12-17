@@ -676,12 +676,13 @@ func (s *Service) ListBotRoster(ctx context.Context) ([]domain.BotRosterItem, er
 	type taskSummary struct {
 		id          string
 		botID       string
+		status      string
 		needsAction bool
 	}
 
 	tRows, err := s.st.DB().QueryContext(
 		ctx,
-		`SELECT id, COALESCE(assigned_bot_id, ''), needs_action
+		`SELECT id, COALESCE(assigned_bot_id, ''), status, needs_action
 		 FROM tasks
 		 WHERE archived_at IS NULL AND assigned_bot_id IS NOT NULL AND assigned_bot_id != ''`,
 	)
@@ -692,7 +693,7 @@ func (s *Service) ListBotRoster(ctx context.Context) ([]domain.BotRosterItem, er
 	for tRows.Next() {
 		var ts taskSummary
 		var na int
-		if err := tRows.Scan(&ts.id, &ts.botID, &na); err != nil {
+		if err := tRows.Scan(&ts.id, &ts.botID, &ts.status, &na); err != nil {
 			tRows.Close()
 			return nil, err
 		}
@@ -828,6 +829,11 @@ func (s *Service) ListBotRoster(ctx context.Context) ([]domain.BotRosterItem, er
 			}
 		}
 
+		taskStatusByID := make(map[string]string, len(botTasks))
+		for _, t := range botTasks {
+			taskStatusByID[t.id] = t.status
+		}
+
 		runningCount := 0
 		var lastRunStatus *string
 		var lastCompletedAt *string
@@ -840,7 +846,10 @@ func (s *Service) ListBotRoster(ctx context.Context) ([]domain.BotRosterItem, er
 				lastRunStatus = &st
 			}
 			if r.status == "running" || r.status == "checkpointing" || r.status == "handoff" {
-				runningCount++
+				tStatus := taskStatusByID[r.taskID]
+				if tStatus != "done" && tStatus != "failed" && tStatus != "cancelled" {
+					runningCount++
+				}
 			}
 			if (r.status == "completed" || r.status == "failed") && isValidISOTimestamp(r.completedAt) {
 				lastCompletedAt = pickLaterISOTimestamp(lastCompletedAt, &r.completedAt)
@@ -975,7 +984,7 @@ func (s *Service) loadBotConversationRosterStats(ctx context.Context) (map[strin
 		ctx,
 		`SELECT id, bot_id, updated_at
 		 FROM conversations
-		 WHERE bot_id IS NOT NULL AND bot_id != ''
+		 WHERE bot_id IS NOT NULL AND bot_id != '' AND archived_at IS NULL
 		 ORDER BY updated_at DESC`,
 	)
 	if err != nil {
@@ -1044,7 +1053,15 @@ func (s *Service) loadBotConversationRosterStats(ctx context.Context) (map[strin
 			}
 			msgsByConv[conv.id] = msgs
 
+			// msgs are ordered newest-first (sequence DESC). Once a newer bot reply
+			// has settled, any older orphaned streaming/pending row is superseded.
 			for _, m := range msgs {
+				if m.senderType == "user" || m.senderType == "system" {
+					continue
+				}
+				if m.kind == "status" || m.kind == "event" || m.kind == "task_card" {
+					continue
+				}
 				var meta map[string]any
 				_ = json.Unmarshal([]byte(m.metadata), &meta)
 				status, _ := meta["status"].(string)
@@ -1053,8 +1070,11 @@ func (s *Service) loadBotConversationRosterStats(ctx context.Context) (map[strin
 					streamingConvs[conv.id] = struct{}{}
 				case "pending", "queued":
 					pendingConvs[conv.id] = struct{}{}
+				case "completed", "failed", "cancelled":
+					goto doneConvStatus
 				}
 			}
+		doneConvStatus:
 		}
 
 		stats.streamingCount = len(streamingConvs)

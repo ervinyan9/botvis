@@ -44,7 +44,6 @@ import { productSurface } from "../product/productFlags";
 import { ReopenClosedViewShortcut } from "../components/ReopenClosedViewShortcut";
 import { ProjectCloneToastCoordinator } from "../components/ProjectCloneToastCoordinator";
 import { ConnectDeviceApprovalCoordinator } from "../components/ConnectDeviceApprovalCoordinator";
-import { ChatGptWelcomeCoordinator } from "../components/settings/ChatGptWelcomeCoordinator";
 import { ThemeEditorHost } from "../components/settings/ThemeEditorHost";
 import { appErrorReporter } from "../errorTelemetry";
 import { useAppErrorTelemetrySender } from "../hooks/useAppErrorTelemetrySender";
@@ -244,7 +243,6 @@ function RootRouteBranch() {
 
   return (
     <>
-      <ChatGptWelcomeCoordinator />
       {isWelcome ? (
         <>
           {appHosts}

@@ -824,6 +824,68 @@ func TestListBotRosterIncludesConversationPreviewsAndStreamingState(t *testing.T
 	if found.LastMessageAt == nil || *found.LastMessageAt != msgTime {
 		t.Fatalf("expected LastMessageAt=%q, got %v", msgTime, found.LastMessageAt)
 	}
+
+	// Once a newer completed reply lands in the same conversation, an archived conversation
+	// still has a stale streaming row, and a done task has a stale running row, Running must drop to 0.
+	completedTime := time.Now().UTC().Add(time.Second).Format(time.RFC3339Nano)
+	if _, err := env.st.DB().ExecContext(
+		ctx,
+		`INSERT INTO conversation_messages (id, conversation_id, sequence, sender_type, sender_id, kind, content_ref, content, metadata, created_at)
+		 VALUES ('msg-2', 'conv-ops-1', 2, 'bot', ?, 'text', 'inline', '已完成更新', '{"status":"completed"}', ?)`,
+		bot.ID, completedTime,
+	); err != nil {
+		t.Fatalf("insert completed message: %v", err)
+	}
+	if _, err := env.st.DB().ExecContext(
+		ctx,
+		`INSERT INTO conversations (id, title, scope, bot_id, archived_at, created_at, updated_at)
+		 VALUES ('conv-ops-archived', '已归档', 'bot', ?, ?, ?, ?)`,
+		bot.ID, completedTime, convCreated, completedTime,
+	); err != nil {
+		t.Fatalf("insert archived conversation: %v", err)
+	}
+	if _, err := env.st.DB().ExecContext(
+		ctx,
+		`INSERT INTO conversation_messages (id, conversation_id, sequence, sender_type, sender_id, kind, content_ref, content, metadata, created_at)
+		 VALUES ('msg-arch', 'conv-ops-archived', 1, 'bot', ?, 'text', 'inline', '', '{"status":"streaming"}', ?)`,
+		bot.ID, completedTime,
+	); err != nil {
+		t.Fatalf("insert archived streaming message: %v", err)
+	}
+	if _, err := env.st.DB().ExecContext(
+		ctx,
+		`INSERT INTO tasks (id, title, description, scope, assigned_bot_id, source, status, needs_action, priority, metadata, created_at, updated_at)
+		 VALUES ('task-done-stale-run', 'Done Task', '', 'bot', ?, 'schedule', 'done', 0, 'normal', '{}', ?, ?)`,
+		bot.ID, convCreated, completedTime,
+	); err != nil {
+		t.Fatalf("insert done task: %v", err)
+	}
+	if _, err := env.st.DB().ExecContext(
+		ctx,
+		`INSERT INTO runs (id, task_id, provider, account_id, model, status, created_at, updated_at)
+		 VALUES ('run-stale', 'task-done-stale-run', 'claude', 'acct-1', 'claude-sonnet', 'running', ?, ?)`,
+		convCreated, completedTime,
+	); err != nil {
+		t.Fatalf("insert stale run: %v", err)
+	}
+
+	rosterAfter, err := env.svc.ListBotRoster(ctx)
+	if err != nil {
+		t.Fatalf("ListBotRoster after completion: %v", err)
+	}
+	foundAfter := (*domain.BotRosterItem)(nil)
+	for i := range rosterAfter {
+		if rosterAfter[i].ID == bot.ID {
+			foundAfter = &rosterAfter[i]
+			break
+		}
+	}
+	if foundAfter == nil {
+		t.Fatalf("bot %s not found in roster after completion", bot.ID)
+	}
+	if foundAfter.Running != 0 {
+		t.Fatalf("expected Running=0 after completion/archive/done-task, got %d", foundAfter.Running)
+	}
 }
 
 func TestValidateBotAvatar(t *testing.T) {

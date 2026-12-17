@@ -664,8 +664,6 @@ describe("CodexAdapterV2 fork boundary", () => {
 });
 
 const DEFAULT_CODEX_SETTINGS = Schema.decodeSync(CodexSettings)({});
-const CHATGPT_SHARING_LIMIT_MESSAGE =
-  "stream disconnected before completion: The ChatGPT user has reached their Subscription Sharing usage limit. Ask the user to try again after their usage limit resets or use an API key instead.";
 const CODEX_TEST_MODEL_SELECTION = {
   instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
   model: "gpt-5.4",
@@ -8425,54 +8423,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       expectedClass: "provider_error",
     },
     {
-      name: "chatgpt-workspace-limit",
-      code: "other",
-      details: "subscription_sharing_workplace_individual_usage_limit_exceeded",
-      notification: true,
-      usedBefore: 100,
-      expectedClass: "usage_limit",
-      expectedCode: "subscription_sharing_workplace_individual_usage_limit_exceeded",
-      expectedMessage: "workspace admin",
-    },
-    // regression: #25333 ChatGPT sharing limit prose classifies as a usage limit
-    {
-      name: "chatgpt-sharing-prose-retry",
-      code: "responseStreamDisconnected",
-      errorInfo: { responseStreamDisconnected: { httpStatusCode: null } },
-      message: CHATGPT_SHARING_LIMIT_MESSAGE,
-      notification: true,
-      willRetry: true,
-      usedBefore: 100,
-      expectedClass: "usage_limit",
-      expectedCode: "subscription_sharing_usage_limit_exceeded",
-      expectedMessage: "Usage settings",
-    },
-    {
-      name: "chatgpt-sharing-prose",
-      code: "responseStreamDisconnected",
-      errorInfo: { responseStreamDisconnected: { httpStatusCode: null } },
-      message: CHATGPT_SHARING_LIMIT_MESSAGE,
-      notification: false,
-      resetAfter: true,
-      expectedClass: "usage_limit",
-      expectedCode: "subscription_sharing_usage_limit_exceeded",
-      expectedMessage: "Usage settings",
-    },
-    {
       name: "terminal-disconnection",
       code: "responseStreamDisconnected",
       notification: false,
       terminalMessage: "Connection lost.",
       terminalErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } },
-      expectedClass: "transport_error",
-    },
-    {
-      name: "sharing-code-mention-retry",
-      code: "responseStreamDisconnected",
-      errorInfo: { responseStreamDisconnected: { httpStatusCode: null } },
-      message: "Transport unavailable; this is not subscription_sharing_usage_limit_exceeded.",
-      notification: true,
-      willRetry: true,
       expectedClass: "transport_error",
     },
     ...(
@@ -8881,11 +8836,6 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       }
       if (scenario.name === "retry" || "willRetry" in scenario)
         assert.equal(terminal.retry?.attempt, 1);
-      if ("expectedCode" in scenario && "expectedMessage" in scenario) {
-        assert.equal(terminal.failure.code, scenario.expectedCode);
-        assert.include(terminal.failure.message, scenario.expectedMessage);
-        assert.equal(terminal.failure.resetAt, null);
-      }
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
