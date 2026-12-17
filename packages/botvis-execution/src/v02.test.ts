@@ -1453,4 +1453,69 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
 
     store.close();
   });
+
+  it("persists schedule notifyPolicy, starts silent occurrences quietly, and clears silent on failure", () => {
+    const store = new BotvisProjectionsStore({ now: () => FIXED_NOW });
+    const bot = store.saveBot({
+      id: "bot-monitor",
+      name: "Monitor Bot",
+      enabled: true,
+      role: "domain",
+    });
+    const mainConv = store.inbox.createConversation({
+      title: "Monitor Bot",
+      scope: "bot",
+      botId: bot.id,
+    });
+
+    const silentSchedule = store.schedules.createSchedule({
+      name: "7-server silent check",
+      botId: bot.id,
+      cron: "5 * * * *",
+      promptTemplate: "Check server health silently.",
+      reportConversationId: mainConv.id,
+      notifyPolicy: "on_report",
+    });
+    expect(silentSchedule.notifyPolicy).toBe("on_report");
+    expect(store.schedules.getSchedule(silentSchedule.id)?.notifyPolicy).toBe("on_report");
+
+    const triggered = store.schedules.triggerSchedule(silentSchedule.id, {
+      scheduledAt: "2026-12-17T09:05:00.000Z",
+    });
+    expect(triggered.occurrence.silent).toBe(true);
+    // Upfront trigger card must not be posted to reportConversationId for silent schedules.
+    expect(store.inbox.listConversationMessages(mainConv.id)).toHaveLength(0);
+
+    const silentConvIds = store.schedules.listSilentOccurrenceConversationIds();
+    expect(silentConvIds.has(`conv_sched_${triggered.rootTask!.id}`)).toBe(true);
+    expect(silentConvIds.has(`conv_sched_occ_${triggered.occurrence.id}`)).toBe(true);
+
+    // Explicitly un-silencing removes it from silent conversation IDs.
+    const unsilenced = store.schedules.updateOccurrenceSilent(triggered.occurrence.id, false);
+    expect(unsilenced.silent).toBe(false);
+    expect(
+      store.schedules
+        .listSilentOccurrenceConversationIds()
+        .has(`conv_sched_${triggered.rootTask!.id}`),
+    ).toBe(false);
+
+    // Re-silencing and then failing must automatically force silent=false so failures surface.
+    store.schedules.updateOccurrenceSilent(triggered.occurrence.id, true);
+    const failed = store.schedules.updateOccurrenceStatus(
+      triggered.occurrence.id,
+      "failed",
+      "SSH timeout",
+    );
+    expect(failed.status).toBe("failed");
+    expect(failed.silent).toBe(false);
+
+    // Policy updates persist cleanly.
+    const updatedSchedule = store.schedules.updateSchedule(silentSchedule.id, {
+      notifyPolicy: "on_failure",
+    });
+    expect(updatedSchedule.notifyPolicy).toBe("on_failure");
+    expect(store.schedules.getSchedule(silentSchedule.id)?.notifyPolicy).toBe("on_failure");
+
+    store.close();
+  });
 });

@@ -710,6 +710,7 @@ export interface TaskReadReceipt {
 export type ScheduleConcurrencyPolicy = "allow" | "queue" | "skip";
 export type ScheduleMisfirePolicy = "skip" | "run_once" | "catch_up";
 export type ScheduleProjectScopeMode = "none" | "inherit_bot" | "filter" | "explicit";
+export type ScheduleNotifyPolicy = "always" | "on_report" | "on_failure";
 
 export interface Schedule {
   id: string;
@@ -727,6 +728,7 @@ export interface Schedule {
   inheritBotSkills?: boolean | undefined;
   executorOverride?: DynamicExecutorSpec | null | undefined;
   reportConversationId?: string | null | undefined;
+  notifyPolicy?: ScheduleNotifyPolicy | undefined;
   concurrencyPolicy: ScheduleConcurrencyPolicy;
   misfirePolicy: ScheduleMisfirePolicy;
   maxActiveOccurrences: number;
@@ -749,6 +751,7 @@ export interface ScheduleOccurrence {
   completedAt: string | null;
   status: "pending" | "running" | "completed" | "failed" | "skipped";
   error?: string | null | undefined;
+  silent?: boolean | undefined;
 }
 
 export const RISK_ACTIONS = [

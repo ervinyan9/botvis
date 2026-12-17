@@ -539,4 +539,92 @@ describe("buildAllBotSessionsModel", () => {
     expect(pinnedStatus.compactLabel).toBe("2 未读");
     expect(pinnedStatus.fullLabel).toBe("2 条未读 · 1 个处理中");
   });
+
+  it("hides silent running and completed scheduled runs from All Sessions while surfacing failed runs", () => {
+    const bot = makeBot("bot-ops", "服务器监控");
+    const silentRunningConv = makeConversation(
+      "conv_sched_task-silent-run",
+      "bot-ops",
+      "7 台服务器巡检 · 12-17 17:05",
+      { updatedAt: "2026-12-17T09:05:10.000Z" },
+    );
+    const silentDoneConv = makeConversation(
+      "conv_sched_task-silent-done",
+      "bot-ops",
+      "7 台服务器巡检 · 12-17 15:05",
+      { updatedAt: "2026-12-17T07:06:10.000Z" },
+    );
+    const silentRunningThread = makeThread("conv_sched_task-silent-run", {
+      title: "7 台服务器巡检",
+      runtime: { status: "running", activityStartedAt: "2026-12-17T09:05:00.000Z" } as never,
+      updatedAt: "2026-12-17T09:05:10.000Z",
+    });
+    const taskRuns: SidebarTaskRunItem[] = [
+      {
+        key: "occ:occ-silent-run",
+        source: "botvis",
+        occurrenceId: "occ-silent-run",
+        scheduleId: "sched-srv",
+        scheduleName: "7 台服务器巡检",
+        scheduleCron: "5 * * * *",
+        botId: "bot-ops",
+        botName: "服务器监控",
+        botAvatar: null,
+        status: "running",
+        needsApproval: false,
+        needsInput: false,
+        silent: true,
+        scheduledAt: "2026-12-17T09:05:00.000Z",
+        startedAt: "2026-12-17T09:05:01.000Z",
+        completedAt: null,
+        error: null,
+        summary: null,
+        rootTaskId: "task-silent-run",
+        conversationId: silentRunningConv.id,
+        threadId: silentRunningThread.id,
+        threadLastVisitedAt: null,
+        environmentId: "env-1",
+        hasSession: true,
+      },
+      {
+        key: "occ:occ-silent-done",
+        source: "botvis",
+        occurrenceId: "occ-silent-done",
+        scheduleId: "sched-srv",
+        scheduleName: "7 台服务器巡检",
+        scheduleCron: "5 * * * *",
+        botId: "bot-ops",
+        botName: "服务器监控",
+        botAvatar: null,
+        status: "completed",
+        needsApproval: false,
+        needsInput: false,
+        silent: true,
+        scheduledAt: "2026-12-17T07:05:00.000Z",
+        startedAt: "2026-12-17T07:05:01.000Z",
+        completedAt: "2026-12-17T07:06:10.000Z",
+        error: null,
+        summary: null,
+        rootTaskId: "task-silent-done",
+        conversationId: silentDoneConv.id,
+        threadId: "botvis:conv:conv_sched_task-silent-done",
+        threadLastVisitedAt: null,
+        environmentId: "env-1",
+        hasSession: true,
+      },
+    ];
+
+    const model = buildAllBotSessionsModel({
+      bots: [bot],
+      conversations: [silentRunningConv, silentDoneConv],
+      threads: [silentRunningThread],
+      projects: [],
+      taskRuns,
+      nowMs: NOW_MS,
+    });
+
+    expect(model.items).toEqual([]);
+    expect(model.unreadItems).toEqual([]);
+    expect(model.processingItems).toEqual([]);
+  });
 });

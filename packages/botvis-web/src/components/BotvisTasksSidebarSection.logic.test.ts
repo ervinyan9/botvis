@@ -21,6 +21,7 @@ import {
   getTaskRunActivityAt,
   getTaskRunRetentionCutoffMs,
   groupTaskRunsByDate,
+  isTaskRunSilenced,
   isTaskRunUnread,
   isTaskRunWithinRetentionWindow,
   resolveTaskRunRowStyle,
@@ -1216,5 +1217,95 @@ describe("BotvisTasksSidebarSection.logic", () => {
         now,
       ),
     ).toBe(true);
+  });
+
+  it("hides silent running and completed runs from unread/running badges while retaining them under schedule groups and surfacing failures or approvals", () => {
+    const schedule = makeSchedule({
+      id: "sched-silent",
+      name: "7 台服务器巡检",
+      botId: "bot-ops",
+      notifyPolicy: "on_report",
+    });
+    const { allRuns, scheduleGroups } = buildSidebarTasksModel({
+      schedules: [schedule],
+      occurrences: [
+        makeOccurrence({
+          id: "occ-silent-running",
+          scheduleId: schedule.id,
+          botId: "bot-ops",
+          rootTaskId: "task-silent-running",
+          status: "running",
+          completedAt: null,
+          silent: true,
+          scheduledAt: "2026-12-11T09:05:00.000Z",
+        }),
+        makeOccurrence({
+          id: "occ-silent-done",
+          scheduleId: schedule.id,
+          botId: "bot-ops",
+          rootTaskId: "task-silent-done",
+          status: "completed",
+          silent: true,
+          scheduledAt: "2026-12-11T07:05:00.000Z",
+        }),
+        makeOccurrence({
+          id: "occ-silent-approval",
+          scheduleId: schedule.id,
+          botId: "bot-ops",
+          rootTaskId: "task-silent-approval",
+          status: "running",
+          completedAt: null,
+          silent: true,
+          scheduledAt: "2026-12-11T08:05:00.000Z",
+        }),
+        makeOccurrence({
+          id: "occ-silent-failed",
+          scheduleId: schedule.id,
+          botId: "bot-ops",
+          rootTaskId: "task-silent-failed",
+          status: "failed",
+          error: "Disk > 95%",
+          silent: true,
+          scheduledAt: "2026-12-11T06:05:00.000Z",
+        }),
+      ],
+      bots: [makeBot("bot-ops", "服务器监控")],
+      conversations: [],
+      threads: [
+        {
+          id: "botvis:conv:conv_sched_task-silent-approval",
+          environmentId: "env-1",
+          hasPendingApprovals: true,
+          runtime: { status: "running" },
+        },
+      ],
+      environmentId: "env-1",
+      now: new Date("2026-12-11T10:00:00.000Z"),
+    });
+
+    // Under Schedules tree, all 4 runs remain visible for inspection.
+    expect(scheduleGroups).toHaveLength(1);
+    expect(scheduleGroups[0]?.notifyPolicy).toBe("on_report");
+    expect(scheduleGroups[0]?.runs).toHaveLength(4);
+
+    // Visible Runs list excludes silent running & silent completed runs, but keeps approval & failed.
+    const visibleRuns = allRuns.filter((run) => !isTaskRunSilenced(run));
+    expect(visibleRuns.map((run) => run.occurrenceId)).toEqual([
+      "occ-silent-approval",
+      "occ-silent-failed",
+    ]);
+
+    // Badge counts completely ignore silent running & silent completed runs.
+    const badges = countTaskRunBadgeCounts(allRuns, { localRunReadState: {} });
+    expect(badges).toEqual({
+      pendingApproval: 1,
+      running: 0,
+      unread: 1,
+    });
+
+    const silentDone = allRuns.find((r) => r.occurrenceId === "occ-silent-done")!;
+    expect(isTaskRunUnread(silentDone)).toBe(false);
+    const silentFailed = allRuns.find((r) => r.occurrenceId === "occ-silent-failed")!;
+    expect(isTaskRunUnread(silentFailed)).toBe(true);
   });
 });

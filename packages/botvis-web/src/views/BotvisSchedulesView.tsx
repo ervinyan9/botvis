@@ -24,6 +24,7 @@ import type {
   Schedule,
   ScheduleConcurrencyPolicy,
   ScheduleMisfirePolicy,
+  ScheduleNotifyPolicy,
   ScheduleOccurrence,
   ScheduleOccurrenceStatus,
   ScheduleProjectScopeMode,
@@ -44,6 +45,7 @@ import {
   WebhookEndpointField,
   WebhookDeliveriesDialog,
 } from "~/components/settings/ScheduledTasksSettings";
+import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { Checkbox } from "~/components/ui/checkbox";
 import {
@@ -279,6 +281,7 @@ export function BotvisSchedulesContent({
   const [inheritBotMemory, setInheritBotMemory] = useState(true);
   const [inheritBotSkills, setInheritBotSkills] = useState(true);
   const [selectedProjectIds, setSelectedProjectIds] = useState<string[]>([]);
+  const [notifyPolicy, setNotifyPolicy] = useState<ScheduleNotifyPolicy>("always");
   const [concurrencyPolicy, setConcurrencyPolicy] = useState<ScheduleConcurrencyPolicy>("skip");
   const [misfirePolicy, setMisfirePolicy] = useState<ScheduleMisfirePolicy>("run_once");
   const [maxActiveOccurrences, setMaxActiveOccurrences] = useState(1);
@@ -400,6 +403,7 @@ export function BotvisSchedulesContent({
           selectionToExecutorOverride(createExecutorSelection, executorCtx.entries, null),
           createPermissionMode,
         ),
+        notifyPolicy,
         concurrencyPolicy,
         misfirePolicy,
         maxActiveOccurrences: Math.max(1, Math.trunc(maxActiveOccurrences)),
@@ -623,6 +627,7 @@ export function BotvisSchedulesContent({
         inheritBotMemory: botvisEditDraft.inheritBotMemory,
         inheritBotSkills: botvisEditDraft.inheritBotSkills,
         executorOverride: botvisEditDraft.executorOverride,
+        notifyPolicy: botvisEditDraft.notifyPolicy,
         concurrencyPolicy: botvisEditDraft.concurrencyPolicy,
         misfirePolicy: botvisEditDraft.misfirePolicy,
         maxActiveOccurrences: Math.max(1, Math.trunc(botvisEditDraft.maxActiveOccurrences)),
@@ -1079,6 +1084,17 @@ export function BotvisSchedulesContent({
     }
   };
 
+  const formatNotifyPolicy = (policy: ScheduleNotifyPolicy | undefined): string => {
+    switch (policy) {
+      case "on_report":
+        return t("Silent unless report", "静默（仅异常/汇报提醒）");
+      case "on_failure":
+        return t("Silent unless failed", "静默（仅失败提醒）");
+      default:
+        return t("Always notify", "每次提醒");
+    }
+  };
+
   const selectedBotLabel = useMemo(() => {
     const bot = bots.find((b) => b.id === botId);
     if (!bot) return t("Create a Bot first", "请先创建一个 Bot");
@@ -1447,6 +1463,33 @@ export function BotvisSchedulesContent({
                   onChange={(e) => setMaxActiveOccurrences(Number(e.target.value) || 1)}
                 />
               </label>
+            </div>
+
+            <div className="space-y-1 sm:col-span-2">
+              <span className="block text-[11px] font-medium text-foreground">
+                {t("Notification Mode", "提醒方式")}
+              </span>
+              <Select
+                value={notifyPolicy}
+                onValueChange={(value) => {
+                  if (value) setNotifyPolicy(value as ScheduleNotifyPolicy);
+                }}
+              >
+                <SelectTrigger size="compact" aria-label={t("Notification Mode", "提醒方式")}>
+                  <SelectValue>{formatNotifyPolicy(notifyPolicy)}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="start" alignItemWithTrigger={false}>
+                  <SelectItem hideIndicator value="always">
+                    {formatNotifyPolicy("always")}
+                  </SelectItem>
+                  <SelectItem hideIndicator value="on_report">
+                    {formatNotifyPolicy("on_report")}
+                  </SelectItem>
+                  <SelectItem hideIndicator value="on_failure">
+                    {formatNotifyPolicy("on_failure")}
+                  </SelectItem>
+                </SelectPopup>
+              </Select>
             </div>
 
             <label className="space-y-1 sm:col-span-2">
@@ -2788,6 +2831,44 @@ export function BotvisSchedulesContent({
                       </label>
                     </div>
 
+                    <div className="space-y-1">
+                      <span className="block text-[11px] font-medium text-foreground">
+                        {t("Notification Mode", "提醒方式")}
+                      </span>
+                      <Select
+                        value={botvisEditDraft.notifyPolicy}
+                        onValueChange={(value) => {
+                          if (value) {
+                            setBotvisEditDraft((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    notifyPolicy: value as ScheduleNotifyPolicy,
+                                  }
+                                : prev,
+                            );
+                          }
+                        }}
+                      >
+                        <SelectTrigger size="sm">
+                          <SelectValue>
+                            {formatNotifyPolicy(botvisEditDraft.notifyPolicy)}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup>
+                          <SelectItem hideIndicator value="always">
+                            {formatNotifyPolicy("always")}
+                          </SelectItem>
+                          <SelectItem hideIndicator value="on_report">
+                            {formatNotifyPolicy("on_report")}
+                          </SelectItem>
+                          <SelectItem hideIndicator value="on_failure">
+                            {formatNotifyPolicy("on_failure")}
+                          </SelectItem>
+                        </SelectPopup>
+                      </Select>
+                    </div>
+
                     {botvisEditDraft.projectScopeMode === "filter" ? (
                       <label className="space-y-1 sm:col-span-2">
                         <span className="text-[11px] font-medium text-foreground">
@@ -2964,6 +3045,9 @@ export function BotvisSchedulesContent({
                     compact
                   />
                   <span>
+                    {t("notify", "提醒")}: {formatNotifyPolicy(selectedSchedule.notifyPolicy)}
+                  </span>
+                  <span>
                     {t("concurrency", "并发")}: {selectedSchedule.concurrencyPolicy}
                   </span>
                   <span>
@@ -3015,6 +3099,11 @@ export function BotvisSchedulesContent({
                                 className={`size-1.5 shrink-0 rounded-full ${occurrenceDotClass(occ.status)}`}
                               />
                               <OccurrenceStatusBadge status={occ.status} />
+                              {occ.silent && occ.status !== "failed" ? (
+                                <Badge size="sm" variant="outline">
+                                  {t("Silent", "静默")}
+                                </Badge>
+                              ) : null}
                             </div>
                           </td>
                           <td className="max-w-52 py-2.5 pr-3">

@@ -4215,12 +4215,37 @@ function formatScheduleRunStamp(isoTimestamp: string): string {
 
 type Automation = Pick<
   Schedule,
-  "id" | "name" | "botId" | "promptTemplate" | "reportConversationId" | "executorOverride"
+  | "id"
+  | "name"
+  | "botId"
+  | "promptTemplate"
+  | "reportConversationId"
+  | "executorOverride"
+  | "notifyPolicy"
 >;
 type AutomationRun = Pick<
   ScheduleOccurrence,
   "id" | "resolvedProjectIds" | "contextSummary" | "scheduledAt"
 >;
+
+const SILENT_SCHEDULE_REPLY_RE = /^\[?(?:SILENT|NO_REPORT|NO_REPLY)\]?[.!。！\s]*$/i;
+
+export function isSilentScheduleReply(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+  return SILENT_SCHEDULE_REPLY_RE.test(trimmed);
+}
+
+export function appendSilentReportGuidance(prompt: string): string {
+  return [
+    prompt,
+    "",
+    "[Botvis Silent Schedule Protocol]",
+    "This schedule runs silently and only alerts the user when there is an issue, anomaly, or actionable update.",
+    "If everything is normal and requires no user feedback or attention, reply with exactly [SILENT] (or leave your reply empty).",
+    "Only output a report when something needs the user's attention.",
+  ].join("\n");
+}
 
 function resolveScheduleReportConversationId(cp: BotvisControlPlane, schedule: Automation): string {
   const allConversations = cp.store.inbox.listConversations();
@@ -4455,16 +4480,33 @@ export const launchBotvisScheduleOccurrence = Effect.fn(
     botId: schedule.botId,
   });
 
-  ensureScheduleTriggerCardInReportConversation({
-    cp,
-    reportConversationId,
-    childConversationId,
-    schedule,
-    occurrence,
-    rootTask,
-  });
+  const notifyPolicy = schedule.notifyPolicy ?? "always";
+  const startsSilent = !input.webhook && notifyPolicy !== "always";
+  const setOccurrenceSilent = (silent: boolean) => {
+    if (input.webhook) return;
+    if (!cp.store.schedules.getScheduleOccurrence(occurrence.id)) return;
+    const updatedOcc = cp.store.schedules.updateOccurrenceSilent(occurrence.id, silent);
+    cp.publishDomainEvent("schedule", updatedOcc.scheduleId, "schedule.occurrence_updated", {
+      occurrence: updatedOcc,
+    });
+  };
+
+  if (!startsSilent) {
+    ensureScheduleTriggerCardInReportConversation({
+      cp,
+      reportConversationId,
+      childConversationId,
+      schedule,
+      occurrence,
+      rootTask,
+    });
+  }
 
   const promptBody = schedule.promptTemplate.trim() || schedule.name;
+  const executionPrompt =
+    notifyPolicy === "on_report" && !input.webhook
+      ? appendSilentReportGuidance(promptBody)
+      : promptBody;
 
   const userMessage = cp.store.inbox.addConversationMessage({
     conversationId: childConversationId,
@@ -4525,7 +4567,7 @@ export const launchBotvisScheduleOccurrence = Effect.fn(
     conversationId: childConversationId,
     replyMessageId: pendingReply.id,
     bot,
-    userContent: promptBody,
+    userContent: executionPrompt,
     hintProjects,
     webhook: input.webhook,
     modelDefaults: input.webhook ? "bot" : "system",
@@ -4536,23 +4578,39 @@ export const launchBotvisScheduleOccurrence = Effect.fn(
     onComplete: (outcome) => {
       try {
         activeScheduleTaskIds.delete(rootTask.id);
-        const summary = outcome.text.trim().slice(0, 240);
+        const rawSummary = outcome.text.trim().slice(0, 240);
+        const replyIsSilent = isSilentScheduleReply(outcome.text);
+        const summary = replyIsSilent ? "" : rawSummary;
         if (outcome.status === "completed") {
+          const shouldRemainSilent =
+            !input.webhook &&
+            (notifyPolicy === "on_failure" || (notifyPolicy === "on_report" && replyIsSilent));
           if (summary) {
             patchTaskMetadata(cp, rootTask.id, { resultSummary: summary });
           }
-          postScheduleOutcomeReminder({
-            cp,
-            reportConversationId,
-            childConversationId,
-            schedule,
-            occurrence,
-            rootTask,
-            status: "completed",
-            summary,
-          });
-          safeTransitionTaskStatus(cp, rootTask.id, "done");
+          if (shouldRemainSilent) {
+            setOccurrenceSilent(true);
+            safeTransitionTaskStatus(cp, rootTask.id, "done");
+          } else {
+            if (startsSilent) {
+              setOccurrenceSilent(false);
+            }
+            postScheduleOutcomeReminder({
+              cp,
+              reportConversationId,
+              childConversationId,
+              schedule,
+              occurrence,
+              rootTask,
+              status: "completed",
+              summary,
+            });
+            safeTransitionTaskStatus(cp, rootTask.id, "done");
+          }
         } else {
+          if (startsSilent) {
+            setOccurrenceSilent(false);
+          }
           const errMsg =
             outcome.error === "timeout"
               ? "Scheduled run timed out"
@@ -4584,6 +4642,9 @@ export const launchBotvisScheduleOccurrence = Effect.fn(
 
   if (!launched) {
     activeScheduleTaskIds.delete(rootTask.id);
+    if (startsSilent) {
+      setOccurrenceSilent(false);
+    }
     const errMsg = "No available model provider configured to run schedule";
     cp.store.inbox.updateConversationMessage(pendingReply.id, {
       content: errMsg,

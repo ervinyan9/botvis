@@ -870,3 +870,54 @@ func TestUpdateScheduleClearExecutorOverride(t *testing.T) {
 		t.Fatalf("expected executorOverride to be cleared to nil, got %+v", cleared.ExecutorOverride)
 	}
 }
+
+func TestScheduleNotifyPolicyAndSilentOccurrence(t *testing.T) {
+	ctx := context.Background()
+	st := openSchedulerTestStore(t)
+	defer st.Close()
+	inboxSvc := inbox.NewService(st)
+	svc := NewService(st, inboxSvc)
+
+	sched, err := svc.CreateSchedule(ctx, domain.CreateScheduleInput{
+		Name:           "Silent server monitor",
+		PromptTemplate: "Check 7 servers",
+		Cron:           "5 * * * *",
+		Timezone:       "UTC",
+		BotID:          "bot-ops",
+		NotifyPolicy:   "on_report",
+	})
+	if err != nil {
+		t.Fatalf("CreateSchedule: %v", err)
+	}
+	if sched.NotifyPolicy != "on_report" {
+		t.Fatalf("expected notifyPolicy=on_report, got %q", sched.NotifyPolicy)
+	}
+
+	trig, err := svc.TriggerSchedule(ctx, sched.ID, domain.TriggerScheduleInput{
+		ScheduledAt: "2026-12-17T09:05:00Z",
+	})
+	if err != nil {
+		t.Fatalf("TriggerSchedule: %v", err)
+	}
+	if !trig.Occurrence.Silent {
+		t.Fatalf("expected triggered occurrence for on_report schedule to start silent")
+	}
+
+	nextPolicy := "on_failure"
+	updated, err := svc.UpdateSchedule(ctx, sched.ID, domain.UpdateScheduleInput{
+		NotifyPolicy: &nextPolicy,
+	})
+	if err != nil {
+		t.Fatalf("UpdateSchedule: %v", err)
+	}
+	if updated.NotifyPolicy != "on_failure" {
+		t.Fatalf("expected notifyPolicy=on_failure, got %q", updated.NotifyPolicy)
+	}
+
+	invalid := "invalid_mode"
+	if _, err := svc.UpdateSchedule(ctx, sched.ID, domain.UpdateScheduleInput{
+		NotifyPolicy: &invalid,
+	}); err == nil {
+		t.Fatalf("expected validation error for invalid notifyPolicy")
+	}
+}

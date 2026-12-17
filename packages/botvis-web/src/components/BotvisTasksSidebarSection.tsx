@@ -13,6 +13,7 @@ import { minuteTick } from "@t3tools/client-runtime/clock";
 import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
 import {
   ArrowUpRightIcon,
+  BellOffIcon,
   BotIcon,
   CalendarClockIcon,
   CheckCheckIcon,
@@ -86,6 +87,7 @@ import {
   formatRunTimeOnly,
   getTaskRunActivityAt,
   groupTaskRunsByDate,
+  isTaskRunSilenced,
   isTaskRunUnread,
   resolveTaskRunRowStyle,
   TASKS_SIDEBAR_LIST_MODE_STORAGE_KEY,
@@ -242,22 +244,29 @@ function ScheduleHealthDot({ group }: { readonly group: SidebarScheduleGroup }) 
 function getRunStatusLabel(
   status: ScheduleOccurrenceStatus,
   t: (en: string, zh: string) => string,
-  options?: { readonly needsApproval?: boolean; readonly needsInput?: boolean },
+  options?: {
+    readonly needsApproval?: boolean;
+    readonly needsInput?: boolean;
+    readonly silent?: boolean;
+  },
 ): string {
   if (options?.needsApproval) return t("Needs approval", "等待我批准");
   if (options?.needsInput) return t("Needs input", "等待我回复");
-  switch (status) {
-    case "running":
-      return t("Running", "运行中");
-    case "failed":
-      return t("Failed", "失败");
-    case "completed":
-      return t("Done", "成功");
-    case "pending":
-      return t("Queued", "排队中");
-    case "skipped":
-      return t("Skipped", "已跳过");
-  }
+  const base = (() => {
+    switch (status) {
+      case "running":
+        return t("Running", "运行中");
+      case "failed":
+        return t("Failed", "失败");
+      case "completed":
+        return t("Done", "成功");
+      case "pending":
+        return t("Queued", "排队中");
+      case "skipped":
+        return t("Skipped", "已跳过");
+    }
+  })();
+  return options?.silent ? `${base} · ${t("Silent", "静默")}` : base;
 }
 
 function localDayStart() {
@@ -425,9 +434,14 @@ export function BotvisTasksSidebarSection() {
     return initial;
   }, [scheduleGroups]);
 
-  const counts = useMemo(() => computeTaskRunCounts(allRuns, new Date(today)), [allRuns, today]);
+  const visibleRuns = useMemo(() => allRuns.filter((run) => !isTaskRunSilenced(run)), [allRuns]);
+
+  const counts = useMemo(
+    () => computeTaskRunCounts(visibleRuns, new Date(today)),
+    [visibleRuns, today],
+  );
   const { clearableUnreadCount, hasUnreadFailedRun, clearAllAlerts } = useClearTaskRunAlerts({
-    allRuns,
+    allRuns: visibleRuns,
     threads,
     hostTasks: hostTasksQuery.data?.tasks,
   });
@@ -450,12 +464,12 @@ export function BotvisTasksSidebarSection() {
 
   const filteredRuns = useMemo(
     () =>
-      filterTaskRuns(allRuns, {
+      filterTaskRuns(visibleRuns, {
         statusFilter,
         botIdFilter: activeBotFilter?.id ?? null,
         searchQuery,
       }),
-    [activeBotFilter?.id, allRuns, searchQuery, statusFilter],
+    [activeBotFilter?.id, visibleRuns, searchQuery, statusFilter],
   );
 
   const dateGroups = useMemo(
@@ -1814,6 +1828,16 @@ export function BotvisTasksSidebarSection() {
                               >
                                 {group.name}
                               </span>
+                              {(group.notifyPolicy ?? "always") !== "always" ? (
+                                <BellOffIcon
+                                  aria-label={
+                                    group.notifyPolicy === "on_failure"
+                                      ? t("Silent unless failed", "静默执行（仅失败提醒）")
+                                      : t("Silent unless report", "静默执行（仅异常/汇报提醒）")
+                                  }
+                                  className="size-3 shrink-0 text-sidebar-muted-foreground/70"
+                                />
+                              ) : null}
                             </div>
 
                             <div className="flex shrink-0 items-center gap-1 transition-opacity group-hover/sched-row:opacity-0">
@@ -1980,6 +2004,7 @@ export function BotvisTasksSidebarSection() {
                                         {getRunStatusLabel(run.status, t, {
                                           needsApproval: run.needsApproval,
                                           needsInput: run.needsInput,
+                                          silent: isTaskRunSilenced(run),
                                         })}
                                       </span>
                                       <span className="flex shrink-0 items-center gap-1 font-mono text-[10px] tabular-nums text-sidebar-muted-foreground">

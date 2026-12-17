@@ -11,6 +11,7 @@ import {
   buildTaskRunsReadBatch,
   buildUndoClearTaskRunsBatch,
   collectClearableUnreadTaskRuns,
+  isTaskRunSilenced,
   isTaskRunUnread,
   type TaskRunLocalReadOverride,
 } from "@t3tools/client-runtime/state/task-run-badges";
@@ -463,14 +464,15 @@ export function SchedulesTabScreen(
         })
       : { allRuns: [], runsByScheduleKey: new Map<string, ReadonlyArray<MobileScheduleRunItem>>() };
 
-  const clearableUnreadRuns = collectClearableUnreadTaskRuns(allRuns, {
+  const visibleRuns = allRuns.filter((run) => !isTaskRunSilenced(run));
+  const clearableUnreadRuns = collectClearableUnreadTaskRuns(visibleRuns, {
     localRunReadState,
   });
   const clearableUnreadCount = clearableUnreadRuns.length;
   const hasUnreadFailedRun = clearableUnreadRuns.some((run) => run.status === "failed");
 
-  const runSummary = summarizeMobileScheduleRuns(allRuns, nowDate);
-  const filteredRuns = filterMobileScheduleRuns(allRuns, runFilter, searchQuery);
+  const runSummary = summarizeMobileScheduleRuns(visibleRuns, nowDate);
+  const filteredRuns = filterMobileScheduleRuns(visibleRuns, runFilter, searchQuery);
   const runRows = buildMobileRunListRows(filteredRuns, locale, nowDate);
 
   const listRows: ReadonlyArray<SchedulesTabListRow> =

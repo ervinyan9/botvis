@@ -132,6 +132,7 @@ import {
   type BotScheduleDraft,
   type BotScheduleMisfirePolicy,
   type BotScheduleMode,
+  type BotScheduleNotifyPolicy,
   type BotScheduleProjectScopeMode,
   type DraftState,
   type ScheduleMode,
@@ -224,6 +225,12 @@ const BOT_MISFIRE_LABELS: Record<BotScheduleMisfirePolicy, string> = {
   catch_up: msg("Catch up"),
 };
 
+const BOT_NOTIFY_POLICY_LABELS: Record<BotScheduleNotifyPolicy, string> = {
+  always: msg("Always notify"),
+  on_report: msg("Silent unless report"),
+  on_failure: msg("Silent unless failed"),
+};
+
 function createEmptyBotDraft(defaultBotId = ""): BotScheduleDraft {
   return {
     editingId: null,
@@ -243,6 +250,7 @@ function createEmptyBotDraft(defaultBotId = ""): BotScheduleDraft {
     inheritBotMemory: true,
     inheritBotSkills: true,
     modelKey: "",
+    notifyPolicy: "always",
     concurrencyPolicy: "skip",
     misfirePolicy: "run_once",
     maxActiveOccurrences: "1",
@@ -2140,6 +2148,7 @@ function ScheduledTaskEditorForm({
           inheritBotMemory: botDraft.inheritBotMemory,
           inheritBotSkills: botDraft.inheritBotSkills,
           executorOverride,
+          notifyPolicy: botDraft.notifyPolicy,
           concurrencyPolicy: botDraft.concurrencyPolicy,
           misfirePolicy: botDraft.misfirePolicy,
           maxActiveOccurrences: maxActive,
@@ -2159,6 +2168,7 @@ function ScheduledTaskEditorForm({
           inheritBotMemory: botDraft.inheritBotMemory,
           inheritBotSkills: botDraft.inheritBotSkills,
           executorOverride,
+          notifyPolicy: botDraft.notifyPolicy,
           concurrencyPolicy: botDraft.concurrencyPolicy,
           misfirePolicy: botDraft.misfirePolicy,
           maxActiveOccurrences: maxActive,
@@ -3048,6 +3058,47 @@ function ScheduledTaskEditorForm({
                   </>
                 )}
               </div>
+
+              {!botHook && (
+                <Field
+                  label={gt("Notification mode")}
+                  htmlFor="bot-schedule-notify-policy"
+                  hint={gt(
+                    "Silent runs stay hidden from Runs and unread badges while still appearing under Schedules, unless they report an issue, fail, or need approval.",
+                  )}
+                >
+                  <Select
+                    value={botDraft.notifyPolicy}
+                    onValueChange={(value) => {
+                      if (value) {
+                        setBotDraft((current) => ({
+                          ...current,
+                          notifyPolicy: value as BotScheduleNotifyPolicy,
+                        }));
+                      }
+                    }}
+                  >
+                    <SelectTrigger size="sm" id="bot-schedule-notify-policy">
+                      <SelectValue>
+                        {messages(BOT_NOTIFY_POLICY_LABELS[botDraft.notifyPolicy])}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup>
+                      {(
+                        [
+                          "always",
+                          "on_report",
+                          "on_failure",
+                        ] as ReadonlyArray<BotScheduleNotifyPolicy>
+                      ).map((policy) => (
+                        <SelectItem key={policy} value={policy}>
+                          {messages(BOT_NOTIFY_POLICY_LABELS[policy])}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                </Field>
+              )}
 
               <div className="flex items-center justify-between gap-4">
                 <div className="min-w-0 space-y-1">

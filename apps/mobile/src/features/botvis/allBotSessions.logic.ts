@@ -7,6 +7,7 @@ import {
 } from "@t3tools/client-runtime/state/workspace-badges";
 import {
   getTaskRunActivityAt,
+  isTaskRunSilenced,
   isTaskRunUnread,
   type TaskRunLocalReadOverride,
 } from "@t3tools/client-runtime/state/task-run-badges";
@@ -650,8 +651,11 @@ export function buildMobileAllBotSessionsModel(
 
   for (const run of scheduleRuns) {
     if (environmentId !== null && run.environmentId !== environmentId) continue;
-    if (run.status === "skipped") {
+    if (run.status === "skipped" || isTaskRunSilenced(run)) {
       if (run.conversationId) skippedScheduleConvIds.add(run.conversationId);
+      if (run.rootTaskId) skippedScheduleConvIds.add(`conv_sched_${run.rootTaskId}`);
+      if (run.occurrenceId) skippedScheduleConvIds.add(`conv_sched_occ_${run.occurrenceId}`);
+      if (run.threadId) supersededScheduleThreadKeys.add(`${run.environmentId}:${run.threadId}`);
       continue;
     }
     if (
@@ -677,7 +681,7 @@ export function buildMobileAllBotSessionsModel(
   }
   for (const run of scheduleRuns) {
     if (environmentId !== null && run.environmentId !== environmentId) continue;
-    if (run.status === "skipped" || keptRunKeys.has(run.key)) continue;
+    if (run.status === "skipped" || isTaskRunSilenced(run) || keptRunKeys.has(run.key)) continue;
     if (run.conversationId) supersededScheduleConvIds.add(run.conversationId);
     if (run.threadId) supersededScheduleThreadKeys.add(`${run.environmentId}:${run.threadId}`);
   }

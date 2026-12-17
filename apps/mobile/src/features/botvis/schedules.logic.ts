@@ -432,6 +432,7 @@ export function buildScheduleChildConversationId(rootTaskId: string): string {
 export interface MobileScheduleRunItem {
   readonly needsApproval: boolean;
   readonly needsInput: boolean;
+  readonly silent?: boolean | undefined;
   readonly threadLastVisitedAt: string | null;
   readonly key: string;
   readonly kind: "bot" | "project";
@@ -630,6 +631,7 @@ export function collectMobileScheduleRuns(input: MobileScheduleRunsInput): Mobil
       botId,
       botAvatar: botId ? (botAvatarById?.get(botId) ?? null) : null,
       status,
+      silent: Boolean(occ.silent) && status !== "failed",
       scheduledAt: occ.scheduledAt,
       startedAt: occ.startedAt ?? null,
       completedAt: occ.completedAt ?? null,

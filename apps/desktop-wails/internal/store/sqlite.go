@@ -285,6 +285,7 @@ CREATE TABLE IF NOT EXISTS schedules (
   inherit_bot_skills INTEGER NOT NULL DEFAULT 1,
   executor_override_json TEXT,
   report_conversation_id TEXT,
+  notify_policy TEXT NOT NULL DEFAULT 'always',
   concurrency_policy TEXT NOT NULL DEFAULT 'skip',
   misfire_policy TEXT NOT NULL DEFAULT 'run_once',
   max_active_occurrences INTEGER NOT NULL DEFAULT 1,
@@ -308,6 +309,7 @@ CREATE TABLE IF NOT EXISTS schedule_occurrences (
   completed_at TEXT,
   status TEXT NOT NULL,
   error TEXT,
+  silent INTEGER NOT NULL DEFAULT 0,
   FOREIGN KEY (schedule_id) REFERENCES schedules(id) ON DELETE CASCADE
 );
 
@@ -978,9 +980,11 @@ func migrateV1ToV2(ctx context.Context, db *sql.DB) error {
 		{"schedules", "inherit_bot_skills", "ALTER TABLE schedules ADD COLUMN inherit_bot_skills INTEGER NOT NULL DEFAULT 1"},
 		{"schedules", "executor_override_json", "ALTER TABLE schedules ADD COLUMN executor_override_json TEXT"},
 		{"schedules", "report_conversation_id", "ALTER TABLE schedules ADD COLUMN report_conversation_id TEXT"},
+		{"schedules", "notify_policy", "ALTER TABLE schedules ADD COLUMN notify_policy TEXT NOT NULL DEFAULT 'always'"},
 		{"schedule_occurrences", "bot_id", "ALTER TABLE schedule_occurrences ADD COLUMN bot_id TEXT"},
 		{"schedule_occurrences", "resolved_project_ids", `ALTER TABLE schedule_occurrences ADD COLUMN resolved_project_ids TEXT NOT NULL DEFAULT '[]'`},
 		{"schedule_occurrences", "context_summary", "ALTER TABLE schedule_occurrences ADD COLUMN context_summary TEXT"},
+		{"schedule_occurrences", "silent", "ALTER TABLE schedule_occurrences ADD COLUMN silent INTEGER NOT NULL DEFAULT 0"},
 		{"runs", "executor_spec_json", "ALTER TABLE runs ADD COLUMN executor_spec_json TEXT"},
 		{"conversations", "archived_at", "ALTER TABLE conversations ADD COLUMN archived_at TEXT"},
 		{"conversations", "compacted_at", "ALTER TABLE conversations ADD COLUMN compacted_at TEXT"},

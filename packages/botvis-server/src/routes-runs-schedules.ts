@@ -6,6 +6,7 @@ import {
   type DynamicExecutorSpec,
   type ScheduleConcurrencyPolicy,
   type ScheduleMisfirePolicy,
+  type ScheduleNotifyPolicy,
   type ScheduleProjectScopeMode,
 } from "@botvis/contracts";
 import * as Effect from "effect/Effect";
@@ -182,6 +183,7 @@ export const BOTVIS_RUN_SCHEDULE_ROUTES: ReadonlyArray<HttpRouteContribution> = 
         inheritBotSkills?: boolean;
         executorOverride?: DynamicExecutorSpec | null;
         reportConversationId?: string | null;
+        notifyPolicy?: ScheduleNotifyPolicy;
         concurrencyPolicy?: ScheduleConcurrencyPolicy;
         misfirePolicy?: ScheduleMisfirePolicy;
         maxActiveOccurrences?: number;
@@ -210,6 +212,7 @@ export const BOTVIS_RUN_SCHEDULE_ROUTES: ReadonlyArray<HttpRouteContribution> = 
           inheritBotSkills: body.inheritBotSkills,
           executorOverride: body.executorOverride ?? null,
           reportConversationId: body.reportConversationId ?? null,
+          notifyPolicy: body.notifyPolicy,
           concurrencyPolicy: body.concurrencyPolicy,
           misfirePolicy: body.misfirePolicy,
           maxActiveOccurrences: body.maxActiveOccurrences,
@@ -240,6 +243,7 @@ export const BOTVIS_RUN_SCHEDULE_ROUTES: ReadonlyArray<HttpRouteContribution> = 
       inheritBotSkills?: boolean;
       executorOverride?: DynamicExecutorSpec | null;
       reportConversationId?: string | null;
+      notifyPolicy?: ScheduleNotifyPolicy;
       concurrencyPolicy?: ScheduleConcurrencyPolicy;
       misfirePolicy?: ScheduleMisfirePolicy;
       maxActiveOccurrences?: number;
@@ -276,6 +280,7 @@ export const BOTVIS_RUN_SCHEDULE_ROUTES: ReadonlyArray<HttpRouteContribution> = 
         inheritBotSkills: body.inheritBotSkills,
         executorOverride: body.executorOverride ?? null,
         reportConversationId: body.reportConversationId ?? null,
+        notifyPolicy: body.notifyPolicy,
         concurrencyPolicy: body.concurrencyPolicy,
         misfirePolicy: body.misfirePolicy,
         maxActiveOccurrences: body.maxActiveOccurrences,

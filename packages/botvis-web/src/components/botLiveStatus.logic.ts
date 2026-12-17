@@ -168,6 +168,7 @@ export interface MergeBotsWithLiveThreadsInput {
   readonly conversations: ReadonlyArray<Pick<Conversation, "id" | "botId" | "title">>;
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
   readonly livePreviewByThreadKey?: Readonly<Record<string, string | null>> | undefined;
+  readonly silentConversationIds?: ReadonlySet<string> | undefined;
 }
 
 const RAW_INTERNAL_THREAD_TITLE_RE = /^(?:thread\s+)?botvis:conv:/i;
@@ -190,7 +191,7 @@ interface LiveBotThreadAggregate {
 export function mergeBotsWithLiveThreads(
   input: MergeBotsWithLiveThreadsInput,
 ): ReadonlyArray<BotRosterItem> {
-  const { bots, conversations, threads, livePreviewByThreadKey } = input;
+  const { bots, conversations, threads, livePreviewByThreadKey, silentConversationIds } = input;
   if (bots.length === 0 || threads.length === 0) {
     return bots;
   }
@@ -237,12 +238,15 @@ export function mergeBotsWithLiveThreads(
     const botId = botIdByConvId.get(convId);
     if (!botId) continue;
 
-    const agg = getOrCreate(botId);
-    const runtimeStatus = thread.runtime?.status ?? null;
     const attention =
       thread.hasPendingApprovals ||
       thread.hasPendingUserInput ||
       thread.pendingSubagentRequest != null;
+    if (!attention && silentConversationIds?.has(convId)) {
+      continue;
+    }
+    const agg = getOrCreate(botId);
+    const runtimeStatus = thread.runtime?.status ?? null;
     const running =
       !attention && isThreadStatusRunning(runtimeStatus) && thread.blockedOnThreadWait !== true;
     const waiting =

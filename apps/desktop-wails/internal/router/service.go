@@ -800,7 +800,12 @@ func (s *Service) ListBotRoster(ctx context.Context) ([]domain.BotRosterItem, er
 		return nil, err
 	}
 
-	convStatsByBot, err := s.loadBotConversationRosterStats(ctx)
+	silentConvIDs, err := s.loadSilentScheduleConvIDs(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	convStatsByBot, err := s.loadBotConversationRosterStats(ctx, silentConvIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -813,8 +818,11 @@ func (s *Service) ListBotRoster(ctx context.Context) ([]domain.BotRosterItem, er
 		unread := 0
 		needsAction := 0
 		for _, t := range botTasks {
-			if _, isRead := readSet[t.id]; !isRead {
-				unread++
+			_, isSilentTask := silentConvIDs["conv_sched_"+t.id]
+			if !isSilentTask {
+				if _, isRead := readSet[t.id]; !isRead {
+					unread++
+				}
 			}
 			if t.needsAction {
 				needsAction++
@@ -839,6 +847,9 @@ func (s *Service) ListBotRoster(ctx context.Context) ([]domain.BotRosterItem, er
 		var lastCompletedAt *string
 		for _, r := range runs {
 			if _, ok := botTaskSet[r.taskID]; !ok {
+				continue
+			}
+			if _, isSilentTask := silentConvIDs["conv_sched_"+r.taskID]; isSilentTask {
 				continue
 			}
 			if lastRunStatus == nil {
@@ -973,7 +984,32 @@ func extractProcessStepPreviewFromMeta(meta map[string]any) string {
 	return ""
 }
 
-func (s *Service) loadBotConversationRosterStats(ctx context.Context) (map[string]*botConversationRosterStats, error) {
+func (s *Service) loadSilentScheduleConvIDs(ctx context.Context) (map[string]struct{}, error) {
+	silentSet := map[string]struct{}{}
+	rows, err := s.st.DB().QueryContext(
+		ctx,
+		`SELECT id, root_task_id FROM schedule_occurrences WHERE silent = 1 AND status != 'failed'`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query silent schedule occurrences: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var occID, rootTaskID sql.NullString
+		if err := rows.Scan(&occID, &rootTaskID); err != nil {
+			return nil, err
+		}
+		if occID.Valid && strings.TrimSpace(occID.String) != "" {
+			silentSet["conv_sched_occ_"+strings.TrimSpace(occID.String)] = struct{}{}
+		}
+		if rootTaskID.Valid && strings.TrimSpace(rootTaskID.String) != "" {
+			silentSet["conv_sched_"+strings.TrimSpace(rootTaskID.String)] = struct{}{}
+		}
+	}
+	return silentSet, rows.Err()
+}
+
+func (s *Service) loadBotConversationRosterStats(ctx context.Context, silentConvIDs map[string]struct{}) (map[string]*botConversationRosterStats, error) {
 	result := map[string]*botConversationRosterStats{}
 	type convRow struct {
 		id        string
@@ -996,6 +1032,9 @@ func (s *Service) loadBotConversationRosterStats(ctx context.Context) (map[strin
 		if err := cRows.Scan(&c.id, &c.botID, &c.updatedAt); err != nil {
 			cRows.Close()
 			return nil, err
+		}
+		if _, isSilent := silentConvIDs[c.id]; isSilent {
+			continue
 		}
 		if len(convsByBot[c.botID]) < 20 {
 			convsByBot[c.botID] = append(convsByBot[c.botID], c)
@@ -2228,7 +2267,7 @@ func (s *Service) loadBotSchedules(ctx context.Context, botID string) ([]domain.
 		`SELECT id, name, prompt_template, cron, timezone, enabled, target_scope,
 		        project_scope_mode, filter_tags, target_project_ids, bot_id,
 		        inherit_bot_memory, inherit_bot_skills, executor_override_json, report_conversation_id,
-		        concurrency_policy, misfire_policy, max_active_occurrences,
+		        notify_policy, concurrency_policy, misfire_policy, max_active_occurrences,
 		        next_run_at, last_run_at, created_at, updated_at
 		 FROM schedules WHERE bot_id = ? ORDER BY created_at DESC`,
 		botID,
@@ -2248,10 +2287,13 @@ func (s *Service) loadBotSchedules(ctx context.Context, botID string) ([]domain.
 			&sc.ID, &sc.Name, &sc.PromptTemplate, &sc.Cron, &sc.Timezone, &enabled, &sc.TargetScope,
 			&sc.ProjectScopeMode, &filterTagsRaw, &targetProjsRaw, &sc.BotID,
 			&inhMem, &inhSkills, &execOverRaw, &repConv,
-			&sc.ConcurrencyPolicy, &sc.MisfirePolicy, &sc.MaxActiveOccurrences,
+			&sc.NotifyPolicy, &sc.ConcurrencyPolicy, &sc.MisfirePolicy, &sc.MaxActiveOccurrences,
 			&nextRun, &lastRun, &sc.CreatedAt, &sc.UpdatedAt,
 		); err != nil {
 			return nil, err
+		}
+		if sc.NotifyPolicy != "on_report" && sc.NotifyPolicy != "on_failure" {
+			sc.NotifyPolicy = "always"
 		}
 		sc.Enabled = enabled != 0
 		sc.InheritBotMemory = inhMem != 0

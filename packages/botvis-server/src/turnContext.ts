@@ -233,7 +233,7 @@ function formatMentionedScheduleHintSection(mentionedSchedules: ReadonlyArray<Sc
     return [
       `- ${schedule.name} (id: ${schedule.id})`,
       `  status: ${schedule.enabled ? "enabled" : "paused"}, cron: ${schedule.cron}, timezone: ${schedule.timezone}, projectScopeMode: ${schedule.projectScopeMode ?? "inherit_bot"}`,
-      `  policy: concurrency=${schedule.concurrencyPolicy}, misfire=${schedule.misfirePolicy}, inheritBotMemory=${schedule.inheritBotMemory !== false}, inheritBotSkills=${schedule.inheritBotSkills !== false}`,
+      `  policy: notify=${schedule.notifyPolicy ?? "always"}, concurrency=${schedule.concurrencyPolicy}, misfire=${schedule.misfirePolicy}, inheritBotMemory=${schedule.inheritBotMemory !== false}, inheritBotSkills=${schedule.inheritBotSkills !== false}`,
       `  promptTemplate:\n${promptBody}`,
     ].join("\n");
   });

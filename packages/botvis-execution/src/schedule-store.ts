@@ -9,10 +9,15 @@ import type {
   Schedule,
   ScheduleConcurrencyPolicy,
   ScheduleMisfirePolicy,
+  ScheduleNotifyPolicy,
   ScheduleOccurrence,
   ScheduleProjectScopeMode,
   Task,
 } from "./types.ts";
+
+export function normalizeScheduleNotifyPolicy(value: unknown): ScheduleNotifyPolicy {
+  return value === "on_report" || value === "on_failure" ? value : "always";
+}
 
 const CRON_MACROS: Record<string, string> = {
   "@hourly": "0 * * * *",
@@ -204,6 +209,7 @@ export interface CreateScheduleInput {
   inheritBotSkills?: boolean | undefined;
   executorOverride?: DynamicExecutorSpec | null | undefined;
   reportConversationId?: string | null | undefined;
+  notifyPolicy?: ScheduleNotifyPolicy | undefined;
   concurrencyPolicy?: ScheduleConcurrencyPolicy | undefined;
   misfirePolicy?: ScheduleMisfirePolicy | undefined;
   maxActiveOccurrences?: number | undefined;
@@ -236,6 +242,7 @@ function rowToSchedule(row: Record<string, unknown>): Schedule {
       ? parseJson<DynamicExecutorSpec | null>(row.executor_override_json, null)
       : null,
     reportConversationId: row.report_conversation_id ? String(row.report_conversation_id) : null,
+    notifyPolicy: normalizeScheduleNotifyPolicy(row.notify_policy),
     concurrencyPolicy: String(row.concurrency_policy) as ScheduleConcurrencyPolicy,
     misfirePolicy: String(row.misfire_policy) as ScheduleMisfirePolicy,
     maxActiveOccurrences: Number(row.max_active_occurrences),
@@ -260,6 +267,7 @@ function rowToOccurrence(row: Record<string, unknown>): ScheduleOccurrence {
     completedAt: row.completed_at ? String(row.completed_at) : null,
     status: String(row.status) as ScheduleOccurrence["status"],
     error: row.error ? String(row.error) : null,
+    silent: Boolean(row.silent),
   };
 }
 
@@ -321,8 +329,8 @@ export class ScheduleStore {
     this.db
       .prepare(
         `INSERT INTO schedules
-          (id, name, prompt_template, cron, timezone, enabled, target_scope, project_scope_mode, filter_tags, target_project_ids, bot_id, inherit_bot_memory, inherit_bot_skills, executor_override_json, report_conversation_id, concurrency_policy, misfire_policy, max_active_occurrences, next_run_at, last_run_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          (id, name, prompt_template, cron, timezone, enabled, target_scope, project_scope_mode, filter_tags, target_project_ids, bot_id, inherit_bot_memory, inherit_bot_skills, executor_override_json, report_conversation_id, notify_policy, concurrency_policy, misfire_policy, max_active_occurrences, next_run_at, last_run_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
           name = excluded.name, prompt_template = excluded.prompt_template, cron = excluded.cron,
           timezone = excluded.timezone, enabled = excluded.enabled, target_scope = excluded.target_scope,
@@ -331,6 +339,7 @@ export class ScheduleStore {
           inherit_bot_memory = excluded.inherit_bot_memory, inherit_bot_skills = excluded.inherit_bot_skills,
           executor_override_json = excluded.executor_override_json,
           report_conversation_id = excluded.report_conversation_id,
+          notify_policy = excluded.notify_policy,
           concurrency_policy = excluded.concurrency_policy, misfire_policy = excluded.misfire_policy,
           max_active_occurrences = excluded.max_active_occurrences, next_run_at = excluded.next_run_at,
           last_run_at = excluded.last_run_at, updated_at = excluded.updated_at`,
@@ -351,6 +360,7 @@ export class ScheduleStore {
         schedule.inheritBotSkills === false ? 0 : 1,
         schedule.executorOverride ? JSON.stringify(schedule.executorOverride) : null,
         schedule.reportConversationId ?? null,
+        normalizeScheduleNotifyPolicy(schedule.notifyPolicy),
         schedule.concurrencyPolicy,
         schedule.misfirePolicy,
         schedule.maxActiveOccurrences,
@@ -366,13 +376,13 @@ export class ScheduleStore {
     this.db
       .prepare(
         `INSERT INTO schedule_occurrences
-          (id, schedule_id, bot_id, dedupe_key, root_task_id, resolved_project_ids, context_summary, scheduled_at, started_at, completed_at, status, error)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          (id, schedule_id, bot_id, dedupe_key, root_task_id, resolved_project_ids, context_summary, scheduled_at, started_at, completed_at, status, error, silent)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
           root_task_id = excluded.root_task_id,
           started_at = excluded.started_at, completed_at = excluded.completed_at,
           resolved_project_ids = excluded.resolved_project_ids, context_summary = excluded.context_summary,
-          status = excluded.status, error = excluded.error`,
+          status = excluded.status, error = excluded.error, silent = excluded.silent`,
       )
       .run(
         occ.id,
@@ -387,6 +397,7 @@ export class ScheduleStore {
         occ.completedAt,
         occ.status,
         occ.error ?? null,
+        occ.silent ? 1 : 0,
       );
     return { ...occ };
   }
@@ -425,6 +436,7 @@ export class ScheduleStore {
       inheritBotSkills: input.inheritBotSkills ?? true,
       executorOverride: input.executorOverride ?? null,
       reportConversationId: input.reportConversationId ?? null,
+      notifyPolicy: normalizeScheduleNotifyPolicy(input.notifyPolicy),
       concurrencyPolicy: input.concurrencyPolicy ?? "skip",
       misfirePolicy: input.misfirePolicy ?? "run_once",
       maxActiveOccurrences: Math.max(1, input.maxActiveOccurrences ?? 1),
@@ -849,6 +861,7 @@ export class ScheduleStore {
           });
         }
 
+        const startsSilent = normalizeScheduleNotifyPolicy(schedule.notifyPolicy) !== "always";
         const updatedOcc: ScheduleOccurrence = {
           ...existingOcc,
           botId: schedule.botId,
@@ -859,6 +872,7 @@ export class ScheduleStore {
           completedAt: null,
           status: "running",
           error: null,
+          silent: startsSilent,
         };
         this.upsertOccurrenceRow(updatedOcc);
         this.upsertScheduleRow({
@@ -1012,6 +1026,7 @@ export class ScheduleStore {
         );
       });
 
+      const startsSilent = normalizeScheduleNotifyPolicy(schedule.notifyPolicy) !== "always";
       const occ: ScheduleOccurrence = {
         id: occId,
         scheduleId,
@@ -1025,10 +1040,11 @@ export class ScheduleStore {
         completedAt: null,
         status: isQueued ? "pending" : "running",
         error: null,
+        silent: startsSilent,
       };
       this.upsertOccurrenceRow(occ);
       this.upsertScheduleRow({ ...schedule, lastRunAt: scheduledAt, nextRunAt, updatedAt: nowIso });
-      if (schedule.reportConversationId) {
+      if (schedule.reportConversationId && !startsSilent) {
         const convExists = this.db
           .prepare("SELECT id FROM conversations WHERE id = ?")
           .get(schedule.reportConversationId);
@@ -1126,6 +1142,7 @@ export class ScheduleStore {
     occurrenceId: string,
     status: ScheduleOccurrence["status"],
     error?: string | null,
+    options?: { readonly silent?: boolean | undefined },
   ): ScheduleOccurrence {
     const row = this.db
       .prepare("SELECT * FROM schedule_occurrences WHERE id = ?")
@@ -1145,6 +1162,12 @@ export class ScheduleStore {
           : error !== undefined
             ? error
             : (current.error ?? null),
+      silent:
+        status === "failed"
+          ? false
+          : options?.silent !== undefined
+            ? options.silent
+            : Boolean(current.silent),
     };
     this.upsertOccurrenceRow(updated);
     this.events.append(
@@ -1155,6 +1178,48 @@ export class ScheduleStore {
       nowIso,
     );
     return updated;
+  }
+
+  updateOccurrenceSilent(occurrenceId: string, silent: boolean): ScheduleOccurrence {
+    const row = this.db
+      .prepare("SELECT * FROM schedule_occurrences WHERE id = ?")
+      .get(occurrenceId) as Record<string, unknown> | undefined;
+    if (!row) throw new Error(`Schedule occurrence ${occurrenceId} not found`);
+    const current = rowToOccurrence(row);
+    const nextSilent = current.status === "failed" ? false : silent;
+    if (Boolean(current.silent) === nextSilent) {
+      return current;
+    }
+    const nowIso = this.now().toISOString();
+    const updated: ScheduleOccurrence = {
+      ...current,
+      silent: nextSilent,
+    };
+    this.upsertOccurrenceRow(updated);
+    this.events.append(
+      "schedule",
+      updated.scheduleId,
+      "schedule.occurrence_updated",
+      { occurrence: updated },
+      nowIso,
+    );
+    return updated;
+  }
+
+  listSilentOccurrenceConversationIds(): Set<string> {
+    const rows = this.db
+      .prepare(
+        "SELECT id, root_task_id FROM schedule_occurrences WHERE silent = 1 AND status != 'failed'",
+      )
+      .all() as Array<Record<string, unknown>>;
+    const ids = new Set<string>();
+    for (const row of rows) {
+      const occId = String(row.id ?? "").trim();
+      const rootTaskId = String(row.root_task_id ?? "").trim();
+      if (occId) ids.add(`conv_sched_occ_${occId}`);
+      if (rootTaskId) ids.add(`conv_sched_${rootTaskId}`);
+    }
+    return ids;
   }
 
   getScheduleOccurrence(occurrenceId: string): ScheduleOccurrence | null {

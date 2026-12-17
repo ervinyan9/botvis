@@ -486,6 +486,7 @@ export type BotScheduleMode = "fixed" | "interval" | "cron";
 export type BotScheduleProjectScopeMode = "none" | "inherit_bot" | "filter" | "explicit";
 export type BotScheduleConcurrencyPolicy = "allow" | "queue" | "skip";
 export type BotScheduleMisfirePolicy = "skip" | "run_once" | "catch_up";
+export type BotScheduleNotifyPolicy = "always" | "on_report" | "on_failure";
 
 export interface BotScheduleExecutorSpecLike {
   readonly instanceId?: string | undefined;
@@ -518,6 +519,7 @@ export interface BotScheduleLike {
   readonly inheritBotMemory?: boolean | undefined;
   readonly inheritBotSkills?: boolean | undefined;
   readonly executorOverride?: BotScheduleExecutorSpecLike | null | undefined;
+  readonly notifyPolicy?: BotScheduleNotifyPolicy | undefined;
   readonly concurrencyPolicy: BotScheduleConcurrencyPolicy;
   readonly misfirePolicy: BotScheduleMisfirePolicy;
   readonly maxActiveOccurrences: number;
@@ -544,6 +546,7 @@ export interface BotScheduleDraft {
   readonly inheritBotSkills: boolean;
   readonly modelKey: string;
   readonly accountSelectionMode?: ModelPickerAccountSelectionMode | undefined;
+  readonly notifyPolicy: BotScheduleNotifyPolicy;
   readonly concurrencyPolicy: BotScheduleConcurrencyPolicy;
   readonly misfirePolicy: BotScheduleMisfirePolicy;
   readonly maxActiveOccurrences: string;
@@ -756,6 +759,7 @@ export function botScheduleToDraft(
           accountSelectionMode: schedule.executorOverride.instanceId?.trim() ? "manual" : "auto",
         }
       : {}),
+    notifyPolicy: schedule.notifyPolicy ?? "always",
     concurrencyPolicy: schedule.concurrencyPolicy,
     misfirePolicy: schedule.misfirePolicy,
     maxActiveOccurrences: String(Math.max(1, schedule.maxActiveOccurrences || 1)),

@@ -498,6 +498,7 @@ type Schedule struct {
 	InheritBotSkills     bool                 `json:"inheritBotSkills"`
 	ExecutorOverride     *DynamicExecutorSpec `json:"executorOverride,omitempty"`
 	ReportConversationID *string              `json:"reportConversationId,omitempty"`
+	NotifyPolicy         string               `json:"notifyPolicy,omitempty"`
 	ConcurrencyPolicy    string               `json:"concurrencyPolicy"`
 	MisfirePolicy        string               `json:"misfirePolicy"`
 	MaxActiveOccurrences int                  `json:"maxActiveOccurrences"`
@@ -521,6 +522,7 @@ type ScheduleOccurrence struct {
 	CompletedAt        *string  `json:"completedAt"`
 	Status             string   `json:"status"`
 	Error              *string  `json:"error,omitempty"`
+	Silent             bool     `json:"silent,omitempty"`
 }
 
 // AgentAccount represents a credentialed provider account (credentialRef only; no plaintext secrets).

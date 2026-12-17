@@ -21,6 +21,7 @@ import type {
   Schedule,
   ScheduleConcurrencyPolicy,
   ScheduleMisfirePolicy,
+  ScheduleNotifyPolicy,
   ScheduleOccurrence,
   ScheduleProjectScopeMode,
 } from "@botvis/contracts";
@@ -119,6 +120,7 @@ interface BotvisScheduleEditFormProps {
     readonly inheritBotMemory: boolean;
     readonly inheritBotSkills: boolean;
     readonly executorOverride: DynamicExecutorSpec | null;
+    readonly notifyPolicy: ScheduleNotifyPolicy;
     readonly concurrencyPolicy: ScheduleConcurrencyPolicy;
     readonly misfirePolicy: ScheduleMisfirePolicy;
   }) => Promise<void>;
@@ -160,6 +162,9 @@ function BotvisScheduleEditForm({
   ]);
   const [draftInheritMemory, setDraftInheritMemory] = useState(schedule.inheritBotMemory !== false);
   const [draftInheritSkills, setDraftInheritSkills] = useState(schedule.inheritBotSkills !== false);
+  const [draftNotifyPolicy, setDraftNotifyPolicy] = useState<ScheduleNotifyPolicy>(
+    schedule.notifyPolicy ?? "always",
+  );
   const [draftConcurrency, setDraftConcurrency] = useState<ScheduleConcurrencyPolicy>(
     schedule.concurrencyPolicy,
   );
@@ -203,6 +208,7 @@ function BotvisScheduleEditForm({
         ),
         draftPermissionMode,
       ),
+      notifyPolicy: draftNotifyPolicy,
       concurrencyPolicy: draftConcurrency,
       misfirePolicy: draftMisfire,
     });
@@ -382,6 +388,28 @@ function BotvisScheduleEditForm({
             <option value="run_once">run_once</option>
             <option value="skip">skip</option>
             <option value="catch_up">catch_up</option>
+          </select>
+        </label>
+
+        <label className="space-y-1 sm:col-span-2">
+          <span className="font-medium text-foreground">{t("Notification Mode", "提醒方式")}</span>
+          <select
+            className="h-8 w-full rounded-md border border-input bg-card px-2 text-xs text-foreground"
+            value={draftNotifyPolicy}
+            onChange={(e) => setDraftNotifyPolicy(e.target.value as ScheduleNotifyPolicy)}
+          >
+            <option value="always">
+              {t("Always notify & log in Runs", "每次执行都提醒并进入执行记录")}
+            </option>
+            <option value="on_report">
+              {t(
+                "Silent unless issue or report (recommended for checks)",
+                "静默执行：仅异常/有汇报时提醒（推荐巡检）",
+              )}
+            </option>
+            <option value="on_failure">
+              {t("Silent unless failed or needs approval", "完全静默：仅失败或需审批时提醒")}
+            </option>
           </select>
         </label>
 
@@ -1108,6 +1136,18 @@ export function ScheduleDetailDrawer() {
                     </Badge>
                     <Badge
                       size="sm"
+                      variant={
+                        (schedule.notifyPolicy ?? "always") === "always" ? "outline" : "secondary"
+                      }
+                    >
+                      {schedule.notifyPolicy === "on_report"
+                        ? t("Notify: Issue/Report only", "提醒: 仅异常或有汇报时")
+                        : schedule.notifyPolicy === "on_failure"
+                          ? t("Notify: Failure only", "提醒: 仅失败或需审批时")
+                          : t("Notify: Always", "提醒: 每次执行")}
+                    </Badge>
+                    <Badge
+                      size="sm"
                       variant={schedule.inheritBotMemory !== false ? "success" : "outline"}
                     >
                       {schedule.inheritBotMemory !== false
@@ -1166,6 +1206,11 @@ export function ScheduleDetailDrawer() {
                           <div className="min-w-0 flex-1 space-y-1">
                             <div className="flex flex-wrap items-center gap-2">
                               <OccurrenceStatusBadge status={occ.status} />
+                              {occ.silent && occ.status !== "failed" ? (
+                                <Badge size="sm" variant="outline">
+                                  {t("Silent", "静默")}
+                                </Badge>
+                              ) : null}
                               <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
                                 {formatShortTimestamp(occ.scheduledAt)}
                               </span>

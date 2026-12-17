@@ -853,6 +853,9 @@ export function ScheduleDetailRouteScreen({ route }: StaticScreenProps<ScheduleD
                           const isUnread = isTaskRunUnread(
                             {
                               status: effectiveStatus,
+                              silent: occ.silent,
+                              needsApproval,
+                              needsInput,
                               scheduledAt: occ.scheduledAt,
                               startedAt: occ.startedAt ?? null,
                               completedAt: occ.completedAt ?? null,

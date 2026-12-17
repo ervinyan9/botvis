@@ -6,6 +6,7 @@ export interface TaskRunBadgeItem {
   readonly status: string;
   readonly needsApproval: boolean;
   readonly needsInput: boolean;
+  readonly silent?: boolean | undefined;
   readonly scheduledAt: string;
   readonly startedAt: string | null;
   readonly completedAt: string | null;
@@ -14,6 +15,60 @@ export interface TaskRunBadgeItem {
   readonly threadUpdatedAt?: string | null | undefined;
   readonly threadLatestRunCompletedAt?: string | null | undefined;
   readonly environmentId: string | null;
+}
+
+/**
+ * Returns true when a scheduled run is marked silent and has no failure or
+ * pending human action (approval / input) that must override silence.
+ */
+export function isTaskRunSilenced(
+  run: Pick<TaskRunBadgeItem, "silent" | "status" | "needsApproval" | "needsInput">,
+): boolean {
+  return run.silent === true && run.status !== "failed" && !run.needsApproval && !run.needsInput;
+}
+
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+let silentScheduleConversationIds: ReadonlySet<string> = EMPTY_STRING_SET;
+let silentScheduleThreadKeys: ReadonlySet<string> = EMPTY_STRING_SET;
+const silentScheduleListeners = new Set<() => void>();
+
+function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const item of a) {
+    if (!b.has(item)) return false;
+  }
+  return true;
+}
+
+export function setSilentScheduleTargets(input: {
+  readonly conversationIds: ReadonlySet<string>;
+  readonly threadKeys: ReadonlySet<string>;
+}): void {
+  const convChanged = !setsEqual(silentScheduleConversationIds, input.conversationIds);
+  const threadChanged = !setsEqual(silentScheduleThreadKeys, input.threadKeys);
+  if (!convChanged && !threadChanged) return;
+  silentScheduleConversationIds =
+    input.conversationIds.size === 0 ? EMPTY_STRING_SET : new Set(input.conversationIds);
+  silentScheduleThreadKeys =
+    input.threadKeys.size === 0 ? EMPTY_STRING_SET : new Set(input.threadKeys);
+  for (const listener of silentScheduleListeners) {
+    listener();
+  }
+}
+
+export function getSilentScheduleConversationIds(): ReadonlySet<string> {
+  return silentScheduleConversationIds;
+}
+
+export function isSilentScheduleThreadKey(threadKey: string): boolean {
+  return silentScheduleThreadKeys.has(threadKey);
+}
+
+export function subscribeSilentScheduleTargets(listener: () => void): () => void {
+  silentScheduleListeners.add(listener);
+  return () => {
+    silentScheduleListeners.delete(listener);
+  };
 }
 
 export type TaskRunLocalReadOverride =
@@ -70,18 +125,32 @@ export function isTaskRunUnread(
   run: Pick<
     TaskRunBadgeItem,
     | "status"
+    | "silent"
     | "completedAt"
     | "startedAt"
     | "scheduledAt"
     | "threadLastVisitedAt"
     | "threadUpdatedAt"
     | "threadLatestRunCompletedAt"
-  >,
+  > & {
+    readonly needsApproval?: boolean | undefined;
+    readonly needsInput?: boolean | undefined;
+  },
   options?: {
     readonly localOverride?: TaskRunLocalReadOverride | null | undefined;
     readonly localThreadLastVisitedAt?: string | null | undefined;
   },
 ): boolean {
+  if (
+    isTaskRunSilenced({
+      silent: run.silent,
+      status: run.status,
+      needsApproval: run.needsApproval ?? false,
+      needsInput: run.needsInput ?? false,
+    })
+  ) {
+    return false;
+  }
   if (run.status === "running" || run.status === "pending") {
     return false;
   }
@@ -156,6 +225,9 @@ export function countTaskRunBadgeCounts(
   for (const run of runs) {
     if (run.needsApproval || run.needsInput) {
       pendingApproval += 1;
+      continue;
+    }
+    if (isTaskRunSilenced(run)) {
       continue;
     }
     if (run.status === "running" || run.status === "pending") {

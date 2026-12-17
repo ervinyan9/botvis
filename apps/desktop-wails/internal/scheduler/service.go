@@ -250,11 +250,11 @@ func ComputeDueCronRuns(cronExpr, timezone string, after, until time.Time, maxCo
 const scheduleSelectCols = `id, name, prompt_template, cron, timezone, enabled, target_scope,
 	project_scope_mode, filter_tags, target_project_ids, bot_id,
 	inherit_bot_memory, inherit_bot_skills, executor_override_json, report_conversation_id,
-	concurrency_policy, misfire_policy, max_active_occurrences,
+	notify_policy, concurrency_policy, misfire_policy, max_active_occurrences,
 	next_run_at, last_run_at, created_at, updated_at`
 
 const occurrenceSelectCols = `id, schedule_id, bot_id, dedupe_key, root_task_id, resolved_project_ids,
-	context_summary, scheduled_at, started_at, completed_at, status, error`
+	context_summary, scheduled_at, started_at, completed_at, status, error, silent`
 
 // ListSchedules returns all configured schedules ordered newest first.
 func (s *Service) ListSchedules(ctx context.Context) ([]domain.Schedule, error) {
@@ -400,6 +400,14 @@ func (s *Service) CreateSchedule(ctx context.Context, input domain.CreateSchedul
 		return domain.Schedule{}, domain.NewValidationError("invalid targetScope %q", targetScope)
 	}
 
+	notifyPolicy := strings.TrimSpace(input.NotifyPolicy)
+	if notifyPolicy == "" {
+		notifyPolicy = "always"
+	}
+	if notifyPolicy != "always" && notifyPolicy != "on_report" && notifyPolicy != "on_failure" {
+		return domain.Schedule{}, domain.NewValidationError("invalid notifyPolicy %q", notifyPolicy)
+	}
+
 	concPolicy := strings.TrimSpace(input.ConcurrencyPolicy)
 	if concPolicy == "" {
 		concPolicy = "skip"
@@ -471,6 +479,7 @@ func (s *Service) CreateSchedule(ctx context.Context, input domain.CreateSchedul
 		InheritBotSkills:     inheritSkills,
 		ExecutorOverride:     input.ExecutorOverride,
 		ReportConversationID: input.ReportConversationID,
+		NotifyPolicy:         notifyPolicy,
 		ConcurrencyPolicy:    concPolicy,
 		MisfirePolicy:        misfirePolicy,
 		MaxActiveOccurrences: maxActive,
@@ -585,6 +594,16 @@ func (s *Service) UpdateSchedule(ctx context.Context, scheduleID string, input d
 		}
 		if input.ReportConversationID != nil {
 			updated.ReportConversationID = input.ReportConversationID
+		}
+		if input.NotifyPolicy != nil {
+			v := strings.TrimSpace(*input.NotifyPolicy)
+			if v == "" {
+				v = "always"
+			}
+			if v != "always" && v != "on_report" && v != "on_failure" {
+				return domain.NewValidationError("invalid notifyPolicy %q", v)
+			}
+			updated.NotifyPolicy = v
 		}
 		if input.ConcurrencyPolicy != nil {
 			v := strings.TrimSpace(*input.ConcurrencyPolicy)
@@ -808,6 +827,7 @@ func (s *Service) triggerScheduleAt(
 				}
 			}
 
+			startsSilent := sched.NotifyPolicy == "on_report" || sched.NotifyPolicy == "on_failure"
 			sAt := nowISO
 			updatedOcc := *existingOcc
 			updatedOcc.BotID = sched.BotID
@@ -818,6 +838,7 @@ func (s *Service) triggerScheduleAt(
 			updatedOcc.CompletedAt = nil
 			updatedOcc.Status = "running"
 			updatedOcc.Error = nil
+			updatedOcc.Silent = startsSilent
 			if err := upsertOccurrenceTx(ctx, tx, updatedOcc); err != nil {
 				return err
 			}
@@ -896,6 +917,10 @@ func (s *Service) triggerScheduleAt(
 			 error = CASE
 				WHEN EXISTS (SELECT 1 FROM tasks WHERE tasks.id = schedule_occurrences.root_task_id AND tasks.status = 'done') THEN NULL
 				ELSE COALESCE(error, 'Backing task ended or no longer exists')
+			 END,
+			 silent = CASE
+				WHEN EXISTS (SELECT 1 FROM tasks WHERE tasks.id = schedule_occurrences.root_task_id AND tasks.status = 'done') THEN silent
+				ELSE 0
 			 END
 			 WHERE schedule_id = ?
 			   AND (
@@ -1062,6 +1087,7 @@ func (s *Service) triggerScheduleAt(
 			sAt := nowISO
 			startedAt = &sAt
 		}
+		startsSilent := sched.NotifyPolicy == "on_report" || sched.NotifyPolicy == "on_failure"
 		occ := domain.ScheduleOccurrence{
 			ID:                 occID,
 			ScheduleID:         scheduleID,
@@ -1075,6 +1101,7 @@ func (s *Service) triggerScheduleAt(
 			CompletedAt:        nil,
 			Status:             occStatus,
 			Error:              nil,
+			Silent:             startsSilent,
 		}
 		if err := upsertOccurrenceTx(ctx, tx, occ); err != nil {
 			return err
@@ -1635,15 +1662,19 @@ func upsertScheduleTx(ctx context.Context, tx *sql.Tx, sc domain.Schedule) error
 	if mode == "" {
 		mode = "inherit_bot"
 	}
+	notifyPolicy := strings.TrimSpace(sc.NotifyPolicy)
+	if notifyPolicy != "on_report" && notifyPolicy != "on_failure" {
+		notifyPolicy = "always"
+	}
 	_, err = tx.ExecContext(
 		ctx,
 		`INSERT INTO schedules (
 			id, name, prompt_template, cron, timezone, enabled, target_scope,
 			project_scope_mode, filter_tags, target_project_ids, bot_id,
 			inherit_bot_memory, inherit_bot_skills, executor_override_json, report_conversation_id,
-			concurrency_policy, misfire_policy, max_active_occurrences,
+			notify_policy, concurrency_policy, misfire_policy, max_active_occurrences,
 			next_run_at, last_run_at, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name = excluded.name,
 			prompt_template = excluded.prompt_template,
@@ -1659,6 +1690,7 @@ func upsertScheduleTx(ctx context.Context, tx *sql.Tx, sc domain.Schedule) error
 			inherit_bot_skills = excluded.inherit_bot_skills,
 			executor_override_json = excluded.executor_override_json,
 			report_conversation_id = excluded.report_conversation_id,
+			notify_policy = excluded.notify_policy,
 			concurrency_policy = excluded.concurrency_policy,
 			misfire_policy = excluded.misfire_policy,
 			max_active_occurrences = excluded.max_active_occurrences,
@@ -1668,7 +1700,7 @@ func upsertScheduleTx(ctx context.Context, tx *sql.Tx, sc domain.Schedule) error
 		sc.ID, sc.Name, sc.PromptTemplate, sc.Cron, sc.Timezone, boolInt(sc.Enabled),
 		sc.TargetScope, mode, string(filterTagsRaw), string(projRaw), sc.BotID,
 		boolInt(sc.InheritBotMemory), boolInt(sc.InheritBotSkills), execOverRaw, nullStrPtr(sc.ReportConversationID),
-		sc.ConcurrencyPolicy, sc.MisfirePolicy, sc.MaxActiveOccurrences,
+		notifyPolicy, sc.ConcurrencyPolicy, sc.MisfirePolicy, sc.MaxActiveOccurrences,
 		nullStrPtr(sc.NextRunAt), nullStrPtr(sc.LastRunAt), sc.CreatedAt, sc.UpdatedAt,
 	)
 	if err != nil {
@@ -1683,8 +1715,8 @@ func upsertOccurrenceTx(ctx context.Context, tx *sql.Tx, occ domain.ScheduleOccu
 		ctx,
 		`INSERT INTO schedule_occurrences (
 			id, schedule_id, bot_id, dedupe_key, root_task_id, resolved_project_ids,
-			context_summary, scheduled_at, started_at, completed_at, status, error
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			context_summary, scheduled_at, started_at, completed_at, status, error, silent
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			root_task_id = excluded.root_task_id,
 			resolved_project_ids = excluded.resolved_project_ids,
@@ -1692,10 +1724,12 @@ func upsertOccurrenceTx(ctx context.Context, tx *sql.Tx, occ domain.ScheduleOccu
 			started_at = excluded.started_at,
 			completed_at = excluded.completed_at,
 			status = excluded.status,
-			error = excluded.error`,
+			error = excluded.error,
+			silent = excluded.silent`,
 		occ.ID, occ.ScheduleID, occ.BotID, occ.DedupeKey, occ.RootTaskID, string(resolvedRaw),
 		nullStrPtr(occ.ContextSummary), occ.ScheduledAt,
 		nullStrPtr(occ.StartedAt), nullStrPtr(occ.CompletedAt), occ.Status, nullStrPtr(occ.Error),
+		boolInt(occ.Silent),
 	)
 	if err != nil {
 		return fmt.Errorf("upsert schedule occurrence %q: %w", occ.ID, err)
@@ -1906,10 +1940,13 @@ func scanSchedule(row rowScanner) (domain.Schedule, error) {
 		&sc.ID, &sc.Name, &sc.PromptTemplate, &sc.Cron, &sc.Timezone, &enabled,
 		&sc.TargetScope, &sc.ProjectScopeMode, &filterTagsRaw, &projRaw, &sc.BotID,
 		&inhMem, &inhSkills, &execOverRaw, &repConv,
-		&sc.ConcurrencyPolicy, &sc.MisfirePolicy, &sc.MaxActiveOccurrences,
+		&sc.NotifyPolicy, &sc.ConcurrencyPolicy, &sc.MisfirePolicy, &sc.MaxActiveOccurrences,
 		&nextRun, &lastRun, &sc.CreatedAt, &sc.UpdatedAt,
 	); err != nil {
 		return domain.Schedule{}, err
+	}
+	if sc.NotifyPolicy != "on_report" && sc.NotifyPolicy != "on_failure" {
+		sc.NotifyPolicy = "always"
 	}
 	sc.Enabled = enabled == 1
 	sc.InheritBotMemory = inhMem == 1
@@ -1943,9 +1980,10 @@ func scanSchedule(row rowScanner) (domain.Schedule, error) {
 func scanOccurrence(row rowScanner) (domain.ScheduleOccurrence, error) {
 	var occ domain.ScheduleOccurrence
 	var botID, resolvedRaw, ctxSummary, started, completed, errStr sql.NullString
+	var silentInt int
 	if err := row.Scan(
 		&occ.ID, &occ.ScheduleID, &botID, &occ.DedupeKey, &occ.RootTaskID, &resolvedRaw,
-		&ctxSummary, &occ.ScheduledAt, &started, &completed, &occ.Status, &errStr,
+		&ctxSummary, &occ.ScheduledAt, &started, &completed, &occ.Status, &errStr, &silentInt,
 	); err != nil {
 		return domain.ScheduleOccurrence{}, err
 	}
@@ -1960,6 +1998,7 @@ func scanOccurrence(row rowScanner) (domain.ScheduleOccurrence, error) {
 	occ.StartedAt = scanNullStr(started)
 	occ.CompletedAt = scanNullStr(completed)
 	occ.Error = scanNullStr(errStr)
+	occ.Silent = silentInt != 0
 	return occ, nil
 }
 

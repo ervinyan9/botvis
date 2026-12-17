@@ -80,6 +80,7 @@ import type {
   Schedule,
   ScheduleConcurrencyPolicy,
   ScheduleMisfirePolicy,
+  ScheduleNotifyPolicy,
   ScheduleOccurrence,
   ScheduleProjectScopeMode,
   SecretAccessLog,
@@ -2256,6 +2257,7 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         readonly inheritBotSkills?: boolean | undefined;
         readonly executorOverride?: DynamicExecutorSpec | null | undefined;
         readonly reportConversationId?: string | null | undefined;
+        readonly notifyPolicy?: ScheduleNotifyPolicy | undefined;
         readonly concurrencyPolicy?: ScheduleConcurrencyPolicy | undefined;
         readonly misfirePolicy?: ScheduleMisfirePolicy | undefined;
         readonly maxActiveOccurrences?: number | undefined;
@@ -2277,6 +2279,7 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
               input.targetScope ??
               ((input.projectScopeMode ?? "none") === "none" ? "bot" : "portfolio"),
             targetProjectIds: input.targetProjectIds ?? [],
+            notifyPolicy: input.notifyPolicy ?? "always",
             concurrencyPolicy: input.concurrencyPolicy ?? "skip",
             misfirePolicy: input.misfirePolicy ?? "run_once",
             maxActiveOccurrences: input.maxActiveOccurrences ?? 1,
@@ -2302,6 +2305,7 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         readonly inheritBotSkills?: boolean | undefined;
         readonly executorOverride?: DynamicExecutorSpec | null | undefined;
         readonly reportConversationId?: string | null | undefined;
+        readonly notifyPolicy?: ScheduleNotifyPolicy | undefined;
         readonly concurrencyPolicy: ScheduleConcurrencyPolicy;
         readonly misfirePolicy: ScheduleMisfirePolicy;
         readonly maxActiveOccurrences: number;
@@ -2316,6 +2320,7 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
           projectScopeMode: input.projectScopeMode ?? "none",
           inheritBotMemory: input.inheritBotMemory ?? true,
           inheritBotSkills: input.inheritBotSkills ?? true,
+          notifyPolicy: input.notifyPolicy ?? "always",
         },
         ...(idempotencyKey ? { idempotencyKey } : {}),
       });
@@ -2341,6 +2346,7 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
           | "inheritBotSkills"
           | "executorOverride"
           | "reportConversationId"
+          | "notifyPolicy"
           | "concurrencyPolicy"
           | "misfirePolicy"
           | "maxActiveOccurrences"

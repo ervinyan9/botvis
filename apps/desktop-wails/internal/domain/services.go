@@ -349,6 +349,7 @@ type CreateScheduleInput struct {
 	InheritBotSkills     *bool                `json:"inheritBotSkills,omitempty"`
 	ExecutorOverride     *DynamicExecutorSpec `json:"executorOverride,omitempty"`
 	ReportConversationID *string              `json:"reportConversationId,omitempty"`
+	NotifyPolicy         string               `json:"notifyPolicy,omitempty"`
 	ConcurrencyPolicy    string               `json:"concurrencyPolicy,omitempty"`
 	MisfirePolicy        string               `json:"misfirePolicy,omitempty"`
 	MaxActiveOccurrences int                  `json:"maxActiveOccurrences,omitempty"`
@@ -371,6 +372,7 @@ type UpdateScheduleInput struct {
 	ExecutorOverride      *DynamicExecutorSpec `json:"executorOverride,omitempty"`
 	ClearExecutorOverride bool                 `json:"-"`
 	ReportConversationID  *string              `json:"reportConversationId,omitempty"`
+	NotifyPolicy          *string              `json:"notifyPolicy,omitempty"`
 	ConcurrencyPolicy     *string              `json:"concurrencyPolicy,omitempty"`
 	MisfirePolicy         *string              `json:"misfirePolicy,omitempty"`
 	MaxActiveOccurrences  *int                 `json:"maxActiveOccurrences,omitempty"`

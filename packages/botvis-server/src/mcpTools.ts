@@ -20,6 +20,7 @@ import {
   type Schedule,
   type ScheduleConcurrencyPolicy,
   type ScheduleMisfirePolicy,
+  type ScheduleNotifyPolicy,
   type ScheduleProjectScopeMode,
   type SecretKind,
   type SecretMetadata,
@@ -133,6 +134,7 @@ export interface BotvisCreateScheduleArgs {
   readonly filterTags?: ReadonlyArray<string> | undefined;
   readonly concurrencyPolicy?: ScheduleConcurrencyPolicy | undefined;
   readonly misfirePolicy?: ScheduleMisfirePolicy | undefined;
+  readonly notifyPolicy?: ScheduleNotifyPolicy | undefined;
   readonly inheritBotMemory?: boolean | undefined;
   readonly inheritBotSkills?: boolean | undefined;
   readonly maxActiveOccurrences?: number | undefined;
@@ -150,6 +152,7 @@ export interface BotvisUpdateScheduleArgs {
   readonly filterTags?: ReadonlyArray<string> | undefined;
   readonly concurrencyPolicy?: ScheduleConcurrencyPolicy | undefined;
   readonly misfirePolicy?: ScheduleMisfirePolicy | undefined;
+  readonly notifyPolicy?: ScheduleNotifyPolicy | undefined;
   readonly inheritBotMemory?: boolean | undefined;
   readonly inheritBotSkills?: boolean | undefined;
 }
@@ -2174,6 +2177,11 @@ const SCHEDULE_CONCURRENCY_POLICIES = new Set<ScheduleConcurrencyPolicy>([
   "skip",
 ]);
 const SCHEDULE_MISFIRE_POLICIES = new Set<ScheduleMisfirePolicy>(["skip", "run_once", "catch_up"]);
+const SCHEDULE_NOTIFY_POLICIES = new Set<ScheduleNotifyPolicy>([
+  "always",
+  "on_report",
+  "on_failure",
+]);
 
 function normalizeScheduleLookupToken(raw: string): string {
   return raw
@@ -2217,6 +2225,7 @@ function summarizeScheduleForTool(schedule: Schedule) {
     filterTags: schedule.filterTags ?? [],
     concurrencyPolicy: schedule.concurrencyPolicy,
     misfirePolicy: schedule.misfirePolicy,
+    notifyPolicy: schedule.notifyPolicy ?? "always",
     inheritBotMemory: schedule.inheritBotMemory !== false,
     inheritBotSkills: schedule.inheritBotSkills !== false,
     promptTemplate: schedule.promptTemplate,
@@ -2415,6 +2424,12 @@ export function createBotvisSchedule(
     );
   }
 
+  if (args.notifyPolicy !== undefined && !SCHEDULE_NOTIFY_POLICIES.has(args.notifyPolicy)) {
+    throw new Error(
+      `Invalid notifyPolicy "${String(args.notifyPolicy)}". Allowed: always, on_report, on_failure.`,
+    );
+  }
+
   const created = cp.store.schedules.createSchedule({
     name: trimmedName,
     promptTemplate: trimmedPrompt,
@@ -2425,6 +2440,7 @@ export function createBotvisSchedule(
     projectScopeMode: args.projectScopeMode,
     targetProjectIds,
     filterTags,
+    notifyPolicy: args.notifyPolicy,
     concurrencyPolicy: args.concurrencyPolicy,
     misfirePolicy: args.misfirePolicy,
     inheritBotMemory: args.inheritBotMemory,
@@ -2594,6 +2610,15 @@ export function updateBotvisSchedule(
     recordChange("misfirePolicy", existing.misfirePolicy, args.misfirePolicy);
   }
 
+  if (args.notifyPolicy !== undefined) {
+    if (!SCHEDULE_NOTIFY_POLICIES.has(args.notifyPolicy)) {
+      throw new Error(
+        `Invalid notifyPolicy "${String(args.notifyPolicy)}". Allowed: always, on_report, on_failure.`,
+      );
+    }
+    recordChange("notifyPolicy", existing.notifyPolicy ?? "always", args.notifyPolicy);
+  }
+
   if (args.inheritBotMemory !== undefined) {
     recordChange(
       "inheritBotMemory",
@@ -2715,6 +2740,12 @@ const CREATE_SCHEDULE_SCHEMA: JsonSchema.JsonSchema = {
       enum: ["skip", "run_once", "catch_up"],
       description: "Behavior for missed runs while offline (defaults to 'run_once').",
     },
+    notifyPolicy: {
+      type: "string",
+      enum: ["always", "on_report", "on_failure"],
+      description:
+        "Notification visibility policy: 'always' (default, show every run in execution records and mark unread), 'on_report' (silent by default while running and when reply is empty/[SILENT]; notify only when there is a report, failure, or approval/input), or 'on_failure' (silent unless failed or needs approval/input).",
+    },
     inheritBotMemory: {
       type: "boolean",
       description: "Whether scheduled runs inherit the owning Bot's memory (defaults to true).",
@@ -2788,6 +2819,12 @@ const UPDATE_SCHEDULE_SCHEMA: JsonSchema.JsonSchema = {
       type: "string",
       enum: ["skip", "run_once", "catch_up"],
       description: "Behavior for missed runs while offline.",
+    },
+    notifyPolicy: {
+      type: "string",
+      enum: ["always", "on_report", "on_failure"],
+      description:
+        "Notification visibility policy: 'always', 'on_report' (silent unless report/anomaly/failure/approval), or 'on_failure' (silent unless failed/approval).",
     },
     inheritBotMemory: {
       type: "boolean",
@@ -3073,7 +3110,7 @@ const BotvisForgetMemoryTool = Tool.dynamic("botvis_forget_memory", {
 
 const BotvisSwarmTool = Tool.dynamic("botvis_swarm", {
   description:
-    "Launch a Fleet batch with goal and 2-24 independent tasks; the server manages concurrent execution slots (default maxConcurrency 6, up to 12) and queues overflow automatically. In project threads omit projectId to use the thread's current checkout; in Bot chat use projectId from botvis_list_projects. Use research:true for read-only or data-processing tasks; depth-1 research subagents may fan out one additional research layer (max depth 2). Edits get isolated worktrees, verification, and local merge at depth 1 only. On completion wakes pass swarmId to advance, promote queued tasks, and auto-retry transient failures; pass retryFailed:true or retryIndices to retry specific failed tasks.",
+    "Launch a Fleet batch with goal and 2-24 independent tasks; the server manages concurrent execution slots (default maxConcurrency 6, up to 12) and queues overflow automatically. Prefer single-context execution for 2-3 small same-repo edits unless /fleet was explicitly requested; in Bot chat prefer parallel botvis_dispatch_bot_task conversations for non-mergeable multi-topic work. In project threads omit projectId to use the thread's current checkout; in Bot chat use projectId from botvis_list_projects. Use research:true for read-only or data-processing tasks; depth-1 research subagents may fan out one additional research layer (max depth 2). Edits get isolated worktrees and fast-merge directly in pure git when files are disjoint and conflict-free (falling back to an integration agent only on overlap or conflict). On completion wakes pass swarmId to advance, promote queued tasks, and auto-retry transient failures; pass retryFailed:true or retryIndices to retry specific failed tasks.",
   parameters: Schema.toJsonSchemaDocument(SwarmInput).schema,
   success: McpSchema.CallToolResult,
   failure: OrchestratorMcpFailure,
@@ -3118,7 +3155,7 @@ const BotvisListBotsTool = Tool.dynamic("botvis_list_bots", {
 
 const BotvisDispatchBotTaskTool = Tool.dynamic("botvis_dispatch_bot_task", {
   description:
-    'Delegate a task directly to an enabled Botvis Bot, creating a new conversation for each task and tracking the dispatched task against the calling thread. Defaults to fire-and-forget (onCompleteMode: "none"); pass onCompleteMode: "wake_caller" when you need a structured completion wake back in this thread.',
+    'Delegate a task directly to an enabled Botvis Bot (including the current Bot itself to spin up parallel independent conversations without git worktree overhead), creating a new conversation for each task and tracking the dispatched task against the calling thread. Defaults to fire-and-forget (onCompleteMode: "none"); pass onCompleteMode: "wake_caller" when you need a structured completion wake back in this thread.',
   parameters: DISPATCH_BOT_TASK_SCHEMA,
   success: McpSchema.CallToolResult,
   failure: OrchestratorMcpFailure,
@@ -4404,6 +4441,10 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
               typeof raw.misfirePolicy === "string"
                 ? (raw.misfirePolicy as ScheduleMisfirePolicy)
                 : undefined,
+            notifyPolicy:
+              typeof raw.notifyPolicy === "string"
+                ? (raw.notifyPolicy as ScheduleNotifyPolicy)
+                : undefined,
             inheritBotMemory:
               typeof raw.inheritBotMemory === "boolean" ? raw.inheritBotMemory : undefined,
             inheritBotSkills:
@@ -4465,6 +4506,10 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
             misfirePolicy:
               typeof raw.misfirePolicy === "string"
                 ? (raw.misfirePolicy as ScheduleMisfirePolicy)
+                : undefined,
+            notifyPolicy:
+              typeof raw.notifyPolicy === "string"
+                ? (raw.notifyPolicy as ScheduleNotifyPolicy)
                 : undefined,
             inheritBotMemory:
               typeof raw.inheritBotMemory === "boolean" ? raw.inheritBotMemory : undefined,

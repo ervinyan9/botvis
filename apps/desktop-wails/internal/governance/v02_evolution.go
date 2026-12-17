@@ -1795,7 +1795,7 @@ func listAllSchedulesV2(ctx context.Context, db *sql.DB) ([]domain.Schedule, err
 		`SELECT id, name, prompt_template, cron, timezone, enabled, target_scope,
 		        project_scope_mode, filter_tags, target_project_ids, bot_id,
 		        inherit_bot_memory, inherit_bot_skills, executor_override_json, report_conversation_id,
-		        concurrency_policy, misfire_policy, max_active_occurrences,
+		        notify_policy, concurrency_policy, misfire_policy, max_active_occurrences,
 		        next_run_at, last_run_at, created_at, updated_at
 		 FROM schedules ORDER BY created_at DESC`,
 	)
@@ -1813,10 +1813,13 @@ func listAllSchedulesV2(ctx context.Context, db *sql.DB) ([]domain.Schedule, err
 			&sc.ID, &sc.Name, &sc.PromptTemplate, &sc.Cron, &sc.Timezone, &enabled, &sc.TargetScope,
 			&sc.ProjectScopeMode, &filterTagsRaw, &projRaw, &sc.BotID,
 			&inhMem, &inhSkills, &execOverRaw, &repConv,
-			&sc.ConcurrencyPolicy, &sc.MisfirePolicy, &sc.MaxActiveOccurrences,
+			&sc.NotifyPolicy, &sc.ConcurrencyPolicy, &sc.MisfirePolicy, &sc.MaxActiveOccurrences,
 			&nextRun, &lastRun, &sc.CreatedAt, &sc.UpdatedAt,
 		); err != nil {
 			return nil, err
+		}
+		if sc.NotifyPolicy != "on_report" && sc.NotifyPolicy != "on_failure" {
+			sc.NotifyPolicy = "always"
 		}
 		sc.Enabled = enabled == 1
 		sc.InheritBotMemory = inhMem == 1
@@ -1845,15 +1848,16 @@ func upsertScheduleV2Tx(ctx context.Context, tx *sql.Tx, sc domain.Schedule) err
 			execRaw = string(b)
 		}
 	}
+	notifyPolicy := nonEmptyStr(sc.NotifyPolicy, "always")
 	_, err := tx.ExecContext(
 		ctx,
 		`INSERT INTO schedules (
 			id, name, prompt_template, cron, timezone, enabled, target_scope,
 			project_scope_mode, filter_tags, target_project_ids, bot_id,
 			inherit_bot_memory, inherit_bot_skills, executor_override_json, report_conversation_id,
-			concurrency_policy, misfire_policy, max_active_occurrences,
+			notify_policy, concurrency_policy, misfire_policy, max_active_occurrences,
 			next_run_at, last_run_at, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name = excluded.name,
 			prompt_template = excluded.prompt_template,
@@ -1869,11 +1873,12 @@ func upsertScheduleV2Tx(ctx context.Context, tx *sql.Tx, sc domain.Schedule) err
 			inherit_bot_skills = excluded.inherit_bot_skills,
 			executor_override_json = excluded.executor_override_json,
 			report_conversation_id = excluded.report_conversation_id,
+			notify_policy = excluded.notify_policy,
 			updated_at = excluded.updated_at`,
 		sc.ID, sc.Name, sc.PromptTemplate, sc.Cron, sc.Timezone, boolInt(sc.Enabled), sc.TargetScope,
 		mode, mustJSON(nonNilStrings(sc.FilterTags)), mustJSON(nonNilStrings(sc.TargetProjectIDs)), sc.BotID,
 		boolInt(sc.InheritBotMemory), boolInt(sc.InheritBotSkills), execRaw, nullStrPtr(sc.ReportConversationID),
-		nonEmptyStr(sc.ConcurrencyPolicy, "skip"), nonEmptyStr(sc.MisfirePolicy, "run_once"),
+		notifyPolicy, nonEmptyStr(sc.ConcurrencyPolicy, "skip"), nonEmptyStr(sc.MisfirePolicy, "run_once"),
 		maxInt(sc.MaxActiveOccurrences, 1), nullStrPtr(sc.NextRunAt), nullStrPtr(sc.LastRunAt),
 		sc.CreatedAt, sc.UpdatedAt,
 	)

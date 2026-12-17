@@ -10,6 +10,7 @@ import {
 import type {
   Conversation,
   Schedule,
+  ScheduleNotifyPolicy,
   ScheduleOccurrence,
   ScheduleOccurrenceStatus,
 } from "@botvis/contracts";
@@ -31,6 +32,7 @@ export {
   countTaskRunBadgeCounts,
   getTaskRunActivityAt,
   getTaskRunRetentionCutoffMs,
+  isTaskRunSilenced,
   isTaskRunUnread,
   isTaskRunWithinRetentionWindow,
   type TaskRunLocalReadOverride,
@@ -116,6 +118,7 @@ export interface SidebarTaskRunItem {
   readonly status: ScheduleOccurrenceStatus;
   readonly needsApproval: boolean;
   readonly needsInput: boolean;
+  readonly silent?: boolean | undefined;
   readonly scheduledAt: string;
   readonly startedAt: string | null;
   readonly completedAt: string | null;
@@ -139,6 +142,7 @@ export interface SidebarScheduleGroup {
   readonly name: string;
   readonly cronLabel: string;
   readonly enabled: boolean;
+  readonly notifyPolicy?: ScheduleNotifyPolicy | undefined;
   readonly nextRunAt: string | null;
   readonly lastRunAt: string | null;
   readonly botId: string | null;
@@ -378,6 +382,7 @@ export function buildSidebarTasksModel(input: {
       status: effectiveStatus,
       needsApproval,
       needsInput,
+      silent: Boolean(occ.silent) && effectiveStatus !== "failed",
       scheduledAt: occ.scheduledAt,
       startedAt: occ.startedAt ?? null,
       completedAt: occ.completedAt ?? null,
@@ -418,6 +423,7 @@ export function buildSidebarTasksModel(input: {
         name: schedule.name,
         cronLabel: schedule.cron,
         enabled: schedule.enabled,
+        notifyPolicy: schedule.notifyPolicy ?? "always",
         nextRunAt: schedule.nextRunAt,
         lastRunAt: schedule.lastRunAt,
         botId: schedule.botId,
@@ -470,6 +476,7 @@ export function buildSidebarTasksModel(input: {
           status,
           needsApproval,
           needsInput,
+          silent: false,
           scheduledAt,
           startedAt: thread.createdAt ?? null,
           completedAt: thread.latestRun?.completedAt ?? null,
@@ -517,6 +524,7 @@ export function buildSidebarTasksModel(input: {
         status: fallbackStatus,
         needsApproval: false,
         needsInput: false,
+        silent: false,
         scheduledAt: hostTask.lastRunAt,
         startedAt: hostTask.lastRunAt,
         completedAt: fallbackStatus === "running" ? null : hostTask.lastRunAt,
@@ -546,6 +554,7 @@ export function buildSidebarTasksModel(input: {
         name: hostTask.title,
         cronLabel,
         enabled: hostTask.enabled,
+        notifyPolicy: "always",
         nextRunAt: hostTask.nextRunAt ?? null,
         lastRunAt: hostTask.lastRunAt ?? null,
         botId: bot?.id ?? null,
@@ -574,6 +583,7 @@ function buildScheduleGroupSummary(input: {
   readonly name: string;
   readonly cronLabel: string;
   readonly enabled: boolean;
+  readonly notifyPolicy?: ScheduleNotifyPolicy | undefined;
   readonly nextRunAt: string | null;
   readonly lastRunAt: string | null;
   readonly botId: string | null;
@@ -611,6 +621,7 @@ function buildScheduleGroupSummary(input: {
     cronLabel: input.cronLabel,
     ...(input.webhook ? { webhook: true } : {}),
     enabled: input.enabled,
+    notifyPolicy: input.notifyPolicy,
     nextRunAt: input.nextRunAt,
     lastRunAt: input.lastRunAt,
     botId: input.botId,
@@ -984,6 +995,7 @@ export function countUnreadTaskRuns(
       SidebarTaskRunItem,
       | "key"
       | "status"
+      | "silent"
       | "completedAt"
       | "startedAt"
       | "scheduledAt"
@@ -992,7 +1004,10 @@ export function countUnreadTaskRuns(
       | "threadLastVisitedAt"
       | "threadUpdatedAt"
       | "threadLatestRunCompletedAt"
-    >
+    > & {
+      readonly needsApproval?: boolean | undefined;
+      readonly needsInput?: boolean | undefined;
+    }
   >,
   options: {
     readonly localRunReadState: Readonly<Record<string, TaskRunLocalReadOverride>>;

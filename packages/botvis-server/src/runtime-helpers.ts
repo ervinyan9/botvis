@@ -546,6 +546,10 @@ export function buildBotRoster(
     typeof store.inbox.listInFlightConversationMessages === "function"
       ? store.inbox.listInFlightConversationMessages(500)
       : [];
+  const silentScheduleConvIds =
+    typeof store.schedules?.listSilentOccurrenceConversationIds === "function"
+      ? store.schedules.listSilentOccurrenceConversationIds()
+      : new Set<string>();
 
   const inFlightByConv = new Map<
     string,
@@ -565,13 +569,15 @@ export function buildBotRoster(
   return bots.map((bot) => {
     const botTasks = inbox.filter((task) => task.assignedBotId === bot.id);
     const botTaskIds = new Set(botTasks.map((t) => t.id));
+    const isSilentScheduleTask = (taskId: string) =>
+      silentScheduleConvIds.has(`conv_sched_${taskId}`);
     const botRuns = runs
-      .filter((r) => botTaskIds.has(r.taskId))
+      .filter((r) => botTaskIds.has(r.taskId) && !isSilentScheduleTask(r.taskId))
       .sort((a, b) =>
         (b.updatedAt ?? b.startedAt ?? "").localeCompare(a.updatedAt ?? a.startedAt ?? ""),
       );
     const botConvs = conversations
-      .filter((c) => c.botId === bot.id && !c.archivedAt)
+      .filter((c) => c.botId === bot.id && !c.archivedAt && !silentScheduleConvIds.has(c.id))
       .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
 
     const streamingConvIds = new Set<string>();
@@ -737,7 +743,7 @@ export function buildBotRoster(
 
     return {
       ...bot,
-      unread: botTasks.filter((t) => !t.isRead).length,
+      unread: botTasks.filter((t) => !t.isRead && !isSilentScheduleTask(t.id)).length,
       needsAction: botTasks.filter((t) => t.needsAction).length,
       approvals: pendingApprovals.filter((a) => a.botId === bot.id || botTaskIds.has(a.taskId))
         .length,

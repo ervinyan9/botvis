@@ -1,5 +1,9 @@
-import { useMemo } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import { botConversationThreadId } from "@botvis/contracts";
+import {
+  getSilentScheduleConversationIds,
+  subscribeSilentScheduleTargets,
+} from "@t3tools/client-runtime/state/task-run-badges";
 import { peekEnvironmentThreadProjection } from "@t3tools/client-runtime/state/threads";
 import { ThreadId } from "@t3tools/contracts";
 
@@ -71,6 +75,12 @@ export function useLiveBotRoster() {
     return map;
   }, [activeProjection, activeSelectedThreadRef, threads]);
 
+  const silentConversationIds = useSyncExternalStore(
+    subscribeSilentScheduleTargets,
+    getSilentScheduleConversationIds,
+    getSilentScheduleConversationIds,
+  );
+
   const liveBots = useMemo(
     () =>
       mergeBotsWithLiveThreads({
@@ -78,8 +88,9 @@ export function useLiveBotRoster() {
         conversations,
         threads,
         livePreviewByThreadKey,
+        silentConversationIds,
       }),
-    [bots, conversations, livePreviewByThreadKey, threads],
+    [bots, conversations, livePreviewByThreadKey, silentConversationIds, threads],
   );
 
   return {

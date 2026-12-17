@@ -714,6 +714,7 @@ export interface BatchTaskResult {
 export type ScheduleConcurrencyPolicy = "allow" | "queue" | "skip";
 export type ScheduleMisfirePolicy = "skip" | "run_once" | "catch_up";
 export type ScheduleProjectScopeMode = "none" | "inherit_bot" | "filter" | "explicit";
+export type ScheduleNotifyPolicy = "always" | "on_report" | "on_failure";
 
 export interface SchedulePolicy {
   concurrencyPolicy: ScheduleConcurrencyPolicy;
@@ -737,6 +738,7 @@ export interface Schedule extends SchedulePolicy {
   inheritBotSkills?: boolean | undefined;
   executorOverride?: DynamicExecutorSpec | null | undefined;
   reportConversationId?: string | null | undefined;
+  notifyPolicy?: ScheduleNotifyPolicy | undefined;
   nextRunAt: string | null;
   lastRunAt: string | null;
   createdAt: string;
@@ -758,6 +760,7 @@ export interface ScheduleOccurrence {
   completedAt: string | null;
   status: ScheduleOccurrenceStatus;
   error?: string | null | undefined;
+  silent?: boolean | undefined;
 }
 
 export type RunStatus =

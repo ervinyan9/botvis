@@ -13,6 +13,7 @@ import {
 } from "@t3tools/client-runtime/state/workspace-badges";
 import {
   getTaskRunActivityAt,
+  isTaskRunSilenced,
   isTaskRunUnread,
   type TaskRunLocalReadOverride,
 } from "@t3tools/client-runtime/state/task-run-badges";
@@ -699,8 +700,13 @@ export function buildAllBotSessionsModel(
   const skippedScheduleConvIds = new Set<string>();
 
   for (const run of taskRuns) {
-    if (run.status === "skipped") {
+    if (run.status === "skipped" || isTaskRunSilenced(run)) {
       if (run.conversationId) skippedScheduleConvIds.add(run.conversationId);
+      if (run.rootTaskId) skippedScheduleConvIds.add(`conv_sched_${run.rootTaskId}`);
+      if (run.occurrenceId) skippedScheduleConvIds.add(`conv_sched_occ_${run.occurrenceId}`);
+      if (run.threadId && run.environmentId) {
+        supersededScheduleThreadKeys.add(`${run.environmentId}:${run.threadId}`);
+      }
       continue;
     }
     if (
@@ -726,7 +732,9 @@ export function buildAllBotSessionsModel(
     keptTaskRunKeys.add(entry.run.key);
   }
   for (const run of taskRuns) {
-    if (run.status === "skipped" || keptTaskRunKeys.has(run.key)) continue;
+    if (run.status === "skipped" || isTaskRunSilenced(run) || keptTaskRunKeys.has(run.key)) {
+      continue;
+    }
     if (run.conversationId) supersededScheduleConvIds.add(run.conversationId);
     if (run.threadId && run.environmentId) {
       supersededScheduleThreadKeys.add(`${run.environmentId}:${run.threadId}`);
@@ -900,9 +908,9 @@ export function buildAllBotSessionsModel(
     const threadKey = thread ? `${thread.environmentId}:${thread.id}` : null;
     const isCurrent = activeConversationId !== null && conv.id === activeConversationId;
     const threadLiveActive =
-      matchedThread?.status === "running" ||
-      matchedThread?.status === "waiting" ||
-      matchedThread?.status === "attention";
+      matchedThread?.status === "attention" ||
+      (!skippedScheduleConvIds.has(conv.id) &&
+        (matchedThread?.status === "running" || matchedThread?.status === "waiting"));
 
     if (!isCurrent && !threadLiveActive) {
       if (skippedScheduleConvIds.has(conv.id) || supersededScheduleConvIds.has(conv.id)) {

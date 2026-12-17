@@ -31,6 +31,7 @@ import {
   buildScheduleChildConversationId,
   cancelBotvisChatTurn,
   ensureBotvisConversationThread,
+  isSilentScheduleReply,
   launchBotvisChatTurn,
   resolveBotRuntimeMode,
   resolveDispatchedRuntimeMode,
@@ -4112,6 +4113,154 @@ describe("Botvis chatBridge", () => {
         } finally {
           cp.close();
           NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it("detects empty and sentinel replies for silent schedules", () => {
+    expect(isSilentScheduleReply("")).toBe(true);
+    expect(isSilentScheduleReply("   \n\t ")).toBe(true);
+    expect(isSilentScheduleReply("[SILENT]")).toBe(true);
+    expect(isSilentScheduleReply("NO_REPORT.")).toBe(true);
+    expect(isSilentScheduleReply("[no_reply]")).toBe(true);
+    expect(isSilentScheduleReply("Disk usage at 94% on srv-3")).toBe(false);
+  });
+
+  it.effect(
+    "keeps on_report schedules silent when reply is [SILENT] and surfaces them when an issue is reported",
+    () =>
+      Effect.gen(function* () {
+        const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-silent-sched-"));
+        const cp = new BotvisControlPlane({ dataDir: tmp });
+        try {
+          const bot = cp.createBot({ name: "Server Monitor", role: "domain" });
+          const mainConv = cp.store.inbox.createConversation({
+            title: bot.name,
+            botId: bot.id,
+            scope: "bot",
+          });
+          const schedule = cp.store.schedules.createSchedule({
+            name: "7-Server Check",
+            botId: bot.id,
+            cron: "5 * * * *",
+            promptTemplate: "Check 7 servers and report only anomalies.",
+            reportConversationId: mainConv.id,
+            notifyPolicy: "on_report",
+          });
+
+          const systemSelection: ModelSelection = {
+            instanceId: ProviderInstanceId.make("antigravity-custom"),
+            model: "gemini-4-neon",
+          };
+          const settings = Layer.mock(ServerSettingsService)({
+            getSettings: Effect.succeed({
+              defaultModelSelection: systemSelection,
+              defaultRuntimeMode: "full-access",
+            } as never),
+          });
+          const fakeProviders = Layer.mock(ProviderRegistry)({
+            getProviders: Effect.succeed([
+              makeFakeProvider("antigravity-custom", "antigravity", [
+                { slug: "gemini-4-neon", name: "Gemini" },
+              ]),
+            ]),
+          });
+          const fakeProjects = Layer.mock(ProjectService)({
+            bootstrap: () =>
+              Effect.succeed({
+                project: { id: ProjectId.make("botvis-chat-project") } as never,
+                created: false,
+              }),
+          });
+
+          const runCase = (scheduledAt: string, runIdStr: string, assistantText: string) =>
+            Effect.gen(function* () {
+              const triggered = cp.store.schedules.triggerSchedule(schedule.id, { scheduledAt });
+              const rootTask = triggered.rootTask!;
+              expect(triggered.occurrence.silent).toBe(true);
+              const runId = RunId.make(runIdStr);
+              const expectedThreadId = ThreadId.make(
+                `botvis:conv:${buildScheduleChildConversationId(rootTask.id)}`,
+              );
+              const sentTexts: string[] = [];
+              const taskDone = yield* Deferred.make<void>();
+              const unsub = cp.subscribe((ev) => {
+                if (ev.type !== "task.updated") return;
+                const task = (ev.payload as { task?: { id?: string; status?: string } })?.task;
+                if (
+                  task?.id === rootTask.id &&
+                  (task.status === "done" || task.status === "failed")
+                ) {
+                  Deferred.doneUnsafe(taskDone, Effect.void);
+                }
+              });
+              const fakeThreads = Layer.mock(ThreadManagementService)({
+                getThreadShell: () => Effect.succeed(null),
+                hasReceipt: () => Effect.succeed(false),
+                dispatch: () => Effect.succeed({ sequence: 1 } as never),
+                sendToThread: (input) => {
+                  sentTexts.push(input.text);
+                  return Effect.succeed({ run: { id: runId, status: "running" } } as never);
+                },
+                streamDomainEvents: Stream.empty,
+                waitForThread: () =>
+                  Effect.succeed({
+                    threadId: expectedThreadId,
+                    run: { id: runId, status: "completed" } as never,
+                    timedOut: false,
+                  }),
+                getThreadRecords: () =>
+                  Effect.succeed({
+                    messages: [
+                      {
+                        id: MessageId.make(`msg:${runIdStr}`),
+                        role: "assistant",
+                        runId,
+                        text: assistantText,
+                        streaming: false,
+                      },
+                    ],
+                    runs: [{ id: runId, status: "completed" }],
+                    turnItems: [],
+                  } as never),
+              });
+              const runtime = Layer.mergeAll(settings, fakeProviders, fakeProjects, fakeThreads);
+              const launched = yield* launchBotvisScheduleOccurrence({
+                cp,
+                schedule,
+                occurrence: triggered.occurrence,
+                rootTask,
+                childTasks: triggered.childTasks,
+              }).pipe(Effect.provide(runtime));
+              expect(launched).toBe(true);
+              yield* Deferred.await(taskDone);
+              unsub();
+              return { occurrenceId: triggered.occurrence.id, sentTexts };
+            });
+
+          // 1. Normal check replying [SILENT] stays silent and posts zero cards to main conversation.
+          const silentRun = yield* runCase("2026-12-17T08:05:00.000Z", "run:silent-ok", "[SILENT]");
+          expect(silentRun.sentTexts[0]).toContain("[Botvis Silent Schedule Protocol]");
+          expect(cp.store.schedules.getScheduleOccurrence(silentRun.occurrenceId)?.silent).toBe(
+            true,
+          );
+          expect(cp.store.inbox.listConversationMessages(mainConv.id)).toHaveLength(0);
+
+          // 2. Anomaly report un-silences the occurrence and posts an outcome reminder card.
+          const alertRun = yield* runCase(
+            "2026-12-17T10:05:00.000Z",
+            "run:silent-alert",
+            "Alert: srv-04 disk usage reached 94%.",
+          );
+          expect(cp.store.schedules.getScheduleOccurrence(alertRun.occurrenceId)?.silent).toBe(
+            false,
+          );
+          const mainMessages = cp.store.inbox.listConversationMessages(mainConv.id);
+          expect(mainMessages).toHaveLength(1);
+          expect(mainMessages[0]?.content).toContain("srv-04 disk usage reached 94%");
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmp, { recursive: true, force: true });
         }
       }),
   );

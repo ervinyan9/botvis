@@ -722,10 +722,12 @@ export class BotvisDatabase {
     this.ensureColumn("schedules", "inherit_bot_skills", "INTEGER NOT NULL DEFAULT 1");
     this.ensureColumn("schedules", "executor_override_json", "TEXT");
     this.ensureColumn("schedules", "report_conversation_id", "TEXT");
+    this.ensureColumn("schedules", "notify_policy", "TEXT NOT NULL DEFAULT 'always'");
 
     this.ensureColumn("schedule_occurrences", "bot_id", "TEXT");
     this.ensureColumn("schedule_occurrences", "resolved_project_ids", "TEXT NOT NULL DEFAULT '[]'");
     this.ensureColumn("schedule_occurrences", "context_summary", "TEXT");
+    this.ensureColumn("schedule_occurrences", "silent", "INTEGER NOT NULL DEFAULT 0");
 
     this.ensureColumn("runs", "executor_spec_json", "TEXT");
 

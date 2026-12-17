@@ -41,6 +41,7 @@ export interface TrayUnreadBuildInput {
   readonly claimedThreadKeys: ReadonlySet<string>;
   readonly threadLastVisitedAtById: Readonly<Record<string, string>>;
   readonly livePreviewByThreadKey?: Readonly<Record<string, string | null>> | undefined;
+  readonly silentConversationIds?: ReadonlySet<string> | undefined;
   readonly t: BotvisTextTranslator;
   readonly nowMs?: number;
 }
@@ -114,6 +115,7 @@ export function buildTrayUnreadState(input: TrayUnreadBuildInput): DesktopTrayUn
     claimedThreadKeys,
     threadLastVisitedAtById,
     livePreviewByThreadKey,
+    silentConversationIds,
     t,
   } = input;
   const nowMs = input.nowMs ?? Date.now();
@@ -125,6 +127,7 @@ export function buildTrayUnreadState(input: TrayUnreadBuildInput): DesktopTrayUn
           conversations,
           threads,
           livePreviewByThreadKey,
+          silentConversationIds,
         })
       : rawBots;
 
@@ -159,6 +162,13 @@ export function buildTrayUnreadState(input: TrayUnreadBuildInput): DesktopTrayUn
       const conv = convById.get(convId);
       const bot = conv?.botId ? botsById.get(conv.botId) : undefined;
       if (!bot || bot.enabled === false) continue;
+      const needsAttention =
+        thread.hasPendingApprovals ||
+        thread.hasPendingUserInput ||
+        thread.pendingSubagentRequest != null;
+      if (!needsAttention && silentConversationIds?.has(convId)) {
+        continue;
+      }
 
       const title = formatBotSessionTitle(bot.name, thread.title || conv?.title);
       const latestText = formatSidebarPreviewText(thread.source.latestVisibleMessage?.text);
@@ -437,6 +447,7 @@ export function buildSidebarCategoryBadgeCounts(
     claimedThreadKeys,
     threadLastVisitedAtById,
     livePreviewByThreadKey,
+    silentConversationIds,
     taskCounts,
   } = input;
   const nowMs = input.nowMs ?? Date.now();
@@ -448,6 +459,7 @@ export function buildSidebarCategoryBadgeCounts(
           conversations,
           threads,
           livePreviewByThreadKey,
+          silentConversationIds,
         })
       : rawBots;
 

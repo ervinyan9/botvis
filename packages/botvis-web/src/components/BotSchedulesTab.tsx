@@ -5,6 +5,7 @@ import type {
   Schedule,
   ScheduleConcurrencyPolicy,
   ScheduleMisfirePolicy,
+  ScheduleNotifyPolicy,
   ScheduleOccurrence,
   ScheduleProjectScopeMode,
 } from "@botvis/contracts";
@@ -65,6 +66,7 @@ export function BotSchedulesTab({
   const [targetProjectIds, setTargetProjectIds] = useState<string[]>([]);
   const [inheritBotMemory, setInheritBotMemory] = useState(true);
   const [inheritBotSkills, setInheritBotSkills] = useState(true);
+  const [notifyPolicy, setNotifyPolicy] = useState<ScheduleNotifyPolicy>("always");
   const [concurrencyPolicy, setConcurrencyPolicy] = useState<ScheduleConcurrencyPolicy>("skip");
   const [misfirePolicy, setMisfirePolicy] = useState<ScheduleMisfirePolicy>("run_once");
 
@@ -126,6 +128,7 @@ export function BotSchedulesTab({
         inheritBotMemory,
         inheritBotSkills,
         reportConversationId: defaultConversationId,
+        notifyPolicy,
         concurrencyPolicy,
         misfirePolicy,
         maxActiveOccurrences: 1,
@@ -381,6 +384,30 @@ export function BotSchedulesTab({
                 <option value="catch_up">catch_up</option>
               </select>
             </label>
+
+            <label className="space-y-1 sm:col-span-2">
+              <span className="font-medium text-foreground">
+                {t("Notification Mode", "提醒方式")}
+              </span>
+              <select
+                className="h-8 w-full rounded-md border border-input bg-card px-2 text-xs text-foreground"
+                value={notifyPolicy}
+                onChange={(e) => setNotifyPolicy(e.target.value as ScheduleNotifyPolicy)}
+              >
+                <option value="always">
+                  {t("Always notify & log in Runs", "每次执行都提醒并进入执行记录")}
+                </option>
+                <option value="on_report">
+                  {t(
+                    "Silent unless issue or report (recommended for checks)",
+                    "静默执行：仅异常/有汇报时提醒（推荐巡检）",
+                  )}
+                </option>
+                <option value="on_failure">
+                  {t("Silent unless failed or needs approval", "完全静默：仅失败或需审批时提醒")}
+                </option>
+              </select>
+            </label>
           </div>
 
           <label className="space-y-1 sm:col-span-2">
@@ -491,6 +518,13 @@ export function BotSchedulesTab({
                   <Badge size="sm" variant="info">
                     {t("scope:", "范围:")} {schedule.projectScopeMode ?? "inherit_bot"}
                   </Badge>
+                  {schedule.notifyPolicy && schedule.notifyPolicy !== "always" ? (
+                    <Badge size="sm" variant="secondary">
+                      {schedule.notifyPolicy === "on_failure"
+                        ? t("Silent (fail only)", "静默（仅失败提醒）")
+                        : t("Silent (report only)", "静默（仅异常/汇报提醒）")}
+                    </Badge>
+                  ) : null}
                   <Badge
                     size="sm"
                     variant={schedule.inheritBotMemory !== false ? "success" : "outline"}
@@ -525,6 +559,11 @@ export function BotSchedulesTab({
                         <div className="space-y-0.5">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <OccurrenceStatusBadge status={occ.status} />
+                            {occ.silent && occ.status !== "failed" ? (
+                              <Badge size="sm" variant="outline">
+                                {t("Silent", "静默")}
+                              </Badge>
+                            ) : null}
                             <span className="text-[11px] text-muted-foreground">
                               {formatShortTimestamp(occ.scheduledAt)}
                             </span>

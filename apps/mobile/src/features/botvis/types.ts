@@ -226,6 +226,7 @@ export interface Schedule extends SchedulePolicy {
   inheritBotSkills?: boolean | undefined;
   executorOverride?: DynamicExecutorSpec | null | undefined;
   reportConversationId?: string | null | undefined;
+  notifyPolicy?: "always" | "on_report" | "on_failure" | undefined;
   nextRunAt: string | null;
   lastRunAt: string | null;
   createdAt: string;
@@ -247,6 +248,7 @@ export interface ScheduleOccurrence {
   completedAt: string | null;
   status: ScheduleOccurrenceStatus;
   error?: string | null | undefined;
+  silent?: boolean | undefined;
 }
 
 export interface BotInboxTask {

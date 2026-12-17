@@ -5,6 +5,7 @@ import type {
   Schedule,
   ScheduleConcurrencyPolicy,
   ScheduleMisfirePolicy,
+  ScheduleNotifyPolicy,
   ScheduleProjectScopeMode,
 } from "@botvis/contracts";
 import type { ModelSelection } from "@t3tools/contracts";
@@ -30,6 +31,7 @@ export interface ScheduleEditDraft {
   readonly inheritBotMemory: boolean;
   readonly inheritBotSkills: boolean;
   readonly executorOverride: DynamicExecutorSpec | null;
+  readonly notifyPolicy: ScheduleNotifyPolicy;
   readonly concurrencyPolicy: ScheduleConcurrencyPolicy;
   readonly misfirePolicy: ScheduleMisfirePolicy;
   readonly maxActiveOccurrences: number;
@@ -56,6 +58,7 @@ export function createScheduleEditDraft(schedule: Schedule): ScheduleEditDraft {
     inheritBotMemory: schedule.inheritBotMemory !== false,
     inheritBotSkills: schedule.inheritBotSkills !== false,
     executorOverride: schedule.executorOverride ?? null,
+    notifyPolicy: schedule.notifyPolicy ?? "always",
     concurrencyPolicy: schedule.concurrencyPolicy,
     misfirePolicy: schedule.misfirePolicy,
     maxActiveOccurrences: schedule.maxActiveOccurrences,

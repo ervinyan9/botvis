@@ -32,7 +32,9 @@ import { isBotCompletionUnread, resolveMarkReadTimestamp } from "./BotvisSidebar
 import {
   buildSidebarTasksModel,
   countTaskRunBadgeCounts,
+  isTaskRunSilenced,
 } from "./BotvisTasksSidebarSection.logic.ts";
+import { setSilentScheduleTargets } from "@t3tools/client-runtime/state/task-run-badges";
 import {
   buildSidebarCategoryBadgeCounts,
   buildTrayUnreadState,
@@ -88,32 +90,6 @@ function BotvisTrayUnreadCoordinatorActive() {
     });
   });
 
-  const trayState = useMemo(
-    () =>
-      buildTrayUnreadState({
-        bots,
-        conversations,
-        localBotReadState,
-        threads,
-        projects,
-        claimedThreadKeys,
-        threadLastVisitedAtById,
-        livePreviewByThreadKey,
-        t,
-      }),
-    [
-      bots,
-      conversations,
-      localBotReadState,
-      threads,
-      projects,
-      claimedThreadKeys,
-      threadLastVisitedAtById,
-      livePreviewByThreadKey,
-      t,
-    ],
-  );
-
   const today = useSyncExternalStore(minuteTick.subscribe, localDayStart, localDayStart);
 
   const taskRunsModel = useMemo(
@@ -139,6 +115,60 @@ function BotvisTrayUnreadCoordinatorActive() {
       schedules,
       threads,
       today,
+    ],
+  );
+
+  const silentScheduleTargets = useMemo(() => {
+    const conversationIds = new Set<string>();
+    const threadKeys = new Set<string>();
+    for (const run of taskRunsModel.allRuns) {
+      if (!isTaskRunSilenced(run)) continue;
+      if (run.conversationId) {
+        conversationIds.add(run.conversationId);
+      }
+      if (run.rootTaskId) {
+        conversationIds.add(`conv_sched_${run.rootTaskId}`);
+      }
+      if (run.occurrenceId) {
+        conversationIds.add(`conv_sched_occ_${run.occurrenceId}`);
+      }
+      if (run.threadId && run.environmentId) {
+        threadKeys.add(`${run.environmentId}:${run.threadId}`);
+      }
+    }
+    return { conversationIds, threadKeys };
+  }, [taskRunsModel.allRuns]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- shares silent schedule targets with Bot roster and desktop notification suppression
+  useEffect(() => {
+    setSilentScheduleTargets(silentScheduleTargets);
+  }, [silentScheduleTargets]);
+
+  const trayState = useMemo(
+    () =>
+      buildTrayUnreadState({
+        bots,
+        conversations,
+        localBotReadState,
+        threads,
+        projects,
+        claimedThreadKeys,
+        threadLastVisitedAtById,
+        livePreviewByThreadKey,
+        silentConversationIds: silentScheduleTargets.conversationIds,
+        t,
+      }),
+    [
+      bots,
+      conversations,
+      localBotReadState,
+      threads,
+      projects,
+      claimedThreadKeys,
+      threadLastVisitedAtById,
+      livePreviewByThreadKey,
+      silentScheduleTargets.conversationIds,
+      t,
     ],
   );
 
@@ -178,6 +208,7 @@ function BotvisTrayUnreadCoordinatorActive() {
         claimedThreadKeys,
         threadLastVisitedAtById,
         livePreviewByThreadKey,
+        silentConversationIds: silentScheduleTargets.conversationIds,
         taskCounts: taskBadgeCounts,
       }),
     [
@@ -187,6 +218,7 @@ function BotvisTrayUnreadCoordinatorActive() {
       livePreviewByThreadKey,
       localBotReadState,
       projects,
+      silentScheduleTargets.conversationIds,
       taskBadgeCounts,
       threadLastVisitedAtById,
       threads,
