@@ -10,6 +10,7 @@ import {
 import {
   buildDownloadCandidateUrls,
   claudeMirrorChannelUrl,
+  claudeMirrorInstallScriptUrl,
   resolveCliMirrorBaseUrl,
 } from "@t3tools/shared/cliMirror";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -83,6 +84,66 @@ const readUpdateChannel = Effect.fn("ClaudeMaintenance.readUpdateChannel")(funct
   return channels.findLast((channel) => channel !== undefined) ?? "latest";
 });
 
+function quotePowerShellSingle(value: string): string {
+  return `'${value.replaceAll("'", "''")}'`;
+}
+
+function quotePosixSingle(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+function makeMirrorClaudeUpdateAction(input: {
+  readonly baseUpdate: NonNullable<ProviderMaintenanceCapabilities["update"]>;
+  readonly mirrorBaseUrl: string;
+  readonly channel: "latest" | "stable";
+  readonly platform: NodeJS.Platform;
+}): NonNullable<ProviderMaintenanceCapabilities["update"]> {
+  const releasesMirrorUrl = `${input.mirrorBaseUrl}/claude/claude-code-releases`;
+  const env: NodeJS.ProcessEnv = {
+    ...input.baseUpdate.env,
+    BOTVIS_CLAUDE_MIRROR_URL: releasesMirrorUrl,
+  };
+  if (input.platform === "win32") {
+    const scriptUrl = claudeMirrorInstallScriptUrl(input.mirrorBaseUrl, "windows");
+    const quotedUrl = quotePowerShellSingle(scriptUrl);
+    const quotedChannel = quotePowerShellSingle(input.channel);
+    // Force TLS 1.2 on Windows 10 PowerShell 5.1 and clear stale $LASTEXITCODE
+    // left behind when install.ps1's offline fallback succeeds after `claude install` fails.
+    const psCommand = [
+      "$ErrorActionPreference='Stop'",
+      "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12",
+      "$s=Join-Path $env:TEMP ('botvis-claude-update-' + [guid]::NewGuid() + '.ps1')",
+      `try { Invoke-WebRequest -UseBasicParsing -Uri ${quotedUrl} -OutFile $s; & $s ${quotedChannel}; if (-not $?) { exit $(if ($LASTEXITCODE) { $LASTEXITCODE } else { 1 }) }; $global:LASTEXITCODE=0 } finally { Remove-Item -Force -ErrorAction SilentlyContinue $s }`,
+    ].join("; ");
+    return {
+      ...input.baseUpdate,
+      command: `irm ${scriptUrl} | iex`,
+      executable: "powershell.exe",
+      args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", psCommand],
+      env,
+    };
+  }
+  const scriptUrl = claudeMirrorInstallScriptUrl(input.mirrorBaseUrl, "posix");
+  const quotedUrl = quotePosixSingle(scriptUrl);
+  const quotedChannel = quotePosixSingle(input.channel);
+  const bashCommand = [
+    'tmp="$(mktemp)"',
+    "trap 'rm -f \"$tmp\"' EXIT",
+    `if command -v curl >/dev/null 2>&1; then curl -fsSL ${quotedUrl} -o "$tmp"; elif command -v wget >/dev/null 2>&1; then wget -qO "$tmp" ${quotedUrl}; else echo "Either curl or wget is required." >&2; exit 1; fi`,
+    `bash "$tmp" ${quotedChannel}`,
+  ].join("; ");
+  return {
+    ...input.baseUpdate,
+    command:
+      input.channel === "latest"
+        ? `curl -fsSL ${scriptUrl} | bash`
+        : `curl -fsSL ${scriptUrl} | bash -s -- ${input.channel}`,
+    executable: "bash",
+    args: ["-c", bashCommand],
+    env,
+  };
+}
+
 const resolveClaudeMaintenance = Effect.fn("ClaudeMaintenance.resolve")(function* (
   capabilities: ProviderMaintenanceCapabilities,
 ) {
@@ -90,6 +151,7 @@ const resolveClaudeMaintenance = Effect.fn("ClaudeMaintenance.resolve")(function
   const channel = yield* readUpdateChannel();
   const client = yield* HttpClient.HttpClient;
   const environment = yield* HostProcess.Environment;
+  const platform = yield* HostProcess.Platform;
   const mirrorBaseUrl = resolveCliMirrorBaseUrl(environment);
   const upstreamUrl = `${NATIVE_RELEASES}/${channel}`;
   const candidateUrls = buildDownloadCandidateUrls(
@@ -109,8 +171,19 @@ const resolveClaudeMaintenance = Effect.fn("ClaudeMaintenance.resolve")(function
     fallbackUrl === undefined
       ? fetchChannelVersion(primaryUrl)
       : fetchChannelVersion(primaryUrl).pipe(Effect.catch(() => fetchChannelVersion(fallbackUrl)));
+  // Native `claude update` hardcodes downloads.claude.ai and fails in networks that rely on the
+  // Botvis R2 mirror. Run the mirrored installer script instead unless the mirror is disabled.
+  const updateAction = mirrorBaseUrl
+    ? makeMirrorClaudeUpdateAction({
+        baseUpdate: capabilities.update,
+        mirrorBaseUrl,
+        channel,
+        platform,
+      })
+    : capabilities.update;
   return {
     ...capabilities,
+    update: updateAction,
     latestVersion: null,
     latestVersionCacheKey: primaryUrl,
     lookupLatestVersion: lookup.pipe(

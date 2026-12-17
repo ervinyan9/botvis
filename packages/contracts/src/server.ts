@@ -582,6 +582,85 @@ export const ServerTraceDiagnosticsResult = Schema.Struct({
 });
 export type ServerTraceDiagnosticsResult = typeof ServerTraceDiagnosticsResult.Type;
 
+export const ServerLogLevel = Schema.Literals([
+  "Trace",
+  "Debug",
+  "Info",
+  "Warning",
+  "Error",
+  "Fatal",
+]);
+export type ServerLogLevel = typeof ServerLogLevel.Type;
+
+export const ServerLogCategory = Schema.Literals([
+  "session",
+  "config",
+  "schedule",
+  "update",
+  "provider",
+  "auth",
+  "system",
+]);
+export type ServerLogCategory = typeof ServerLogCategory.Type;
+
+export const ServerLogEntry = Schema.Struct({
+  timestamp: TrimmedNonEmptyString,
+  level: ServerLogLevel,
+  category: ServerLogCategory,
+  message: Schema.String,
+  data: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+  cause: Schema.optional(Schema.String),
+  span: Schema.optional(Schema.String),
+});
+export type ServerLogEntry = typeof ServerLogEntry.Type;
+
+export const ServerGetLogsInput = Schema.Struct({
+  levels: Schema.optional(Schema.Array(ServerLogLevel)),
+  categories: Schema.optional(Schema.Array(ServerLogCategory)),
+  query: Schema.optional(Schema.String),
+  since: Schema.optional(Schema.String),
+  until: Schema.optional(Schema.String),
+  limit: Schema.optional(PositiveInt),
+});
+export type ServerGetLogsInput = typeof ServerGetLogsInput.Type;
+
+export const ServerGetLogsResult = Schema.Struct({
+  logFilePath: TrimmedNonEmptyString,
+  scannedFilePaths: Schema.Array(TrimmedNonEmptyString),
+  readAt: Schema.DateTimeUtc,
+  totalMatched: NonNegativeInt,
+  truncated: Schema.Boolean,
+  levelCounts: Schema.Record(TrimmedNonEmptyString, NonNegativeInt),
+  categoryCounts: Schema.Record(TrimmedNonEmptyString, NonNegativeInt),
+  entries: Schema.Array(ServerLogEntry),
+  error: Schema.Option(TrimmedNonEmptyString),
+});
+export type ServerGetLogsResult = typeof ServerGetLogsResult.Type;
+
+export const ServerLogExportFormat = Schema.Literals(["text", "ndjson"]);
+export type ServerLogExportFormat = typeof ServerLogExportFormat.Type;
+
+export const ServerExportLogsInput = Schema.Struct({
+  format: Schema.optional(ServerLogExportFormat),
+  levels: Schema.optional(Schema.Array(ServerLogLevel)),
+  categories: Schema.optional(Schema.Array(ServerLogCategory)),
+  query: Schema.optional(Schema.String),
+  since: Schema.optional(Schema.String),
+  until: Schema.optional(Schema.String),
+  limit: Schema.optional(PositiveInt),
+});
+export type ServerExportLogsInput = typeof ServerExportLogsInput.Type;
+
+export const ServerExportLogsResult = Schema.Struct({
+  fileName: TrimmedNonEmptyString,
+  mimeType: TrimmedNonEmptyString,
+  content: Schema.String,
+  entryCount: NonNegativeInt,
+  truncated: Schema.Boolean,
+  exportedAt: Schema.DateTimeUtc,
+});
+export type ServerExportLogsResult = typeof ServerExportLogsResult.Type;
+
 export const ServerProcessSignal = Schema.Literals(["SIGINT", "SIGKILL"]);
 export type ServerProcessSignal = typeof ServerProcessSignal.Type;
 

@@ -263,7 +263,9 @@ import { commandFeatureUsage, featureUsage } from "./telemetry/FeatureUsage.ts";
 import type { TelemetryOwner } from "./telemetry/Identify.ts";
 import * as ErrorTelemetry from "./telemetry/ErrorTelemetry.ts";
 import * as UsageService from "./usage/UsageService.ts";
+import * as SystemLogs from "./diagnostics/SystemLogs.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
+import { DEFAULT_SERVER_LOG_MAX_FILES } from "./serverLogger.ts";
 import * as TriageService from "./triage/TriageService.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as IssueService from "./issue/IssueService.ts";
@@ -2962,6 +2964,18 @@ export const layerWsRpc = (
           TraceDiagnostics.readTraceDiagnostics({
             traceFilePath: config.serverTracePath,
             maxFiles: config.traceMaxFiles,
+          }),
+        [WS_METHODS.serverGetLogs]: (input) =>
+          SystemLogs.readSystemLogs({
+            logFilePath: config.serverLogPath,
+            maxFiles: config.logMaxFiles ?? DEFAULT_SERVER_LOG_MAX_FILES,
+            input,
+          }),
+        [WS_METHODS.serverExportLogs]: (input) =>
+          SystemLogs.exportSystemLogs({
+            logFilePath: config.serverLogPath,
+            maxFiles: config.logMaxFiles ?? DEFAULT_SERVER_LOG_MAX_FILES,
+            input,
           }),
         [WS_METHODS.serverGetProcessDiagnostics]: (_input) => processDiagnostics.read,
         [WS_METHODS.serverGetHostResources]: (_input) => hostResources.read,

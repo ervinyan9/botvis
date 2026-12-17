@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -110,12 +111,14 @@ func (m *WebOTAManager) CheckAndApply(ctx context.Context) (bool, string, error)
 	client := m.HTTPClient
 	if client == nil {
 		client = &http.Client{
-			Timeout:   30 * time.Second,
+			Timeout:   0,
 			Transport: newUpdaterTransport(),
 		}
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, manifestURL, nil)
+	manifestCtx, cancelManifest := context.WithTimeout(ctx, 20*time.Second)
+	defer cancelManifest()
+	req, err := http.NewRequestWithContext(manifestCtx, http.MethodGet, manifestURL, nil)
 	if err != nil {
 		return false, "", err
 	}
@@ -187,7 +190,16 @@ func (m *WebOTAManager) CheckAndApply(ctx context.Context) (bool, string, error)
 	tmpPath := tmpFile.Name()
 	defer os.Remove(tmpPath)
 
-	dlReq, err := http.NewRequestWithContext(ctx, http.MethodGet, manifest.URL, nil)
+	dlCtx, cancelDL := context.WithCancel(ctx)
+	defer cancelDL()
+	var stalled atomic.Bool
+	idleTimer := time.AfterFunc(defaultDownloadIdleTimeout, func() {
+		stalled.Store(true)
+		cancelDL()
+	})
+	defer idleTimer.Stop()
+
+	dlReq, err := http.NewRequestWithContext(dlCtx, http.MethodGet, manifest.URL, nil)
 	if err != nil {
 		_ = tmpFile.Close()
 		return false, "", err
@@ -195,18 +207,42 @@ func (m *WebOTAManager) CheckAndApply(ctx context.Context) (bool, string, error)
 	dlResp, err := client.Do(dlReq)
 	if err != nil {
 		_ = tmpFile.Close()
+		if stalled.Load() {
+			return false, "", fmt.Errorf("web OTA download stalled for %s: %w", defaultDownloadIdleTimeout, context.DeadlineExceeded)
+		}
 		return false, "", err
 	}
 	defer dlResp.Body.Close()
+	idleTimer.Reset(defaultDownloadIdleTimeout)
 	if dlResp.StatusCode != http.StatusOK {
 		_ = tmpFile.Close()
 		return false, "", fmt.Errorf("web OTA download returned HTTP %d", dlResp.StatusCode)
 	}
 
 	hasher := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(tmpFile, hasher), io.LimitReader(dlResp.Body, maxWebOTAArchiveBytes)); err != nil {
-		_ = tmpFile.Close()
-		return false, "", err
+	limitedBody := io.LimitReader(dlResp.Body, maxWebOTAArchiveBytes)
+	buf := make([]byte, 32*1024)
+	for {
+		n, readErr := limitedBody.Read(buf)
+		if n > 0 {
+			idleTimer.Reset(defaultDownloadIdleTimeout)
+			chunk := buf[:n]
+			if _, wErr := tmpFile.Write(chunk); wErr != nil {
+				_ = tmpFile.Close()
+				return false, "", wErr
+			}
+			_, _ = hasher.Write(chunk)
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			_ = tmpFile.Close()
+			if stalled.Load() {
+				return false, "", fmt.Errorf("web OTA download stalled for %s: %w", defaultDownloadIdleTimeout, context.DeadlineExceeded)
+			}
+			return false, "", readErr
+		}
 	}
 	if err := tmpFile.Close(); err != nil {
 		return false, "", err

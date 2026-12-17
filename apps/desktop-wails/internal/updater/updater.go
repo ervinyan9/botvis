@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -49,12 +48,18 @@ const (
 )
 
 func newUpdaterTransport() *http.Transport {
+	var cloned *http.Transport
 	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
-		cloned := base.Clone()
-		cloned.Proxy = resolveProxyURL
-		return cloned
+		cloned = base.Clone()
+	} else {
+		cloned = &http.Transport{}
 	}
-	return &http.Transport{Proxy: resolveProxyURL}
+	cloned.Proxy = resolveProxyURL
+	cloned.ResponseHeaderTimeout = 30 * time.Second
+	if cloned.MaxIdleConnsPerHost < 8 {
+		cloned.MaxIdleConnsPerHost = 8
+	}
+	return cloned
 }
 
 // IsWithinWorkingHours reports whether t (in the user's local timezone) falls within 08:00..21:00 inclusive.
@@ -147,6 +152,9 @@ type Options struct {
 	RunningUnderArm64Translation bool
 	HTTPClient                   *http.Client
 	DownloadClient               *http.Client
+	DownloadConcurrency          int
+	DownloadChunkSize            int64
+	DownloadIdleTimeout          time.Duration
 	OpenInstallerFunc            func(filePath string) error
 	OpenExternalFunc             func(targetURL string) error
 	SelfInstallFunc              func(ctx context.Context, filePath string) error
@@ -178,6 +186,10 @@ type Manager struct {
 	enabled             bool
 	httpClient          *http.Client
 	downloadClient      *http.Client
+	downloadConcurrency int
+	downloadChunkSize   int64
+	downloadIdleTimeout time.Duration
+	chunkRetryDelay     time.Duration
 	openInstaller       func(filePath string) error
 	openExternal        func(targetURL string) error
 	selfInstall         func(ctx context.Context, filePath string) error
@@ -253,14 +265,26 @@ func NewManager(opts Options) *Manager {
 	if downloadClient == nil {
 		if opts.HTTPClient != nil {
 			cloned := *opts.HTTPClient
-			cloned.Timeout = 30 * time.Minute
+			cloned.Timeout = 0
 			downloadClient = &cloned
 		} else {
 			downloadClient = &http.Client{
-				Timeout:   30 * time.Minute,
+				Timeout:   0,
 				Transport: newUpdaterTransport(),
 			}
 		}
+	}
+	downloadConcurrency := opts.DownloadConcurrency
+	if downloadConcurrency <= 0 {
+		downloadConcurrency = defaultDownloadConcurrency
+	}
+	downloadChunkSize := opts.DownloadChunkSize
+	if downloadChunkSize <= 0 {
+		downloadChunkSize = defaultDownloadChunkSize
+	}
+	downloadIdleTimeout := opts.DownloadIdleTimeout
+	if downloadIdleTimeout <= 0 {
+		downloadIdleTimeout = defaultDownloadIdleTimeout
 	}
 
 	openInstaller := opts.OpenInstallerFunc
@@ -344,6 +368,10 @@ func NewManager(opts Options) *Manager {
 		enabled:             enabled,
 		httpClient:          httpClient,
 		downloadClient:      downloadClient,
+		downloadConcurrency: downloadConcurrency,
+		downloadChunkSize:   downloadChunkSize,
+		downloadIdleTimeout: downloadIdleTimeout,
+		chunkRetryDelay:     defaultChunkRetryDelay,
 		openInstaller:       openInstaller,
 		openExternal:        openExternal,
 		requestQuit:         opts.RequestQuitFunc,
@@ -905,88 +933,23 @@ func (m *Manager) DownloadUpdate(ctx context.Context) ActionResult {
 	}
 
 	partPath := finalPath + ".part"
-	_ = os.Remove(partPath)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSpace(artifact.URL), nil)
-	if err != nil {
-		return m.failDownload(fmt.Sprintf("Invalid download URL: %v", err), false)
-	}
-	req.Header.Set("User-Agent", "Botvis/"+m.State().CurrentVersion)
-
-	resp, err := m.downloadClient.Do(req)
-	if err != nil {
-		return m.failDownload(fmt.Sprintf("Failed to download update: %v", err), true)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return m.failDownload(fmt.Sprintf("Update download failed with HTTP %d.", resp.StatusCode), true)
-	}
-
-	partFile, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return m.failDownload(fmt.Sprintf("Failed to open temporary update file: %v", err), true)
-	}
-	cleanupPart := true
-	defer func() {
-		if cleanupPart {
-			_ = os.Remove(partPath)
+	userAgent := "Botvis/" + m.State().CurrentVersion
+	if fail := m.downloadArtifactToPart(ctx, artifact, partPath, userAgent); fail != nil {
+		if fail.cleanPart {
+			removeDownloadPartArtifacts(partPath)
 		}
-	}()
-
-	totalBytes := resp.ContentLength
-	if totalBytes <= 0 && artifact.Size > 0 {
-		totalBytes = artifact.Size
-	}
-
-	hasher := sha256.New()
-	buf := make([]byte, 32*1024)
-	var written int64
-	lastPercent := 0.0
-	lastNotify := m.now()
-
-	for {
-		n, readErr := resp.Body.Read(buf)
-		if n > 0 {
-			chunk := buf[:n]
-			if _, wErr := partFile.Write(chunk); wErr != nil {
-				_ = partFile.Close()
-				return m.failDownload(fmt.Sprintf("Failed to write update file: %v", wErr), true)
-			}
-			_, _ = hasher.Write(chunk)
-			written += int64(n)
-
-			if totalBytes > 0 {
-				nextPct := math.Min(99.0, math.Floor((float64(written)/float64(totalBytes))*100.0))
-				now := m.now()
-				if nextPct >= lastPercent+downloadProgressMinStep && (now.Sub(lastNotify) >= downloadNotifyInterval || nextPct > lastPercent) {
-					lastPercent = nextPct
-					lastNotify = now
-					m.updateDownloadPercent(nextPct)
-				}
-			}
-		}
-		if readErr != nil {
-			if errors.Is(readErr, io.EOF) {
-				break
-			}
-			_ = partFile.Close()
-			return m.failDownload(fmt.Sprintf("Update download interrupted: %v", readErr), true)
-		}
-	}
-
-	if err := partFile.Sync(); err != nil {
-		_ = partFile.Close()
-		return m.failDownload(fmt.Sprintf("Failed to flush downloaded update: %v", err), true)
-	}
-	if err := partFile.Close(); err != nil {
-		return m.failDownload(fmt.Sprintf("Failed to close downloaded update: %v", err), true)
+		return m.failDownload(fail.message, fail.canRetry)
 	}
 
 	expectedSHA := strings.TrimSpace(artifact.SHA256)
 	if expectedSHA != "" {
-		actualSHA := hex.EncodeToString(hasher.Sum(nil))
+		actualSHA, shaErr := computeFileSHA256(partPath)
+		if shaErr != nil {
+			removeDownloadPartArtifacts(partPath)
+			return m.failDownload(fmt.Sprintf("Failed to verify downloaded update: %v", shaErr), true)
+		}
 		if !strings.EqualFold(actualSHA, expectedSHA) {
+			removeDownloadPartArtifacts(partPath)
 			return m.failDownload(
 				fmt.Sprintf("Update integrity check failed (SHA-256 mismatch: expected %s, got %s).", strings.ToLower(expectedSHA), actualSHA),
 				true,
@@ -1000,7 +963,8 @@ func (m *Manager) DownloadUpdate(ctx context.Context) ActionResult {
 	if err := os.Rename(partPath, finalPath); err != nil {
 		return m.failDownload(fmt.Sprintf("Failed to finalize downloaded update: %v", err), true)
 	}
-	cleanupPart = false
+	_ = os.Remove(downloadStatePath(partPath))
+	_ = os.Remove(downloadStatePath(partPath) + ".tmp")
 
 	donePct := 100.0
 	m.mu.Lock()
@@ -1592,19 +1556,27 @@ func cloneState(s State) State {
 	}
 }
 
+func computeFileSHA256(filePath string) (string, error) {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
 func fileMatchesSHA256(filePath string, expectedSHA string) bool {
 	expected := strings.TrimSpace(expectedSHA)
 	if expected == "" {
 		return true
 	}
-	f, err := os.Open(filePath)
+	actual, err := computeFileSHA256(filePath)
 	if err != nil {
 		return false
 	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return false
-	}
-	return strings.EqualFold(hex.EncodeToString(h.Sum(nil)), expected)
+	return strings.EqualFold(actual, expected)
 }

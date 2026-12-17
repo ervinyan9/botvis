@@ -34,7 +34,6 @@ export interface BotConversationHistoryDialogProps {
   readonly onOpenChange: (open: boolean) => void;
   readonly botId: string;
   readonly botName: string;
-  readonly primaryConversationId: string | null;
   readonly conversationStatusById: ReadonlyMap<string, BotSidebarStatusKind>;
   readonly onOpenConversation: (conversation: Conversation) => void;
   readonly onArchiveConversation: (conversationId: string) => Promise<void> | void;
@@ -70,7 +69,6 @@ export function BotConversationHistoryDialog({
   onOpenChange,
   botId,
   botName,
-  primaryConversationId,
   conversationStatusById,
   onOpenConversation,
   onArchiveConversation,
@@ -139,12 +137,11 @@ export function BotConversationHistoryDialog({
     return items
       .filter((conv) => {
         if (conv.archivedAt) return false;
-        if (conv.id === primaryConversationId) return false;
         const status = conversationStatusById.get(conv.id) ?? "idle";
         return status === "idle";
       })
       .map((conv) => conv.id);
-  }, [conversationStatusById, items, primaryConversationId]);
+  }, [conversationStatusById, items]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -282,9 +279,8 @@ export function BotConversationHistoryDialog({
               const isSchedule = isScheduleChildConversationId(conv.id);
               const isArchived = Boolean(conv.archivedAt);
               const isCompacted = Boolean(conv.compactedAt);
-              const isPrimary = conv.id === primaryConversationId;
               const status = conversationStatusById.get(conv.id) ?? "idle";
-              const canArchive = !isArchived && !isPrimary && !isActiveConversationStatus(status);
+              const canArchive = !isArchived && !isActiveConversationStatus(status);
               const Icon = isCompacted
                 ? FileArchiveIcon
                 : isSchedule
@@ -309,11 +305,6 @@ export function BotConversationHistoryDialog({
                         <span className="truncate text-xs font-medium text-foreground">
                           {conv.title}
                         </span>
-                        {isPrimary ? (
-                          <span className="shrink-0 rounded bg-accent px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                            {t("Main", "主会话")}
-                          </span>
-                        ) : null}
                         {isCompacted ? (
                           <span className="shrink-0 rounded bg-amber-500/12 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300">
                             {t("Compacted summary", "已压缩摘要")}

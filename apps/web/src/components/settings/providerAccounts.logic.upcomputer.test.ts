@@ -2,6 +2,8 @@ import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  formatProviderSubscriptionExpiryBadge,
+  formatProviderSubscriptionExpiryTitle,
   groupProviderAccountEntries,
   normalizeProviderSubscriptionExpiresAt,
   orderProviderUsageWindows,
@@ -196,6 +198,16 @@ describe("resolveProviderSubscriptionExpiry", () => {
     expect(resolveProviderSubscriptionExpiry("not-a-date", nowMs)).toBeNull();
     expect(normalizeProviderSubscriptionExpiresAt(" 2026-12-15 ")).toBe("2026-12-15");
     expect(normalizeProviderSubscriptionExpiresAt("2026-02-30")).toBeUndefined();
+
+    const active = resolveProviderSubscriptionExpiry("2026-12-31", nowMs)!;
+    const today = resolveProviderSubscriptionExpiry("2026-12-07", nowMs)!;
+    const expired = resolveProviderSubscriptionExpiry("2026-12-06", nowMs)!;
+    expect(formatProviderSubscriptionExpiryBadge(active)).toBe("in 24d");
+    expect(formatProviderSubscriptionExpiryTitle(active)).toBe("Expires 2026-12-31");
+    expect(formatProviderSubscriptionExpiryBadge(today)).toBe("Ends today");
+    expect(formatProviderSubscriptionExpiryTitle(today)).toBe("Expires 2026-12-07");
+    expect(formatProviderSubscriptionExpiryBadge(expired)).toBe("Expired");
+    expect(formatProviderSubscriptionExpiryTitle(expired)).toBe("Expired 2026-12-06");
   });
 });
 

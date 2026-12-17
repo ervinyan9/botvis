@@ -222,7 +222,13 @@ function ensureWebDist(forceBuild) {
   }
   console.log("[build-wails] Building @t3tools/web into apps/web/dist...");
   const pnpmCmd = NodeOS.platform() === "win32" ? "pnpm.cmd" : "pnpm";
-  run(pnpmCmd, ["--filter", "@t3tools/web", "build"], { cwd: repoRoot });
+  run(pnpmCmd, ["--filter", "@t3tools/web", "build"], {
+    cwd: repoRoot,
+    env: {
+      T3CODE_WEB_SOURCEMAP: "0",
+      ...process.env,
+    },
+  });
   if (!NodeFS.existsSync(indexPath)) {
     throw new Error(`Expected ${indexPath} after web build, but it does not exist.`);
   }
@@ -574,9 +580,15 @@ function buildIcnsFromPng(pngPath, icnsPath) {
   }
 }
 
-function copyDirRecursive(src, dst) {
+export function stageWebAssets(src, dst) {
+  NodeFS.rmSync(dst, { recursive: true, force: true });
   NodeFS.mkdirSync(dst, { recursive: true });
-  NodeFS.cpSync(src, dst, { recursive: true, force: true });
+  // Exclude sourcemaps so desktop installers stay compact (matching stageServerRuntime).
+  NodeFS.cpSync(src, dst, {
+    recursive: true,
+    force: true,
+    filter: (entryPath) => !entryPath.endsWith(".map"),
+  });
 }
 
 function desktopLdflags(baseFlags, { version, backendUrl }) {
@@ -651,7 +663,7 @@ function packageMac(arch, buildOpts) {
   }
 
   // Bundle web dist and upstream Node server inside Resources so Botvis.app is self-contained.
-  copyDirRecursive(webDistDir, NodePath.join(resourcesDir, "web"));
+  stageWebAssets(webDistDir, NodePath.join(resourcesDir, "web"));
   stageServerRuntime({
     serverTargetDir: NodePath.join(resourcesDir, "server"),
     platform: "mac",
@@ -741,7 +753,7 @@ function packageWin(arch, buildOpts) {
       NodeFS.copyFileSync(src, NodePath.join(outDir, file));
     }
   }
-  copyDirRecursive(webDistDir, NodePath.join(outDir, "web"));
+  stageWebAssets(webDistDir, NodePath.join(outDir, "web"));
   stageServerRuntime({
     serverTargetDir: NodePath.join(outDir, "server"),
     platform: "win",
@@ -850,7 +862,7 @@ function packageLinux(arch, buildOpts) {
   if (NodeFS.existsSync(iconPng)) {
     NodeFS.copyFileSync(iconPng, NodePath.join(outDir, "icon.png"));
   }
-  copyDirRecursive(webDistDir, NodePath.join(outDir, "web"));
+  stageWebAssets(webDistDir, NodePath.join(outDir, "web"));
   stageServerRuntime({
     serverTargetDir: NodePath.join(outDir, "server"),
     platform: "linux",
@@ -949,7 +961,12 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(`[build-wails] Error: ${err.message}`);
-  process.exit(1);
-});
+if (
+  process.argv[1] &&
+  NodeURL.pathToFileURL(NodePath.resolve(process.argv[1])).href === import.meta.url
+) {
+  main().catch((err) => {
+    console.error(`[build-wails] Error: ${err.message}`);
+    process.exit(1);
+  });
+}

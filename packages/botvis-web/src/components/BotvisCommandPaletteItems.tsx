@@ -7,6 +7,7 @@ import {
   InboxIcon,
   KeyRoundIcon,
   MessageSquareIcon,
+  MessagesSquareIcon,
   PlusIcon,
   ShieldCheckIcon,
 } from "lucide-react";
@@ -27,6 +28,7 @@ import { createBotvisApiClient, type BotRosterItem } from "../api.ts";
 import {
   getBotvisStoreSnapshot,
   markBotvisBotReadOptimistic,
+  openBotvisAllSessionsDialog,
   openBotvisCreateDialog,
   openBotvisScheduleDrawer,
   selectBotvisBot,
@@ -307,6 +309,34 @@ export function buildBotvisCommandPaletteItems(
       run: async ({ navigate }) => {
         openBotvisCreateDialog();
         await navigate({ to: "/$", params: { _splat: "botvis" } });
+      },
+    },
+    {
+      id: "botvis:action:all-sessions",
+      groupId: "botvis:features",
+      groupLabel: t("Botvis", "Botvis 功能"),
+      title: t("All Sessions", "全部会话"),
+      description: t(
+        "View unread, processing, and recent sessions across Bots, projects, and scheduled tasks",
+        "弹窗查看所有 Bot、项目与定时任务的未读、处理中与最近会话",
+      ),
+      searchTerms: [
+        "all sessions",
+        "sessions",
+        "conversations",
+        "bot chats",
+        "projects",
+        "schedules",
+        "unread",
+        "全部会话",
+        "所有会话",
+        "会话列表",
+        "项目会话",
+        "定时任务",
+      ],
+      icon: <MessagesSquareIcon className={ICON_CLASS} />,
+      run: () => {
+        openBotvisAllSessionsDialog();
       },
     },
     {

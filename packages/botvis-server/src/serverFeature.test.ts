@@ -1512,13 +1512,13 @@ describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
       (unarchiveRes.json.conversation as { archivedAt?: string | null }).archivedAt,
     ).toBeNull();
 
-    // Bulk archive skips primary conversation and archives the extra one.
+    // Bulk archive archives all idle conversations including the first/default one.
     const bulkRes = await api(BOTVIS_HTTP_ROUTES.conversationsBulkArchive, {
       method: "POST",
       body: { botId, conversationIds: [primaryId, extraId] },
     });
     expect(bulkRes.status).toBe(200);
-    expect(bulkRes.json.archivedIds).toEqual([extraId]);
+    expect(new Set(bulkRes.json.archivedIds as string[])).toEqual(new Set([primaryId, extraId]));
 
     // Trigger manual maintenance -> archives & compacts 20-day-old scheduled conversation.
     const maintRes = await api(BOTVIS_HTTP_ROUTES.conversationsMaintenance, { method: "POST" });

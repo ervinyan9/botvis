@@ -86,6 +86,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.serverDiscoverSourceControl]: "server",
   [WS_METHODS.serverCheckSecretSource]: "server",
   [WS_METHODS.serverGetTraceDiagnostics]: "server",
+  [WS_METHODS.serverGetLogs]: "server",
+  [WS_METHODS.serverExportLogs]: "server",
   [WS_METHODS.serverGetProcessDiagnostics]: "server",
   [WS_METHODS.serverGetHostResources]: "server",
   [WS_METHODS.serverGetProcessResourceHistory]: "server",
@@ -264,6 +266,8 @@ const DEFAULT_RPC_SPAN_ATTRIBUTES = {
 } as const;
 const RPC_METHODS_WITH_TRACING_DISABLED: ReadonlySet<string> = new Set([
   WS_METHODS.serverGetTraceDiagnostics,
+  WS_METHODS.serverGetLogs,
+  WS_METHODS.serverExportLogs,
   WS_METHODS.serverGetProcessDiagnostics,
   WS_METHODS.serverGetProcessResourceHistory,
   WS_METHODS.serverSignalProcess,

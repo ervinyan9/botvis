@@ -104,6 +104,8 @@ import {
 import {
   PROVIDER_SUBSCRIPTION_PLAN_OPTIONS,
   type ProviderDetailSection,
+  formatProviderSubscriptionExpiryBadge,
+  formatProviderSubscriptionExpiryTitle,
   normalizeProviderSubscriptionExpiresAt,
   resolveProviderAccountDescriptor,
   resolveProviderPlanBadge,
@@ -866,20 +868,29 @@ export function ProviderInstanceCard({
     effectiveQuotaNow > 0 ? effectiveQuotaNow : undefined,
   );
   const subscriptionExpiryBadge = subscriptionExpiry ? (
-    <Badge
-      variant={
-        subscriptionExpiry.state === "expired"
-          ? "error"
-          : subscriptionExpiry.state === "expiringSoon"
-            ? "warning"
-            : "outline"
-      }
-      size="sm"
-    >
-      {subscriptionExpiry.state === "expired"
-        ? gt("Expired {date}", { date: subscriptionExpiry.date })
-        : gt("Expires {date}", { date: subscriptionExpiry.date })}
-    </Badge>
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Badge
+            variant={
+              subscriptionExpiry.state === "expired"
+                ? "error"
+                : subscriptionExpiry.state === "expiringSoon"
+                  ? "warning"
+                  : "outline"
+            }
+            size="sm"
+            className="pointer-events-auto"
+            aria-label={formatProviderSubscriptionExpiryTitle(subscriptionExpiry, m)}
+          >
+            {formatProviderSubscriptionExpiryBadge(subscriptionExpiry, m)}
+          </Badge>
+        }
+      />
+      <TooltipPopup side="top">
+        {formatProviderSubscriptionExpiryTitle(subscriptionExpiry, m)}
+      </TooltipPopup>
+    </Tooltip>
   ) : null;
   const quotaSummary = liveProvider
     ? summarizeProviderAccountQuota(liveProvider, effectiveQuotaNow)

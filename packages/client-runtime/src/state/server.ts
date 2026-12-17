@@ -1564,6 +1564,14 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:trace-diagnostics",
       tag: WS_METHODS.serverGetTraceDiagnostics,
     }),
+    systemLogs: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:system-logs",
+      tag: WS_METHODS.serverGetLogs,
+    }),
+    exportSystemLogs: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:export-system-logs",
+      tag: WS_METHODS.serverExportLogs,
+    }),
     npmRelease: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:npm-release",
       tag: WS_METHODS.serverGetNpmRelease,

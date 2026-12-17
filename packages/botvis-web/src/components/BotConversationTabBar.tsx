@@ -73,7 +73,6 @@ interface BotConversationTabBarProps {
   readonly hiddenConversations?: ReadonlyArray<Conversation> | undefined;
   readonly latestActivityAtByConversationId?: ReadonlyMap<string, string> | undefined;
   readonly archivedConversationCount?: number | undefined;
-  readonly primaryConversationId: string | null;
   readonly selectedConversationId: string | null;
   readonly isDraftConversation: boolean;
   readonly conversationStatusById: ReadonlyMap<string, BotSidebarStatusKind>;
@@ -93,7 +92,6 @@ export function BotConversationTabBar({
   hiddenConversations = [],
   latestActivityAtByConversationId,
   archivedConversationCount = 0,
-  primaryConversationId,
   selectedConversationId,
   isDraftConversation,
   conversationStatusById,
@@ -199,7 +197,7 @@ export function BotConversationTabBar({
     const status = conversationStatusById.get(conv.id) ?? "idle";
     const label = resolveStatusLabel(status);
     const Icon = child ? CalendarClockIcon : MessageSquareIcon;
-    const canClose = conv.id !== primaryConversationId && !isActiveConversationStatus(status);
+    const canClose = !isActiveConversationStatus(status);
     return {
       id: conv.id,
       title: conv.title,
@@ -231,7 +229,6 @@ export function BotConversationTabBar({
 
   const partitionedHidden = partitionHiddenConversationsForMenu({
     hiddenConversations,
-    primaryConversationId,
     conversationStatusById,
     latestActivityAtByConversationId,
   });
@@ -241,10 +238,7 @@ export function BotConversationTabBar({
     const status = conversationStatusById.get(conv.id) ?? "idle";
     const label = resolveStatusLabel(status);
     const Icon = child ? CalendarClockIcon : MessageSquareIcon;
-    const canArchive =
-      Boolean(onArchiveConversation) &&
-      conv.id !== primaryConversationId &&
-      !isActiveConversationStatus(status);
+    const canArchive = Boolean(onArchiveConversation) && !isActiveConversationStatus(status);
     return {
       id: conv.id,
       title: conv.title,

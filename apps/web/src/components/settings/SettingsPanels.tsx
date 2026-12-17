@@ -2663,6 +2663,27 @@ export function MaintenanceSettingsPanel() {
 
       <SettingsSection id="diagnostics-section" title={gt("Diagnostics")}>
         <SettingsRow
+          {...setting("system-logs")}
+          description={
+            isEnvironmentScope
+              ? gt(
+                  "View, filter, and export structured operation logs for sessions, settings, schedules, and updates.",
+                )
+              : gt(
+                  "View, filter, and export structured operation logs on one environment at a time.",
+                )
+          }
+          control={
+            <Button
+              render={<Link to="/settings/logs" search={{ machine: environmentId ?? undefined }} />}
+              size="sm"
+              variant="outline"
+            >
+              <T>View logs</T>
+            </Button>
+          }
+        />
+        <SettingsRow
           {...setting("diagnostics")}
           description={
             isEnvironmentScope

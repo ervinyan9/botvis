@@ -50,6 +50,7 @@ import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import {
   checkCodexProviderStatus,
   mapCodexModelCapabilities,
+  reconcileCodexProbeSnapshot,
   type CodexAppServerProviderSnapshot,
 } from "./CodexProvider.ts";
 import { BUNDLED_CLAUDE_MODEL_CATALOG } from "./ClaudeModelCatalog.ts";
@@ -884,6 +885,114 @@ it.layer(
         assert.strictEqual(status.version, null);
         assert.match(status.message ?? "", /^Codex quit while starting\. /);
       }),
+    );
+
+    it.effect(
+      "surfaces account/read RPC errors and WPAD guidance instead of claiming Codex quit while starting",
+      () =>
+        Effect.gen(function* () {
+          const spawner = ChildProcessSpawner.make(() =>
+            Effect.succeed(
+              ChildProcessSpawner.makeHandle(
+                mockHandle({ stdout: "codex-cli 0.178.0\n", stderr: "", code: 0 }),
+              ),
+            ),
+          );
+
+          const timeoutStatus = yield* checkCodexProviderStatus(defaultCodexSettings, () =>
+            Effect.fail(
+              new CodexErrors.CodexAppServerRequestError({
+                code: -32603,
+                method: "account/read",
+                errorMessage: "workspace routing discovery timed out",
+              }),
+            ),
+          ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+
+          assert.strictEqual(timeoutStatus.status, "error");
+          assert.strictEqual(timeoutStatus.installed, true);
+          assert.strictEqual(timeoutStatus.version, "0.178.0");
+          assert.strictEqual(timeoutStatus.auth.status, "unknown");
+          assert.notMatch(timeoutStatus.message ?? "", /Codex quit while starting/);
+          assert.match(
+            timeoutStatus.message ?? "",
+            /Codex account check failed \(account\/read\): workspace routing discovery timed out/,
+          );
+          assert.match(timeoutStatus.message ?? "", /WPAD/);
+          assert.match(timeoutStatus.message ?? "", /respect_system_proxy/);
+
+          const unauthorizedStatus = yield* checkCodexProviderStatus(defaultCodexSettings, () =>
+            Effect.fail(
+              new CodexErrors.CodexAppServerRequestError({
+                code: -32603,
+                method: "account/read",
+                errorMessage: "unauthorized (401)",
+              }),
+            ),
+          ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+
+          assert.strictEqual(unauthorizedStatus.status, "error");
+          assert.strictEqual(unauthorizedStatus.installed, true);
+          assert.match(
+            unauthorizedStatus.message ?? "",
+            /Codex account check failed \(account\/read\): unauthorized \(401\)/,
+          );
+          assert.notMatch(unauthorizedStatus.message ?? "", /WPAD/);
+
+          const basePrevious: ServerProvider = {
+            instanceId: ProviderInstanceId.make("codex"),
+            driver: ProviderDriverKind.make("codex"),
+            enabled: true,
+            installed: true,
+            version: "0.178.0",
+            status: "ready",
+            auth: { status: "authenticated", type: "chatgpt", email: "user@example.com" },
+            checkedAt: "2026-12-17T03:00:00.000Z",
+            models: [
+              {
+                slug: "gpt-5.4",
+                name: "GPT-5.4",
+                isCustom: false,
+                capabilities: createModelCapabilities({ optionDescriptors: [] }),
+              },
+            ],
+            slashCommands: [],
+            skills: [],
+          };
+          const toFull = (draft: typeof timeoutStatus): ServerProvider => ({
+            ...draft,
+            instanceId: basePrevious.instanceId,
+            driver: basePrevious.driver,
+          });
+
+          // Transient timeout over an authenticated account downgrades to warning and keeps auth + models.
+          const reconciledTimeout = reconcileCodexProbeSnapshot({
+            previous: basePrevious,
+            probed: toFull(timeoutStatus),
+            settingsChanged: false,
+          });
+          assert.strictEqual(reconciledTimeout.status, "warning");
+          assert.deepStrictEqual(reconciledTimeout.auth, basePrevious.auth);
+          assert.deepStrictEqual(reconciledTimeout.models, basePrevious.models);
+          assert.match(reconciledTimeout.message ?? "", /Previous sign-in is still intact\./);
+
+          // 401 errors and explicit settings changes are NOT masked as preserved auth.
+          const reconciledUnauthorized = reconcileCodexProbeSnapshot({
+            previous: basePrevious,
+            probed: toFull(unauthorizedStatus),
+            settingsChanged: false,
+          });
+          assert.strictEqual(reconciledUnauthorized.status, "error");
+          assert.strictEqual(reconciledUnauthorized.auth.status, "unknown");
+
+          const reconciledSettingsChanged = reconcileCodexProbeSnapshot({
+            previous: basePrevious,
+            probed: toFull(timeoutStatus),
+            settingsChanged: true,
+          });
+          assert.strictEqual(reconciledSettingsChanged.status, "error");
+          assert.strictEqual(reconciledSettingsChanged.auth.status, "unknown");
+        }),
     );
 
     it.effect("bounds a hanging Codex --version fallback and releases its process scope", () =>

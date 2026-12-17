@@ -461,6 +461,70 @@ describe("makeManagedServerProvider", () => {
     ).pipe(Effect.provide(Layer.mergeAll(layerAlwaysRunTest, TestClock.layer()))),
   );
 
+  it.effect(
+    "passes actual settingsChanged to reconcileProbeSnapshot on forced refreshes and recovers on next success",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const checkCalls = yield* Ref.make(0);
+          const initialCheckDone = yield* Deferred.make<void>();
+          const seenSettingsChanged: Array<boolean> = [];
+          const timeoutFailure: ServerProvider = {
+            ...refreshedSnapshot,
+            status: "error",
+            auth: { status: "unknown" },
+            models: [],
+            message:
+              "Codex account check failed (account/read): workspace routing discovery timed out.",
+          };
+          const provider = yield* makeManagedServerProvider<TestSettings>({
+            resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+            getSettings: Effect.succeed({ enabled: true }),
+            streamSettings: Stream.empty,
+            haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
+            initialSnapshot: () => Effect.succeed(initialSnapshot),
+            checkProvider: Ref.updateAndGet(checkCalls, (count) => count + 1).pipe(
+              Effect.tap((count) =>
+                count === 1
+                  ? Deferred.succeed(initialCheckDone, undefined).pipe(Effect.ignore)
+                  : Effect.void,
+              ),
+              Effect.map((count) => (count === 2 ? timeoutFailure : refreshedSnapshot)),
+            ),
+            reconcileProbeSnapshot: ({ previous, probed, settingsChanged }) => {
+              seenSettingsChanged.push(settingsChanged);
+              if (
+                !settingsChanged &&
+                previous.auth.status === "authenticated" &&
+                probed.status === "error" &&
+                probed.auth.status === "unknown"
+              ) {
+                return {
+                  ...previous,
+                  checkedAt: probed.checkedAt,
+                  status: "warning",
+                  message: `${probed.message} Previous sign-in is still intact.`,
+                };
+              }
+              return probed;
+            },
+            refreshInterval: "5 minutes",
+          });
+          yield* Deferred.await(initialCheckDone);
+
+          const afterTimeout = yield* provider.refresh;
+          assert.strictEqual(afterTimeout.status, "warning");
+          assert.strictEqual(afterTimeout.auth.status, "authenticated");
+          assert.deepStrictEqual(afterTimeout.models, refreshedSnapshot.models);
+          assert.deepStrictEqual(seenSettingsChanged, [false, false]);
+
+          const recovered = yield* provider.refresh;
+          assert.strictEqual(recovered.status, "ready");
+          assert.strictEqual(recovered.auth.status, "authenticated");
+        }),
+      ).pipe(Effect.provide(Layer.mergeAll(layerAlwaysRunTest, TestClock.layer()))),
+  );
+
   it.effect("reruns the provider check when streamed settings change", () =>
     Effect.scoped(
       Effect.gen(function* () {

@@ -29,6 +29,8 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { Badge } from "../ui/badge";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
+  formatProviderSubscriptionExpiryBadge,
+  formatProviderSubscriptionExpiryTitle,
   resolveProviderPlanBadge,
   resolveProviderSubscriptionExpiry,
 } from "../settings/providerAccounts.logic";
@@ -64,7 +66,7 @@ function AccountStatusDot(props: { readonly indicator: AccountStatusIndicator })
           <span
             aria-label={props.indicator.tooltip}
             data-account-status={props.indicator.state}
-            className="inline-flex size-3 shrink-0 items-center justify-center"
+            className="inline-flex size-2.5 shrink-0 items-center justify-center"
           >
             <span
               aria-hidden="true"
@@ -292,22 +294,18 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
     refreshingQuotaRef.current = true;
     setIsRefreshingQuota(true);
     setNow(Date.now());
-    void (async () => {
-      try {
-        await Promise.all(
-          targetEntries.map((entry) =>
-            refreshProviders({
-              environmentId,
-              input: { instanceId: entry.instanceId },
-            }),
-          ),
-        );
-      } finally {
-        refreshingQuotaRef.current = false;
-        setIsRefreshingQuota(false);
-        setNow(Date.now());
-      }
-    })();
+    void Promise.all(
+      targetEntries.map((entry) =>
+        refreshProviders({
+          environmentId,
+          input: { instanceId: entry.instanceId },
+        }),
+      ),
+    ).finally(() => {
+      refreshingQuotaRef.current = false;
+      setIsRefreshingQuota(false);
+      setNow(Date.now());
+    });
   };
 
   const refreshLabel = isRefreshingQuota ? gt("Refreshing quota…") : gt("Refresh quota");
@@ -424,7 +422,7 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
             role="listbox"
             aria-label={gt("Accounts for {provider}", { provider: props.group.label })}
             data-model-picker-option-menu="true"
-            className="absolute inset-x-1.5 top-[calc(100%+0.25rem)] z-30 overflow-hidden rounded-lg border border-border bg-popover shadow-lg"
+            className="absolute inset-x-1 top-[calc(100%+0.25rem)] z-30 overflow-hidden rounded-lg border border-border bg-popover shadow-lg"
           >
             <div className="max-h-56 overflow-y-auto overscroll-contain p-1">
               {supportsAutoSwitch ? (
@@ -456,7 +454,7 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
                       }
                     }}
                     className={cn(
-                      "flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent/70 focus-visible:bg-accent/70 focus-visible:outline-none",
+                      "flex w-full cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-1.5 text-left transition-colors hover:bg-accent/70 focus-visible:bg-accent/70 focus-visible:outline-none",
                       isAutoSelected && "bg-accent/50",
                       !canToggleAuto && "cursor-not-allowed opacity-50 hover:bg-transparent",
                     )}
@@ -536,14 +534,14 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
                       props.onSelectAccount(entry.instanceId);
                     }}
                     className={cn(
-                      "flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent/70 focus-visible:bg-accent/70 focus-visible:outline-none",
+                      "flex w-full cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-1.5 text-left transition-colors hover:bg-accent/70 focus-visible:bg-accent/70 focus-visible:outline-none",
                       isSelected && "bg-accent/50",
                       !selectable && "cursor-not-allowed opacity-50 hover:bg-transparent",
                     )}
                   >
                     <AccountStatusDot indicator={statusIndicator} />
                     <div className="min-w-0 flex-1">
-                      <div className="flex min-w-0 items-center gap-1.5">
+                      <div className="flex min-w-0 items-center gap-1">
                         <span className="min-w-0 truncate text-xs font-medium text-foreground">
                           {primaryLabel}
                         </span>
@@ -567,20 +565,31 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
                           </Badge>
                         ) : null}
                         {subscriptionExpiry ? (
-                          <Badge
-                            variant={
-                              subscriptionExpiry.state === "expired"
-                                ? "error"
-                                : subscriptionExpiry.state === "expiringSoon"
-                                  ? "warning"
-                                  : "outline"
-                            }
-                            size="sm"
-                          >
-                            {subscriptionExpiry.state === "expired"
-                              ? gt("Expired {date}", { date: subscriptionExpiry.date })
-                              : gt("Expires {date}", { date: subscriptionExpiry.date })}
-                          </Badge>
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Badge
+                                  variant={
+                                    subscriptionExpiry.state === "expired"
+                                      ? "error"
+                                      : subscriptionExpiry.state === "expiringSoon"
+                                        ? "warning"
+                                        : "outline"
+                                  }
+                                  size="sm"
+                                  aria-label={formatProviderSubscriptionExpiryTitle(
+                                    subscriptionExpiry,
+                                    m,
+                                  )}
+                                >
+                                  {formatProviderSubscriptionExpiryBadge(subscriptionExpiry, m)}
+                                </Badge>
+                              }
+                            />
+                            <TooltipPopup side="top" sideOffset={6}>
+                              {formatProviderSubscriptionExpiryTitle(subscriptionExpiry, m)}
+                            </TooltipPopup>
+                          </Tooltip>
                         ) : null}
                         {entry.isDefault ? (
                           <Badge variant="secondary" size="sm">
@@ -606,13 +615,15 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
                         </div>
                       ) : null}
                     </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
+                    <div className="flex shrink-0 items-center gap-1">
                       <AccountQuotaWindows windows={trailingQuotaWindows} layout="stacked" />
-                      {isSelected ? (
-                        <CheckIcon aria-hidden="true" className="size-3.5 text-foreground" />
-                      ) : (
-                        <span aria-hidden="true" className="size-3.5" />
-                      )}
+                      {!isAutoSelected ? (
+                        isSelected ? (
+                          <CheckIcon aria-hidden="true" className="size-3.5 text-foreground" />
+                        ) : (
+                          <span aria-hidden="true" className="size-3.5" />
+                        )
+                      ) : null}
                     </div>
                   </button>
                 );

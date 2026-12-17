@@ -1446,6 +1446,19 @@ export const layer = Layer.effect(
         const lastRunStatus = runSucceeded ? ("succeeded" as const) : ("failed" as const);
         const lastRunError = runSucceeded ? null : dispatchErrorMessage(result.cause);
         const threadId = runSucceeded ? result.value : null;
+        yield* (runSucceeded ? Effect.logInfo : Effect.logWarning)(
+          runSucceeded ? "Scheduled task run dispatched" : "Scheduled task run failed",
+          {
+            category: "schedule",
+            taskId: active.id,
+            title: active.title,
+            scheduleType: active.schedule.type,
+            trigger,
+            status: lastRunStatus,
+            threadId,
+            ...(lastRunError ? { error: lastRunError } : {}),
+          },
+        );
         yield* recordFired({
           trigger,
           outcome: runSucceeded ? "started" : "failed",
@@ -1983,6 +1996,17 @@ export const layer = Layer.effect(
       );
       yield* resolveNotices(id, ["damaged", "stuck"]);
       yield* notifyChanged;
+      yield* Effect.logInfo(
+        existingTask === null ? "Scheduled task created" : "Scheduled task updated",
+        {
+          category: "schedule",
+          taskId: id,
+          title: task.title,
+          scheduleType: schedule.type,
+          enabled: task.enabled,
+          nextRunAt: task.nextRunAt,
+        },
+      );
       if (existingTask === null && Option.isSome(analytics))
         yield* analytics.value.recordMilestone("app.first_scheduled_task_created", {
           trigger: schedule.type === "webhook" ? "webhook" : "schedule",
@@ -2045,6 +2069,13 @@ export const layer = Layer.effect(
       // Turning it off and on is how the stuck notice says to recover.
       yield* resolveNotices(input.id, input.enabled ? ["stuck"] : ["stuck", "missed"]);
       yield* notifyChanged;
+      yield* Effect.logInfo(input.enabled ? "Scheduled task enabled" : "Scheduled task paused", {
+        category: "schedule",
+        taskId: input.id,
+        title: existing.title,
+        enabled: input.enabled,
+        nextRunAt: next,
+      });
       return {
         task: { ...existing, enabled: input.enabled, nextRunAt: next, updatedAt: iso(now) },
       };
@@ -2087,6 +2118,12 @@ export const layer = Layer.effect(
         Effect.andThen(forgetWebhookTask(input.id)),
         Effect.andThen(resolveNotices(input.id, ["damaged", "stuck", "missed"])),
         Effect.andThen(notifyChanged),
+        Effect.tap(() =>
+          Effect.logInfo("Scheduled task deleted", {
+            category: "schedule",
+            taskId: input.id,
+          }),
+        ),
         Effect.as({ id: input.id }),
       );
 

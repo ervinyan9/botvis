@@ -23,6 +23,8 @@ import {
   CheckCircle2Icon,
   CopyIcon,
   DownloadIcon,
+  FileJsonIcon,
+  FolderSearchIcon,
   LogInIcon,
   RefreshCwIcon,
   TerminalIcon,
@@ -45,6 +47,10 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
+import {
+  CodexInstanceQuickAuthPanel,
+  type CodexInstanceQuickAuthMode,
+} from "./CodexInstanceQuickAuthPanel";
 import { SettingsRow } from "./settingsLayout";
 import {
   hasManagedCliUpdate,
@@ -432,6 +438,7 @@ export function ProviderCliSetupSection({
   const [pendingAction, setPendingAction] = useState(false);
   const [installError, setInstallError] = useState<string | null>(null);
   const [terminalSession, setTerminalSession] = useState<CliTerminalSession | null>(null);
+  const [codexAuthMode, setCodexAuthMode] = useState<CodexInstanceQuickAuthMode | null>(null);
 
   const platformOs = serverConfig?.environment.platform.os ?? "darwin";
   const installation = managedSupported ? installQuery.data : null;
@@ -484,9 +491,10 @@ export function ProviderCliSetupSection({
     }
   }
 
+  const supportsCodexQuickAuth = driver === "codex" && !readOnly && canManageProviders;
   const showRuntimeRow =
     managedSupported || !installed || onRunUpdate !== undefined || nativeInstallCommand !== null;
-  const showCliSignInRow = showSignInRow && signInCommand !== null;
+  const showCliSignInRow = showSignInRow && (signInCommand !== null || supportsCodexQuickAuth);
 
   if (!showRuntimeRow && !showCliSignInRow) {
     return null;
@@ -660,35 +668,66 @@ export function ProviderCliSetupSection({
           }
           control={
             <div className="flex flex-wrap items-center justify-end gap-1.5">
-              {canOperateTerminal && serverConfig ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={isUnauthenticated ? "default" : "outline"}
-                  disabled={readOnly || !installed}
-                  onClick={() =>
-                    setTerminalSession({
-                      command: signInCommand,
-                      kind: "signIn",
-                      label: gt("Sign in to {provider}", { provider: providerLabel }),
-                    })
-                  }
-                >
-                  <LogInIcon aria-hidden />
-                  {isAuthenticated ? gt("Re-sign in") : gt("Sign in")}
-                </Button>
-              ) : (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={!installed}
-                  onClick={() => copyToClipboard(signInCommand, providerLabel)}
-                >
-                  <CopyIcon aria-hidden />
-                  <T>Copy login command</T>
-                </Button>
-              )}
+              {signInCommand !== null ? (
+                canOperateTerminal && serverConfig ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={isUnauthenticated ? "default" : "outline"}
+                    disabled={readOnly || !installed}
+                    onClick={() => {
+                      setCodexAuthMode(null);
+                      setTerminalSession({
+                        command: signInCommand,
+                        kind: "signIn",
+                        label: gt("Sign in to {provider}", { provider: providerLabel }),
+                      });
+                    }}
+                  >
+                    <LogInIcon aria-hidden />
+                    {isAuthenticated ? gt("Re-sign in") : gt("Sign in")}
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={!installed}
+                    onClick={() => copyToClipboard(signInCommand, providerLabel)}
+                  >
+                    <CopyIcon aria-hidden />
+                    <T>Copy login command</T>
+                  </Button>
+                )
+              ) : null}
+              {supportsCodexQuickAuth ? (
+                <>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={codexAuthMode === "local" ? "secondary" : "outline"}
+                    onClick={() => {
+                      setTerminalSession(null);
+                      setCodexAuthMode((current) => (current === "local" ? null : "local"));
+                    }}
+                  >
+                    <FolderSearchIcon aria-hidden />
+                    <T>Scan local</T>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={codexAuthMode === "json" ? "secondary" : "outline"}
+                    onClick={() => {
+                      setTerminalSession(null);
+                      setCodexAuthMode((current) => (current === "json" ? null : "json"));
+                    }}
+                  >
+                    <FileJsonIcon aria-hidden />
+                    <T>Import JSON</T>
+                  </Button>
+                </>
+              ) : null}
               <Button
                 type="button"
                 size="sm"
@@ -701,6 +740,20 @@ export function ProviderCliSetupSection({
             </div>
           }
         />
+      ) : null}
+
+      {supportsCodexQuickAuth && codexAuthMode !== null ? (
+        <div className="px-3 pb-3 sm:px-4">
+          <CodexInstanceQuickAuthPanel
+            key={`${environmentId}:${instanceId}:${codexAuthMode}`}
+            mode={codexAuthMode}
+            environmentId={environmentId}
+            instanceId={instanceId}
+            provider={provider}
+            settings={settings}
+            onClose={() => setCodexAuthMode(null)}
+          />
+        </div>
       ) : null}
 
       {terminalSession && serverConfig ? (

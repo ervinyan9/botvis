@@ -684,6 +684,15 @@ export const layer: Layer.Layer<
             class: "provider_error",
             ...(failed.message === undefined ? {} : { message: failed.message }),
           });
+          yield* Effect.logWarning("Session turn start failed", {
+            category: "session",
+            threadId: run.threadId,
+            runId: run.id,
+            providerInstanceId: run.providerInstanceId,
+            driver: providerThread.driver,
+            signal: failed.signal,
+            message: failure.message,
+          });
           yield* settleRunBeforeStart({
             run,
             rootNode,

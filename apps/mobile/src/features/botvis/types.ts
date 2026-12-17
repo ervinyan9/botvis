@@ -185,6 +185,10 @@ export interface Conversation {
   title: string;
   scope: ConversationScope;
   projectId: string | null;
+  lastMessagePreview?: string | null | undefined;
+  lastMessageRole?: "assistant" | "user" | "system" | null | undefined;
+  lastMessageAt?: string | null | undefined;
+  archivedAt?: string | null | undefined;
   createdAt: string;
   updatedAt: string;
 }

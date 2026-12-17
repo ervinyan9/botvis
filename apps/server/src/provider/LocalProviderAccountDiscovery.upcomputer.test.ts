@@ -447,6 +447,54 @@ describe("LocalProviderAccountDiscovery", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect(
+    "detects Codex homes configured with keyring/auto credential storage without auth.json and skips file-only empty homes",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: "botvis-codex-keyring-" });
+
+        yield* fs.makeDirectory(path.join(home, ".codex"), { recursive: true });
+        yield* fs.writeFileString(
+          path.join(home, ".codex", "config.toml"),
+          'cli_auth_credentials_store = "keyring"\n',
+        );
+
+        yield* fs.makeDirectory(path.join(home, ".codex-auto"), { recursive: true });
+        yield* fs.writeFileString(
+          path.join(home, ".codex-auto", "config.toml"),
+          'cli_auth_credentials_store = "auto"\n',
+        );
+
+        yield* fs.makeDirectory(path.join(home, ".codex-empty-file"), { recursive: true });
+        yield* fs.writeFileString(
+          path.join(home, ".codex-empty-file", "config.toml"),
+          'cli_auth_credentials_store = "file"\n',
+        );
+
+        const result = yield* discoverLocalProviderAccounts(
+          { driver: ProviderDriverKind.make("codex") },
+          undefined,
+          path.join(home, ".botvis", "userdata"),
+        ).pipe(Effect.provideService(HostProcess.HomeDirectory, home));
+
+        expect(result.accounts.map((a) => a.displayPath)).toEqual(["~/.codex", "~/.codex-auto"]);
+        expect(result.accounts[0]).toMatchObject({
+          driver: "codex",
+          authKind: "keyring",
+          suggestedLabel: "Codex (Keychain)",
+          isDefaultHome: true,
+        });
+        expect(result.accounts[1]).toMatchObject({
+          driver: "codex",
+          authKind: "keyring",
+          suggestedLabel: "Codex (.codex-auto)",
+          isDefaultHome: false,
+        });
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it("decodes AntigravitySettings homePath with default empty string", () => {
     const decode = Schema.decodeSync(AntigravitySettings);
     expect(decode({}).homePath).toBe("");

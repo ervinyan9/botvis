@@ -117,6 +117,7 @@ export const make = Effect.fn("desktopUpdate.desktopAppUpdate.make")(function* (
         report.state.availableVersion ??
         report.state.currentVersion;
       yield* Effect.logInfo("Desktop app update prepared for install.", {
+        category: "update",
         targetVersion,
       });
       yield* Ref.set(inFlight, false);
@@ -129,12 +130,20 @@ export const make = Effect.fn("desktopUpdate.desktopAppUpdate.make")(function* (
     if (report.outcome === "up-to-date") {
       // Nothing to install, which is no failure; a switch's host only saved the track. The
       // missing commit token tells the client that nothing restarts.
+      yield* Effect.logInfo("Desktop app is already up to date.", {
+        category: "update",
+        currentVersion: report.state.currentVersion,
+      });
       yield* Ref.set(inFlight, false);
       return { targetVersion: report.state.currentVersion, method: "desktop-app" as const };
     }
-    return yield* failWith(
-      report.reason ?? report.state.message ?? "The desktop app update failed.",
-    );
+    const reason = report.reason ?? report.state.message ?? "The desktop app update failed.";
+    yield* Effect.logWarning("Desktop app update failed.", {
+      category: "update",
+      requestId,
+      reason,
+    });
+    return yield* failWith(reason);
   });
 
   const run: DesktopAppUpdate["Service"]["run"] = Effect.fn("desktopUpdate.desktopAppUpdate.run")(
@@ -159,6 +168,11 @@ export const make = Effect.fn("desktopUpdate.desktopAppUpdate.make")(function* (
             );
           // Subscribe before requesting to catch fast reports.
           const { changes } = yield* receiver.desktopUpdates;
+          yield* Effect.logInfo("Desktop app update started.", {
+            category: "update",
+            requestId,
+            trackSwitch: trackSwitch ?? null,
+          });
           yield* receiver
             .requestDesktopUpdate(requestId, trackSwitch)
             .pipe(
@@ -193,11 +207,13 @@ export const make = Effect.fn("desktopUpdate.desktopAppUpdate.make")(function* (
           onNone: () => changes,
           onSome: (report) => Stream.concat(Stream.make(report), changes),
         });
+        yield* Effect.logInfo("Desktop app update install commit requested.", {
+          category: "update",
+          requestId,
+        });
         yield* Effect.uninterruptible(
           receiver.commitDesktopUpdate(requestId).pipe(
-            Effect.mapError((error) =>
-              failWith("Could not reach the Botvis desktop app.", error),
-            ),
+            Effect.mapError((error) => failWith("Could not reach the Botvis desktop app.", error)),
             Effect.tap(() => onHandoffAccepted()),
           ),
         );

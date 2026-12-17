@@ -110,6 +110,27 @@ function parseCodexConfigBaseUrl(tomlText: string): string | undefined {
   return topLevelBaseUrl;
 }
 
+function parseCodexCredentialsStore(tomlText: string): string | undefined {
+  let currentSection = "";
+  for (const rawLine of tomlText.split(/\r?\n/)) {
+    const line = rawLine.replace(/\s+#.*$/, "").trim();
+    if (!line || line.startsWith("#")) continue;
+
+    const sectionMatch = /^\[([^\]]+)\]$/.exec(line);
+    if (sectionMatch) {
+      currentSection = sectionMatch[1]!.trim();
+      continue;
+    }
+
+    if (currentSection !== "") continue;
+    const kvMatch = /^cli_auth_credentials_store\s*=\s*(.+)$/.exec(line);
+    if (!kvMatch) continue;
+    const value = unquoteTomlString(kvMatch[1]!);
+    if (value) return value.toLowerCase();
+  }
+  return undefined;
+}
+
 function parseSimpleTomlBaseUrl(tomlText: string): string | undefined {
   for (const rawLine of tomlText.split(/\r?\n/)) {
     const line = rawLine.replace(/\s+#.*$/, "").trim();
@@ -284,18 +305,44 @@ const inspectCodexDirectory = Effect.fn("LocalProviderAccountDiscovery.inspectCo
   function* (dirName: string, fullPath: string) {
     const path = yield* Path.Path;
     const authPath = path.join(fullPath, "auth.json");
+    const configTomlPath = path.join(fullPath, "config.toml");
     const auth = yield* readJsonRecord(authPath);
-    if (!auth) return undefined;
+    const configToml = yield* readTextFile(configTomlPath);
+    const apiBaseUrl = configToml ? parseCodexConfigBaseUrl(configToml) : undefined;
 
-    const tokens = isRecord(auth.tokens) ? auth.tokens : undefined;
+    const tokens = auth && isRecord(auth.tokens) ? auth.tokens : undefined;
     const idToken = nonEmptyString(tokens?.id_token);
     const accessToken = nonEmptyString(tokens?.access_token);
     const refreshToken = nonEmptyString(tokens?.refresh_token);
     const accountId = nonEmptyString(tokens?.account_id);
-    const apiKey = nonEmptyString(auth.OPENAI_API_KEY);
+    const apiKey = auth ? nonEmptyString(auth.OPENAI_API_KEY) : undefined;
 
     if (!idToken && !accessToken && !refreshToken && !apiKey) {
-      return undefined;
+      const credentialsStore = configToml ? parseCodexCredentialsStore(configToml) : undefined;
+      if (credentialsStore !== "keyring" && credentialsStore !== "auto") {
+        return undefined;
+      }
+
+      const suggestedLabel = dirName === ".codex" ? "Codex (Keychain)" : `Codex (${dirName})`;
+      const freshnessMs = yield* readFileMtimeMs(configTomlPath);
+      return {
+        driver: CODEX_DRIVER,
+        suggestedLabel,
+        ...(apiBaseUrl ? { apiBaseUrl } : {}),
+        authKind: "keyring",
+        isDefaultHome: dirName === ".codex",
+        freshnessMs,
+        buildConfig: (displayPath: string): ProviderInstanceConfig => ({
+          driver: CODEX_DRIVER,
+          displayName: suggestedLabel,
+          enabled: true,
+          config: {
+            enabled: true,
+            setupMode: "existing",
+            homePath: displayPath,
+          },
+        }),
+      };
     }
 
     let accountEmail: string | undefined;
@@ -309,8 +356,6 @@ const inspectCodexDirectory = Effect.fn("LocalProviderAccountDiscovery.inspectCo
       plan = nonEmptyString(authClaims?.chatgpt_plan_type);
     }
 
-    const configToml = yield* readTextFile(path.join(fullPath, "config.toml"));
-    const apiBaseUrl = configToml ? parseCodexConfigBaseUrl(configToml) : undefined;
     const authKind = idToken || accessToken || refreshToken ? "chatgpt" : "apiKey";
     const maskedCredential = maskSecret(apiKey ?? accountId ?? refreshToken ?? accessToken);
     const suggestedLabel = accountEmail
@@ -320,7 +365,7 @@ const inspectCodexDirectory = Effect.fn("LocalProviderAccountDiscovery.inspectCo
         : `Codex (${dirName})`;
 
     const authMtimeMs = yield* readFileMtimeMs(authPath);
-    const freshnessMs = Math.max(authMtimeMs, parseIsoMs(auth.last_refresh));
+    const freshnessMs = Math.max(authMtimeMs, parseIsoMs(auth?.last_refresh));
 
     return {
       driver: CODEX_DRIVER,

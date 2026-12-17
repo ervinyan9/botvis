@@ -192,10 +192,7 @@ export function pickConversationForBot(
   const visible =
     priority.length > 0
       ? priority
-      : sorted.filter(
-          (conv, index) =>
-            !isScheduleChildConversationId(conv.id) && (index === 0 || !closed.has(conv.id)),
-        );
+      : sorted.filter((conv) => !isScheduleChildConversationId(conv.id) && !closed.has(conv.id));
   if (visible.length === 0) return null;
 
   let best = visible[0]!;

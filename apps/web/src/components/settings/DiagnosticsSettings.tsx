@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m as resolveMessage } from "~/i18n/messages";
 import { ProcessSignalActions } from "./ProcessSignalActions";
@@ -1152,6 +1153,13 @@ function DiagnosticsSettingsBody() {
         headerAction={
           <div className="flex items-center gap-1.5">
             <DiagnosticsLastChecked checkedAt={data?.readAt ?? null} />
+            <Button
+              render={<Link to="/settings/logs" search={{ machine: environmentId ?? undefined }} />}
+              size="xs"
+              variant="outline"
+            >
+              <T>View logs</T>
+            </Button>
             <Tooltip>
               <TooltipTrigger
                 render={

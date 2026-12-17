@@ -176,6 +176,13 @@ describe("resolveHubSelection", () => {
         closedConversationIds: closed,
       }),
     ).toBe("conv-task-2");
+    // If all non-schedule conversations (including the first/default one) are closed, returns null so the UI opens a blank New Chat.
+    expect(
+      pickConversationForBot(convs, "bot-ops", null, {
+        botName: "网站统一运维",
+        closedConversationIds: new Set(["conv-main", "conv-task-1", "conv-task-2"]),
+      }),
+    ).toBeNull();
     // Live thread activity overrides stale conversation.updatedAt so the tab with the latest message wins.
     const activityMap = buildConversationActivityMap([
       {

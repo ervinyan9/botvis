@@ -39,6 +39,7 @@ import {
   useBotvisRefreshEffect,
 } from "../context/BotvisContext.tsx";
 import { BOTVIS_V02_LABELS, useBotvisText } from "../i18n.ts";
+import { BotAllSessionsDialogHost } from "./BotAllSessionsDialog.tsx";
 import { BotvisBrandMark } from "./BotvisBrandMark.tsx";
 import { BotvisTrayUnreadCoordinator } from "./BotvisTrayUnreadCoordinator.tsx";
 import { InterruptedTasksCoordinator } from "./InterruptedTasksCoordinator.tsx";
@@ -85,6 +86,7 @@ export function BotvisCoordinator() {
       <HandoffModal />
       <ScheduleDetailDrawer />
       <QuickCommandLogDrawer />
+      <BotAllSessionsDialogHost />
     </>
   );
 }

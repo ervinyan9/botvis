@@ -152,6 +152,8 @@ jobs:
           run-install: true
 
       - name: Build web frontend
+        env:
+          T3CODE_WEB_SOURCEMAP: "0"
         run: vp run --filter @t3tools/web build
 
       - name: Build upstream server bundle
@@ -700,7 +702,7 @@ jobs:
           set -euo pipefail
           mkdir -p ota-stage/desktop
           ARCHIVE="ota-stage/desktop/web-dist-${VERSION}.tar.gz"
-          tar -czf "$ARCHIVE" -C apps/web/dist .
+          tar --exclude='*.map' -czf "$ARCHIVE" -C apps/web/dist .
           SHA="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
           R2_BASE="${R2_PUBLIC_BASE_URL%/}"
           cat > ota-stage/desktop/manifest.json <<EOF

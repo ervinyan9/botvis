@@ -425,6 +425,111 @@ describe("CodexAccountImportService", () => {
   );
 
   it.effect(
+    "targets a specific legacy Codex instance without overwriting ~/.codex, and rejects invalid targets",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: "codex-import-target-" });
+        const globalCodexAuthPath = path.join(home, ".codex", "auth.json");
+        yield* fs.makeDirectory(path.dirname(globalCodexAuthPath), { recursive: true });
+        yield* fs.writeFileString(
+          globalCodexAuthPath,
+          JSON.stringify({ auth_mode: "chatgpt", tokens: { access_token: "global-untouched" } }),
+        );
+
+        const legacyId = ProviderInstanceId.make("codex_chatgpt_personal");
+        const claudeId = ProviderInstanceId.make("claude_work");
+        const harness = makeSettingsHarness({
+          [legacyId]: {
+            driver: ProviderDriverKind.make("codex"),
+            displayName: "ChatGPT - 个人",
+            enabled: true,
+            config: { enabled: true, setupMode: "managed" },
+          },
+          [claudeId]: {
+            driver: ProviderDriverKind.make("claudeAgent"),
+            displayName: "Claude Work",
+            enabled: true,
+            config: { enabled: true },
+          },
+        });
+
+        const accessToken = fakeJwt({ exp: FUTURE_EXP_SEC });
+        yield* TestClock.setTime(NOW_MS);
+
+        const targeted = yield* importCodexAccounts(
+          {
+            targetInstanceId: legacyId,
+            accounts: [
+              {
+                email: "personal@example.com",
+                accountId: "acct-personal-1",
+                accessToken,
+                refreshToken: "rt-personal-1",
+              },
+            ],
+          },
+          { serverSettings: harness.serverSettings },
+        ).pipe(
+          Effect.provideService(HostProcess.HomeDirectory, home),
+          Effect.provideService(HostProcess.Platform, "darwin"),
+        );
+
+        expect(targeted.created).toBe(0);
+        expect(targeted.updated).toBe(1);
+        expect(targeted.failed).toBe(0);
+        expect(targeted.items[0]).toMatchObject({
+          status: "updated",
+          instanceId: "codex_chatgpt_personal",
+          displayName: "ChatGPT - 个人",
+          homePath: "~/.codex-personal-example",
+        });
+
+        // Global ~/.codex/auth.json must stay untouched.
+        expect(JSON.parse(yield* fs.readFileString(globalCodexAuthPath))).toEqual({
+          auth_mode: "chatgpt",
+          tokens: { access_token: "global-untouched" },
+        });
+        expect(yield* fs.exists(path.join(home, ".codex-personal-example", "auth.json"))).toBe(
+          true,
+        );
+        expect(harness.instances[legacyId]?.config).toMatchObject({
+          enabled: true,
+          setupMode: "existing",
+          homePath: "~/.codex-personal-example",
+        });
+
+        // Rejects non-Codex and unknown target instances.
+        const wrongDriver = yield* importCodexAccounts(
+          {
+            targetInstanceId: claudeId,
+            accounts: [{ email: "personal@example.com", accessToken }],
+          },
+          { serverSettings: harness.serverSettings },
+        ).pipe(
+          Effect.provideService(HostProcess.HomeDirectory, home),
+          Effect.provideService(HostProcess.Platform, "darwin"),
+        );
+        expect(wrongDriver.failed).toBe(1);
+        expect(wrongDriver.items[0]?.error).toContain("not a Codex account");
+
+        const missingTarget = yield* importCodexAccounts(
+          {
+            targetInstanceId: ProviderInstanceId.make("codex_missing"),
+            accounts: [{ email: "personal@example.com", accessToken }],
+          },
+          { serverSettings: harness.serverSettings },
+        ).pipe(
+          Effect.provideService(HostProcess.HomeDirectory, home),
+          Effect.provideService(HostProcess.Platform, "darwin"),
+        );
+        expect(missingTarget.failed).toBe(1);
+        expect(missingTarget.items[0]?.error).toContain("not found");
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
     "deletes Botvis-imported Codex home directory automatically when the provider instance is removed",
     () =>
       Effect.gen(function* () {

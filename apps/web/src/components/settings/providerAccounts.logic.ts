@@ -6,6 +6,9 @@ import {
   type ServerProvider,
   type ServerProviderUsageWindow,
 } from "@t3tools/contracts";
+import { msg } from "gt-react";
+
+import { m, type MessageResolver } from "../../i18n/messages";
 
 export type ProviderDetailSection = "account" | "runtime" | "environment" | "models" | "sessions";
 
@@ -203,6 +206,35 @@ export function resolveProviderSubscriptionExpiry(
     daysRemaining,
     state,
   };
+}
+
+export function formatProviderSubscriptionExpiryBadge(
+  expiry: ProviderSubscriptionExpiry,
+  resolve: MessageResolver = m,
+): string {
+  if (expiry.daysRemaining < 0) {
+    return resolve(msg("Expired"));
+  }
+  if (expiry.daysRemaining === 0) {
+    return resolve(
+      msg("Ends today", { $context: "short badge for a subscription expiring today" }),
+    );
+  }
+  return resolve(
+    msg("in {days}d", {
+      days: expiry.daysRemaining,
+      $context: "short relative countdown badge for a subscription expiration date, e.g. in 30d",
+    }),
+  );
+}
+
+export function formatProviderSubscriptionExpiryTitle(
+  expiry: ProviderSubscriptionExpiry,
+  resolve: MessageResolver = m,
+): string {
+  return expiry.state === "expired"
+    ? resolve(msg("Expired {date}", { date: expiry.date }))
+    : resolve(msg("Expires {date}", { date: expiry.date }));
 }
 
 export function resolveProviderPlanBadge(

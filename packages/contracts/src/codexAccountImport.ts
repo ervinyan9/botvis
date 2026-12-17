@@ -26,6 +26,7 @@ export type CodexAccountImportEntryInput = typeof CodexAccountImportEntryInput.T
 export const ProviderImportCodexAccountsInput = Schema.Struct({
   accounts: Schema.optionalKey(Schema.Array(CodexAccountImportEntryInput)),
   files: Schema.optionalKey(Schema.Array(CodexAccountImportFileInput)),
+  targetInstanceId: Schema.optionalKey(ProviderInstanceId),
 });
 export type ProviderImportCodexAccountsInput = typeof ProviderImportCodexAccountsInput.Type;
 

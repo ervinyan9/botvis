@@ -1351,7 +1351,7 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
 
     const daysAgo = (days: number) => new Date(now.getTime() - days * 86_400_000).toISOString();
 
-    // Primary bot conversation (even if 30 days old, must never be auto-archived or compacted).
+    // Regular bot conversation (stays active when conversationAutoArchiveAfterDays is null).
     store.inbox.createConversation({
       id: "conv-bot-main",
       botId: "bot-ops",

@@ -1035,6 +1035,99 @@ function accountProbeStatus(
   return { status: "ready", auth };
 }
 
+const CODEX_TRANSIENT_TIMEOUT_PATTERN =
+  /workspace routing discovery timed out|didn't respond in time|timed?\s*out|deadline exceeded/i;
+const CODEX_AUTH_FAILURE_PATTERN =
+  /\b401\b|unauthorized|unauthenticated|invalid[_ -]?token|token expired|requires[_ -]?auth/i;
+
+function isCodexTransientTimeoutMessage(message: string | undefined): boolean {
+  return Boolean(
+    message &&
+    CODEX_TRANSIENT_TIMEOUT_PATTERN.test(message) &&
+    !CODEX_AUTH_FAILURE_PATTERN.test(message),
+  );
+}
+
+function formatCodexProbeFailureMessage(
+  error: CodexErrors.CodexAppServerError,
+  binaryPath: string,
+): string {
+  switch (error._tag) {
+    case "CodexAppServerSpawnError":
+      return (
+        `Could not start Codex CLI (\`${binaryPath}\`). Check Settings → Providers → Codex → Binary path on the server.` +
+        (binaryPath === "codex"
+          ? " Installing ChatGPT or Codex desktop may not add codex to PATH."
+          : " Make sure the configured executable exists and can be run.")
+      );
+    case "CodexAppServerProcessExitedError":
+    case "CodexAppServerInputStreamEndedError":
+      return "Codex quit while starting. Check your Codex install and ~/.codex/config.toml, then refresh.";
+    case "CodexAppServerRequestError": {
+      const method = error.method?.trim();
+      const detail = error.errorMessage.trim() || error.message.trim() || `RPC error ${error.code}`;
+      const prefix =
+        method === "account/read"
+          ? "Codex account check failed (account/read)"
+          : method
+            ? `Codex provider check failed (${method})`
+            : "Codex provider check failed";
+      const base = `${prefix}: ${detail}`;
+      if (/workspace routing discovery timed out/i.test(detail)) {
+        return `${base}. Disable macOS Auto Proxy Discovery (WPAD) or set \`respect_system_proxy = false\` under \`[features]\` in ~/.codex/config.toml, then refresh.`;
+      }
+      return base;
+    }
+    case "CodexAppServerProtocolParseError":
+    case "CodexAppServerTransportError":
+      return `Codex provider check failed: ${error.message}`;
+  }
+}
+
+/**
+ * Keeps a known authenticated Codex snapshot usable as a warning when a subsequent probe hits a
+ * transient timeout (such as macOS WPAD stalling `account/read`), instead of wiping auth to
+ * `unknown` and reporting 0 signed-in accounts.
+ */
+export function reconcileCodexProbeSnapshot(input: {
+  readonly previous: ServerProvider;
+  readonly probed: ServerProvider;
+  readonly settingsChanged: boolean;
+}): ServerProvider {
+  const { previous, probed, settingsChanged } = input;
+  if (
+    settingsChanged ||
+    !previous.enabled ||
+    !previous.installed ||
+    previous.auth.status !== "authenticated" ||
+    !probed.enabled ||
+    !probed.installed ||
+    probed.status !== "error" ||
+    probed.auth.status !== "unknown" ||
+    !isCodexTransientTimeoutMessage(probed.message)
+  ) {
+    return probed;
+  }
+
+  const baseMessage = probed.message?.trim();
+  const suffix = "Previous sign-in is still intact.";
+  const message = baseMessage
+    ? baseMessage.endsWith(".")
+      ? `${baseMessage} ${suffix}`
+      : `${baseMessage}. ${suffix}`
+    : suffix;
+
+  return {
+    ...previous,
+    checkedAt: probed.checkedAt,
+    version: probed.version ?? previous.version,
+    status: "warning",
+    auth: previous.auth,
+    message,
+    ...(previous.usageLimits ? { usageLimits: previous.usageLimits } : {}),
+  };
+}
+
 export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(function* (
   codexSettings: CodexSettings,
   probe: (input: {
@@ -1117,12 +1210,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
         version,
         status: "error",
         auth: { status: "unknown" },
-        message: installed
-          ? "Codex quit while starting. Check your Codex install and ~/.codex/config.toml, then refresh."
-          : `Could not start Codex CLI (\`${codexSettings.binaryPath}\`). Check Settings → Providers → Codex → Binary path on the server.` +
-            (codexSettings.binaryPath === "codex"
-              ? " Installing ChatGPT or Codex desktop may not add codex to PATH."
-              : " Make sure the configured executable exists and can be run."),
+        message: formatCodexProbeFailureMessage(error, codexSettings.binaryPath),
       },
     });
   }

@@ -176,6 +176,7 @@ interface BotvisUiStoreState {
   readonly workspaceMode: BotvisWorkspaceMode;
   readonly attentionDrawerOpen: boolean;
   readonly createBotDialogOpen: boolean;
+  readonly allSessionsDialogOpen: boolean;
   readonly badges: BotvisBadgeCounts;
   readonly activeTaskId: string | null;
   readonly activeScheduleTarget: BotvisScheduleDrawerTarget | null;
@@ -207,6 +208,7 @@ let storeState: BotvisUiStoreState = {
   workspaceMode: "bot",
   attentionDrawerOpen: false,
   createBotDialogOpen: false,
+  allSessionsDialogOpen: false,
   badges: {
     unreadTasks: 0,
     needsActionTasks: 0,
@@ -691,6 +693,20 @@ export function openBotvisCreateDialog() {
 export function closeBotvisCreateDialog() {
   setStoreState((prev) =>
     prev.createBotDialogOpen ? { ...prev, createBotDialogOpen: false } : prev,
+  );
+}
+
+export function openBotvisAllSessionsDialog() {
+  setStoreState((prev) => ({
+    ...prev,
+    workspaceMode: "bot",
+    allSessionsDialogOpen: true,
+  }));
+}
+
+export function closeBotvisAllSessionsDialog() {
+  setStoreState((prev) =>
+    prev.allSessionsDialogOpen ? { ...prev, allSessionsDialogOpen: false } : prev,
   );
 }
 

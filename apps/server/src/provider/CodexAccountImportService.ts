@@ -185,7 +185,7 @@ const readAuthIdentity = Effect.fn("CodexAccountImport.readAuthIdentity")(functi
   };
 });
 
-function resolveExistingCodexHomePath(
+function resolveExplicitCodexHomePath(
   path: Path.Path,
   homeDirectory: string,
   entry: ProviderInstanceConfig,
@@ -209,7 +209,23 @@ function resolveExistingCodexHomePath(
   ) {
     return path.resolve(expandHomePath(envCodexHome.value, homeDirectory));
   }
-  return path.resolve(path.join(homeDirectory, ".codex"));
+  return undefined;
+}
+
+function resolveExistingCodexHomePath(
+  path: Path.Path,
+  homeDirectory: string,
+  instanceId: ProviderInstanceId,
+  entry: ProviderInstanceConfig,
+): string | undefined {
+  const explicit = resolveExplicitCodexHomePath(path, homeDirectory, entry);
+  if (explicit) return explicit;
+  // Only the default "codex" instance implicitly owns ~/.codex; non-default instances
+  // without an explicit home path (for example legacy managed accounts) get an isolated
+  // home on import instead of overwriting the user's global ~/.codex/auth.json.
+  return instanceId === DEFAULT_CODEX_INSTANCE_ID
+    ? path.resolve(path.join(homeDirectory, ".codex"))
+    : undefined;
 }
 
 const collectExistingCodexInstances = Effect.fn("CodexAccountImport.collectExistingCodexInstances")(
@@ -233,7 +249,7 @@ const collectExistingCodexInstances = Effect.fn("CodexAccountImport.collectExist
       if (entry.driver !== CODEX_DRIVER) continue;
       const instanceId = ProviderInstanceId.make(rawId);
       seenIds.add(rawId);
-      const resolvedHomePath = resolveExistingCodexHomePath(path, homeDirectory, entry);
+      const resolvedHomePath = resolveExistingCodexHomePath(path, homeDirectory, instanceId, entry);
       const authIdentity = resolvedHomePath ? yield* readAuthIdentity(resolvedHomePath) : {};
       const live = liveById.get(rawId);
       const email =
@@ -453,6 +469,7 @@ export const importCodexAccounts = Effect.fn("CodexAccountImport.import")(functi
 
   const byAccountId = new Map<string, ExistingCodexInstanceRecord>();
   const byEmail = new Map<string, ExistingCodexInstanceRecord>();
+  const byInstanceId = new Map<string, ExistingCodexInstanceRecord>();
   const reservedHomePaths = new Set<string>();
   const usedIds = new Set<string>([
     "codex",
@@ -461,6 +478,7 @@ export const importCodexAccounts = Effect.fn("CodexAccountImport.import")(functi
   ]);
 
   const registerRecord = (record: ExistingCodexInstanceRecord) => {
+    byInstanceId.set(record.instanceId, record);
     const accountIdKey = normalizeAccountIdKey(record.accountId);
     if (accountIdKey) {
       byAccountId.set(accountIdKey, record);
@@ -479,10 +497,35 @@ export const importCodexAccounts = Effect.fn("CodexAccountImport.import")(functi
     registerRecord(record);
   }
 
+  let targetRecord: ExistingCodexInstanceRecord | undefined;
+  let targetResolutionError: string | undefined;
+  if (input.targetInstanceId !== undefined) {
+    const existingTarget = byInstanceId.get(input.targetInstanceId);
+    if (existingTarget) {
+      targetRecord = existingTarget;
+    } else if (
+      input.targetInstanceId === DEFAULT_CODEX_INSTANCE_ID &&
+      !Object.hasOwn(settings.providerInstances, DEFAULT_CODEX_INSTANCE_ID)
+    ) {
+      targetRecord = {
+        instanceId: DEFAULT_CODEX_INSTANCE_ID,
+        isImplicitDefault: true,
+        configEntry: undefined,
+        resolvedHomePath: path.resolve(path.join(homeDirectory, ".codex")),
+      };
+      registerRecord(targetRecord);
+    } else if (Object.hasOwn(settings.providerInstances, input.targetInstanceId)) {
+      targetResolutionError = "Target provider instance is not a Codex account.";
+    } else {
+      targetResolutionError = "Target Codex provider instance was not found.";
+    }
+  }
+
   const results: Array<CodexAccountImportItemResult> = [];
   let createdCount = 0;
   let updatedCount = 0;
   let failedCount = 0;
+  let targetConsumed = false;
 
   for (const item of parsedItems) {
     if (!item.ok) {
@@ -498,14 +541,32 @@ export const importCodexAccounts = Effect.fn("CodexAccountImport.import")(functi
     }
 
     const account = item.account;
+    if (targetResolutionError !== undefined) {
+      failedCount += 1;
+      results.push({
+        status: "failed",
+        ...(account.sourceName ? { sourceName: account.sourceName } : {}),
+        ...(account.email ? { email: account.email } : {}),
+        ...(account.accountId ? { accountId: account.accountId } : {}),
+        ...(account.planType ? { planType: account.planType } : {}),
+        error: targetResolutionError,
+      });
+      continue;
+    }
+
     const secrets = [account.accessToken, account.refreshToken, account.idToken];
 
     const outcome = yield* Effect.gen(function* () {
       const accountIdKey = normalizeAccountIdKey(account.accountId);
       const emailKey = normalizeEmailKey(account.email);
       const matched =
-        (accountIdKey ? byAccountId.get(accountIdKey) : undefined) ??
-        (emailKey ? byEmail.get(emailKey) : undefined);
+        !targetConsumed && targetRecord
+          ? targetRecord
+          : ((accountIdKey ? byAccountId.get(accountIdKey) : undefined) ??
+            (emailKey ? byEmail.get(emailKey) : undefined));
+      if (!targetConsumed && targetRecord) {
+        targetConsumed = true;
+      }
 
       const slug = safeCodexSlug({
         ...(account.email ? { email: account.email } : {}),
@@ -530,6 +591,7 @@ export const importCodexAccounts = Effect.fn("CodexAccountImport.import")(functi
         const existingConfig = isRecord(matched.configEntry?.config)
           ? matched.configEntry.config
           : {};
+        const usesShadowHome = nonEmptyString(existingConfig.shadowHomePath) !== undefined;
         const displayName =
           nonEmptyString(matched.configEntry?.displayName) ?? buildDisplayName(account, slug);
 
@@ -562,7 +624,8 @@ export const importCodexAccounts = Effect.fn("CodexAccountImport.import")(functi
         } else if (
           needsNewHome ||
           matched.configEntry?.enabled === false ||
-          existingConfig.enabled === false
+          existingConfig.enabled === false ||
+          existingConfig.setupMode === "managed"
         ) {
           const nextInstance: ProviderInstanceConfig = {
             ...(matched.configEntry ?? { driver: CODEX_DRIVER }),
@@ -573,7 +636,7 @@ export const importCodexAccounts = Effect.fn("CodexAccountImport.import")(functi
               ...existingConfig,
               enabled: true,
               setupMode: "existing",
-              homePath: displayPath,
+              ...(usesShadowHome ? {} : { homePath: displayPath }),
             },
           };
           yield* deps.serverSettings.updateProviderInstance({

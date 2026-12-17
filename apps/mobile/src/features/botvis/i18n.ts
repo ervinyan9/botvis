@@ -112,7 +112,7 @@ export function formatRelativeTime(
     const aheadDays = Math.ceil(aheadHr / 24);
     return locale === "zh" ? `${aheadDays} 天后` : `in ${aheadDays}d`;
   }
-  if (diffSec < 45) {
+  if (diffSec < 60) {
     return locale === "zh" ? "刚刚" : "just now";
   }
   const mins = Math.floor(diffSec / 60);

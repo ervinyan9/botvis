@@ -14,6 +14,7 @@ const SINGLE_ENVIRONMENT_SETTINGS_PATHS: ReadonlySet<string> = new Set([
   "/settings/secrets",
   "/settings/access",
   "/settings/diagnostics",
+  "/settings/logs",
   "/settings/botvis",
   "/settings/botvis-vault",
   "/settings/computer-use",

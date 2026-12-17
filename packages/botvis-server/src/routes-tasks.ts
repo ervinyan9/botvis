@@ -498,7 +498,42 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       if (limit !== null && conversations.length > limit) {
         conversations = conversations.slice(0, limit);
       }
-      return jsonResponse({ conversations, archivedCount, archivedCountByBot });
+      const enrichedConversations = conversations.map((conv) => {
+        if (conv.archivedAt) return conv;
+        try {
+          const recent =
+            typeof cp.store.inbox.listRecentConversationMessages === "function"
+              ? cp.store.inbox.listRecentConversationMessages(conv.id, 8)
+              : [];
+          for (let i = recent.length - 1; i >= 0; i -= 1) {
+            const msg = recent[i];
+            if (!msg || msg.kind === "status" || msg.kind === "handoff_event") continue;
+            const text =
+              typeof msg.content === "string" ? msg.content.replace(/\s+/g, " ").trim() : "";
+            if (!text) continue;
+            const role =
+              msg.senderType === "user"
+                ? "user"
+                : msg.senderType === "system"
+                  ? "system"
+                  : "assistant";
+            return {
+              ...conv,
+              lastMessagePreview: text.length > 220 ? `${text.slice(0, 220)}…` : text,
+              lastMessageRole: role,
+              lastMessageAt: msg.createdAt,
+            };
+          }
+        } catch {
+          // Best-effort preview enrichment; never fail conversation listing.
+        }
+        return conv;
+      });
+      return jsonResponse({
+        conversations: enrichedConversations,
+        archivedCount,
+        archivedCountByBot,
+      });
     },
   ),
 

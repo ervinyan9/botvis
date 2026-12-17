@@ -727,6 +727,27 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
   }
 }
 
+const LOGGED_SESSION_COMMANDS: ReadonlySet<string> = new Set([
+  "thread.create",
+  "thread.delete",
+  "thread.archive",
+  "thread.unarchive",
+  "thread.fork",
+  "thread.merge_back",
+  "thread.stop",
+  "thread.model-selection.set",
+  "thread.runtime-mode.set",
+  "provider.switch",
+  "provider-session.detach",
+  "message.dispatch",
+  "run.interrupt",
+  "delegated_task.request",
+  "delegated_task.remote.request",
+  "delegated_task.remote.complete",
+  "delegated_task.remote.stop",
+  "runtime-request.delivery.fail",
+]);
+
 // Validate before resolving the request: adapters may otherwise coerce unusable answers.
 const decodeUserInputAnswers = Schema.decodeUnknownEffect(
   Schema.Record(
@@ -16371,13 +16392,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             });
           }
           const rejectedAt = yield* DateTime.now;
+          const rejectionMessage = cause instanceof Error ? cause.message : String(cause);
+          yield* Effect.logWarning("Session command rejected", {
+            category: "session",
+            commandType: command.type,
+            commandId: command.commandId,
+            threadId: commandThreadId(command),
+            error: rejectionMessage,
+          });
           const receipt = yield* eventSink
             .commitRejectedCommand({
               commandId: command.commandId,
               threadId: commandThreadId(command),
               commandType: command.type,
               rejectedAt,
-              error: cause instanceof Error ? cause.message : String(cause),
+              error: rejectionMessage,
             })
             .pipe(
               Effect.mapError(
@@ -16492,6 +16521,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandId: command.commandId,
         commandType: command.type,
         detail: committed.receipt.error ?? "Previously rejected.",
+      });
+    }
+    if (LOGGED_SESSION_COMMANDS.has(command.type)) {
+      const logEffect =
+        command.type === "runtime-request.delivery.fail" ? Effect.logWarning : Effect.logInfo;
+      yield* logEffect(`Session command committed: ${command.type}`, {
+        category: "session",
+        commandType: command.type,
+        commandId: command.commandId,
+        threadId: commandThreadId(command),
+        sequence: committed.receipt.resultSequence,
+        eventCount: committed.storedEvents.length,
       });
     }
     // A concurrent command with this id for another thread can commit first,

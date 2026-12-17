@@ -769,7 +769,7 @@ func TestConversationArchiveAndMaintenance(t *testing.T) {
 
 	gotPrimary, err := svc.GetConversation(ctx, primary.ID)
 	if err != nil || gotPrimary.ArchivedAt != nil {
-		t.Fatalf("primary conversation should never be auto-archived: %+v err=%v", gotPrimary, err)
+		t.Fatalf("regular conversation should stay active when auto-archive is disabled: %+v err=%v", gotPrimary, err)
 	}
 	gotSched, err := svc.GetConversation(ctx, oldSched.ID)
 	if err != nil || gotSched.ArchivedAt == nil || gotSched.CompactedAt == nil || gotSched.CompactedSummary == nil || !strings.Contains(*gotSched.CompactedSummary, "Digest summary") {
@@ -784,6 +784,15 @@ func TestConversationArchiveAndMaintenance(t *testing.T) {
 	allList, err := svc.ListConversations(ctx, domain.ConversationFilter{BotID: botID, IncludeArchived: true})
 	if err != nil || len(allList) != 2 {
 		t.Fatalf("unexpected all list: %+v err=%v", allList, err)
+	}
+
+	// BulkArchiveConversations allows archiving the first/default conversation when idle.
+	bulkRes, err := svc.BulkArchiveConversations(ctx, domain.BulkArchiveConversationsInput{
+		BotID:           botID,
+		ConversationIDs: []string{primary.ID},
+	})
+	if err != nil || bulkRes.ArchivedCount != 1 || len(bulkRes.ArchivedIDs) != 1 || bulkRes.ArchivedIDs[0] != primary.ID {
+		t.Fatalf("expected first conversation to be bulk-archived: %+v err=%v", bulkRes, err)
 	}
 
 	// Unarchive restores archived conversation.

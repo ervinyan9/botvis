@@ -1,5 +1,7 @@
 import * as NodePath from "@effect/platform-node/NodePath";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import * as FileSystem from "effect/FileSystem";
 import * as NodeOS from "node:os";
 import * as NodeUtil from "node:util";
 
@@ -313,5 +315,80 @@ describe("ServerLoggerLive", () => {
         assert.notInclude(recorded, pairingToken);
       }),
     );
+  });
+
+  describe("persistent NDJSON file logger", () => {
+    it.effect("writes structured entries with categories and redacts sensitive fields", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-server-logger-file-" });
+        const serverLogPath = `${tempDir}/server.log.ndjson`;
+        yield* logInSpanThrough(
+          { serverLogPath },
+          Effect.logWarning("Provider update failed", {
+            category: "update",
+            provider: "claudeAgent",
+            apiKey: "sk-super-secret",
+            authToken: "tok-12345",
+            nested: { password: "pw", safe: "ok" },
+          }),
+        );
+        const content = (yield* fs.readFileString(serverLogPath)).trim();
+        const lines = content.split("\n").map((line) => JSON.parse(line));
+        const record = lines.find((item) => item.message === "Provider update failed");
+        assert.isDefined(record);
+        assert.strictEqual(record.level, "Warning");
+        assert.strictEqual(record.category, "update");
+        assert.strictEqual(record.data.provider, "claudeAgent");
+        assert.strictEqual(record.data.apiKey, "[REDACTED]");
+        assert.strictEqual(record.data.authToken, "[REDACTED]");
+        assert.strictEqual(record.data.nested.password, "[REDACTED]");
+        assert.strictEqual(record.data.nested.safe, "ok");
+        assert.strictEqual(record.span, "server-logger-test");
+      }).pipe(Effect.provide(NodeServices.layer)),
+    );
+
+    it("infers log categories from spans and messages", () => {
+      assert.strictEqual(
+        ServerLogger.inferLogCategory({
+          explicitCategory: "schedule",
+          message: "anything",
+        }),
+        "schedule",
+      );
+      assert.strictEqual(
+        ServerLogger.inferLogCategory({
+          span: "ProviderMaintenanceRunner.updateProvider",
+          message: "finished",
+        }),
+        "update",
+      );
+      assert.strictEqual(
+        ServerLogger.inferLogCategory({
+          span: "ServerSettings.updateSettings",
+          message: "updated",
+        }),
+        "config",
+      );
+      assert.strictEqual(
+        ServerLogger.inferLogCategory({
+          span: "ScheduledTaskService.runTask",
+          message: "triggered",
+        }),
+        "schedule",
+      );
+      assert.strictEqual(
+        ServerLogger.inferLogCategory({
+          message: "Thread turn started",
+        }),
+        "session",
+      );
+      assert.strictEqual(
+        ServerLogger.inferLogCategory({
+          message: "Server listening on port 3773",
+        }),
+        "system",
+      );
+    });
   });
 });

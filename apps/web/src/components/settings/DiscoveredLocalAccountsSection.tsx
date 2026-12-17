@@ -112,15 +112,17 @@ function formatAuthKind(
   const base =
     authKind === "chatgpt"
       ? "ChatGPT"
-      : authKind === "apiKey"
-        ? gt("API key")
-        : authKind === "oauth-personal"
-          ? "Google"
-          : authKind === "oauth-business"
-            ? gt("Enterprise")
-            : authKind === "oauth"
-              ? "OAuth"
-              : authKind;
+      : authKind === "keyring"
+        ? gt("Keychain")
+        : authKind === "apiKey"
+          ? gt("API key")
+          : authKind === "oauth-personal"
+            ? "Google"
+            : authKind === "oauth-business"
+              ? gt("Enterprise")
+              : authKind === "oauth"
+                ? "OAuth"
+                : authKind;
   return plan ? `${base} · ${plan}` : base;
 }
 

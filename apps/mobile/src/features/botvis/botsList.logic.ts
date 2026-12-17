@@ -97,6 +97,7 @@ function isListedBotHostThread(thread: EnvironmentThreadShell): boolean {
 export function formatBotPreviewText(raw: string | null | undefined): string | null {
   if (!raw) return null;
   const cleaned = raw
+    .replace(/[\u200B-\u200D\uFEFF]/g, "")
     .replace(/^\s*(?:#{1,6}\s+|>\s*|[-*•]\s+|\d+\.\s+)/gm, "")
     .replace(/\*\*|__|~~|`/g, "")
     .replace(/\s+/g, " ")

@@ -180,14 +180,13 @@ export interface BulkArchiveBotvisConversationsInput {
 export const bulkArchiveBotvisConversations = Effect.fn(
   "BotvisConversationMaintenance.bulkArchive",
 )(function* (cp: BotvisControlPlane, input: BulkArchiveBotvisConversationsInput) {
-  const primaries = cp.store.inbox.findPrimaryConversationIdsByBot();
   const excluded = new Set<string>(input.excludeConversationIds ?? []);
   const { protectedConversationIds } = yield* collectHostThreadState;
 
   let candidateIds: string[];
   if (input.conversationIds && input.conversationIds.length > 0) {
     candidateIds = input.conversationIds.filter(
-      (id) => !primaries.has(id) && !excluded.has(id) && !protectedConversationIds.has(id),
+      (id) => !excluded.has(id) && !protectedConversationIds.has(id),
     );
   } else {
     const all = cp.store.inbox.listConversations({
@@ -197,7 +196,7 @@ export const bulkArchiveBotvisConversations = Effect.fn(
     const onlySchedule = input.scope === "schedule_read_idle";
     candidateIds = all
       .filter((conv) => {
-        if (primaries.has(conv.id) || excluded.has(conv.id)) return false;
+        if (excluded.has(conv.id)) return false;
         if (protectedConversationIds.has(conv.id)) return false;
         if (onlySchedule && !conv.id.startsWith("conv_sched_")) return false;
         return true;

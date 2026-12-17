@@ -80,13 +80,14 @@ interface CodexJsonImportSectionProps {
   readonly pastedText: string;
   readonly previewItems: ReadonlyArray<CodexJsonImportPreviewItem>;
   readonly selectedRowIds: ReadonlySet<string>;
+  readonly selectionMode?: "multiple" | "single";
   readonly isImporting: boolean;
   readonly result: ProviderImportCodexAccountsResult | null;
   readonly onAddFiles: (files: ReadonlyArray<LoadedJsonFile>) => void;
   readonly onRemoveFile: (id: string) => void;
   readonly onPastedTextChange: (value: string) => void;
   readonly onToggleRow: (rowId: string, checked: boolean) => void;
-  readonly onToggleSelectAll: () => void;
+  readonly onToggleSelectAll?: () => void;
   readonly onClearAll: () => void;
 }
 
@@ -112,6 +113,7 @@ export function CodexJsonImportSection({
   pastedText,
   previewItems,
   selectedRowIds,
+  selectionMode = "multiple",
   isImporting,
   result,
   onAddFiles,
@@ -360,7 +362,7 @@ export function CodexJsonImportSection({
                 </Badge>
               ) : null}
             </div>
-            {validItems.length > 1 ? (
+            {selectionMode !== "single" && validItems.length > 1 && onToggleSelectAll ? (
               <Button
                 type="button"
                 variant="ghost-muted"
@@ -436,7 +438,13 @@ export function CodexJsonImportSection({
                           {item.account.planType}
                         </Badge>
                       ) : null}
-                      {item.existingMatch ? (
+                      {selectionMode === "single" ? (
+                        checked ? (
+                          <Badge variant="info" size="sm">
+                            <T>Selected</T>
+                          </Badge>
+                        ) : null
+                      ) : item.existingMatch ? (
                         <Badge variant="info" size="sm">
                           <RefreshCwIcon aria-hidden className="size-2.5" />
                           <T>Will update</T>
@@ -456,7 +464,7 @@ export function CodexJsonImportSection({
                       {item.account.sourceName ? (
                         <span className="truncate">{item.account.sourceName}</span>
                       ) : null}
-                      {item.existingMatch ? (
+                      {selectionMode !== "single" && item.existingMatch ? (
                         <span className="truncate font-mono">
                           {gt("Updates {instance}", { instance: item.existingMatch.instanceId })}
                         </span>

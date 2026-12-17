@@ -62,6 +62,11 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   readonly haveSettingsChanged: (previous: Settings, next: Settings) => boolean;
   readonly initialSnapshot: (settings: Settings) => Effect.Effect<ServerProvider>;
   readonly checkProvider: Effect.Effect<ServerProvider, ServerSettingsError>;
+  readonly reconcileProbeSnapshot?: (input: {
+    readonly previous: ServerProvider;
+    readonly probed: ServerProvider;
+    readonly settingsChanged: boolean;
+  }) => ServerProvider;
   readonly checkUsageLimits?: Effect.Effect<ServerProvider["usageLimits"]>;
   readonly invalidateUsageCache?: Effect.Effect<void>;
   readonly enrichSnapshot?: (input: {
@@ -202,44 +207,57 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
         return snapshot;
       }
     }
+    const reconcileSettingsChanged =
+      input.reconcileProbeSnapshot === undefined
+        ? false
+        : options?.forceRefresh === true
+          ? input.haveSettingsChanged(previousSettings, nextSettings)
+          : settingsChanged;
     const { snapshot: nextSnapshot, generation: nextGeneration } = yield* Ref.modify(
       snapshotStateRef,
       (state) => {
         const generation = input.enrichSnapshot
           ? state.enrichmentGeneration + 1
           : state.enrichmentGeneration;
+        const effectiveProbe = input.reconcileProbeSnapshot
+          ? input.reconcileProbeSnapshot({
+              previous: state.snapshot,
+              probed: probedSnapshot,
+              settingsChanged: reconcileSettingsChanged,
+            })
+          : probedSnapshot;
         // Failed reads retain limits only for the same account and original workspace.
         const previous = state.snapshot.auth;
         const differs = (a: string | undefined, b: string | undefined) =>
           a !== undefined && b !== undefined && a !== b;
         const switchedAccount =
-          differs(probedSnapshot.auth.email?.toLowerCase(), previous.email?.toLowerCase()) ||
-          (probedSnapshot.auth.workspaceId !== undefined &&
-            probedSnapshot.auth.workspaceId !== previous.workspaceId);
+          differs(effectiveProbe.auth.email?.toLowerCase(), previous.email?.toLowerCase()) ||
+          (effectiveProbe.auth.workspaceId !== undefined &&
+            effectiveProbe.auth.workspaceId !== previous.workspaceId);
         const usageLimits = switchedAccount
-          ? probedSnapshot.usageLimits
-          : probedSnapshot.usageLimits === undefined &&
+          ? effectiveProbe.usageLimits
+          : effectiveProbe.usageLimits === undefined &&
               state.snapshot.usageLimits !== usageBeforeProbe
             ? state.snapshot.usageLimits
             : resolveUsageLimitsAfterProbe({
                 published: state.snapshot.usageLimits,
-                probed: probedSnapshot.usageLimits,
+                probed: effectiveProbe.usageLimits,
               });
         const workspaceId =
-          usageLimits === probedSnapshot.usageLimits ? undefined : state.snapshot.auth.workspaceId;
+          usageLimits === effectiveProbe.usageLimits ? undefined : state.snapshot.auth.workspaceId;
         const usageAuthLabel =
           !switchedAccount && usageLimits?.checkedAt === state.snapshot.usageLimits?.checkedAt
             ? state.usageAuthLabel
             : undefined;
         const labeledProbe =
           usageAuthLabel === undefined
-            ? probedSnapshot
+            ? effectiveProbe
             : {
-                ...probedSnapshot,
-                auth: { ...probedSnapshot.auth, label: usageAuthLabel ?? undefined },
+                ...effectiveProbe,
+                auth: { ...effectiveProbe.auth, label: usageAuthLabel ?? undefined },
               };
         const snapshot = withUsageLimits(
-          workspaceId && !probedSnapshot.auth.workspaceId
+          workspaceId && !effectiveProbe.auth.workspaceId
             ? { ...labeledProbe, auth: { ...labeledProbe.auth, workspaceId } }
             : labeledProbe,
           usageLimits,

@@ -88,7 +88,6 @@ describe("BotConversationTabBar.logic", () => {
     ];
     const statuses = new Map<string, BotSidebarStatusKind>([["conv_sched_unread", "unread"]]);
     const result = partitionHiddenConversationsForMenu({
-      primaryConversationId: "conv-main",
       hiddenConversations: hidden,
       conversationStatusById: statuses,
       now,
@@ -103,6 +102,7 @@ describe("BotConversationTabBar.logic", () => {
     expect(result.overflowHiddenCount).toBe(2);
     expect(result.priorityHiddenCount).toBe(1);
     expect(result.clearableIdleIds).toEqual([
+      "conv-main",
       "conv_sched_old_2",
       "conv_sched_old_3",
       "conv_sched_old_4",

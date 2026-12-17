@@ -522,4 +522,68 @@ it.layer(NodeServices.layer)("ClaudeMaintenance", (it) => {
       ]);
     }),
   );
+
+  it.effect(
+    "uses the Botvis R2 mirror installer for native updates on Windows and POSIX, and falls back to `claude update` when disabled",
+    () =>
+      Effect.gen(function* () {
+        const client = HttpClient.make(() => Effect.die("resolution must not look up a version"));
+
+        const winFixture = yield* fixture("native", "win32");
+        yield* winFixture.fs.writeFileString(
+          winFixture.settingsPath,
+          '{"autoUpdatesChannel":"stable"}',
+        );
+        const winResolve = yield* winFixture.makeResolution.pipe(
+          Effect.provideService(HttpClient.HttpClient, client),
+        );
+        const winCaps = yield* winResolve();
+        expect(winCaps.update?.lockKey).toBe("claudeAgent-native");
+        expect(winCaps.update?.executable).toBe("powershell.exe");
+        expect(winCaps.update?.command).toBe(
+          "irm https://downloads.botvis.dev/cli/claude/install.ps1 | iex",
+        );
+        expect(winCaps.update?.args.at(-1)).toContain(
+          "https://downloads.botvis.dev/cli/claude/install.ps1",
+        );
+        expect(winCaps.update?.args.at(-1)).toContain("'stable'");
+        expect(winCaps.update?.env?.BOTVIS_CLAUDE_MIRROR_URL).toBe(
+          "https://downloads.botvis.dev/cli/claude/claude-code-releases",
+        );
+
+        const posixFixture = yield* fixture("native", "darwin");
+        const posixResolve = yield* posixFixture.makeResolution.pipe(
+          Effect.provideService(HttpClient.HttpClient, client),
+        );
+        const posixCaps = yield* posixResolve();
+        expect(posixCaps.update?.lockKey).toBe("claudeAgent-native");
+        expect(posixCaps.update?.executable).toBe("bash");
+        expect(posixCaps.update?.command).toBe(
+          "curl -fsSL https://downloads.botvis.dev/cli/claude/install.sh | bash",
+        );
+        expect(posixCaps.update?.args.at(-1)).toContain(
+          "https://downloads.botvis.dev/cli/claude/install.sh",
+        );
+        expect(posixCaps.update?.env?.BOTVIS_CLAUDE_MIRROR_URL).toBe(
+          "https://downloads.botvis.dev/cli/claude/claude-code-releases",
+        );
+
+        const disabledResolve = yield* makeClaudeMaintenanceResolution({
+          binaryPath: `${posixFixture.directory}/.local/bin/claude`,
+          env: { PATH: "" },
+        }).pipe(
+          Effect.provideService(HttpClient.HttpClient, client),
+          Effect.provideService(HostProcess.Platform, "darwin"),
+          Effect.provideService(HostProcess.Environment, {
+            PATH: "",
+            CLAUDE_CONFIG_DIR: `${posixFixture.directory}/config`,
+            BOTVIS_CLI_MIRROR_URL: "off",
+          }),
+        );
+        const disabledCaps = yield* disabledResolve();
+        expect(disabledCaps.update?.lockKey).toBe("claudeAgent-native");
+        expect(disabledCaps.update?.args).toEqual(["update"]);
+        expect(disabledCaps.update?.executable).not.toBe("bash");
+      }),
+  );
 });

@@ -378,6 +378,10 @@ import {
   ServerSelfUpdateProgressEvent,
   ServerSelfUpdateResult,
   ServerTraceDiagnosticsResult,
+  ServerGetLogsInput,
+  ServerGetLogsResult,
+  ServerExportLogsInput,
+  ServerExportLogsResult,
   ServerProcessDiagnosticsResult,
   ServerProcessResourceHistoryInput,
   ServerProcessResourceHistoryResult,
@@ -584,6 +588,8 @@ export const WS_METHODS = {
   serverDisableAcpRegistryProvider: "server.disableAcpRegistryProvider",
   serverLogoutAcpRegistry: "server.logoutAcpRegistry",
   serverGetTraceDiagnostics: "server.getTraceDiagnostics",
+  serverGetLogs: "server.getLogs",
+  serverExportLogs: "server.exportLogs",
   serverGetProcessDiagnostics: "server.getProcessDiagnostics",
   serverGetHostResources: "server.getHostResources",
   serverGetProcessResourceHistory: "server.getProcessResourceHistory",
@@ -1034,6 +1040,18 @@ const WsServerLogoutAcpRegistryRpc = Rpc.make(WS_METHODS.serverLogoutAcpRegistry
 const WsServerGetTraceDiagnosticsRpc = Rpc.make(WS_METHODS.serverGetTraceDiagnostics, {
   payload: Schema.Struct({}),
   success: ServerTraceDiagnosticsResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsServerGetLogsRpc = Rpc.make(WS_METHODS.serverGetLogs, {
+  payload: ServerGetLogsInput,
+  success: ServerGetLogsResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsServerExportLogsRpc = Rpc.make(WS_METHODS.serverExportLogs, {
+  payload: ServerExportLogsInput,
+  success: ServerExportLogsResult,
   error: EnvironmentAuthorizationError,
 });
 
@@ -2397,6 +2415,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerDisableAcpRegistryProviderRpc,
   WsServerLogoutAcpRegistryRpc,
   WsServerGetTraceDiagnosticsRpc,
+  WsServerGetLogsRpc,
+  WsServerExportLogsRpc,
   WsServerGetProcessDiagnosticsRpc,
   WsServerGetHostResourcesRpc,
   WsServerGetProcessResourceHistoryRpc,

@@ -81,7 +81,7 @@ export function formatRelativeTime(iso: string | null | undefined): string {
     if (aheadHr < 24) return `in ${aheadHr}h`;
     return `in ${Math.ceil(aheadHr / 24)}d`;
   }
-  if (diffSec < 45) return "just now";
+  if (diffSec < 60) return "just now";
   const mins = Math.floor(diffSec / 60);
   if (mins < 60) return `${mins}m ago`;
   const hrs = Math.floor(mins / 60);

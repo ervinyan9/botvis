@@ -1059,27 +1059,6 @@ export class InboxStore {
     });
   }
 
-  findPrimaryConversationIdsByBot(): ReadonlySet<string> {
-    const primaries = new Set<string>(["conv-default"]);
-    const rows = this.db
-      .prepare(
-        `SELECT id, bot_id, created_at
-         FROM conversations
-         WHERE id NOT LIKE 'conv_sched_%' AND bot_id IS NOT NULL
-         ORDER BY bot_id ASC, CASE WHEN id = 'conv-default' THEN 0 ELSE 1 END ASC, created_at ASC, rowid ASC`,
-      )
-      .all() as Array<{ id?: string; bot_id?: string }>;
-    const seenBots = new Set<string>();
-    for (const row of rows) {
-      if (!row.id || !row.bot_id) continue;
-      if (!seenBots.has(row.bot_id)) {
-        seenBots.add(row.bot_id);
-        primaries.add(row.id);
-      }
-    }
-    return primaries;
-  }
-
   private findBusyConversationIds(): ReadonlySet<string> {
     const busy = new Set<string>();
     const pendingApprovalRows = this.db
@@ -1203,7 +1182,6 @@ export class InboxStore {
       options.conversationAutoArchiveAfterDays !== null
         ? new Date(nowMs - options.conversationAutoArchiveAfterDays * 86_400_000).toISOString()
         : null;
-    const primaries = this.findPrimaryConversationIdsByBot();
     const busy = this.findBusyConversationIds();
     const protectedIds = options.protectedConversationIds;
 
@@ -1211,7 +1189,7 @@ export class InboxStore {
     const candidates: string[] = [];
     for (const conv of rows) {
       if (conv.compactedAt) continue;
-      if (primaries.has(conv.id) || busy.has(conv.id) || protectedIds?.has(conv.id)) continue;
+      if (busy.has(conv.id) || protectedIds?.has(conv.id)) continue;
       const isSchedule = conv.id.startsWith("conv_sched_");
       const wouldBeArchived =
         Boolean(conv.archivedAt) ||
@@ -1244,7 +1222,6 @@ export class InboxStore {
         ? new Date(nowMs - options.compactAfterDays * 86_400_000).toISOString()
         : null;
 
-    const primaries = this.findPrimaryConversationIdsByBot();
     const busy = this.findBusyConversationIds();
     const protectedIds = options.protectedConversationIds;
 
@@ -1260,7 +1237,7 @@ export class InboxStore {
       const toArchive: string[] = [];
       for (const conv of conversations) {
         if (conv.archivedAt) continue;
-        if (primaries.has(conv.id) || busy.has(conv.id) || protectedIds?.has(conv.id)) continue;
+        if (busy.has(conv.id) || protectedIds?.has(conv.id)) continue;
         const isSchedule = conv.id.startsWith("conv_sched_");
         if (isSchedule) {
           if (schedCutoffIso !== null && conv.updatedAt <= schedCutoffIso) {
@@ -1280,7 +1257,7 @@ export class InboxStore {
         const refreshed = this.listConversations();
         for (const conv of refreshed) {
           if (!conv.archivedAt || conv.compactedAt) continue;
-          if (primaries.has(conv.id) || busy.has(conv.id) || protectedIds?.has(conv.id)) continue;
+          if (busy.has(conv.id) || protectedIds?.has(conv.id)) continue;
           if (conv.updatedAt > compactCutoffIso) continue;
           const result = this.compactConversation(conv.id, {
             summary: options.summaryByConversationId?.get(conv.id),

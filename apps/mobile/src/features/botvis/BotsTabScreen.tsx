@@ -27,6 +27,7 @@ import Animated, {
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle } from "react-native-svg";
 
+import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppBar } from "../../components/ui/AppBar";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -43,9 +44,12 @@ import { SearchField } from "../../components/ui/SearchField";
 import { cn } from "../../lib/cn";
 import { MOBILE_PRESS_SCALE } from "../../lib/designTokens";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { useThreadShells } from "../../state/entities";
+import { useProjects, useThreadShells } from "../../state/entities";
+import { useEnvironmentQuery } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
 import { environmentThreads } from "../../state/threads";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import type { WorkspaceListHeaderProps } from "../layout/workspace/WorkspaceListHeader.types";
 import {
@@ -55,6 +59,10 @@ import {
 import type { WorkspaceSearchTab } from "../layout/workspace/workspace-tabs-state";
 import { openSettings } from "../settings/settings-navigation";
 import { botvisMobileApi } from "./api";
+import {
+  buildMobileAllBotSessionsModel,
+  type MobileAllBotSessionItem,
+} from "./allBotSessions.logic";
 import { BotConversationsSheet } from "./BotConversationsSheet";
 import { BotsHeaderControls } from "./BotsHeaderControls";
 import {
@@ -87,21 +95,28 @@ import {
 } from "./demoWorkspace";
 import {
   formatRelativeTime,
+  formatShortTime,
   localizeBuiltInBotDescription,
   useBotvisMobileLocale,
   useBotvisMobileText,
 } from "./i18n";
-import { isBotConversationThread } from "./projectIdentity";
+import {
+  collectMobileScheduleRuns,
+  toUnifiedBotScheduleItem,
+  toUnifiedProjectScheduleItem,
+} from "./schedules.logic";
 import {
   bumpBotvisMobileRefresh,
   markBotvisMobileBotReadOptimistic,
   markBotvisMobileBotUnreadOptimistic,
+  markMobileScheduleRunRead,
   setBotvisHeaderSummary,
   setBotvisUnreadFilterOnly,
   updateBotvisMobileSidebarPreferences,
   useBotvisMobileLocalReadState,
   useBotvisMobileSidebarPreferences,
   useBotvisUnreadFilterOnly,
+  useMobileScheduleRunReadState,
   useBotvisWorkspaceSnapshot,
   useCreateBotSheetRequestVersion,
   useOpenBotConversation,
@@ -497,7 +512,9 @@ function PinnedBotCompactStatus(props: { readonly status: BotRowStatus }) {
         numberOfLines={1}
         className="font-t3-medium text-[10px] text-adaptive-emerald-700-300"
       >
-        {t("Unread", "未读")}
+        {count > 1
+          ? t("{count} unread", "{count} 未读").replace("{count}", String(count))
+          : t("Unread", "未读")}
       </Text>
     </View>
   );
@@ -516,7 +533,7 @@ function PinnedBotTile(props: {
   const pressScale = useSpringPressScale(MOBILE_PRESS_SCALE.button, busy);
 
   return (
-    <View className="w-[84px]">
+    <View className="w-[74px]">
       <Animated.View style={pressScale.animatedStyle}>
         <Pressable
           accessibilityRole="button"
@@ -529,16 +546,16 @@ function PinnedBotTile(props: {
           onLongPress={props.onLongPress}
           delayLongPress={320}
           className={cn(
-            "items-center gap-1.5 rounded-2xl px-1 py-2 active:bg-subtle/70",
+            "items-center gap-1 rounded-xl px-1 py-1.5 active:bg-subtle/70",
             rowStatus.kind === "attention" && "bg-amber-500/[0.08]",
             busy && "opacity-60",
           )}
         >
-          <View className="relative size-[56px] items-center justify-center">
+          <View className="relative size-[44px] items-center justify-center">
             <BotvisMobileBotAvatar
               avatar={bot.avatar}
               botId={bot.id}
-              size={54}
+              size={42}
               state={rowStatus.characterState}
             />
             <BotAvatarCornerBadge status={rowStatus} variant="pinned" />
@@ -548,7 +565,7 @@ function PinnedBotTile(props: {
             textRole="footnote"
             numberOfLines={1}
             className={cn(
-              "w-full text-center text-[12.5px] leading-tight text-foreground",
+              "w-full text-center text-[11.5px] leading-tight text-foreground",
               isHighlighted ? "font-t3-bold" : "font-t3-medium",
             )}
           >
@@ -654,6 +671,239 @@ function BotListRow(props: {
             >
               {entry.previewText}
             </Text>
+          </View>
+        </View>
+      </Pressable>
+    </Animated.View>
+  );
+}
+
+function formatSessionCreatedLabel(iso: string | null | undefined, locale: "zh" | "en"): string {
+  if (!iso) return "";
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return "";
+  const date = new Date(ms);
+  const now = new Date();
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  if (sameDay) {
+    return date.toLocaleTimeString(locale === "zh" ? "zh-CN" : "en-US", {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }
+  return formatShortTime(iso, locale);
+}
+
+function AllSessionStatusPill(props: { readonly status: MobileAllBotSessionItem["status"] }) {
+  const t = useBotvisMobileText();
+  const { status } = props;
+
+  if (status === "attention") {
+    return (
+      <View className="shrink-0 flex-row items-center gap-1 rounded-full bg-adaptive-amber-500-a12-a16 px-1.5 py-0.5">
+        <View className="size-1.5 shrink-0 rounded-full bg-adaptive-amber-700-400" />
+        <Text textRole="micro" className="font-t3-medium text-adaptive-amber-700-300">
+          {t("Action", "待处理")}
+        </Text>
+      </View>
+    );
+  }
+  if (status === "unread") {
+    return (
+      <View className="shrink-0 flex-row items-center gap-1 rounded-full bg-adaptive-emerald-500-a12-a16 px-1.5 py-0.5">
+        <View className="size-1.5 shrink-0 rounded-full bg-adaptive-emerald-600-400" />
+        <Text textRole="micro" className="font-t3-medium text-adaptive-emerald-700-300">
+          {t("Unread", "未读")}
+        </Text>
+      </View>
+    );
+  }
+  if (status === "running") {
+    return (
+      <View className="shrink-0 flex-row items-center gap-1 rounded-full bg-adaptive-sky-500-a12-a16 px-1.5 py-0.5">
+        <PulsingStatusDot color="#0ea5e9" pulse size={5} />
+        <Text textRole="micro" className="font-t3-medium text-adaptive-sky-700-300">
+          {t("Processing", "处理中")}
+        </Text>
+      </View>
+    );
+  }
+  if (status === "waiting") {
+    return (
+      <View className="shrink-0 flex-row items-center gap-1 rounded-full bg-subtle px-1.5 py-0.5">
+        <View className="size-1.5 shrink-0 rounded-full bg-foreground-tertiary" />
+        <Text textRole="micro" className="font-t3-medium text-foreground-muted">
+          {t("Waiting", "等待中")}
+        </Text>
+      </View>
+    );
+  }
+  return (
+    <View className="shrink-0 flex-row items-center rounded-full bg-subtle px-1.5 py-0.5">
+      <Text textRole="micro" className="text-foreground-tertiary">
+        {t("Read", "已读")}
+      </Text>
+    </View>
+  );
+}
+
+function InlineAllSessionRow(props: {
+  readonly item: MobileAllBotSessionItem;
+  readonly locale: "zh" | "en";
+  readonly busy: boolean;
+  readonly isLast: boolean;
+  readonly onPress: () => void;
+}) {
+  const t = useBotvisMobileText();
+  const { item, locale, busy, isLast } = props;
+  const pressScale = useSpringPressScale(MOBILE_PRESS_SCALE.row, busy);
+  const showSeparateTitle =
+    item.title.trim().length > 0 && item.title.trim() !== item.ownerName.trim();
+  const replyPreview = item.latestReplyText
+    ? item.latestReplyRole === "user"
+      ? `${t("You", "你")}: ${item.latestReplyText}`
+      : item.latestReplyText
+    : item.status === "running"
+      ? t("Processing response...", "正在处理回复...")
+      : item.status === "waiting"
+        ? t("Waiting in queue...", "排队等待中...")
+        : item.sourceKind === "project"
+          ? t("Project thread · Tap to view", "项目会话 · 点击查看详情")
+          : item.sourceKind === "schedule"
+            ? t("Scheduled task run · Tap to inspect", "定时任务执行记录 · 点击查看详情")
+            : t("No recent reply yet", "暂无最近回复");
+  const createdLabel = formatSessionCreatedLabel(item.createdAt, locale);
+  const replyTimeLabel = formatRelativeTime(item.latestReplyAt ?? item.lastActivityAt, locale);
+  const botRowStatus = item.bot ? resolveBotRowStatus(item.bot) : null;
+  const isHighlighted =
+    item.status === "attention" || item.status === "unread" || item.status === "running";
+
+  return (
+    <Animated.View style={pressScale.animatedStyle}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={showSeparateTitle ? `${item.ownerName}, ${item.title}` : item.ownerName}
+        accessibilityState={{ disabled: busy }}
+        disabled={busy}
+        onPressIn={pressScale.onPressIn}
+        onPressOut={pressScale.onPressOut}
+        onPress={props.onPress}
+        className={cn(
+          "flex-row items-start gap-2.5 border-b border-border-subtle px-3.5 py-2.5 active:bg-subtle/75",
+          isLast && "border-b-0",
+          item.status === "attention" &&
+            "border-l-[3px] border-l-amber-500 bg-amber-500/[0.06] pl-2.5",
+          item.status === "unread" && "bg-emerald-500/[0.04]",
+          busy && "opacity-60",
+        )}
+      >
+        <View className="relative mt-0.5 shrink-0">
+          {item.bot && botRowStatus ? (
+            <BotvisMobileBotAvatar
+              avatar={item.bot.avatar}
+              botId={item.bot.id}
+              size={36}
+              state={botRowStatus.characterState}
+            />
+          ) : item.project ? (
+            <View className="size-[36px] items-center justify-center rounded-xl border border-border-subtle bg-subtle">
+              <ProjectFavicon
+                environmentId={item.project.environmentId}
+                projectTitle={item.project.title}
+                workspaceRoot={item.project.workspaceRoot}
+                faviconPath={item.project.faviconPath}
+                projectIcon={item.project.projectIcon}
+                size={20}
+              />
+            </View>
+          ) : (
+            <View className="size-[36px] items-center justify-center rounded-xl border border-border-subtle bg-subtle">
+              <SymbolView
+                name={item.sourceKind === "schedule" ? "calendar.badge.clock" : "folder.fill"}
+                size={18}
+                tintColorClassName="accent-icon"
+              />
+            </View>
+          )}
+          {item.status !== "idle" ? (
+            <BotAvatarCornerBadge
+              status={{
+                kind: item.status,
+                count: 1,
+                characterState: botRowStatus?.characterState ?? "idle",
+              }}
+              variant="row"
+            />
+          ) : null}
+        </View>
+
+        <View className="min-w-0 flex-1 gap-1">
+          <View className="flex-row items-center justify-between gap-2">
+            <View className="min-w-0 flex-1 flex-row items-center gap-1.5">
+              <Text
+                textRole="footnote"
+                numberOfLines={1}
+                className={cn(
+                  "shrink-0 text-[13.5px] leading-snug text-foreground",
+                  isHighlighted ? "font-t3-bold" : "font-t3-semibold",
+                )}
+              >
+                {item.ownerName}
+              </Text>
+              {showSeparateTitle ? (
+                <Text
+                  textRole="footnote"
+                  numberOfLines={1}
+                  className="min-w-0 flex-1 text-[13px] leading-snug text-foreground-secondary"
+                >
+                  · {item.title}
+                </Text>
+              ) : null}
+            </View>
+            <AllSessionStatusPill status={item.status} />
+          </View>
+
+          <View className="flex-row items-center gap-1">
+            {item.status === "running" ? <RunningSpinner size={11} color="#0ea5e9" /> : null}
+            <Text
+              textRole="footnote"
+              numberOfLines={2}
+              className={cn(
+                "min-w-0 flex-1 text-[12px] leading-snug",
+                item.status === "running"
+                  ? "text-adaptive-sky-700-300"
+                  : item.status === "attention"
+                    ? "text-adaptive-amber-700-300"
+                    : item.status === "unread"
+                      ? "text-foreground-secondary"
+                      : "text-foreground-muted",
+              )}
+            >
+              {replyPreview}
+            </Text>
+          </View>
+
+          <View className="flex-row flex-wrap items-center gap-x-2.5 gap-y-0.5">
+            {createdLabel ? (
+              <Text textRole="micro" className="text-[11px] text-foreground-tertiary">
+                {t("Created {time}", "创建于 {time}").replace("{time}", createdLabel)}
+              </Text>
+            ) : null}
+            <Text textRole="micro" className="text-[11px] text-foreground-tertiary">
+              {t("Activity {time}", "最近动态 {time}").replace("{time}", replyTimeLabel)}
+            </Text>
+            {item.sourceKind === "project" ? (
+              <Text textRole="micro" className="text-[10.5px] font-t3-medium text-foreground-muted">
+                {t("Project", "项目")}
+              </Text>
+            ) : item.isScheduled || item.sourceKind === "schedule" ? (
+              <Text textRole="micro" className="text-[10.5px] font-t3-medium text-foreground-muted">
+                {t("Scheduled", "定时")}
+              </Text>
+            ) : null}
           </View>
         </View>
       </Pressable>
@@ -1232,12 +1482,20 @@ export function BotsTabScreen(
     });
   });
   const selectDetail = useSelectWorkspaceDetail();
+  const selectTab = useSelectWorkspaceTab();
   const primaryEnv = usePrimaryBotvisEnvironment();
   const snapshot = useBotvisWorkspaceSnapshot(primaryEnv.environmentId);
   const localReadState = useBotvisMobileLocalReadState(primaryEnv.environmentId);
+  const localRunReadState = useMobileScheduleRunReadState(primaryEnv.environmentId);
   const sidebarPreferences = useBotvisMobileSidebarPreferences(primaryEnv.environmentId);
   const unreadFilterOnly = useBotvisUnreadFilterOnly();
+  const projects = useProjects();
   const threadShells = useThreadShells();
+  const hostTasksQuery = useEnvironmentQuery(
+    primaryEnv.environmentId
+      ? serverEnvironment.scheduledTasksLive({ environmentId: primaryEnv.environmentId, input: {} })
+      : null,
+  );
   const {
     openingBotId,
     openLatestOrCreateBotConversation,
@@ -1256,6 +1514,8 @@ export function BotsTabScreen(
   const [moveBotTarget, setMoveBotTarget] = useState<BotRosterItem | null>(null);
   const [demoModalBot, setDemoModalBot] = useState<BotRosterItem | null>(null);
   const [createBotSheetOpen, setCreateBotSheetOpen] = useState(false);
+  const [allSessionsExpanded, setAllSessionsExpanded] = useState(true);
+  const [openingSessionId, setOpeningSessionId] = useState<string | null>(null);
   const createBotRequestVersion = useCreateBotSheetRequestVersion();
   const [handledCreateBotRequestVersion, setHandledCreateBotRequestVersion] =
     useState(createBotRequestVersion);
@@ -1294,21 +1554,12 @@ export function BotsTabScreen(
     }, [silentRefresh]),
   );
 
-  const botEntries = useMemo<EnrichedBotEntry[]>(() => {
-    const convsByBot = new Map<string, Conversation[]>();
-    for (const conv of snapshot.conversations) {
-      if (!conv.botId) continue;
-      const bucket = convsByBot.get(conv.botId);
-      if (bucket) bucket.push(conv);
-      else convsByBot.set(conv.botId, [conv]);
-    }
-
+  const liveBotState = useMemo(() => {
     const livePreviewByThreadKey: Record<string, string | null> = {};
     const cachedMessagePreviewByThreadKey: Record<string, CachedThreadMessagePreview | null> = {};
     for (const thread of threadShells) {
       if (primaryEnv.environmentId && thread.environmentId !== primaryEnv.environmentId) continue;
       if (thread.archivedAt !== null || thread.deletedAt !== null) continue;
-      if (!isBotConversationThread(thread)) continue;
 
       const projection = peekEnvironmentThreadProjection(
         appAtomRegistry,
@@ -1345,7 +1596,23 @@ export function BotsTabScreen(
       cachedMessagePreviewByThreadKey,
     });
 
-    const enabledBots = mergedBots.filter((bot) => bot.enabled !== false);
+    return {
+      mergedBots,
+      livePreviewByThreadKey,
+      cachedMessagePreviewByThreadKey,
+    };
+  }, [primaryEnv.environmentId, snapshot.bots, snapshot.conversations, threadShells]);
+
+  const botEntries = useMemo<EnrichedBotEntry[]>(() => {
+    const convsByBot = new Map<string, Conversation[]>();
+    for (const conv of snapshot.conversations) {
+      if (!conv.botId) continue;
+      const bucket = convsByBot.get(conv.botId);
+      if (bucket) bucket.push(conv);
+      else convsByBot.set(conv.botId, [conv]);
+    }
+
+    const enabledBots = liveBotState.mergedBots.filter((bot) => bot.enabled !== false);
     const enriched = enabledBots.map((bot): EnrichedBotEntry => {
       const conversations = convsByBot.get(bot.id) ?? [];
       const latestConversation = conversations[0] ?? null;
@@ -1406,14 +1673,87 @@ export function BotsTabScreen(
       if (timeA !== timeB) return timeB.localeCompare(timeA);
       return a.bot.name.localeCompare(b.bot.name);
     });
+  }, [liveBotState.mergedBots, localReadState, snapshot.conversations, t]);
+
+  const mobileScheduleRuns = useMemo(() => {
+    const envId = primaryEnv.environmentId;
+    if (!envId) return [];
+    const botNameById = new Map(liveBotState.mergedBots.map((bot) => [bot.id, bot.name] as const));
+    const botAvatarById = new Map(
+      liveBotState.mergedBots.map((bot) => [bot.id, bot.avatar ?? null] as const),
+    );
+    const projectNameById = new Map(
+      projects
+        .filter((project) => project.environmentId === envId)
+        .map((project) => [String(project.id), project.title] as const),
+    );
+    const unifiedSchedules = [
+      ...snapshot.schedules.map((schedule) =>
+        toUnifiedBotScheduleItem({
+          environmentId: envId,
+          schedule,
+          botName: (schedule.botId && botNameById.get(schedule.botId)) || "Bot",
+        }),
+      ),
+      ...(hostTasksQuery.data?.tasks ?? []).map((task) =>
+        toUnifiedProjectScheduleItem({
+          environmentId: envId,
+          task,
+          projectName: projectNameById.get(String(task.projectId)) ?? String(task.projectId),
+          timezone: null,
+        }),
+      ),
+    ];
+    return collectMobileScheduleRuns({
+      environmentId: envId,
+      schedules: unifiedSchedules,
+      occurrences: snapshot.occurrences,
+      botAvatarById,
+      conversationIds: new Set(snapshot.conversations.map((conv) => conv.id)),
+      threads: threadShells.filter((thread) => thread.environmentId === envId),
+    });
   }, [
-    localReadState,
+    hostTasksQuery.data?.tasks,
+    liveBotState.mergedBots,
     primaryEnv.environmentId,
-    snapshot.bots,
+    projects,
     snapshot.conversations,
-    t,
+    snapshot.occurrences,
+    snapshot.schedules,
     threadShells,
   ]);
+
+  const allSessionsModel = useMemo(
+    () =>
+      buildMobileAllBotSessionsModel({
+        bots: liveBotState.mergedBots,
+        conversations: snapshot.conversations,
+        threads: threadShells,
+        projects,
+        scheduleRuns: mobileScheduleRuns,
+        localRunReadState,
+        environmentId: primaryEnv.environmentId,
+        livePreviewByThreadKey: liveBotState.livePreviewByThreadKey,
+        cachedMessagePreviewByThreadKey: liveBotState.cachedMessagePreviewByThreadKey,
+        localBotReadState: localReadState,
+        searchQuery,
+        unreadOnly: unreadFilterOnly,
+      }),
+    [
+      liveBotState.cachedMessagePreviewByThreadKey,
+      liveBotState.livePreviewByThreadKey,
+      liveBotState.mergedBots,
+      localReadState,
+      localRunReadState,
+      mobileScheduleRuns,
+      primaryEnv.environmentId,
+      projects,
+      searchQuery,
+      snapshot.conversations,
+      threadShells,
+      unreadFilterOnly,
+    ],
+  );
 
   const totalRunningCount = useMemo(
     () => botEntries.filter((entry) => entry.rowStatus.kind === "running").length,
@@ -1583,6 +1923,81 @@ export function BotsTabScreen(
         resolveErrorMessage(error, fallbackMessage),
       );
     }
+  };
+
+  const resolveSessionNavigationTarget = async (
+    item: MobileAllBotSessionItem,
+  ): Promise<{ readonly environmentId: EnvironmentId; readonly threadId: string } | null> => {
+    if (item.conversation) {
+      const opened = await openExistingConversation(item.conversation);
+      return opened
+        ? { environmentId: opened.environmentId, threadId: String(opened.threadId) }
+        : null;
+    }
+    if (item.thread) {
+      return { environmentId: item.thread.environmentId, threadId: String(item.thread.id) };
+    }
+    if (item.scheduleRun) {
+      const run = item.scheduleRun;
+      if (run.threadId) {
+        return { environmentId: run.environmentId, threadId: String(run.threadId) };
+      }
+      if (run.occurrenceId) {
+        const ensured = await botvisMobileApi.ensureScheduleOccurrenceSession(
+          run.environmentId,
+          run.occurrenceId,
+        );
+        const opened = await openExistingConversation(ensured.conversation);
+        return opened
+          ? { environmentId: opened.environmentId, threadId: String(opened.threadId) }
+          : null;
+      }
+      if (item.bot) {
+        const res = await openLatestOrCreateBotConversation(item.bot);
+        return res ? { environmentId: res.environmentId, threadId: String(res.threadId) } : null;
+      }
+    }
+    return null;
+  };
+
+  const handleOpenSessionItem = async (item: MobileAllBotSessionItem) => {
+    if (isDemoMode) {
+      void Haptics.selectionAsync();
+      if (item.bot) {
+        setDemoModalBot(item.bot);
+      }
+      return;
+    }
+    if (openingSessionId !== null) return;
+    const fallbackMessage = t("Request failed", "请求失败");
+    const isScheduleSession = item.sourceKind === "schedule" || item.isScheduled;
+    if (item.scheduleRun) {
+      markMobileScheduleRunRead(item.scheduleRun);
+    }
+    setOpeningSessionId(item.id);
+    try {
+      void Haptics.selectionAsync();
+      const target = await resolveSessionNavigationTarget(item);
+      if (target) {
+        if (isScheduleSession) {
+          selectTab("schedules");
+        } else if (item.sourceKind === "project") {
+          selectTab("projects");
+        }
+        navigateToThread(target.environmentId, target.threadId);
+      }
+    } catch (error) {
+      Dialog.alert(
+        t("Could not open conversation", "无法打开对话"),
+        resolveErrorMessage(error, fallbackMessage),
+      );
+    }
+    setOpeningSessionId(null);
+  };
+
+  const handleViewMoreSessions = () => {
+    void Haptics.selectionAsync();
+    selectTab("threads");
   };
 
   const handleNewConversation = async (bot: BotRosterItem) => {
@@ -1834,7 +2249,7 @@ export function BotsTabScreen(
                   actionLabel={t("Retry", "重试")}
                   onAction={() => void handleRefresh()}
                 />
-              ) : filteredEntries.length === 0 ? (
+              ) : filteredEntries.length === 0 && allSessionsModel.items.length === 0 ? (
                 <EmptyState
                   title={
                     isFiltered
@@ -1928,10 +2343,150 @@ export function BotsTabScreen(
                     </View>
                   </View>
 
-                  {/* Pinned Bots Grid (left-aligned compact tiles) */}
+                  {/* Standalone top "All Sessions" menu & inline list (Bots + Projects + Scheduled Tasks) */}
+                  {allSessionsModel.items.length > 0 ? (
+                    <View className="border-b border-border-subtle bg-screen">
+                      <View className="flex-row items-center justify-between px-3.5 py-2">
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityState={{ expanded: allSessionsExpanded }}
+                          hitSlop={6}
+                          onPress={() => {
+                            void Haptics.selectionAsync();
+                            setAllSessionsExpanded((prev) => !prev);
+                          }}
+                          className="min-w-0 flex-1 flex-row items-center gap-1.5 active:opacity-75"
+                        >
+                          <SymbolView
+                            name={allSessionsExpanded ? "chevron.down" : "chevron.right"}
+                            size={11}
+                            tintColorClassName="accent-icon-muted"
+                          />
+                          <SymbolView
+                            name="bubble.left.and.bubble.right"
+                            size={14}
+                            tintColorClassName="accent-icon-muted"
+                          />
+                          <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                            {t("All Sessions", "全部会话")}
+                          </Text>
+                          {allSessionsModel.attentionCount > 0 ? (
+                            <View className="flex-row items-center gap-1 rounded-full bg-adaptive-amber-500-a12-a16 px-1.5 py-0.5">
+                              <View className="size-1.5 rounded-full bg-adaptive-amber-700-400" />
+                              <Text
+                                textRole="micro"
+                                className="font-t3-medium text-adaptive-amber-700-300"
+                              >
+                                {t("{count} action", "{count} 待处理").replace(
+                                  "{count}",
+                                  String(allSessionsModel.attentionCount),
+                                )}
+                              </Text>
+                            </View>
+                          ) : null}
+                          {allSessionsModel.unreadOnlyCount > 0 ? (
+                            <View className="flex-row items-center gap-1 rounded-full bg-adaptive-emerald-500-a12-a16 px-1.5 py-0.5">
+                              <View className="size-1.5 rounded-full bg-adaptive-emerald-600-400" />
+                              <Text
+                                textRole="micro"
+                                className="font-t3-medium text-adaptive-emerald-700-300"
+                              >
+                                {t("{count} unread", "{count} 未读").replace(
+                                  "{count}",
+                                  String(allSessionsModel.unreadOnlyCount),
+                                )}
+                              </Text>
+                            </View>
+                          ) : null}
+                          {allSessionsModel.attentionCount === 0 &&
+                          allSessionsModel.unreadOnlyCount === 0 &&
+                          allSessionsModel.totalProcessingCount > 0 ? (
+                            <View className="flex-row items-center gap-1 rounded-full bg-adaptive-sky-500-a12-a16 px-1.5 py-0.5">
+                              <PulsingStatusDot color="#0ea5e9" pulse size={5} />
+                              <Text
+                                textRole="micro"
+                                className="font-t3-medium text-adaptive-sky-700-300"
+                              >
+                                {t("{count} active", "{count} 处理中").replace(
+                                  "{count}",
+                                  String(allSessionsModel.totalProcessingCount),
+                                )}
+                              </Text>
+                            </View>
+                          ) : null}
+                          {allSessionsModel.totalUnreadCount === 0 &&
+                          allSessionsModel.totalProcessingCount === 0 ? (
+                            <Text textRole="micro" className="text-foreground-tertiary">
+                              {allSessionsModel.items.length}
+                            </Text>
+                          ) : null}
+                        </Pressable>
+
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={t(
+                            "View all tasks and sessions",
+                            "查看更多会话与任务",
+                          )}
+                          hitSlop={6}
+                          onPress={handleViewMoreSessions}
+                          className="shrink-0 flex-row items-center gap-0.5 pl-2 active:opacity-70"
+                        >
+                          <Text textRole="micro" className="font-t3-medium text-foreground-muted">
+                            {t("View More", "查看更多")}
+                          </Text>
+                          <SymbolView
+                            name="chevron.right"
+                            size={10}
+                            tintColorClassName="accent-icon-muted"
+                          />
+                        </Pressable>
+                      </View>
+
+                      {allSessionsExpanded ? (
+                        <View>
+                          {allSessionsModel.items.map((item, idx) => (
+                            <InlineAllSessionRow
+                              key={item.id}
+                              item={item}
+                              locale={locale}
+                              busy={openingSessionId === item.id}
+                              isLast={
+                                idx === allSessionsModel.items.length - 1 &&
+                                allSessionsModel.hiddenReadCount === 0
+                              }
+                              onPress={() => void handleOpenSessionItem(item)}
+                            />
+                          ))}
+                          {allSessionsModel.hiddenReadCount > 0 ? (
+                            <Pressable
+                              accessibilityRole="button"
+                              onPress={handleViewMoreSessions}
+                              className="flex-row items-center justify-between px-3.5 py-2 active:bg-subtle/60"
+                            >
+                              <Text textRole="micro" className="text-foreground-tertiary">
+                                {t(
+                                  "{count} older read sessions hidden",
+                                  "已默认隐藏其余 {count} 条较早的已读会话",
+                                ).replace("{count}", String(allSessionsModel.hiddenReadCount))}
+                              </Text>
+                              <Text
+                                textRole="micro"
+                                className="font-t3-medium text-foreground-muted"
+                              >
+                                {t("View More", "查看更多")}
+                              </Text>
+                            </Pressable>
+                          ) : null}
+                        </View>
+                      ) : null}
+                    </View>
+                  ) : null}
+
+                  {/* Compact Pinned Bots Grid */}
                   {partitioned.pinnedEntries.length > 0 ? (
-                    <View className="border-b border-border-subtle bg-screen px-2.5 pt-2 pb-2.5">
-                      <View className="flex-row flex-wrap items-start gap-x-1 gap-y-1.5">
+                    <View className="border-b border-border-subtle bg-screen px-2.5 pt-1.5 pb-2">
+                      <View className="flex-row flex-wrap items-start gap-x-1 gap-y-1">
                         {partitioned.pinnedEntries.map((entry) => (
                           <PinnedBotTile
                             key={entry.bot.id}

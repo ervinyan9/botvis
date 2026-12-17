@@ -1475,6 +1475,20 @@ const make = Effect.gen(function* () {
         ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(
           Effect.as(applyServerSettingsPatch(current, patch)),
         ),
+      ).pipe(
+        Effect.tap(() =>
+          Effect.logInfo("Server settings updated", {
+            category: "config",
+            changedKeys: Object.keys(patch).toSorted(),
+          }),
+        ),
+        Effect.tapError((error) =>
+          Effect.logWarning("Server settings update failed", {
+            category: "config",
+            changedKeys: Object.keys(patch).toSorted(),
+            error: error.message,
+          }),
+        ),
       ),
     updateProviderInstance: Effect.fn("ServerSettings.updateProviderInstance")(function* (
       mutation: ProviderInstanceMutation,
@@ -1493,7 +1507,23 @@ const make = Effect.gen(function* () {
           const patched = applyServerSettingsPatch(current, patch);
           return applyProviderInstanceMutation(patched, mutation);
         }),
+      ).pipe(
+        Effect.tapError((error) =>
+          Effect.logWarning("Provider instance config update failed", {
+            category: "config",
+            operation: mutation.operation,
+            instanceId: "instanceId" in mutation ? mutation.instanceId : null,
+            error: error.message,
+          }),
+        ),
       );
+      yield* Effect.logInfo("Provider instance config updated", {
+        category: "config",
+        operation: mutation.operation,
+        instanceId: "instanceId" in mutation ? mutation.instanceId : null,
+        driver: "driver" in mutation ? mutation.driver : null,
+        changedKeys: Object.keys(patch).toSorted(),
+      });
       if (mutation.operation === "remove" && removedInstance !== undefined) {
         yield* cleanupRemovedCodexAccountHome({
           removedInstanceId: mutation.instanceId,

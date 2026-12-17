@@ -118,32 +118,6 @@ func (s *Service) UnarchiveConversation(ctx context.Context, conversationID stri
 	return s.GetConversation(ctx, conv.ID)
 }
 
-func (s *Service) findPrimaryConversationIDs(ctx context.Context) (map[string]bool, error) {
-	primaries := map[string]bool{"conv-default": true}
-	rows, err := s.st.DB().QueryContext(
-		ctx,
-		`SELECT id, bot_id FROM conversations
-		 WHERE id NOT LIKE 'conv_sched_%' AND bot_id IS NOT NULL
-		 ORDER BY bot_id ASC, CASE WHEN id = 'conv-default' THEN 0 ELSE 1 END ASC, created_at ASC, rowid ASC`,
-	)
-	if err != nil {
-		return primaries, err
-	}
-	defer rows.Close()
-	seenBots := map[string]bool{}
-	for rows.Next() {
-		var id, botID string
-		if err := rows.Scan(&id, &botID); err != nil {
-			continue
-		}
-		if !seenBots[botID] {
-			seenBots[botID] = true
-			primaries[id] = true
-		}
-	}
-	return primaries, rows.Err()
-}
-
 func (s *Service) findBusyConversationIDs(ctx context.Context) (map[string]bool, error) {
 	busy := map[string]bool{}
 	rows, err := s.st.DB().QueryContext(
@@ -187,12 +161,8 @@ func (s *Service) findBusyConversationIDs(ctx context.Context) (map[string]bool,
 	return busy, nil
 }
 
-// BulkArchiveConversations archives multiple non-primary, non-busy conversations in a single pass.
+// BulkArchiveConversations archives multiple non-busy conversations in a single pass.
 func (s *Service) BulkArchiveConversations(ctx context.Context, input domain.BulkArchiveConversationsInput) (domain.BulkArchiveConversationsResult, error) {
-	primaries, err := s.findPrimaryConversationIDs(ctx)
-	if err != nil {
-		return domain.BulkArchiveConversationsResult{}, err
-	}
 	busy, _ := s.findBusyConversationIDs(ctx)
 	excluded := map[string]bool{}
 	for _, id := range input.ExcludeConversationIDs {
@@ -203,7 +173,7 @@ func (s *Service) BulkArchiveConversations(ctx context.Context, input domain.Bul
 	if len(input.ConversationIDs) > 0 {
 		for _, id := range input.ConversationIDs {
 			trimmed := strings.TrimSpace(id)
-			if trimmed == "" || primaries[trimmed] || busy[trimmed] || excluded[trimmed] {
+			if trimmed == "" || busy[trimmed] || excluded[trimmed] {
 				continue
 			}
 			candidates = append(candidates, trimmed)
@@ -218,7 +188,7 @@ func (s *Service) BulkArchiveConversations(ctx context.Context, input domain.Bul
 		}
 		onlySchedule := input.Scope == "schedule_read_idle"
 		for _, c := range convs {
-			if primaries[c.ID] || busy[c.ID] || excluded[c.ID] {
+			if busy[c.ID] || excluded[c.ID] {
 				continue
 			}
 			if onlySchedule && !strings.HasPrefix(c.ID, "conv_sched_") {
@@ -369,10 +339,6 @@ func (s *Service) RunConversationMaintenance(ctx context.Context, input domain.R
 
 	now := s.now().UTC()
 	nowISO := now.Format(time.RFC3339Nano)
-	primaries, err := s.findPrimaryConversationIDs(ctx)
-	if err != nil {
-		return domain.ConversationMaintenanceReport{}, err
-	}
 	busy, _ := s.findBusyConversationIDs(ctx)
 
 	all, err := s.ListConversations(ctx, domain.ConversationFilter{IncludeArchived: true})
@@ -390,7 +356,7 @@ func (s *Service) RunConversationMaintenance(ctx context.Context, input domain.R
 	compactCutoff := now.Add(-time.Duration(compactDays) * 24 * time.Hour).Format(time.RFC3339Nano)
 
 	for _, c := range all {
-		if c.ArchivedAt != nil || primaries[c.ID] || busy[c.ID] {
+		if c.ArchivedAt != nil || busy[c.ID] {
 			continue
 		}
 		isSched := strings.HasPrefix(c.ID, "conv_sched_")
@@ -415,7 +381,7 @@ func (s *Service) RunConversationMaintenance(ctx context.Context, input domain.R
 		refreshed, err := s.ListConversations(ctx, domain.ConversationFilter{ArchivedOnly: true})
 		if err == nil {
 			for _, c := range refreshed {
-				if c.CompactedAt != nil || primaries[c.ID] || busy[c.ID] {
+				if c.CompactedAt != nil || busy[c.ID] {
 					continue
 				}
 				if c.UpdatedAt > compactCutoff {

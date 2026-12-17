@@ -504,6 +504,7 @@ export function buildClaudeInstallPs1(cliBaseUrl) {
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 $ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 if (-not [Environment]::Is64BitProcess) {
     Write-Error "Claude Code requires 64-bit Windows."
@@ -577,12 +578,14 @@ if ($installExitCode -ne 0) {
     $binDir = "$env:USERPROFILE\\.local\\bin"
     New-Item -ItemType Directory -Force -Path $binDir | Out-Null
     Copy-Item -Force $binaryPath "$binDir\\claude.exe"
+    $global:LASTEXITCODE = 0
 }
 
 Start-Sleep -Seconds 1
 Remove-Item -Force -ErrorAction SilentlyContinue $binaryPath
 Write-Output ""
 Write-Output "Claude Code v$version installation complete!"
+exit 0
 `;
 }
 
@@ -690,6 +693,7 @@ export function buildCodexInstallPs1(cliBaseUrl) {
   return `Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 $ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $MIRROR_BASE = if ($env:BOTVIS_CODEX_MIRROR_URL) { $env:BOTVIS_CODEX_MIRROR_URL.TrimEnd('/') } else { "${codexBase}" }
 $platformKey = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "win32-arm64" } else { "win32-x64" }

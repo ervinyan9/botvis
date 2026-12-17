@@ -12,6 +12,13 @@ const mockState = vi.hoisted(() => ({
   autoSwitch: true,
   canWriteSettings: true,
   canReadOrchestration: true,
+  providerInstances: {} as Record<
+    string,
+    {
+      readonly subscriptionPlan?: string;
+      readonly subscriptionExpiresAt?: string;
+    }
+  >,
   updateSettings: vi.fn(),
   refreshProviders: vi.fn<
     (input: {
@@ -23,7 +30,7 @@ const mockState = vi.hoisted(() => ({
 
 vi.mock("~/hooks/useSettings", () => ({
   useEnvironmentAutoSwitchAccounts: () => mockState.autoSwitch,
-  useEnvironmentProviderInstances: () => ({}),
+  useEnvironmentProviderInstances: () => mockState.providerInstances,
   useUpdateEnvironmentSettings: () => mockState.updateSettings,
 }));
 
@@ -131,6 +138,7 @@ function makeGroup() {
 it("shows Auto as a selectable option and distinguishes auto mode from a pinned account", async () => {
   mockState.autoSwitch = true;
   mockState.canWriteSettings = true;
+  mockState.providerInstances = {};
   mockState.updateSettings.mockReset();
 
   const { codexPrimary, codexBackup, group } = makeGroup();
@@ -197,6 +205,7 @@ it("shows 5h and 7d remaining quota windows and refreshes all enabled accounts o
   mockState.autoSwitch = true;
   mockState.canWriteSettings = true;
   mockState.canReadOrchestration = true;
+  mockState.providerInstances = {};
   mockState.refreshProviders.mockReset();
   mockState.refreshProviders.mockResolvedValue(undefined);
 
@@ -255,6 +264,7 @@ it("shows 5h and 7d remaining quota windows and refreshes all enabled accounts o
 
 it("shows 5h/7d remaining quota and refresh button for a single-account provider", async () => {
   mockState.canReadOrchestration = true;
+  mockState.providerInstances = {};
   mockState.refreshProviders.mockReset();
   mockState.refreshProviders.mockResolvedValue(undefined);
 
@@ -321,6 +331,7 @@ it("explains status dots for quota exhaustion, runtime cooldown, and errors, and
   mockState.autoSwitch = true;
   mockState.canWriteSettings = true;
   mockState.canReadOrchestration = true;
+  mockState.providerInstances = {};
 
   const nowIso = "2026-12-15T12:00:00.000Z";
   const futureReset = "2026-12-15T14:00:00.000Z";
@@ -446,4 +457,47 @@ it("explains status dots for quota exhaustion, runtime cooldown, and errors, and
   const errorDot = errorOption.element().querySelector("[data-account-status]");
   expect(errorDot?.getAttribute("data-account-status")).toBe("error");
   expect(errorDot?.getAttribute("aria-label")).toBe("Codex quit while starting.");
+});
+
+it("formats subscription expiry badges as compact relative countdowns with full-date titles", async () => {
+  mockState.autoSwitch = true;
+  mockState.canWriteSettings = true;
+  mockState.canReadOrchestration = true;
+
+  const nowMs = new Date(2026, 11, 17, 12, 0, 0).getTime(); // 2026-12-17 local
+  using _now = vi.spyOn(Date, "now").mockReturnValue(nowMs);
+
+  const { codexPrimary, codexBackup, group } = makeGroup();
+  mockState.providerInstances = {
+    [codexPrimary]: {
+      subscriptionPlan: "Ultra",
+      subscriptionExpiresAt: "2027-01-16",
+    },
+    [codexBackup]: {
+      subscriptionPlan: "Pro",
+      subscriptionExpiresAt: "2026-12-16",
+    },
+  };
+
+  await using screen = await render(
+    <ModelPickerAccountSwitcher
+      environmentId={ENV_ID}
+      group={group}
+      selectedInstanceId={codexPrimary}
+      onSelectAccount={vi.fn()}
+    />,
+  );
+
+  await screen.getByRole("button", { name: "Switch account for Codex" }).click();
+
+  const alphaOption = page.getByRole("option", { name: /alpha@example\.com/ });
+  const alphaExpiry = alphaOption.getByText("in 30d");
+  await expect.element(alphaExpiry).toBeVisible();
+  await expect.element(alphaExpiry).toHaveAttribute("aria-label", "Expires 2027-01-16");
+  await expect.element(alphaOption.getByText("Expires 2027-01-16")).not.toBeInTheDocument();
+
+  const betaOption = page.getByRole("option", { name: /beta@example\.com/ });
+  const betaExpiry = betaOption.getByText("Expired");
+  await expect.element(betaExpiry).toBeVisible();
+  await expect.element(betaExpiry).toHaveAttribute("aria-label", "Expired 2026-12-16");
 });

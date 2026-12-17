@@ -492,6 +492,13 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
               { fresh: true },
             );
             if (!fresh.update || fresh.update.lockKey !== update.lockKey) {
+              yield* Effect.logWarning("Provider update aborted: installation changed", {
+                category: "update",
+                provider,
+                instanceId,
+                previousLockKey: update.lockKey,
+                currentLockKey: fresh.update?.lockKey ?? null,
+              });
               return yield* finish(
                 makeUpdateState({
                   status: "failed",
@@ -530,15 +537,25 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                   advisory.status !== "supported"
                 : advisory?.status === "broken" || advisory?.status === "unsupported";
             if (rejected || !command) {
+              const rejectMessage =
+                targetVersion !== undefined
+                  ? "This version is no longer recommended or this installer cannot install a specific version. Refresh provider settings."
+                  : "The latest provider version is incompatible with this Botvis release. Review provider settings.";
+              yield* Effect.logWarning("Provider update rejected by compatibility check", {
+                category: "update",
+                provider,
+                instanceId,
+                candidateVersion,
+                targetVersion: targetVersion ?? null,
+                advisoryStatus: advisory?.status ?? null,
+                message: rejectMessage,
+              });
               return yield* finish(
                 makeUpdateState({
                   status: "failed",
                   startedAt,
                   finishedAt: yield* nowIso,
-                  message:
-                    targetVersion !== undefined
-                      ? "This version is no longer recommended or this installer cannot install a specific version. Refresh provider settings."
-                      : "The latest provider version is incompatible with this Botvis release. Review provider settings.",
+                  message: rejectMessage,
                 }),
               );
             }
@@ -584,6 +601,13 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
               provider,
               update.lockKey,
             );
+            yield* Effect.logInfo("Provider update started", {
+              category: "update",
+              provider,
+              instanceId,
+              targetVersion: targetVersion ?? candidateVersion ?? null,
+              command: describeCommand(command),
+            });
             yield* setRunningMessage("Waiting for running provider work to finish.");
             const result = yield* installationGate.update(
               sharingInstances,
@@ -594,7 +618,10 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
             const finishedAt = yield* nowIso;
             if (result.timedOut || result.exitCode !== 0) {
               yield* Effect.logWarning("Provider update command failed", {
+                category: "update",
                 provider,
+                instanceId,
+                targetVersion: targetVersion ?? candidateVersion ?? null,
                 command: describeCommand(command),
                 exitCode: result.exitCode,
                 timedOut: result.timedOut,
@@ -647,18 +674,32 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
             const stillOutdated =
               targetVersion === undefined &&
               verifiedProviders.some((verifiedProvider) => isOutdatedProvider(verifiedProvider));
+            const finalStatus = couldNotVerify || stillOutdated ? "unchanged" : "succeeded";
+            const finalMessage = couldNotVerify
+              ? "Update command completed, but Botvis could not verify the provider version."
+              : stillOutdated
+                ? "Update command completed, but Botvis still detects an outdated provider version."
+                : needsOpenCodeServerRestart(verifiedProviders)
+                  ? OPENCODE_SERVER_RESTART_MESSAGE
+                  : "Provider updated.";
+            yield* (finalStatus === "succeeded" ? Effect.logInfo : Effect.logWarning)(
+              "Provider update finished",
+              {
+                category: "update",
+                provider,
+                instanceId,
+                status: finalStatus,
+                installedVersion:
+                  verifiedProviders[0]?.installedVersion ?? verifiedProviders[0]?.version ?? null,
+                message: finalMessage,
+              },
+            );
             return yield* finish(
               makeUpdateState({
-                status: couldNotVerify || stillOutdated ? "unchanged" : "succeeded",
+                status: finalStatus,
                 startedAt,
                 finishedAt,
-                message: couldNotVerify
-                  ? "Update command completed, but Botvis could not verify the provider version."
-                  : stillOutdated
-                    ? "Update command completed, but Botvis still detects an outdated provider version."
-                    : needsOpenCodeServerRestart(verifiedProviders)
-                      ? OPENCODE_SERVER_RESTART_MESSAGE
-                      : "Provider updated.",
+                message: finalMessage,
                 output: commandOutput(result),
               }),
             );
@@ -669,12 +710,20 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
           function* (cause: Cause.Cause<unknown>) {
             const failure = Cause.squash(cause);
             const startedAt = yield* Ref.get(startedAtRef);
+            const message = failure instanceof Error ? failure.message : "Update command failed.";
+            yield* Effect.logError("Provider update failed unexpectedly", {
+              category: "update",
+              provider,
+              instanceId,
+              message,
+              cause,
+            });
             return yield* finish(
               makeUpdateState({
                 status: "failed",
                 startedAt,
                 finishedAt: yield* nowIso,
-                message: failure instanceof Error ? failure.message : "Update command failed.",
+                message,
                 output: null,
               }),
             );
@@ -698,6 +747,11 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
           Effect.gen(function* () {
             // A finished state stays, even if the request drops while it is being written.
             if (yield* Ref.get(settled)) return;
+            yield* Effect.logWarning("Provider update interrupted before completion", {
+              category: "update",
+              provider,
+              instanceId,
+            });
             yield* setUpdateState(
               makeUpdateState({
                 status: "failed",

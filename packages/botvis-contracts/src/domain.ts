@@ -251,6 +251,9 @@ export interface Conversation {
   archivedAt?: string | null | undefined;
   compactedAt?: string | null | undefined;
   compactedSummary?: string | null | undefined;
+  lastMessagePreview?: string | null | undefined;
+  lastMessageRole?: "assistant" | "user" | "system" | null | undefined;
+  lastMessageAt?: string | null | undefined;
   createdAt: string;
   updatedAt: string;
 }

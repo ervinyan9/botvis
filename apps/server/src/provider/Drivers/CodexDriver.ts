@@ -26,6 +26,7 @@ import {
   checkCodexProviderStatus,
   makePendingCodexProvider,
   makeCodexSkillsProbe,
+  reconcileCodexProbeSnapshot,
   withCodexAppServerClient,
 } from "../CodexProvider.ts";
 import { resolveCodexLaunchArgs } from "../codexLaunchArgs.ts";
@@ -327,6 +328,7 @@ export const CodexDriver: ProviderDriver<
             }),
         ),
       checkProvider,
+      reconcileProbeSnapshot: reconcileCodexProbeSnapshot,
       enrichSnapshot: ({ settings, snapshot, publishSnapshot }) =>
         resolveEffectiveMaintenance().pipe(
           Effect.flatMap((maintenanceCapabilities) =>

@@ -22,6 +22,7 @@ export type SettingsPath =
   | "/settings/projects"
   | "/settings/general"
   | "/settings/diagnostics"
+  | "/settings/logs"
   | "/settings/voice"
   | "/settings/appearance"
   | "/settings/chat"
@@ -98,6 +99,7 @@ export interface SettingsSearchAvailability {
 
 export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/diagnostics": msg("Diagnostics"),
+  "/settings/logs": msg("System logs"),
   "/settings/projects": msg("Projects"),
   "/settings/general": msg("General"),
   "/settings/appearance": msg("Appearance"),
@@ -176,7 +178,13 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<{
   {
     heading: msg("More"),
     headingHidden: true,
-    paths: ["/settings/archived", "/settings/maintenance", "/settings/labs", "/settings/about"],
+    paths: [
+      "/settings/archived",
+      "/settings/logs",
+      "/settings/maintenance",
+      "/settings/labs",
+      "/settings/about",
+    ],
   },
 ];
 
@@ -1132,6 +1140,15 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: ["product usage data analytics telemetry team test device"],
   },
   {
+    id: "system-logs",
+    title: msg("System logs"),
+    to: "/settings/logs",
+    scope: "environment",
+    searchTerms: [
+      msg("logs viewer export errors warnings sessions config schedules updates troubleshooting"),
+    ],
+  },
+  {
     id: "diagnostics",
     title: msg("Diagnostics"),
     to: "/settings/maintenance",
@@ -1650,6 +1667,7 @@ const SEARCH_ITEMS_BY_ID = new Map(SETTINGS_SEARCH_ITEMS.map((item) => [item.id,
 
 const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScope | null>> = {
   "/settings/diagnostics": "environment",
+  "/settings/logs": "environment",
   "/settings/projects": "project",
   "/settings/general": null,
   "/settings/voice": null,
