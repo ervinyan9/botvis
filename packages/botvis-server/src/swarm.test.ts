@@ -304,6 +304,153 @@ describe("Botvis Fleet", () => {
       }),
   );
 
+  it.live(
+    "fast-merges disjoint zero-conflict worker commits directly without launching an integration agent",
+    () =>
+      Effect.gen(function* () {
+        const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "swarm-fast-"));
+        const cp = new BotvisControlPlane({ dataDir: NodePath.join(tmp, "state") });
+        try {
+          const root = NodePath.join(tmp, "source");
+          NodeFS.mkdirSync(root);
+          const main = init(root);
+          const cwd = NodePath.join(tmp, "parent");
+          git(root, "worktree", "add", "-b", "topic", cwd);
+          const base = commit(cwd, "base topic");
+          const projectId = ProjectId.make("project-fast");
+          const providerInstanceId = ProviderInstanceId.make("codex");
+          const scope: McpInvocationScope = {
+            thread: {
+              threadId: ThreadId.make("parent-fast"),
+              providerSessionId: "session-fast",
+              providerInstanceId,
+            },
+            client: undefined,
+            environmentId: EnvironmentId.make("local"),
+            capabilities: new Set(["orchestration", "worktree"]),
+            issuedAt: 1,
+            requestNamespace: "fast",
+          };
+          const tasks: OrchestrationV2Subagent[] = [];
+          const fixture = Layer.mergeAll(
+            Layer.mock(ProjectService)({
+              getById: () =>
+                Effect.succeedSome({ id: projectId, title: "demo", workspaceRoot: root } as never),
+            }),
+            Layer.mock(ThreadManagementService)({
+              getThreadRecords: () =>
+                Effect.succeed({
+                  thread: {
+                    projectId,
+                    worktreePath: cwd,
+                    lineage: {},
+                    runtimeMode: "full-access",
+                  },
+                  runs: [{ id: "run-fast", status: "running", providerInstanceId }],
+                  subagents: [...tasks],
+                } as never),
+              getThreadShell: (id) =>
+                Effect.succeed({
+                  projectId,
+                  worktreePath: NodePath.join(tmp, id),
+                  activeRunId: id === scope.thread?.threadId ? "run-fast" : null,
+                  archivedAt: null,
+                  deletedAt: null,
+                  providerInstanceId,
+                  runtimeMode: "full-access",
+                  interactionMode: "default",
+                } as never),
+              dispatch: (command) =>
+                Effect.sync(() => {
+                  if (command.type !== "swarm.outcome") throw new Error("Unexpected command");
+                  const index = tasks.findIndex((t) => t.id === command.taskId);
+                  const task = tasks[index]!;
+                  tasks[index] = { ...task, swarm: { ...task.swarm!, outcome: command.outcome } };
+                  return {} as never;
+                }),
+            }),
+            Layer.mock(OrchestratorMcpService)({
+              delegateTask: (_, input, swarm) =>
+                Effect.sync(() => {
+                  const id = NodeId.make("fast-worker-" + tasks.length);
+                  const childThreadId = ThreadId.make(id);
+                  git(cwd, "worktree", "add", "--detach", NodePath.join(tmp, id), base);
+                  tasks.push({
+                    id,
+                    childThreadId,
+                    title: input.title,
+                    swarm,
+                    status: "running",
+                  } as OrchestrationV2Subagent);
+                  return { taskId: id } as never;
+                }),
+            }),
+          );
+          const caller = {
+            threadId: scope.thread!.threadId,
+            botId: null,
+            conversationId: null,
+            parentTaskId: null,
+            projectId,
+            workspaceRoot: cwd,
+            isProjectThread: true,
+          };
+          const call = (input: unknown) =>
+            runSwarm(cp, scope, caller, input).pipe(Effect.provide(fixture));
+
+          const launched = (yield* call({
+            goal: "Disjoint parallel fixes",
+            tasks: [
+              { title: "Add alpha", task: "Create alpha.txt" },
+              { title: "Add beta", task: "Create beta.txt" },
+            ],
+          })) as Record<string, unknown>;
+          const swarmId = String(launched.swarmId);
+          expect(tasks).toHaveLength(2);
+
+          const commitFile = (treeDir: string, fileName: string, body: string) => {
+            NodeFS.writeFileSync(NodePath.join(treeDir, fileName), body + "\n");
+            git(treeDir, "add", fileName);
+            git(treeDir, "commit", "-m", `add ${fileName}`);
+            return git(treeDir, "rev-parse", "HEAD");
+          };
+          const commitA = commitFile(NodePath.join(tmp, tasks[0]!.id), "alpha.txt", "alpha");
+          const commitB = commitFile(NodePath.join(tmp, tasks[1]!.id), "beta.txt", "beta");
+          tasks[0] = { ...tasks[0]!, status: "completed", result: `ok\nSWARM_OK ${commitA}` };
+          tasks[1] = { ...tasks[1]!, status: "completed", result: `ok\nSWARM_OK ${commitB}` };
+
+          const result = (yield* call({ swarmId })) as {
+            readonly complete?: boolean;
+            readonly projects?: ReadonlyArray<{
+              readonly fastMerged?: boolean;
+              readonly merged?: string;
+            }>;
+          };
+          expect(result.complete).toBe(true);
+          expect(result.projects?.[0]?.fastMerged).toBe(true);
+          // No 3rd integration agent was spawned.
+          expect(tasks).toHaveLength(2);
+          expect(tasks.every((t) => t.swarm?.outcome?.status === "merged")).toBe(true);
+          expect(NodeFS.readFileSync(NodePath.join(cwd, "alpha.txt"), "utf8").trim()).toBe("alpha");
+          expect(NodeFS.readFileSync(NodePath.join(cwd, "beta.txt"), "utf8").trim()).toBe("beta");
+          const mergedHead = git(cwd, "rev-parse", "HEAD");
+          expect(mergedHead).toBe(result.projects?.[0]?.merged);
+          // Both worker commits are ancestors of the fast-merged HEAD; main checkout untouched.
+          git(cwd, "merge-base", "--is-ancestor", commitA, mergedHead);
+          git(cwd, "merge-base", "--is-ancestor", commitB, mergedHead);
+          expect(git(root, "rev-parse", "HEAD")).toBe(main);
+
+          // Idempotent repeat advance stays complete without spawning integration.
+          const repeat = (yield* call({ swarmId })) as { readonly complete?: boolean };
+          expect(repeat.complete).toBe(true);
+          expect(tasks).toHaveLength(2);
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmp, { recursive: true, force: true });
+        }
+      }),
+  );
+
   it.live("queues overflow tasks by maxConcurrency and promotes slots as workers finish", () =>
     Effect.gen(function* () {
       const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "fleet-queue-"));

@@ -106,13 +106,30 @@ export function swarmBatches(tasks: readonly OrchestrationV2Subagent[]) {
       (index) => !latestWorkers.has(index),
     );
     const working = workers.filter((m) => swarmPhase(m) === "working").length;
-    const done = workers.filter((m) => swarmPhase(m) === "done").length;
+    const done = workers.filter((m) => {
+      const p = swarmPhase(m);
+      return p === "done" || p === "merged";
+    }).length;
     const blocked = workers.filter((m) => swarmPhase(m) === "blocked").length;
     const failedIndices = workers
       .filter((m) => swarmPhase(m) === "blocked")
       .map((m) => m.swarm.index);
     const runningTasks = latestMembers.filter(isFleetTaskStoppable);
-    const merged = integrations.filter((m) => swarmPhase(m) === "merged").length;
+    const mergedProjectIds = new Set<string>();
+    for (const integration of integrations) {
+      if (swarmPhase(integration) === "merged") {
+        mergedProjectIds.add(integration.swarm.projectId);
+      }
+    }
+    for (const projectId of projects) {
+      const projectWorkers = workers.filter(
+        (m) => m.swarm.role === "worker" && m.swarm.projectId === projectId,
+      );
+      if (projectWorkers.length > 0 && projectWorkers.every((m) => swarmPhase(m) === "merged")) {
+        mergedProjectIds.add(projectId);
+      }
+    }
+    const merged = mergedProjectIds.size;
     const queued = queuedIndices.length;
     const maxConcurrency = workers[0]?.swarm.maxConcurrency ?? firstSwarm.maxConcurrency;
     const depth = workers[0]?.swarm.depth ?? firstSwarm.depth ?? 1;

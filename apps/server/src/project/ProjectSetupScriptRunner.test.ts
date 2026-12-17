@@ -21,8 +21,10 @@ import { TestClock } from "effect/testing";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as Option from "effect/Option";
 import * as ProjectService from "./ProjectService.ts";
 import * as ProjectSetupScriptRunner from "./ProjectSetupScriptRunner.ts";
+import * as T3ProjectFileLoader from "./T3ProjectFileLoader.ts";
 
 const threadId = "thread-1";
 const terminalId = "setup-setup";
@@ -361,5 +363,95 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("POSIX setup co
       const result = yield* runObservedSetup(command);
       assert.equal(result.exitCode, exitCode);
     }),
+  );
+});
+
+describe("t3.json setup script fallback", () => {
+  it.effect(
+    "falls back to t3.json runOnWorktreeCreate script when project scripts are empty, and respects explicit empty overrides",
+    () =>
+      Effect.gen(function* () {
+        const opens: TerminalOpenInput[] = [];
+        const writes: string[] = [];
+        const terminals = Layer.mock(TerminalManager.TerminalManager)({
+          open: (input) => Effect.sync(() => opens.push(input)).pipe(Effect.as(openSnapshot(""))),
+          getShell: () => Effect.succeed("/bin/zsh"),
+          subscribe: () => Effect.succeed(() => {}),
+          write: (input) =>
+            Effect.sync(() => {
+              writes.push(input.data);
+            }),
+          closeIdle: () => Effect.void,
+          closeOnSettle: () => Effect.void,
+        });
+        const loader = Layer.mock(T3ProjectFileLoader.T3ProjectFileLoader)({
+          load: () =>
+            Effect.succeed(
+              Option.some({
+                scripts: [
+                  {
+                    name: "Setup Worktree",
+                    command: "node scripts/setup-worktree.ts",
+                    icon: "configure" as const,
+                    runOnWorktreeCreate: true,
+                  },
+                ],
+              }),
+            ),
+        });
+
+        const projectId = ProjectId.make("project-t3-fallback");
+        const runner = yield* ProjectSetupScriptRunner.make.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              terminals,
+              loader,
+              Layer.mock(ProjectService.ProjectService)({}),
+              Layer.mock(ProjectionStore.ProjectionStoreV2)({
+                getThreadShell: () => Effect.succeed(null),
+              }),
+              ServerSettings.layerTest(),
+              NodeCrypto.layer,
+            ),
+          ),
+        );
+        const started = yield* runner.runForThread({
+          threadId,
+          worktreePath: "/repo/.t3/worktrees/feature",
+          project: { id: projectId, workspaceRoot: "/repo", scripts: [] },
+        });
+        assert.equal(started.status, "started");
+        if (started.status === "started") {
+          assert.equal(started.scriptName, "Setup Worktree");
+          assert.equal(started.scriptCommand, "node scripts/setup-worktree.ts");
+        }
+        assert.equal(opens.length, 1);
+
+        // Explicit empty project override suppresses t3.json fallback.
+        const overriddenRunner = yield* ProjectSetupScriptRunner.make.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              terminals,
+              loader,
+              Layer.mock(ProjectService.ProjectService)({}),
+              Layer.mock(ProjectionStore.ProjectionStoreV2)({
+                getThreadShell: () => Effect.succeed(null),
+              }),
+              ServerSettings.layerTest({
+                projectSettingsOverrides: {
+                  [projectId]: { defaultProjectScripts: [] },
+                },
+              }),
+              NodeCrypto.layer,
+            ),
+          ),
+        );
+        const skipped = yield* overriddenRunner.runForThread({
+          threadId,
+          worktreePath: "/repo/.t3/worktrees/feature",
+          project: { id: projectId, workspaceRoot: "/repo", scripts: [] },
+        });
+        assert.equal(skipped.status, "no-script");
+      }),
   );
 });

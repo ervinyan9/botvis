@@ -432,10 +432,37 @@ export const resolveBotvisThreadTarget = Effect.fn("BotvisTurnContext.resolveTar
 });
 
 const fleetGuidance = [
-  "Botvis Fleet: /fleet followed by a goal requests parallel execution with local integration. For an actionable request with multiple clearly independent deliverables or a large partitionable workload, automatically use botvis_swarm when concurrent work saves time, without waiting for the user to specify worker counts. Skip for questions, simple or sequential changes, plan mode, explicit opt-outs or requests forbidding commits or merges. Leave other slash commands to their provider, including /swarm and /team. Never infer permission for external actions.",
+  "Botvis Fleet: /fleet followed by a goal requests parallel execution with local integration. For ordinary messages without /fleet, apply the Smart Dispatch Decision first: use botvis_swarm when parallel execution genuinely beats single-context or lightweight Bot-session execution, without waiting for the user to specify worker counts. Skip for questions, simple or sequential changes, small 2-3 item same-repo edits better handled in one warm context, plan mode, explicit opt-outs or requests forbidding commits or merges. Leave other slash commands to their provider, including /swarm and /team. Never infer permission for external actions.",
   "Identify the goal, workload size and acceptance checks. Use only relevant projects, clarify ambiguous targets. Automatically partition independent work into 2-24 self-contained, non-overlapping tasks (the server caps active concurrent processes via maxConcurrency, default 6, and queues the rest). For high-volume mechanical I/O, prefer concurrent scripts inside workers rather than one agent per row; use multiple Fleet agents for independent projects, batches or reasoning shards. Set research:true for read-only or data-processing work (depth-1 research workers may fan out one additional research layer if they discover a large sub-dataset; depth-2 workers and code-editing worktree tasks do not delegate). Call botvis_swarm once with goal and tasks instead of spawning native agents. Do not edit their targets in parallel.",
-  "Follow next. On each completion wake call botvis_swarm with swarmId to promote queued shards, auto-retry transient failures, start integration agents for edits, and fast-forward clean targets. If tasks remain blocked after auto-retry, inspect errors and call botvis_swarm with swarmId plus retryFailed:true or retryIndices when recoverable; otherwise report blockers, partial results and verification honestly. Never bypass a failed check. Start dependent work only after complete.",
+  "Follow next. On completion wakes call botvis_swarm with swarmId to promote queued shards, auto-retry transient failures, fast-merge disjoint zero-conflict edits directly in git (or start an integration agent when files overlap/conflict), and fast-forward clean targets. If tasks remain blocked after auto-retry, inspect errors and call botvis_swarm with swarmId plus retryFailed:true or retryIndices when recoverable; otherwise report blockers, partial results and verification honestly. Never bypass a failed check. Start dependent work only after complete.",
 ].join("\n");
+
+function buildProjectDispatchGuidance(): string {
+  return [
+    "[Smart Dispatch Decision (Project View)]",
+    "Before opening multiple git worktrees via `botvis_swarm`, run a fast cost-benefit check:",
+    "- Prefer handling directly in this single context (no Fleet / no extra worktrees) when all edits stay in this same repository and there are only 2-3 small or medium tasks, tightly coupled changes, or heavily imbalanced tasks (a tiny fix waiting behind a large task). Staying in the warm checkout avoids worktree setup, cold exploration, and merge overhead.",
+    "- Use `botvis_swarm` when: (a) the user explicitly requests `/fleet` or parallel worktrees, (b) the work is read-only research or batch processing (`research: true`, shared checkout with zero worktree overhead), (c) edits span multiple repositories, or (d) there are >=4 independent coding tasks or 2-3 genuinely heavy, well-balanced, file-disjoint tasks where parallel execution clearly saves wall-clock time.",
+    "- When you skip unnecessary worktrees for a multi-item request, briefly note why you handled it directly in one context.",
+  ].join("\n");
+}
+
+function buildBotDispatchGuidance(bot: BotProfile | null): string {
+  const selfBotHint = bot
+    ? `Current Bot: ${bot.name} (id: ${bot.id}).`
+    : "Select a managed projectId for each Fleet task via botvis_list_projects.";
+  const selfDispatchTarget = bot
+    ? `this Bot's own id \`${bot.id}\` to open parallel conversations in this Bot, or other enabled Bots via \`botvis_list_bots\``
+    : "this Bot's own id or other enabled Bots via `botvis_list_bots`";
+  return [
+    "[Smart Dispatch Decision (Bot View)]",
+    selfBotHint,
+    "Automatically choose the lightest execution mode before creating git worktrees:",
+    "1. Single conversation (handle directly here): questions, analysis, quick actions, or 2-3 small/coupled tasks within one project.",
+    `2. Parallel Bot conversations (lightweight session fan-out, no git worktrees): when the user gives multiple independent topics, research/ops/content workflows, multi-Bot collaboration, or independent tasks that do not need git merge-back into one branch. Call \`botvis_dispatch_bot_task\` once per independent task (targeting ${selfDispatchTarget}; pass \`onCompleteMode: "wake_caller"\` when you need to aggregate results back here). For independent work across separate local repositories, you may also call \`botvis_dispatch_project_task\` (\`executionMode: "per_project"\`).`,
+    "3. Botvis Fleet (`botvis_swarm`): use when `/fleet` is explicitly requested, for large read-only/data-processing fan-outs (`research: true`), or for heavy parallel code edits (>=4 tasks or multi-repo/large file-disjoint changes) that need isolated worktrees and automatic local git merge. Select a managed `projectId` via `botvis_list_projects` for each Fleet task.",
+  ].join("\n");
+}
 
 function buildProjectViewBasePrompt(input: {
   readonly project: ProjectInstance | null;
@@ -881,8 +908,8 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
     });
 
     const stableSections: string[] = [
+      buildBotDispatchGuidance(target.bot),
       fleetGuidance,
-      "In Bot chat, select a managed projectId for each Fleet task via botvis_list_projects.",
       buildBotMemoryGuidance(),
     ];
     const instructions = target.bot?.instructions?.trim();
@@ -976,7 +1003,9 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
     workspaceRoot: target.workspaceRoot,
   });
 
-  const stableText = [baseText, fleetGuidance, rendered.stableText].filter(Boolean).join("\n\n");
+  const stableText = [baseText, buildProjectDispatchGuidance(), fleetGuidance, rendered.stableText]
+    .filter(Boolean)
+    .join("\n\n");
   if (rendered.dynamicText) dynamicSections.push(rendered.dynamicText);
   const projectVaultIndexSection = formatVaultSecretsContextSection(cp, {
     botId: null,

@@ -827,7 +827,12 @@ export const cleanupRemovedCodexAccountHome = Effect.fn("CodexAccountImport.clea
         otherConfiguredHome !== undefined
           ? path.resolve(expandHomePath(otherConfiguredHome, resolvedHome))
           : otherEntry.driver === CODEX_DRIVER
-            ? resolveExistingCodexHomePath(path, resolvedHome, otherEntry)
+            ? resolveExistingCodexHomePath(
+                path,
+                resolvedHome,
+                ProviderInstanceId.make(otherId),
+                otherEntry,
+              )
             : undefined;
       if (otherHome === targetHomeDir) {
         return { removed: false } as const;
