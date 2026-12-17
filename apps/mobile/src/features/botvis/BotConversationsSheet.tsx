@@ -1,25 +1,34 @@
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { LegendList } from "@legendapp/list/react-native";
 import type { EnvironmentId } from "@t3tools/contracts";
 import * as Haptics from "expo-haptics";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Modal, Pressable, ScrollView, View } from "react-native";
+import { Modal, Platform, Pressable, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 
+import { StatusPill } from "../../components/StatusPill";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { Chip } from "../../components/ui/Chip";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { RefreshControl } from "../../components/ui/RefreshControl";
 import { SheetHeader } from "../../components/ui/SheetHeader";
-import { StatusPill } from "../../components/StatusPill";
 import { cn } from "../../lib/cn";
 import { useThreadShells } from "../../state/entities";
 import { botvisMobileApi } from "./api";
+import {
+  buildBotConversationsSummary,
+  resolveBotConversationMetaTag,
+  resolveBotConversationPreview,
+  resolveBotConversationStatusTone,
+  resolveBotConversationTitlePresentation,
+} from "./botConversations.logic";
 import { formatRelativeTime, useBotvisMobileLocale, useBotvisMobileText } from "./i18n";
-import { botConversationsByActivity, isThreadStatusRunning } from "./botsList.logic";
 import { useBotvisWorkspaceSnapshot } from "./state";
 import type { Conversation } from "./types";
+
+type SessionFilterMode = "all" | "priority" | "active";
 
 export interface BotConversationsSheetProps {
   readonly visible: boolean;
@@ -32,99 +41,13 @@ export interface BotConversationsSheetProps {
   readonly onNewConversation: () => void | Promise<void>;
 }
 
-function ConversationRowCard(props: {
-  readonly conversation: Conversation;
-  readonly thread: EnvironmentThreadShell | null;
-  readonly activityAt: string;
-  readonly isActive: boolean;
-  readonly isBusy: boolean;
-  readonly locale: "zh" | "en";
-  readonly onPress: () => void;
-}) {
-  const t = useBotvisMobileText();
-  const { conversation, thread, isActive, isBusy } = props;
-  const running = isThreadStatusRunning(thread?.runtime?.status);
-  const previewText =
-    thread?.source.latestVisibleMessage?.text?.trim() ||
-    (thread?.title && thread.title !== conversation.title ? thread.title : "") ||
-    (conversation.scope === "portfolio"
-      ? t("Multi-project Bot session", "多项目协作对话")
-      : conversation.scope === "project"
-        ? t("Project-scoped Bot session", "单项目关联对话")
-        : t("Bot conversation", "Bot 独立对话"));
-  const timestamp = formatRelativeTime(props.activityAt, props.locale);
-
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={conversation.title}
-      accessibilityState={{ selected: isActive, disabled: isBusy }}
-      disabled={isBusy}
-      onPress={props.onPress}
-      className={cn(
-        "rounded-2xl border p-3.5 active:opacity-80",
-        isActive ? "border-primary bg-primary/10" : "border-border-subtle bg-grouped-card",
-      )}
-    >
-      <View className="flex-row items-center justify-between gap-2">
-        <View className="min-w-0 flex-1 flex-row items-center gap-2">
-          <SymbolView
-            name={isActive ? "checkmark.circle.fill" : "bubble.left.and.bubble.right"}
-            size={16}
-            tintColorClassName={isActive ? "accent-primary-text" : "accent-icon-muted"}
-          />
-          <Text
-            textRole="footnote"
-            numberOfLines={1}
-            className={cn(
-              "min-w-0 flex-1 font-t3-bold",
-              isActive ? "text-primary-text" : "text-foreground",
-            )}
-          >
-            {conversation.title || t("Untitled conversation", "未命名对话")}
-          </Text>
-        </View>
-
-        <View className="flex-row items-center gap-1.5">
-          {running ? (
-            <StatusPill
-              size="compact"
-              label={t("Running", "运行中")}
-              pillClassName="bg-primary/15"
-              textClassName="text-primary-text"
-            />
-          ) : null}
-          {isActive ? (
-            <StatusPill
-              size="compact"
-              label={t("Active", "当前")}
-              pillClassName="bg-primary"
-              textClassName="text-primary-foreground"
-            />
-          ) : null}
-          <Text textRole="caption" className="text-foreground-tertiary">
-            {timestamp}
-          </Text>
-        </View>
-      </View>
-
-      <Text
-        textRole="caption"
-        numberOfLines={2}
-        className="mt-1.5 leading-relaxed text-foreground-muted"
-      >
-        {previewText}
-      </Text>
-    </Pressable>
-  );
-}
-
 export function BotConversationsSheet(props: BotConversationsSheetProps) {
   const locale = useBotvisMobileLocale();
   const t = useBotvisMobileText();
   const snapshot = useBotvisWorkspaceSnapshot(props.visible ? props.environmentId : null);
   const threadShells = useThreadShells();
 
+  const [filterMode, setFilterMode] = useState<SessionFilterMode>("all");
   const [fetchedConversations, setFetchedConversations] = useState<Conversation[] | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -173,8 +96,16 @@ export function BotConversationsSheet(props: BotConversationsSheetProps) {
     };
   }, [props.botId, props.environmentId, props.visible]);
 
-  const conversations = useMemo(() => {
-    if (!props.visible || !props.botId || !props.environmentId) return [];
+  const summary = useMemo(() => {
+    if (!props.visible || !props.botId || !props.environmentId) {
+      return {
+        sortedItems: [],
+        activeCount: 0,
+        abnormalCount: 0,
+        unreadCount: 0,
+        priorityCount: 0,
+      };
+    }
     const byId = new Map<string, Conversation>();
     for (const conv of snapshot.conversations) {
       if (conv.botId === props.botId) byId.set(conv.id, conv);
@@ -182,7 +113,7 @@ export function BotConversationsSheet(props: BotConversationsSheetProps) {
     for (const conv of fetchedConversations ?? []) {
       if (conv.botId === props.botId) byId.set(conv.id, conv);
     }
-    return botConversationsByActivity({
+    return buildBotConversationsSummary({
       environmentId: props.environmentId,
       conversations: [...byId.values()],
       threads: threadShells,
@@ -196,17 +127,27 @@ export function BotConversationsSheet(props: BotConversationsSheetProps) {
     threadShells,
   ]);
 
+  const effectiveFilterMode: SessionFilterMode =
+    filterMode === "priority" && summary.priorityCount <= summary.activeCount ? "all" : filterMode;
+
+  const visibleItems =
+    effectiveFilterMode === "active"
+      ? summary.sortedItems.filter((item) => item.category === "running")
+      : effectiveFilterMode === "priority"
+        ? summary.sortedItems.filter((item) => item.category !== "idle")
+        : summary.sortedItems;
+
   const handleSelectConversation = async (conversation: Conversation) => {
     if (busyId || creatingNew) return;
-    void Haptics.selectionAsync();
+    void Haptics.selectionAsync().catch(() => {});
     setBusyId(conversation.id);
     await Promise.resolve(props.onSelectConversation(conversation)).catch(() => undefined);
     setBusyId(null);
   };
 
   const handleNewConversation = async () => {
-    if (busyId || creatingNew) return;
-    void Haptics.selectionAsync();
+    if (busyId || creatingNew || !props.botId) return;
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setCreatingNew(true);
     await Promise.resolve(props.onNewConversation()).catch(() => undefined);
     setCreatingNew(false);
@@ -216,71 +157,217 @@ export function BotConversationsSheet(props: BotConversationsSheetProps) {
     <Modal
       visible={props.visible}
       animationType="slide"
-      presentationStyle="pageSheet"
+      presentationStyle={Platform.OS === "ios" ? "pageSheet" : "fullScreen"}
       onRequestClose={props.onClose}
     >
       <SafeAreaProvider style={{ flex: 1 }}>
         <View className="flex-1 bg-sheet">
-          <SafeAreaView style={{ flex: 1 }} edges={["top", "bottom", "left", "right"]}>
+          <SafeAreaView style={{ flex: 1 }}>
             <SheetHeader
               presentation="inline"
-              title={
-                props.botName
-                  ? t("{name} Conversations", "{name} 的对话").replace("{name}", props.botName)
-                  : t("Bot Conversations", "Bot 对话列表")
-              }
-              subtitle={t("{count} conversations", "{count} 个历史对话").replace(
+              title={props.botName || t("Bot Sessions", "Bot 会话")}
+              subtitle={t("{count} sessions", "{count} 个会话").replace(
                 "{count}",
-                String(conversations.length),
+                String(summary.sortedItems.length),
               )}
               onClose={props.onClose}
+              accessibilityLabel={t("Close Bot sessions", "关闭 Bot 会话")}
             />
 
-            <ScrollView
+            <View className="flex-row flex-wrap items-center gap-1.5 border-b border-border-subtle px-3.5 pb-2.5">
+              <Chip
+                variant="neutral"
+                label={t(
+                  `All (${summary.sortedItems.length})`,
+                  `全部 (${summary.sortedItems.length})`,
+                )}
+                selected={effectiveFilterMode === "all"}
+                onPress={() => {
+                  void Haptics.selectionAsync().catch(() => {});
+                  setFilterMode("all");
+                }}
+              />
+              {summary.priorityCount > summary.activeCount ? (
+                <Chip
+                  variant="neutral"
+                  label={t(
+                    `Active & Unread (${summary.priorityCount})`,
+                    `运行/未读/异常 (${summary.priorityCount})`,
+                  )}
+                  selected={effectiveFilterMode === "priority"}
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    setFilterMode("priority");
+                  }}
+                />
+              ) : null}
+              <Chip
+                variant="neutral"
+                label={t(`Running (${summary.activeCount})`, `运行中 (${summary.activeCount})`)}
+                selected={effectiveFilterMode === "active"}
+                onPress={() => {
+                  void Haptics.selectionAsync().catch(() => {});
+                  setFilterMode("active");
+                }}
+              />
+            </View>
+
+            {/* oxlint-disable-next-line t3code/require-registered-list-scroll -- Modal sheet with inline SheetHeader; no navigation header to register with. */}
+            <LegendList
+              data={visibleItems}
+              extraData={{
+                effectiveFilterMode,
+                locale,
+                currentConversationId: props.currentConversationId,
+                busyId,
+                creatingNew,
+              }}
+              keyExtractor={(item) => item.conversation.id}
+              estimatedItemSize={86}
+              recycleItems
               className="flex-1"
-              contentContainerClassName="gap-2.5 px-4 pb-6 pt-2"
+              contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: 24 }}
               refreshControl={
                 <RefreshControl
                   refreshing={isRefreshing}
                   onRefresh={() => void loadConversations()}
                 />
               }
-            >
-              {snapshot.isLoading && conversations.length === 0 ? (
-                <View className="items-center py-10">
-                  <AppActivityIndicator colorClassName="accent-icon-muted" />
-                </View>
-              ) : conversations.length === 0 ? (
-                <EmptyState
-                  title={t("No conversations yet", "暂无历史对话")}
-                  detail={t(
-                    "Start a new Bot conversation to chat across projects or run tasks.",
-                    "新建一个 Bot 对话，即可开始跨项目协作或派发任务。",
-                  )}
-                />
-              ) : (
-                conversations.map(({ conversation, cachedThread, activityAt }) => (
-                  <ConversationRowCard
-                    key={conversation.id}
-                    conversation={conversation}
-                    thread={cachedThread}
-                    activityAt={activityAt}
-                    isActive={conversation.id === props.currentConversationId}
-                    isBusy={busyId === conversation.id || creatingNew}
-                    locale={locale}
-                    onPress={() => void handleSelectConversation(conversation)}
-                  />
-                ))
-              )}
-            </ScrollView>
+              renderItem={({ item }) => {
+                const isCurrent = item.conversation.id === props.currentConversationId;
+                const isBusy = busyId === item.conversation.id || creatingNew;
+                const tone = resolveBotConversationStatusTone(item.cachedThread, t);
+                const titlePresentation = resolveBotConversationTitlePresentation(
+                  item.cachedThread,
+                  { selected: isCurrent },
+                );
+                const metaTag = resolveBotConversationMetaTag(item.conversation, t);
+                const preview = resolveBotConversationPreview(item.conversation, item.cachedThread);
 
-            <View className="border-t border-border-subtle bg-sheet px-4 pb-3 pt-3">
+                return (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      item.conversation.title || t("Untitled session", "未命名会话")
+                    }
+                    accessibilityState={{ selected: isCurrent, disabled: isBusy }}
+                    disabled={isBusy}
+                    onPress={() => void handleSelectConversation(item.conversation)}
+                    className={cn(
+                      "mb-2.5 gap-2 rounded-[18px] border p-3.5 active:opacity-75",
+                      isCurrent ? "border-primary bg-primary/10" : "border-border bg-card",
+                    )}
+                  >
+                    <View className="flex-row items-center justify-between gap-2">
+                      <View className="flex-row items-center gap-1.5">
+                        <StatusPill {...tone} size="compact" />
+                        {isCurrent ? (
+                          <StatusPill
+                            size="compact"
+                            label={t("Current", "当前")}
+                            pillClassName="bg-primary"
+                            textClassName="text-primary-foreground"
+                          />
+                        ) : null}
+                      </View>
+                      <View className="flex-row items-center gap-1.5">
+                        {metaTag ? (
+                          <View className="flex-row items-center gap-1 rounded-md bg-grouped-card px-2 py-0.5">
+                            <SymbolView
+                              name={metaTag.icon}
+                              size={11}
+                              tintColorClassName="accent-icon-muted"
+                            />
+                            <Text
+                              className="max-w-32 text-2xs text-foreground-muted"
+                              numberOfLines={1}
+                            >
+                              {metaTag.label}
+                            </Text>
+                          </View>
+                        ) : null}
+                        <Text className="text-2xs tabular-nums text-foreground-muted">
+                          {formatRelativeTime(item.activityAt, locale)}
+                        </Text>
+                      </View>
+                    </View>
+
+                    <View className="flex-row items-center justify-between gap-2">
+                      <Text
+                        textRole="body"
+                        className={cn(
+                          "min-w-0 flex-1",
+                          isCurrent
+                            ? "font-t3-bold text-primary-text"
+                            : cn(
+                                titlePresentation.bold && "font-t3-medium",
+                                titlePresentation.colorClassName,
+                              ),
+                        )}
+                        numberOfLines={1}
+                      >
+                        {item.conversation.title || t("Untitled session", "未命名会话")}
+                      </Text>
+                      <SymbolView
+                        name="chevron.right"
+                        size={14}
+                        tintColorClassName="accent-chevron"
+                        type="monochrome"
+                      />
+                    </View>
+
+                    {preview.length > 0 ? (
+                      <Text textRole="caption" className="text-foreground-muted" numberOfLines={2}>
+                        {preview}
+                      </Text>
+                    ) : null}
+                  </Pressable>
+                );
+              }}
+              ListEmptyComponent={
+                snapshot.isLoading && summary.sortedItems.length === 0 ? (
+                  <View className="items-center py-10">
+                    <AppActivityIndicator colorClassName="accent-icon-muted" />
+                  </View>
+                ) : (
+                  <View className="pt-8">
+                    <EmptyState
+                      variant="plain"
+                      title={
+                        effectiveFilterMode === "active"
+                          ? t("No running sessions", "暂无运行中的会话")
+                          : effectiveFilterMode === "priority"
+                            ? t(
+                                "No active, unread, or error sessions",
+                                "暂无运行中、未读或异常会话",
+                              )
+                            : t("No sessions with this Bot", "该 Bot 暂无会话")
+                      }
+                      detail={
+                        effectiveFilterMode !== "all"
+                          ? t(
+                              "Switch to All or start a new session with this Bot.",
+                              "可切换到「全部」查看历史会话，或直接发起新会话。",
+                            )
+                          : t(
+                              "Start a new Bot session to chat across projects or run tasks.",
+                              "发起一个新的 Bot 会话，即可开始跨项目协作或派发任务。",
+                            )
+                      }
+                    />
+                  </View>
+                )
+              }
+            />
+
+            <View className="border-t border-border-subtle bg-sheet px-4 pt-3 pb-3">
               <Button
                 tone="primary"
                 icon="plus"
                 fullWidth
                 loading={creatingNew}
-                label={t("New Bot Conversation", "新建 Bot 对话")}
+                disabled={!props.botId || busyId !== null}
+                label={t("Start new session with this Bot", "在此 Bot 发起新会话")}
                 onPress={() => void handleNewConversation()}
               />
             </View>

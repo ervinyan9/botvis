@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  buildThreadHeaderActions,
   buildThreadHeaderIosSubtitle,
   buildThreadHeaderMoreMenu,
   resolveEnvironmentConnectionDotClass,
@@ -91,5 +92,52 @@ describe("threadHeader.logic", () => {
         terminalMenu: null,
       }),
     ).toBeNull();
+  });
+
+  it("uses the same sidebar.right drawer action for Bot and Project sessions", () => {
+    const onOpenBot = vi.fn();
+    const onOpenProject = vi.fn();
+
+    const botActions = buildThreadHeaderActions({
+      botMode: true,
+      botSessionsLabel: "Conversations",
+      projectSessionsLabel: "Project sessions",
+      botConversationsOpen: true,
+      onOpenBotConversations: onOpenBot,
+    });
+    expect(botActions).toEqual([
+      {
+        accessibilityLabel: "Conversations",
+        icon: "sidebar.right",
+        selected: true,
+        separateBackground: false,
+        onPress: onOpenBot,
+      },
+    ]);
+
+    const projectActions = buildThreadHeaderActions({
+      botMode: false,
+      botSessionsLabel: "Conversations",
+      projectSessionsLabel: "Project sessions",
+      projectSessionsOpen: false,
+      onOpenProjectSessions: onOpenProject,
+    });
+    expect(projectActions).toEqual([
+      {
+        accessibilityLabel: "Project sessions",
+        icon: "sidebar.right",
+        selected: false,
+        separateBackground: false,
+        onPress: onOpenProject,
+      },
+    ]);
+
+    expect(
+      buildThreadHeaderActions({
+        botMode: true,
+        botSessionsLabel: "Conversations",
+        projectSessionsLabel: "Project sessions",
+      }),
+    ).toEqual([]);
   });
 });

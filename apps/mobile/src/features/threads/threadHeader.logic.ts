@@ -1,4 +1,42 @@
-import type { AppBarMenu, AppBarMenuItem } from "../../components/ui/AppBar.types";
+import type { AppBarAction, AppBarMenu, AppBarMenuItem } from "../../components/ui/AppBar.types";
+
+export function buildThreadHeaderActions(input: {
+  readonly botMode?: boolean | undefined;
+  readonly botSessionsLabel: string;
+  readonly projectSessionsLabel: string;
+  readonly botConversationsOpen?: boolean | undefined;
+  readonly projectSessionsOpen?: boolean | undefined;
+  readonly onOpenBotConversations?: (() => void) | undefined;
+  readonly onOpenProjectSessions?: (() => void) | undefined;
+}): AppBarAction[] {
+  if (input.botMode) {
+    if (!input.onOpenBotConversations) {
+      return [];
+    }
+    return [
+      {
+        accessibilityLabel: input.botSessionsLabel,
+        icon: "sidebar.right",
+        selected: input.botConversationsOpen,
+        separateBackground: false,
+        onPress: input.onOpenBotConversations,
+      },
+    ];
+  }
+
+  if (!input.onOpenProjectSessions) {
+    return [];
+  }
+  return [
+    {
+      accessibilityLabel: input.projectSessionsLabel,
+      icon: "sidebar.right",
+      selected: input.projectSessionsOpen,
+      separateBackground: false,
+      onPress: input.onOpenProjectSessions,
+    },
+  ];
+}
 
 export function resolveEnvironmentConnectionDotClass(
   connectionState: string | null | undefined,

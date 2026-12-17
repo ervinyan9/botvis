@@ -18,6 +18,7 @@ import {
   type ThreadGitControlsProps,
 } from "./ThreadGitControls";
 import {
+  buildThreadHeaderActions,
   buildThreadHeaderIosSubtitle,
   buildThreadHeaderMoreMenu,
   resolveEnvironmentConnectionDotClass,
@@ -94,6 +95,7 @@ export function ThreadHeader(props: {
   readonly onOpenFilesInspector: () => void;
   readonly botMode?: boolean | undefined;
   readonly onOpenBotConversations?: (() => void) | undefined;
+  readonly botConversationsOpen?: boolean | undefined;
   readonly onOpenProjectSessions?: (() => void) | undefined;
   readonly projectSessionsOpen?: boolean | undefined;
   readonly onComposeOverride?: (() => void) | undefined;
@@ -107,28 +109,15 @@ export function ThreadHeader(props: {
   const terminalMenu = threadTerminalMenu(props.gitControls, m);
   const filesVisible = props.inspectorMode === "files" && panes.auxiliaryPaneVisible;
 
-  const actions: AppBarAction[] = props.botMode
-    ? props.onOpenBotConversations
-      ? [
-          {
-            accessibilityLabel: gt("Conversations"),
-            icon: "ellipsis.bubble",
-            separateBackground: false,
-            onPress: props.onOpenBotConversations,
-          },
-        ]
-      : []
-    : props.onOpenProjectSessions
-      ? [
-          {
-            accessibilityLabel: gt("Project sessions"),
-            icon: "sidebar.right",
-            selected: props.projectSessionsOpen,
-            separateBackground: false,
-            onPress: props.onOpenProjectSessions,
-          },
-        ]
-      : [];
+  const actions: AppBarAction[] = buildThreadHeaderActions({
+    botMode: props.botMode,
+    botSessionsLabel: gt("Conversations"),
+    projectSessionsLabel: gt("Project sessions"),
+    botConversationsOpen: props.botConversationsOpen,
+    projectSessionsOpen: props.projectSessionsOpen,
+    onOpenBotConversations: props.onOpenBotConversations,
+    onOpenProjectSessions: props.onOpenProjectSessions,
+  });
 
   const moreMenu = props.botMode
     ? null

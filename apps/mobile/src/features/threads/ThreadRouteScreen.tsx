@@ -127,7 +127,7 @@ import {
 } from "./thread-route-hydration";
 import { ThreadHeader } from "./ThreadHeader";
 import { botvisMobileApi } from "../botvis/api";
-import { BotConversationsSheet } from "../botvis/BotConversationsSheet";
+import { BotConversationsDrawer } from "../botvis/BotConversationsDrawer";
 import { BotPendingActionsBanner } from "../botvis/BotPendingActionsBanner";
 import type { BotPendingTaskSessionTarget } from "../botvis/botPendingActions.logic";
 import { ProjectSessionsDrawer } from "../botvis/ProjectSessionsDrawer";
@@ -1185,6 +1185,7 @@ function ThreadRouteContent(
                 onOpenBotConversations={
                   isBotThread ? () => setBotConversationsVisible(true) : undefined
                 }
+                botConversationsOpen={botConversationsVisible}
                 onOpenProjectSessions={
                   !isBotThread && selectedThreadProject
                     ? () => setProjectSessionsVisible(true)
@@ -1332,8 +1333,9 @@ function ThreadRouteContent(
 
       {renderThreadRouteBody()}
       {isBotThread && selectedThread ? (
-        <BotConversationsSheet
+        <BotConversationsDrawer
           visible={botConversationsVisible}
+          bot={activeBot}
           botId={activeBot?.id ?? null}
           botName={activeBot?.name ?? selectedThread.title}
           currentConversationId={botConversationId}
