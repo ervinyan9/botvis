@@ -21,7 +21,7 @@ export async function openDesktopUpdateReleaseNotes(
   toastManager.add({ type: "error", title: m(msg("Unable to open release notes")) });
 }
 
-function ReleaseNotesLink({
+export function ReleaseNotesLink({
   shell,
   releaseUrl,
 }: {

@@ -1110,6 +1110,95 @@ describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
       }),
   );
 
+  it.effect(
+    "isolates BotvisControlPlaneLive to ServerConfig.stateDir when --base-dir or a different baseDir overrides inherited BOTVIS_DATA_DIR",
+    () =>
+      Effect.gen(function* () {
+        const liveHome = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-live-home-"));
+        const isolatedBase = NodeFS.mkdtempSync(
+          NodePath.join(NodeOS.tmpdir(), "botvis-isolated-base-"),
+        );
+        const isolatedStateDir = NodePath.join(isolatedBase, "userdata");
+        const customDataDir = NodeFS.mkdtempSync(
+          NodePath.join(NodeOS.tmpdir(), "botvis-custom-data-"),
+        );
+        const originalArgv = process.argv;
+        const composed = composeExperimentalServerFeatures([BOTVIS_SERVER_FEATURE]);
+        const resolveDbPath = (serverConfig: {
+          readonly baseDir?: string;
+          readonly stateDir: string;
+        }) =>
+          Effect.gen(function* () {
+            const cp = yield* Effect.serviceOption(BotvisControlPlaneService);
+            expect(cp._tag).toBe("Some");
+            return cp._tag === "Some" ? cp.value.dbPath : "";
+          }).pipe(
+            Effect.provide(
+              productFeatureLayer.pipe(
+                Layer.provide(
+                  Layer.succeed(ServerConfig, serverConfig as unknown as ServerConfig["Service"]),
+                ),
+                Layer.provide(Layer.succeed(ServerProduct, composed)),
+              ),
+            ),
+          );
+
+        try {
+          // 1. Explicit CLI --base-dir must beat an inherited BOTVIS_DATA_DIR from parent Botvis.
+          vi.stubEnv("BOTVIS_DATA_DIR", liveHome);
+          vi.stubEnv("BOTVIS_HOME", liveHome);
+          process.argv = ["node", "bin.mjs", "serve", "--base-dir", isolatedBase];
+          expect(yield* resolveDbPath({ baseDir: isolatedBase, stateDir: isolatedStateDir })).toBe(
+            NodePath.join(isolatedStateDir, "state", "botvis.db"),
+          );
+
+          // 2. Stale inherited desktop BOTVIS_DATA_DIR (=== BOTVIS_HOME) must not hijack a
+          //    different ServerConfig.baseDir (e.g. T3CODE_HOME=/tmp/isolated or worktree dev).
+          process.argv = ["node", "bin.mjs", "serve"];
+          expect(yield* resolveDbPath({ baseDir: isolatedBase, stateDir: isolatedStateDir })).toBe(
+            NodePath.join(isolatedStateDir, "state", "botvis.db"),
+          );
+
+          // 3. Matching desktop BOTVIS_DATA_DIR (=== ServerConfig.baseDir) stays on liveHome.
+          expect(
+            yield* resolveDbPath({
+              baseDir: liveHome,
+              stateDir: NodePath.join(liveHome, "userdata"),
+            }),
+          ).toBe(NodePath.join(liveHome, "state", "botvis.db"));
+
+          // 4. Desktop with an explicit separate DataDir (BOTVIS_DATA_DIR !== BOTVIS_HOME) is honored.
+          vi.stubEnv("BOTVIS_DATA_DIR", customDataDir);
+          expect(
+            yield* resolveDbPath({
+              baseDir: liveHome,
+              stateDir: NodePath.join(liveHome, "userdata"),
+            }),
+          ).toBe(NodePath.join(customDataDir, "state", "botvis.db"));
+
+          // 5. Explicit CLI --data-dir still beats --base-dir.
+          process.argv = [
+            "node",
+            "bin.mjs",
+            "serve",
+            "--base-dir",
+            isolatedBase,
+            "--data-dir",
+            customDataDir,
+          ];
+          expect(yield* resolveDbPath({ baseDir: isolatedBase, stateDir: isolatedStateDir })).toBe(
+            NodePath.join(customDataDir, "state", "botvis.db"),
+          );
+        } finally {
+          process.argv = originalArgv;
+          vi.unstubAllEnvs();
+          NodeFS.rmSync(liveHome, { recursive: true, force: true });
+          NodeFS.rmSync(isolatedBase, { recursive: true, force: true });
+          NodeFS.rmSync(customDataDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
   it("handles thread context, dispatch-mention, project-action, and ensure-thread HTTP routes including URL-encoded botvis:conv:* thread IDs", async () => {
     const botsRes = await api(BOTVIS_HTTP_ROUTES.bots);
     const bot = (botsRes.json.bots as Array<{ id: string }>)[0]!;

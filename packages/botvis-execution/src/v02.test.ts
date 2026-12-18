@@ -9,6 +9,7 @@ import {
   AssetFileMirror,
   BotContextAssembler,
   BotvisProjectionsStore,
+  PROJECTION_SCHEMA_VERSION,
   PlaintextSecretError,
   SecretAccessDeniedError,
   SecretVaultService,
@@ -127,7 +128,7 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
       backupsDir: layout.backupsDir,
       now: () => FIXED_NOW,
     });
-    expect(store.database.getSchemaVersion()).toBe(7);
+    expect(store.database.getSchemaVersion()).toBe(PROJECTION_SCHEMA_VERSION);
     expect(store.database.lastPreUpgradeBackupDir).not.toBeNull();
     expect(NodeFS.existsSync(store.database.lastPreUpgradeBackupDir!)).toBe(true);
     expect(store.governance.getBotMemory("mem_v1")?.scope).toBe("bot");
@@ -596,7 +597,9 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
     );
     legacy.close();
     const store = new BotvisProjectionsStore(options);
-    expect(store.database.lastPreUpgradeBackupDir).toContain("pre-upgrade-v6-to-v7");
+    expect(store.database.lastPreUpgradeBackupDir).toContain(
+      `pre-upgrade-v6-to-v${PROJECTION_SCHEMA_VERSION}`,
+    );
     const guard = store.governance.memoryHistoryGuard();
     const input = {
       botId: "first",

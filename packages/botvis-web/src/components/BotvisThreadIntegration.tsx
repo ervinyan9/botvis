@@ -40,6 +40,12 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import {
+  getSilentScheduleConversationIds,
+  getSilentScheduleOccurrenceIds,
+  getSilentScheduleTaskIds,
+  subscribeSilentScheduleTargets,
+} from "@t3tools/client-runtime/state/task-run-badges";
 import { AuthOrchestrationOperateScope, type EnvironmentId, ThreadId } from "@t3tools/contracts";
 
 import { deriveThreadPendingBackgroundTasks } from "~/components/ChatView.logic";
@@ -119,7 +125,7 @@ import {
   BotProjectActionInlineCard,
   extractMessageProjectAction,
 } from "./BotProjectActionDialog.tsx";
-import { resolveOpenSessionBotId } from "./BotTaskStatusBar.logic.ts";
+import { filterVisibleBotTasks, resolveOpenSessionBotId } from "./BotTaskStatusBar.logic.ts";
 import { BotTaskStatusBar } from "./BotTaskStatusBar.tsx";
 import {
   clearBotRightPanelBridgeState,
@@ -675,6 +681,7 @@ export function botvisComposerRecipients(
         threads: scopedThreads,
         currentConversationId: currentStore.selectedConversationByBot[bot.id] ?? null,
         threadLastVisitedAtById: useUiStateStore.getState().threadLastVisitedAtById,
+        silentConversationIds: getSilentScheduleConversationIds(),
       });
       if (targetConversationId) {
         setBotvisDraftConversation(bot.id, false);
@@ -871,6 +878,17 @@ export function BotModeSidebarStatusPanel(props: {
 
   useBotvisRefreshEffect(loadBotPanelData, props.environmentId);
 
+  const silentTaskIds = useSyncExternalStore(
+    subscribeSilentScheduleTargets,
+    getSilentScheduleTaskIds,
+    getSilentScheduleTaskIds,
+  );
+  const silentOccurrenceIds = useSyncExternalStore(
+    subscribeSilentScheduleTargets,
+    getSilentScheduleOccurrenceIds,
+    getSilentScheduleOccurrenceIds,
+  );
+
   const mergedBotTasks = useMemo(() => {
     const map = new Map<string, ReturnType<typeof convertTasksToInboxTasks>[number]>();
     for (const item of botTasks) {
@@ -881,8 +899,12 @@ export function BotModeSidebarStatusPanel(props: {
         map.set(task.id, task);
       }
     }
-    return Array.from(map.values());
-  }, [botTasks, props.context]);
+    return filterVisibleBotTasks(Array.from(map.values()), {
+      silentTaskIds,
+      silentOccurrenceIds,
+      scheduleOccurrencesById,
+    });
+  }, [botTasks, props.context, scheduleOccurrencesById, silentOccurrenceIds, silentTaskIds]);
 
   const contextBot = props.context?.bot ?? null;
   const activeBotProfile = useMemo<BotRosterItem | null>(() => {

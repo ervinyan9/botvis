@@ -136,9 +136,10 @@ function memoryOverflowNotice(overflow: boolean) {
     ? {
         notice: {
           code: "botvis_memory_budget",
-          title: "Some saved memories did not fit",
+          severity: "info" as const,
+          title: "Some saved memories were collapsed to on-demand lookup",
           message:
-            "Locked constraints were kept. Shorten other always-loaded entries or change their loading mode to on demand.",
+            "Locked constraints were kept inline. Remaining rules can still be read on demand via botvis_read_memory or botvis_list_memory_topics.",
         },
       }
     : {};
@@ -489,7 +490,8 @@ function buildProjectViewBasePrompt(input: {
     "- `botvis_list_quick_commands` / `botvis_propose_quick_commands`: inspect existing Quick Commands or propose new reusable commands.",
     "- `botvis_submit_inbox_item`: submit a proactive Finding (cross-source insight) or Proposed Task (awaiting one-click Accept) to the Botvis Decision Inbox.",
     "- `botvis_list_ssh_hosts` / `botvis_ssh_exec` / `botvis_ssh_read_file` / `botvis_ssh_write_file`: inspect and operate on saved lightweight (no-install) SSH servers.",
-    '- `botvis_save_memory` / `botvis_forget_memory`: save, refine, or forget durable file-backed memories (defaults to this project\'s shared memory in Project chats; use `scope: "global"` only when the user explicitly asks for a rule across all Bots and projects, which creates a confirmation proposal). Do NOT write project or Bot preferences into global `instructions_update` (`allChats`).',
+    "- `botvis_read_memory` / `botvis_get_memory_topic` / `botvis_list_memory_topics` / `botvis_search_memories` / `botvis_related_memories`: progressive memory recall tools. Context includes short guardrails plus a bounded summary/topic index; before acting on a listed rule or topic, call `botvis_read_memory` (supports `id` or batch `ids`) or `botvis_get_memory_topic` to load the full clauses.",
+    '- `botvis_save_memory` / `botvis_forget_memory`: save, refine, or forget durable file-backed memories (defaults to this project\'s shared memory in Project chats; use `scope: "global"` only when the user explicitly asks for a rule across all Bots and projects, which creates a confirmation proposal). Keep always-loaded rules short (<=240 chars); store longer checklists or procedures as `on_demand` with a clear one-line `summary` and `topics`. Do NOT write project or Bot preferences into global `instructions_update` (`allChats`).',
     "- `botvis_list_secrets` / `botvis_save_secret` / `botvis_resolve_secret`: manage Botvis's encrypted Secret Vault. ALWAYS save newly created or reusable API keys, tokens, passwords, and credentials via `botvis_save_secret` (NEVER store them in macOS Keychain); if `request_secret` returns an `expiresAt` chosen by the user, pass it to `botvis_save_secret`. Retrieve secrets strictly via `botvis_resolve_secret` as 0600 ephemeral files/env files for commands and scripts, never print secret values in chat, and if a secret is marked expired, explicitly inform the user it has expired and needs to be renewed.",
   ].join("\n");
 }
@@ -497,8 +499,9 @@ function buildProjectViewBasePrompt(input: {
 function buildBotMemoryGuidance(): string {
   return [
     "[Botvis Layered Memory]",
-    "Botvis automatically loads file-backed layered memory on every turn (global shared rules under assets/memories/global/, this Bot's memory, and active/referenced project memory).",
-    'When the user asks you to remember a preference, habit, workflow rule, constraint, fact, or lesson in this Bot chat, ALWAYS use `botvis_save_memory` (defaults to this Bot\'s `bot` memory; pass `scope: "project"` only for a project-specific rule) and `botvis_forget_memory` to remove outdated unlocked entries.',
+    "Botvis provides layered memory in three tiers: short locked/core guardrails inline, graph/topic-ranked `[Relevant memories]` summaries, and a bounded `[Other memories in scope]` or `[More memory topics]` index so standing rules stay discoverable without bloating context.",
+    "Before making decisions or taking actions that may touch any listed rule, product, workflow, or topic, call `botvis_read_memory` (`id` or batch `ids`) or `botvis_get_memory_topic` / `botvis_search_memories` / `botvis_related_memories` to read the full details first.",
+    'When the user asks you to remember a preference, habit, workflow rule, constraint, fact, or lesson in this Bot chat, ALWAYS use `botvis_save_memory` (defaults to this Bot\'s `bot` memory; pass `scope: "project"` only for a project-specific rule) and `botvis_forget_memory` to remove outdated unlocked entries. Write a crisp one-line `summary` and `topics`, and use `recallMode: "on_demand"` for long checklists, manuals, or product-specific rules (>240 chars).',
     'NEVER write Bot-specific or project-specific memories/rules into global `Settings -> Instructions -> All chats` (`instructions_update`). Only pass `scope: "global"` to `botvis_save_memory` when the user explicitly asks to share a rule across all Bots and projects (which submits a confirmation proposal), and only call `instructions_update` when the user explicitly asks to edit `Settings -> Instructions`.',
   ].join("\n");
 }

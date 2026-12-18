@@ -3878,6 +3878,142 @@ describe("Botvis chatBridge", () => {
   );
 
   it.effect(
+    "reconcileBotvisTaskStatus heals a scheduled task falsely marked interrupted_by_restart when the same host run is still running or completed",
+    () =>
+      Effect.gen(function* () {
+        const tmpDir = NodeFS.mkdtempSync(
+          NodePath.join(NodeOS.tmpdir(), "botvis-reconcile-same-run-"),
+        );
+        const cp = new BotvisControlPlane({ dataDir: tmpDir });
+        try {
+          const bot = cp.store.saveBot({
+            id: "bot-video-maker",
+            name: "视频制作",
+            enabled: true,
+          });
+          const schedule = cp.store.schedules.createSchedule({
+            name: "历史视频重做",
+            promptTemplate: "制作演示视频",
+            cron: "0 15 * * *",
+            botId: bot.id,
+            targetScope: "global",
+          });
+          const triggered = cp.store.schedules.triggerSchedule(schedule.id, { manual: true });
+          const rootTask = triggered.rootTask!;
+          const occId = triggered.occurrence.id;
+          const childConvId = `conv_sched_${rootTask.id}`;
+          const threadId = ThreadId.make(`botvis:conv:${childConvId}`);
+          const activeRunId = RunId.make("run:sched-ordinal-1");
+
+          cp.store.inbox.createConversation({
+            id: childConvId,
+            title: "历史视频重做",
+            scope: "bot",
+            botId: bot.id,
+          });
+          const dispatched = cp.sendConversationMessage(childConvId, {
+            content: "开始制作",
+            targetBotId: bot.id,
+            deferBotChatReply: true,
+          });
+          cp.store.inbox.updateConversationMessage(dispatched.reply.id, {
+            runId: String(activeRunId),
+            metadata: {
+              status: "failed",
+              error: "interrupted_by_restart",
+              threadId: String(threadId),
+              runId: String(activeRunId),
+            },
+          });
+          cp.store.inbox.upsertTaskRow({
+            ...rootTask,
+            status: "failed",
+            metadata: {
+              ...rootTask.metadata,
+              targetConversationId: childConvId,
+              threadId: String(threadId),
+              runId: String(activeRunId),
+              error: "interrupted_by_restart",
+            },
+          });
+          cp.store.schedules.updateOccurrenceStatus(occId, "failed", "interrupted_by_restart");
+
+          // 1. Same host run is still running -> task, occurrence, and reply heal back to active.
+          const runningThreads = Layer.mock(ThreadManagementService)({
+            getThreadRecords: () =>
+              Effect.succeed({
+                messages: [],
+                runs: [{ id: activeRunId, status: "running" }],
+                turnItems: [],
+              } as never),
+          });
+          const healedRunning = yield* reconcileBotvisTaskStatus(cp, rootTask.id).pipe(
+            Effect.provide(runningThreads),
+          );
+          expect(healedRunning.reconciled).toBe(true);
+          expect(healedRunning.task?.status).toBe("in_progress");
+          expect(healedRunning.task?.metadata?.error).toBeNull();
+          expect(cp.store.schedules.getScheduleOccurrence(occId)?.status).toBe("running");
+          expect(cp.store.schedules.getScheduleOccurrence(occId)?.error).toBeNull();
+          const healedReply = cp.store.inbox.getConversationMessage(dispatched.reply.id);
+          expect(healedReply?.metadata?.status).toBe("streaming");
+          expect(healedReply?.metadata?.error).toBeNull();
+
+          // 2. If falsely marked interrupted_by_restart again after the same run completed -> heals to done.
+          cp.store.inbox.updateConversationMessage(dispatched.reply.id, {
+            runId: String(activeRunId),
+            metadata: {
+              status: "failed",
+              error: "interrupted_by_restart",
+              threadId: String(threadId),
+              runId: String(activeRunId),
+            },
+          });
+          cp.store.inbox.upsertTaskRow({
+            ...cp.store.inbox.getTask(rootTask.id)!,
+            status: "failed",
+            metadata: {
+              ...cp.store.inbox.getTask(rootTask.id)!.metadata,
+              error: "interrupted_by_restart",
+            },
+          });
+          cp.store.schedules.updateOccurrenceStatus(occId, "failed", "interrupted_by_restart");
+
+          const completedThreads = Layer.mock(ThreadManagementService)({
+            getThreadRecords: () =>
+              Effect.succeed({
+                messages: [
+                  {
+                    id: MessageId.make("msg:sched-final"),
+                    role: "assistant",
+                    runId: activeRunId,
+                    text: "成片已渲染并通过校验。",
+                    streaming: false,
+                  },
+                ],
+                runs: [{ id: activeRunId, status: "completed" }],
+                turnItems: [],
+              } as never),
+          });
+          const healedDone = yield* reconcileBotvisTaskStatus(cp, rootTask.id).pipe(
+            Effect.provide(completedThreads),
+          );
+          expect(healedDone.reconciled).toBe(true);
+          expect(healedDone.task?.status).toBe("done");
+          expect(healedDone.task?.metadata?.error).toBeNull();
+          expect(cp.store.schedules.getScheduleOccurrence(occId)?.status).toBe("completed");
+          const completedReply = cp.store.inbox.getConversationMessage(dispatched.reply.id);
+          expect(completedReply?.metadata?.status).toBe("completed");
+          expect(completedReply?.metadata?.error).toBeNull();
+          expect(completedReply?.content).toBe("成片已渲染并通过校验。");
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.effect(
     "watchBotvisHostThreads syncs botvis:task:* run lifecycle including follow-up turns and cancellation",
     () =>
       Effect.gen(function* () {

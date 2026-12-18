@@ -7,6 +7,9 @@ import {
   computeTabStripOverflow,
   partitionHiddenConversationsForMenu,
   resolveHorizontalWheelDelta,
+  selectAutoHiddenTabIds,
+  sortTabsForConversationMenu,
+  type MeasuredTabCandidate,
 } from "./BotConversationTabBar.logic.ts";
 
 function makeConv(id: string, updatedAt: string): Conversation {
@@ -169,5 +172,153 @@ describe("BotConversationTabBar.logic", () => {
       "conv_sched_y2",
     ]);
     expect(result.overflowHiddenCount).toBe(1);
+  });
+
+  it("does not auto-hide any tabs when the container width fits all candidates", () => {
+    const candidates: MeasuredTabCandidate[] = [
+      { id: "conv-read-old", priority: false, width: 160, activityMs: 1_000, createdMs: 1_000 },
+      { id: "conv-read-recent", priority: false, width: 160, activityMs: 2_000, createdMs: 2_000 },
+      { id: "conv-unread", priority: true, width: 160, activityMs: 3_000, createdMs: 3_000 },
+      { id: "__draft__", priority: true, width: 90, activityMs: Infinity, createdMs: Infinity },
+    ];
+    // Total tabs width = 160*3 + 90 + 3*4 = 582px; + button = 24px + 4px gap -> needs >= 610px without menu.
+    expect([
+      ...selectAutoHiddenTabIds({
+        candidates,
+        containerWidth: 800,
+        newChatButtonWidth: 24,
+        menuTriggerWidth: 42,
+        hasBaseHistoryEntries: false,
+      }),
+    ]).toEqual([]);
+
+    // Still fits with base history menu already reserved (610 + 42 + 4 = 656px <= 700px).
+    expect([
+      ...selectAutoHiddenTabIds({
+        candidates,
+        containerWidth: 700,
+        newChatButtonWidth: 24,
+        menuTriggerWidth: 42,
+        hasBaseHistoryEntries: true,
+      }),
+    ]).toEqual([]);
+
+    // Never auto-hides before layout measurement completes.
+    expect([
+      ...selectAutoHiddenTabIds({
+        candidates,
+        containerWidth: 0,
+        newChatButtonWidth: 24,
+        menuTriggerWidth: 42,
+        hasBaseHistoryEntries: false,
+      }),
+    ]).toEqual([]);
+  });
+
+  it("auto-hides oldest read tabs first only when candidates exceed available width, keeping priority tabs visible", () => {
+    const candidates: MeasuredTabCandidate[] = [
+      { id: "conv-old-short", priority: false, width: 80, activityMs: 1_000, createdMs: 1_000 },
+      { id: "conv-mid", priority: false, width: 160, activityMs: 2_000, createdMs: 2_000 },
+      { id: "conv-recent", priority: false, width: 160, activityMs: 3_000, createdMs: 3_000 },
+      { id: "conv-unread", priority: true, width: 160, activityMs: 4_000, createdMs: 4_000 },
+      { id: "conv-selected", priority: true, width: 160, activityMs: 5_000, createdMs: 5_000 },
+    ];
+    // stripAreaBudget = 600 - 24 - 4 = 572; menuReservation = 42 + 4 = 46; budgetWithMenu = 526.
+    // Priority tabs: 160 + 4 + 160 = 324.
+    // Adding conv-recent: 324 + 4 + 160 = 488 <= 526 (kept).
+    // Adding conv-mid: 488 + 4 + 160 = 652 > 526 (hidden; strict priority stops so conv-old-short is also hidden).
+    expect([
+      ...selectAutoHiddenTabIds({
+        candidates,
+        containerWidth: 600,
+        newChatButtonWidth: 24,
+        menuTriggerWidth: 42,
+        hasBaseHistoryEntries: false,
+      }),
+    ]).toEqual(["conv-mid", "conv-old-short"]);
+
+    // When container is too narrow even for priority tabs, hide all read tabs but never hide priority tabs.
+    expect([
+      ...selectAutoHiddenTabIds({
+        candidates,
+        containerWidth: 320,
+        newChatButtonWidth: 24,
+        menuTriggerWidth: 42,
+        hasBaseHistoryEntries: false,
+      }),
+    ]).toEqual(["conv-recent", "conv-mid", "conv-old-short"]);
+  });
+
+  it("orders dropdown tabs as draft, active statuses, unread, then read without changing strip order", () => {
+    const ordered = sortTabsForConversationMenu([
+      {
+        id: "read-old",
+        active: false,
+        status: "idle",
+        activityMs: 1_000,
+        createdMs: 1_000,
+      },
+      {
+        id: "read-selected",
+        active: true,
+        status: "idle",
+        activityMs: 500,
+        createdMs: 500,
+      },
+      {
+        id: "unread-older",
+        active: false,
+        status: "unread",
+        activityMs: 2_000,
+        createdMs: 2_000,
+      },
+      {
+        id: "running-1",
+        active: false,
+        status: "running",
+        activityMs: 1_500,
+        createdMs: 1_500,
+      },
+      {
+        id: "attention-1",
+        active: false,
+        status: "attention",
+        activityMs: 1_200,
+        createdMs: 1_200,
+      },
+      {
+        id: "read-recent",
+        active: false,
+        status: "idle",
+        activityMs: 4_000,
+        createdMs: 4_000,
+      },
+      {
+        id: "unread-newer",
+        active: false,
+        status: "unread",
+        activityMs: 3_000,
+        createdMs: 3_000,
+      },
+      {
+        id: "__draft__",
+        active: true,
+        status: "idle",
+        isDraft: true,
+        activityMs: Infinity,
+        createdMs: Infinity,
+      },
+    ]);
+
+    expect(ordered.map((tab) => tab.id)).toEqual([
+      "__draft__",
+      "attention-1",
+      "running-1",
+      "unread-newer",
+      "unread-older",
+      "read-selected",
+      "read-recent",
+      "read-old",
+    ]);
   });
 });

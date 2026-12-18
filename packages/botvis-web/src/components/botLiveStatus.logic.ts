@@ -435,6 +435,7 @@ export interface ResolveConversationTabStatusMapInput {
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
   readonly threadLastVisitedAtById?: Readonly<Record<string, string>> | undefined;
   readonly activeConversationId?: string | null | undefined;
+  readonly silentConversationIds?: ReadonlySet<string> | undefined;
 }
 
 /**
@@ -445,7 +446,7 @@ export interface ResolveConversationTabStatusMapInput {
 export function resolveConversationTabStatusMap(
   input: ResolveConversationTabStatusMapInput,
 ): ReadonlyMap<string, BotSidebarStatusKind> {
-  const { threads, threadLastVisitedAtById, activeConversationId } = input;
+  const { threads, threadLastVisitedAtById, activeConversationId, silentConversationIds } = input;
   const statusByConversationId = new Map<string, BotSidebarStatusKind>();
   if (threads.length === 0) {
     return statusByConversationId;
@@ -464,6 +465,8 @@ export function resolveConversationTabStatusMap(
       thread.pendingSubagentRequest != null
     ) {
       status = "attention";
+    } else if (silentConversationIds?.has(convId)) {
+      continue;
     } else if (isThreadStatusRunning(runtimeStatus) && thread.blockedOnThreadWait !== true) {
       status = "running";
     } else if (
@@ -508,6 +511,7 @@ export function resolveActiveConversationForBot(input: {
   readonly currentConversationId?: string | null | undefined;
   readonly activeConversationId?: string | null | undefined;
   readonly threadLastVisitedAtById?: Readonly<Record<string, string>> | undefined;
+  readonly silentConversationIds?: ReadonlySet<string> | undefined;
 }): string | null {
   const {
     botId,
@@ -516,6 +520,7 @@ export function resolveActiveConversationForBot(input: {
     currentConversationId,
     activeConversationId,
     threadLastVisitedAtById,
+    silentConversationIds,
   } = input;
   if (threads.length === 0) return null;
 
@@ -548,6 +553,8 @@ export function resolveActiveConversationForBot(input: {
       thread.pendingSubagentRequest != null
     ) {
       status = "attention";
+    } else if (silentConversationIds?.has(convId)) {
+      continue;
     } else if (isThreadStatusRunning(runtimeStatus) && thread.blockedOnThreadWait !== true) {
       status = "running";
     } else if (

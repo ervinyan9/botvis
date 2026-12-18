@@ -1,6 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useGT } from "gt-react";
 import { useNavigate } from "@tanstack/react-router";
+import {
+  getSilentScheduleConversationIds,
+  subscribeSilentScheduleTargets,
+} from "@t3tools/client-runtime/state/task-run-badges";
 import {
   ArrowLeftIcon,
   BotIcon,
@@ -228,8 +232,8 @@ function BotvisHubViewContent() {
     loadClosedConversationIds(),
   );
   const [composerText, setComposerText] = useState("");
-  const [changedFilesOpen, setChangedFilesOpen] = useState(false);
-  const [historyDialogOpen, setHistoryDialogOpen] = useState(false);
+  const [changedFilesOpenBotId, setChangedFilesOpenBotId] = useState<string | null>(null);
+  const [historyDialogBotId, setHistoryDialogBotId] = useState<string | null>(null);
   const [archivedCountByBot, setArchivedCountByBot] = useState<Record<string, number>>({});
   const [inspectedArchivedConversation, setInspectedArchivedConversation] =
     useState<Conversation | null>(null);
@@ -324,6 +328,21 @@ function BotvisHubViewContent() {
     return resolved.botId ? (bots.find((bot) => bot.id === resolved.botId) ?? null) : null;
   }, [bots, conversations, selectedBotId]);
 
+  const changedFilesOpen = activeBot !== null && changedFilesOpenBotId === activeBot.id;
+  const setChangedFilesOpen = useCallback(
+    (open: boolean) => {
+      setChangedFilesOpenBotId(open && activeBot ? activeBot.id : null);
+    },
+    [activeBot],
+  );
+  const historyDialogOpen = activeBot !== null && historyDialogBotId === activeBot.id;
+  const setHistoryDialogOpen = useCallback(
+    (open: boolean) => {
+      setHistoryDialogBotId(open && activeBot ? activeBot.id : null);
+    },
+    [activeBot],
+  );
+
   const activeBotForReadCheck = useMemo(() => {
     if (!activeBot) return null;
     return (
@@ -396,13 +415,20 @@ function BotvisHubViewContent() {
     [activeBot, effectiveConversations],
   );
 
+  const silentConversationIds = useSyncExternalStore(
+    subscribeSilentScheduleTargets,
+    getSilentScheduleConversationIds,
+    getSilentScheduleConversationIds,
+  );
+
   const baseConversationStatusById = useMemo(
     () =>
       resolveConversationTabStatusMap({
         threads: liveThreads,
         threadLastVisitedAtById,
+        silentConversationIds,
       }),
-    [liveThreads, threadLastVisitedAtById],
+    [liveThreads, silentConversationIds, threadLastVisitedAtById],
   );
 
   const effectiveClosedConversationIds = useMemo(() => {
@@ -473,8 +499,14 @@ function BotvisHubViewContent() {
         sortedActiveBotConversations,
         activeBotConversations,
         latestActivityAtByConversationId,
+        silentConversationIds,
       ),
-    [sortedActiveBotConversations, activeBotConversations, latestActivityAtByConversationId],
+    [
+      sortedActiveBotConversations,
+      activeBotConversations,
+      latestActivityAtByConversationId,
+      silentConversationIds,
+    ],
   );
 
   const reopenConversationTab = useCallback((convId: string) => {
@@ -748,7 +780,7 @@ function BotvisHubViewContent() {
       syncBotvisBots(next);
       return next;
     });
-    selectBotvisBot(saved.id);
+    selectBotvisBot(saved.id, { keepSettingsOpen });
     setBotvisDraftConversation(saved.id, false);
     if (keepSettingsOpen) {
       setLastInlineSavedKey(buildBotEditorSyncKey(saved, settingsRefreshNonce));
@@ -1111,7 +1143,10 @@ function BotvisHubViewContent() {
             type="button"
             role="tab"
             aria-selected={workspaceMode === "bot"}
-            onClick={() => setBotvisWorkspaceMode("bot")}
+            onClick={() => {
+              setBotvisSettingsOpen(false);
+              setBotvisWorkspaceMode("bot");
+            }}
             className={`relative z-1 inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 transition-colors ${
               workspaceMode === "bot"
                 ? "bg-background font-medium text-foreground shadow-xs in-[[data-sliding-indicator-ready]]:bg-transparent in-[[data-sliding-indicator-ready]]:shadow-none"

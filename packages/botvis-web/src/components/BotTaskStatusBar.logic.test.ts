@@ -18,6 +18,7 @@ import {
   collectBotScheduleAlertKeys,
   dismissScheduleAlertKeys,
   extractTaskSessionTarget,
+  filterVisibleBotTasks,
   getBotTaskStatusBarTabs,
   getDismissedScheduleAlertKeysSnapshot,
   getUnreadBotScheduleAlertKeys,
@@ -931,5 +932,68 @@ describe("BotTaskStatusBar logic", () => {
     expect(notifications).toBe(3);
 
     unsubscribe();
+  });
+
+  it("filters silent scheduled tasks while surfacing failures, approvals, and proposals", () => {
+    const silentDone: InboxTask = {
+      ...makeTask("task-silent-done", "done", "2026-12-18T07:05:58.000Z"),
+      scheduleId: "sched-1",
+      occurrenceId: "occ-silent-done",
+    };
+    const silentRunning: InboxTask = {
+      ...makeTask("task-silent-running", "in_progress", "2026-12-18T08:05:10.000Z"),
+      scheduleId: "sched-1",
+      occurrenceId: "occ-silent-running",
+    };
+    const silentFailed: InboxTask = {
+      ...makeTask("task-silent-failed", "failed", "2026-12-18T06:05:58.000Z"),
+      scheduleId: "sched-1",
+      occurrenceId: "occ-silent-failed",
+    };
+    const silentApproval: InboxTask = {
+      ...makeTask("task-silent-approval", "approval", "2026-12-18T08:05:20.000Z"),
+      needsAction: true,
+      scheduleId: "sched-1",
+      occurrenceId: "occ-silent-approval",
+    };
+    const regularDone = makeTask("task-regular", "done", "2026-12-18T05:00:00.000Z");
+
+    const localOccurrences = new Map<string, ScheduleOccurrence[]>([
+      [
+        "sched-1",
+        [
+          {
+            id: "occ-silent-done",
+            scheduleId: "sched-1",
+            botId: "bot-ops",
+            dedupeKey: "sched-1:2026-12-18T07:05",
+            rootTaskId: "task-silent-done",
+            scheduledAt: "2026-12-18T07:05:00.000Z",
+            startedAt: "2026-12-18T07:05:01.000Z",
+            completedAt: "2026-12-18T07:05:58.000Z",
+            status: "completed",
+            error: null,
+            silent: true,
+          },
+        ],
+      ],
+    ]);
+
+    const visible = filterVisibleBotTasks(
+      [silentDone, silentRunning, silentFailed, silentApproval, regularDone],
+      {
+        silentTaskIds: new Set([
+          "task-silent-running",
+          "task-silent-failed",
+          "task-silent-approval",
+        ]),
+        scheduleOccurrencesById: localOccurrences,
+      },
+    );
+    expect(visible.map((task) => task.id)).toEqual([
+      "task-silent-failed",
+      "task-silent-approval",
+      "task-regular",
+    ]);
   });
 });

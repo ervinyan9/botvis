@@ -461,28 +461,60 @@ export function closeBotvisQuickCommandLogDrawer() {
   );
 }
 
-export function selectBotvisBot(botId: string | null) {
+const CLOSED_TRANSIENT_OVERLAYS = {
+  attentionDrawerOpen: false,
+  createBotDialogOpen: false,
+  allSessionsDialogOpen: false,
+  activeTaskId: null,
+  activeScheduleTarget: null,
+  handoffTarget: null,
+  activeQuickCommandLogTarget: null,
+} as const;
+
+function hasOpenTransientOverlay(state: BotvisUiStoreState): boolean {
+  return (
+    state.attentionDrawerOpen ||
+    state.createBotDialogOpen ||
+    state.allSessionsDialogOpen ||
+    state.activeTaskId !== null ||
+    state.activeScheduleTarget !== null ||
+    state.handoffTarget !== null ||
+    state.activeQuickCommandLogTarget !== null
+  );
+}
+
+export function selectBotvisBot(
+  botId: string | null,
+  options?: { readonly keepSettingsOpen?: boolean | undefined },
+) {
   saveChatReturnTargetToSession(null);
+  const keepSettingsOpen = options?.keepSettingsOpen === true;
   setStoreState((prev) => {
     let nextLocalReadState = prev.localBotReadState;
     if (botId && prev.localBotReadState[botId]?.mode === "unread") {
       const { [botId]: _omitted, ...rest } = prev.localBotReadState;
       nextLocalReadState = rest;
     }
+    const nextBotSettingsOpen = keepSettingsOpen ? prev.botSettingsOpen : false;
+    const shouldCloseOverlays = !keepSettingsOpen && hasOpenTransientOverlay(prev);
     if (
       prev.selectedBotId === botId &&
       prev.workspaceMode === "bot" &&
       prev.chatReturnTarget === null &&
+      prev.botSettingsOpen === nextBotSettingsOpen &&
+      !shouldCloseOverlays &&
       nextLocalReadState === prev.localBotReadState
     ) {
       return prev;
     }
     return {
       ...prev,
+      ...(keepSettingsOpen ? {} : CLOSED_TRANSIENT_OVERLAYS),
       selectedBotId: botId,
       localBotReadState: nextLocalReadState,
       chatReturnTarget: null,
       workspaceMode: "bot",
+      botSettingsOpen: nextBotSettingsOpen,
     };
   });
 }
@@ -524,9 +556,18 @@ export function consumeBotvisChatReturnTarget(): BotvisChatReturnTarget | null {
   saveChatReturnTargetToSession(null);
   setStoreState((prev) => {
     if (!target) {
-      return prev.workspaceMode === "bot" && prev.chatReturnTarget === null
+      return prev.workspaceMode === "bot" &&
+        prev.chatReturnTarget === null &&
+        !prev.botSettingsOpen &&
+        !hasOpenTransientOverlay(prev)
         ? prev
-        : { ...prev, workspaceMode: "bot", chatReturnTarget: null };
+        : {
+            ...prev,
+            ...CLOSED_TRANSIENT_OVERLAYS,
+            workspaceMode: "bot",
+            botSettingsOpen: false,
+            chatReturnTarget: null,
+          };
     }
     const nextMap = {
       ...prev.selectedConversationByBot,
@@ -535,9 +576,11 @@ export function consumeBotvisChatReturnTarget(): BotvisChatReturnTarget | null {
     saveSelectedConversationsToSession(nextMap);
     return {
       ...prev,
+      ...CLOSED_TRANSIENT_OVERLAYS,
       selectedBotId: target.botId,
       selectedConversationByBot: nextMap,
       workspaceMode: "bot",
+      botSettingsOpen: false,
       chatReturnTarget: null,
     };
   });
@@ -575,6 +618,7 @@ export function openBotvisBotSettings(botId: string, section: BotvisBotSettingsS
   saveChatReturnTargetToSession(null);
   setStoreState((prev) => ({
     ...prev,
+    ...CLOSED_TRANSIENT_OVERLAYS,
     selectedBotId: botId,
     chatReturnTarget: null,
     workspaceMode: "bot",
@@ -593,6 +637,7 @@ export function startBotvisNewChat(botId: string) {
     }
     return {
       ...prev,
+      ...CLOSED_TRANSIENT_OVERLAYS,
       selectedBotId: botId,
       localBotReadState: nextLocalReadState,
       chatReturnTarget: null,
@@ -611,6 +656,7 @@ export function resetBotvisNavigationStateForTest() {
   saveChatReturnTargetToSession(null);
   setStoreState((prev) => ({
     ...prev,
+    ...CLOSED_TRANSIENT_OVERLAYS,
     selectedBotId: null,
     selectedConversationByBot: {},
     draftConversationByBot: {},

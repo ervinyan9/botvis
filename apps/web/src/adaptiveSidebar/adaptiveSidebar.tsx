@@ -226,6 +226,17 @@ export function useAdaptiveSidebar(viewportWidth: number) {
   };
 }
 
+/** Expands the compact desktop sidebar with the same smooth switch transition as `sidebar.toggle`. */
+export function expandCompactSidebar(): void {
+  if (!isAdaptive()) return;
+  if (typeof window === "undefined" || window.matchMedia(MOBILE_QUERY).matches) return;
+  const wrapper = document.querySelector<HTMLElement>(
+    "[data-slot='sidebar-wrapper'][data-sidebar-compact]",
+  );
+  if (wrapper) markSidebarSwitching(wrapper);
+  compactStore.set(false);
+}
+
 /**
  * What `sidebar.toggle` runs: under the adaptive surface it switches the
  * desktop sidebar between full and compact, and phones keep their sheet.

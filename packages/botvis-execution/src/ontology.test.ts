@@ -602,12 +602,12 @@ describe("@botvis/execution v3: Cross-Bot Shared Memory, OntologyStore & Graph-A
     expect(
       linkedRecall.context.botMemories.find((m) => m.id === linkedOnly.id)?.recallReason,
     ).toContain("deploys_to");
-    expect(assembler.assembleForTurn({ ...deploy, userMessage: "你好" }).dynamicText).not.toContain(
-      "Ed25519",
-    );
-    expect(
-      assembler.assembleForTurn({ ...deploy, userMessage: "修改登录逻辑" }).dynamicText,
-    ).not.toContain("Ed25519");
+    const helloTurn = assembler.assembleForTurn({ ...deploy, userMessage: "你好" });
+    expect(helloTurn.context.botMemories.some((m) => m.id === linkedOnly.id)).toBe(false);
+    expect(helloTurn.dynamicText).not.toContain("[Relevant memories ·");
+    const loginTurn = assembler.assembleForTurn({ ...deploy, userMessage: "修改登录逻辑" });
+    expect(loginTurn.context.botMemories.some((m) => m.id === linkedOnly.id)).toBe(false);
+    expect(loginTurn.dynamicText.split("[Other memories in scope")[0]).not.toContain("Ed25519");
     const unrelated = store.governance.saveBotMemory({
       scope: "project",
       projectId: projWeb.id,
@@ -615,21 +615,34 @@ describe("@botvis/execution v3: Cross-Bot Shared Memory, OntologyStore & Graph-A
       contentRef: "inline:stationery",
       sourceRef: "manual",
     });
-    expect(
-      assembler.assembleForTurn({ ...deploy, userMessage: `@${webEnt.name} 修改登录逻辑` })
-        .dynamicText,
-    ).not.toContain(unrelated.id);
+    const webMentionTurn = assembler.assembleForTurn({
+      ...deploy,
+      userMessage: `@${webEnt.name} 修改登录逻辑`,
+    });
+    expect(webMentionTurn.context.projectMemories.some((m) => m.id === unrelated.id)).toBe(false);
+    expect(webMentionTurn.dynamicText.split("[Other memories in scope")[0]).not.toContain(
+      unrelated.id,
+    );
     expect(assembler.assembleForTurn({ ...deploy, includeMemories: false }).dynamicText).toBe("");
-    expect(
-      assembler.assembleForTurn({ ...deploy, allowedProjectIds: new Set() }).dynamicText,
-    ).not.toContain("Ed25519");
+    const disallowedTurn = assembler.assembleForTurn({
+      ...deploy,
+      allowedProjectIds: new Set(),
+    });
+    expect(disallowedTurn.context.botMemories.some((m) => m.id === linkedOnly.id)).toBe(false);
+    expect(disallowedTurn.dynamicText.split("[Other memories in scope")[0]).not.toContain(
+      "Ed25519",
+    );
     // Delete entity cascades relations & memory links
     expect(store.ontology.deleteEntity(env1.id)).toBe(true);
     expect(store.ontology.listMemoryEntityLinks({ entityId: env1.id })).toHaveLength(0);
     expect(store.ontology.listRelations({ entityId: env1.id })).toHaveLength(0);
-    expect(assembler.assembleForTurn(deploy).dynamicText).not.toContain("Ed25519");
+    const afterDelete = assembler.assembleForTurn(deploy);
+    expect(afterDelete.context.botMemories.some((m) => m.id === linkedOnly.id)).toBe(false);
+    expect(afterDelete.dynamicText.split("[Other memories in scope")[0]).not.toContain("Ed25519");
     expect(
-      assembler.assembleForTurn({ ...deploy, userMessage: "流水线/签名" }).dynamicText,
+      assembler
+        .assembleForTurn({ ...deploy, userMessage: "流水线/签名" })
+        .dynamicText.split("[Other memories in scope")[0],
     ).toContain("Ed25519");
 
     store.close();
@@ -749,32 +762,149 @@ describe("@botvis/execution v3: Cross-Bot Shared Memory, OntologyStore & Graph-A
       save(rule, { category: "constraint", recallMode: "on_demand", userLocked: true });
       save("Concise proofreading", { category: "preference", recallMode: "on_demand" });
       save("Use UTC", { category: "fact", recallMode: "always" });
+      const longStanding = save("Standing checklist " + "z".repeat(400), {
+        category: "constraint",
+        recallMode: "always",
+      });
       for (let i = 0; i < 8; i++) save("部署流程 " + i);
       const long = save("发布文档 " + "y".repeat(1800));
       const assembler = new BotContextAssembler(store.governance, store.ontology);
       const plain = assembler.assembleForTurn({ bot, userMessage: "你好" });
       expect(plain.stableText).toContain("Use UTC");
       expect(plain.stableText).toContain(rule);
-      expect(plain.dynamicText).toBe("");
+      // Long non-locked always rule folds cleanly into L1 without overflowing or being dropped.
+      expect(plain.stableText).not.toContain("z".repeat(100));
+      expect(plain.permanentOverflow).toBe(false);
+      expect(plain.dynamicText).toContain("[Relevant memories");
+      expect(plain.dynamicText).toContain(longStanding.id);
+      // Unmatched on-demand memories remain discoverable in the bounded scope index without inflating citations.
+      expect(plain.dynamicText).toContain("[Other memories in scope");
+      expect(plain.context.botMemories.map((m) => m.id)).not.toContain(long.id);
       const related = assembler.assembleForTurn({ bot, userMessage: "release" });
       expect(related.stableText).toBe(plain.stableText);
-      expect(related.context.botMemories).toHaveLength(6);
-      expect(related.dynamicText.split("\n").filter((line) => line.startsWith("- "))).toHaveLength(
-        4,
-      );
-      expect(related.dynamicText.length).toBeLessThanOrEqual(1400);
-      expect(related.context.botMemories.some((m) => m.id === long.id)).toBe(false);
+      expect(related.dynamicText).toContain("[Relevant memories");
+      expect(related.dynamicText.length).toBeLessThanOrEqual(4000);
       expect(assembler.search({ bot, userMessage: "发布文档" }).map((m) => m.id)).toContain(
         long.id,
       );
       const doc = assembler.assembleForTurn({ bot, userMessage: "发布文档" });
       expect(doc.dynamicText).toContain(long.id);
       expect(doc.dynamicText).not.toContain("y".repeat(100));
+      // Large scope (>24 remaining entries) collapses into a bounded topic map instead of flat lines.
+      for (let i = 0; i < 30; i++) save(`运维记录 ${i}`, { category: "fact" });
+      const large = assembler.assembleForTurn({ bot, userMessage: "你好" });
+      expect(large.dynamicText).toContain("[More memory topics");
+      expect(large.dynamicText.length).toBeLessThanOrEqual(4000);
       const tiny = assembler.assembleForTurn({ bot, userMessage: "proofreading", maxChars: 200 });
       expect(tiny.stableText).toContain(rule);
       expect(tiny.permanentOverflow).toBe(true);
     } finally {
       store.close();
+    }
+  });
+
+  it("automatically reorganizes legacy v7 memories on upgrade to v8 (demotes oversized always rules, backfills summaries/topics/graph links)", () => {
+    const dir = makeTempDir("botvis-v8-mig-");
+    const dbPath = NodePath.join(dir, "legacy-v7.db");
+    const initial = new BotvisProjectionsStore({
+      dbPath,
+      backupsDir: NodePath.join(dir, "backups"),
+      now: () => FIXED_NOW,
+    });
+    const bot = initial.saveBot({ id: "video-bot", name: "Video Bot", enabled: true });
+    const proj = initial.saveProject(makeProject("proj_fanyue", "翻越AI", ["video"]));
+    const projEnt = initial.ontology.upsertEntity({
+      kind: "project",
+      name: "翻越AI",
+      refType: "project",
+      refId: proj.id,
+      metadata: { aliases: ["fanyueai.com"] },
+    });
+
+    // Insert legacy v7 rows directly (bypassing auto-link/auto-summary) and roll schema version back to 7.
+    const raw = initial.sqliteHandle;
+    const ts = FIXED_NOW.toISOString();
+    const longWhitelist = "重点项目白名单：" + "翻越AI 详细规则与说明。".repeat(30);
+    const longPref = "中文配音语速规范：" + "干脆教程档 1.25x 详细参数。".repeat(25);
+    const shortRule = "录屏改为本机独立录制，不再使用 ego-browser。";
+    const lockedLong = "LOCKED HARD GUARDRAIL: " + "Never build Docker on prod. ".repeat(20);
+    raw
+      .prepare(
+        `INSERT INTO bot_memories
+          (id, bot_id, owner_id, scope, category, recall_mode, summary, source_ref, content_ref, content, created_by, user_locked, status, created_at, updated_at)
+         VALUES (?, ?, 'local', ?, ?, ?, ?, 'legacy', 'inline:legacy', ?, 'bot', ?, 'active', ?, ?)`,
+      )
+      .run("mem_long_always", bot.id, "bot", "constraint", "always", "", longWhitelist, 0, ts, ts);
+    raw
+      .prepare(
+        `INSERT INTO bot_memories
+          (id, bot_id, owner_id, scope, category, recall_mode, summary, source_ref, content_ref, content, created_by, user_locked, status, created_at, updated_at)
+         VALUES (?, ?, 'local', ?, ?, ?, ?, 'legacy', 'inline:legacy', ?, 'bot', ?, 'active', ?, ?)`,
+      )
+      .run(
+        "mem_long_auto_pref",
+        bot.id,
+        "bot",
+        "preference",
+        "auto",
+        "配音规范",
+        longPref,
+        0,
+        ts,
+        ts,
+      );
+    raw
+      .prepare(
+        `INSERT INTO bot_memories
+          (id, bot_id, owner_id, scope, category, recall_mode, summary, source_ref, content_ref, content, created_by, user_locked, status, created_at, updated_at)
+         VALUES (?, ?, 'local', ?, ?, ?, ?, 'legacy', 'inline:legacy', ?, 'bot', ?, 'active', ?, ?)`,
+      )
+      .run("mem_short_rule", bot.id, "bot", "constraint", "auto", "录屏规则", shortRule, 0, ts, ts);
+    raw
+      .prepare(
+        `INSERT INTO bot_memories
+          (id, bot_id, owner_id, scope, category, recall_mode, summary, source_ref, content_ref, content, created_by, user_locked, status, created_at, updated_at)
+         VALUES (?, NULL, 'local', ?, ?, ?, ?, 'legacy', 'inline:legacy', ?, 'user', ?, 'active', ?, ?)`,
+      )
+      .run("mem_locked_long", "global", "constraint", "auto", "Prod Docker", lockedLong, 1, ts, ts);
+    raw.exec("DELETE FROM schema_migrations WHERE version >= 8");
+    initial.close();
+
+    // Reopen triggers automatic v7 -> v8 upgrade reorganization.
+    const upgraded = new BotvisProjectionsStore({
+      dbPath,
+      backupsDir: NodePath.join(dir, "backups"),
+      now: () => FIXED_NOW,
+    });
+    try {
+      expect(upgraded.database.getSchemaVersion()).toBe(PROJECTION_SCHEMA_VERSION);
+      const mLongAlways = upgraded.governance.getBotMemory("mem_long_always");
+      const mLongAutoPref = upgraded.governance.getBotMemory("mem_long_auto_pref");
+      const mShort = upgraded.governance.getBotMemory("mem_short_rule");
+      const mLocked = upgraded.governance.getBotMemory("mem_locked_long");
+
+      expect(mLongAlways?.recallMode).toBe("on_demand");
+      expect(mLongAlways?.summary).toContain("重点项目白名单");
+      expect(mLongAlways?.linkedEntityIds).toContain(projEnt.id);
+
+      expect(mLongAutoPref?.recallMode).toBe("on_demand");
+      expect(mShort?.recallMode).toBe("auto");
+      expect(mLocked?.recallMode).toBe("auto");
+
+      // Context assembly now fits cleanly with zero overflow and graph recall on "翻越AI".
+      const assembler = new BotContextAssembler(upgraded.governance, upgraded.ontology);
+      const turn = assembler.assembleForTurn({
+        bot,
+        userMessage: "给翻越AI做一条教程视频",
+        allowedProjectIds: new Set([proj.id]),
+      });
+      expect(turn.permanentOverflow).toBe(false);
+      expect(turn.stableText).toContain(shortRule);
+      expect(turn.stableText).toContain(lockedLong.trim());
+      expect(turn.dynamicText).toContain("mem_long_always");
+      expect(turn.dynamicText).not.toContain("翻越AI 详细规则与说明。".repeat(10));
+    } finally {
+      upgraded.close();
     }
   });
 

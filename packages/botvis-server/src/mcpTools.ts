@@ -2963,9 +2963,17 @@ const getTopic = memoryTool(
 );
 const readMemory = memoryTool(
   "botvis_read_memory",
-  "Read a visible memory by ID. Continue long entries with nextOffset.",
-  { id: topicField },
-  ["id"],
+  "Read one or more visible memories by ID (`id` or `ids`, up to 8 at once). Returns up to 4000 characters per memory; continue longer single entries with nextOffset.",
+  {
+    id: topicField,
+    ids: {
+      type: "array",
+      items: topicField,
+      minItems: 1,
+      maxItems: 8,
+      description: "Optional batch of up to 8 memory IDs to read in one call.",
+    },
+  },
 );
 const relatedMemories = memoryTool(
   "botvis_related_memories",
@@ -2981,9 +2989,20 @@ function memoryHandler(cp: BotvisControlPlane, kind: MemoryLookup["kind"]) {
       const get = (key: string) =>
         typeof args[key] === "string" ? args[key].trim().slice(0, 512) : undefined;
       const offset = typeof args.offset === "number" ? args.offset : 0;
+      const rawIds = Array.isArray(args.ids)
+        ? args.ids
+            .filter((item): item is string => typeof item === "string")
+            .map((item) => item.trim().slice(0, 512))
+            .filter(Boolean)
+            .slice(0, 8)
+        : undefined;
       const request: MemoryLookup =
         kind === "read"
-          ? { kind, offset, id: get("id") ?? "" }
+          ? {
+              kind,
+              offset,
+              ...(rawIds?.length ? { ids: rawIds } : { id: get("id") ?? "" }),
+            }
           : kind === "topic"
             ? { kind, offset, topic: get("topic") ?? "" }
             : kind === "related"
@@ -3047,17 +3066,19 @@ const BotvisSaveMemoryTool = Tool.dynamic("botvis_save_memory", {
         type: "string",
         enum: ["preference", "constraint", "fact", "lesson"],
         description:
-          "Memory category: 'preference' or 'constraint' stays loaded automatically; 'fact' and 'lesson' load on demand unless recallMode is 'always'.",
+          "Memory category: short 'preference' or 'constraint' rules (<=240 chars) inline automatically; longer checklists/procedures/product-specific rules (>240 chars) and 'fact'/'lesson' entries load progressively via the summary/topic index and botvis_read_memory.",
       },
       summary: {
         type: "string",
         maxLength: 200,
-        description: "Optional short title/summary.",
+        description:
+          "Concise one-line title/summary shown in the progressive memory index so future turns know when to read full details.",
       },
       recallMode: {
         type: "string",
         enum: ["auto", "always", "on_demand"],
-        description: "Optional recall mode (defaults to 'auto').",
+        description:
+          "Optional recall mode (defaults to 'auto'). Use 'on_demand' for long checklists, tool manuals, or product-specific rules; reserve 'always' for short standing guardrails (<=240 chars).",
       },
       projectId: {
         type: "string",

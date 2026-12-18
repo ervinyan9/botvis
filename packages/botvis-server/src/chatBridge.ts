@@ -2292,7 +2292,14 @@ const reconcileSingleTaskSession = Effect.fn("BotvisChatBridge.reconcileSingleTa
             ? String(latestRun.id) !== prevRunId &&
               (prevIdx < 0 || records.runs.length - 1 > prevIdx)
             : true;
-          if (isNewerRun && latestRun.status === "completed") {
+          const isRestartInterrupted =
+            task.status === "failed" &&
+            (task.metadata?.error === "interrupted_by_restart" ||
+              taskReply?.metadata?.error === "interrupted_by_restart");
+          const isSameRunRecovered = Boolean(
+            isRestartInterrupted && prevRunId && String(latestRun.id) === prevRunId,
+          );
+          if ((isNewerRun || isSameRunRecovered) && latestRun.status === "completed") {
             const runMessages = records.messages.filter(
               (m) => m.role === "assistant" && m.runId === latestRun.id && m.text.trim().length > 0,
             );
@@ -2300,18 +2307,52 @@ const reconcileSingleTaskSession = Effect.fn("BotvisChatBridge.reconcileSingleTa
               .map((m) => m.text)
               .join("\n\n")
               .trim();
+            if (
+              isSameRunRecovered &&
+              taskReply &&
+              taskReply.metadata?.error === "interrupted_by_restart"
+            ) {
+              updateAndBroadcast(cp, targetConversationId, taskReply.id, {
+                ...(finalText ? { content: finalText } : {}),
+                runId: String(latestRun.id),
+                metadata: {
+                  status: "completed",
+                  error: null,
+                  runId: String(latestRun.id),
+                },
+              });
+            }
             const updated = reconcileTaskFromSingleSession(
               cp,
               task.id,
               "done",
-              "Reconciled from manually retried host thread",
+              isSameRunRecovered
+                ? "Reconciled from recovered host thread"
+                : "Reconciled from manually retried host thread",
               finalText,
               undefined,
               { threadId: rawThreadId, runId: String(latestRun.id) },
             );
             return { reconciled: updated?.status !== task.status, task: updated };
           }
-          if (isNewerRun && ACTIVE_HOST_RUN_STATUSES.has(latestRun.status)) {
+          if (
+            (isNewerRun || isSameRunRecovered) &&
+            ACTIVE_HOST_RUN_STATUSES.has(latestRun.status)
+          ) {
+            if (
+              isSameRunRecovered &&
+              taskReply &&
+              taskReply.metadata?.error === "interrupted_by_restart"
+            ) {
+              updateAndBroadcast(cp, targetConversationId, taskReply.id, {
+                runId: String(latestRun.id),
+                metadata: {
+                  status: "streaming",
+                  error: null,
+                  runId: String(latestRun.id),
+                },
+              });
+            }
             patchTaskMetadata(cp, task.id, {
               threadId: rawThreadId,
               runId: String(latestRun.id),
@@ -2493,7 +2534,12 @@ const reconcileSingleTaskSession = Effect.fn("BotvisChatBridge.reconcileSingleTa
       const latestRun = records.runs.at(-1) ?? null;
 
       if (isTerminalRetryable) {
-        if (latestRun && (!rawRunId || String(latestRun.id) !== rawRunId)) {
+        const isRestartInterrupted =
+          task.status === "failed" && task.metadata?.error === "interrupted_by_restart";
+        const isSameRunRecovered = Boolean(
+          isRestartInterrupted && rawRunId && latestRun && String(latestRun.id) === rawRunId,
+        );
+        if (latestRun && (!rawRunId || String(latestRun.id) !== rawRunId || isSameRunRecovered)) {
           if (latestRun.status === "completed") {
             const runMessages = records.messages.filter(
               (m) => m.role === "assistant" && m.runId === latestRun.id && m.text.trim().length > 0,
@@ -2506,7 +2552,9 @@ const reconcileSingleTaskSession = Effect.fn("BotvisChatBridge.reconcileSingleTa
               cp,
               task.id,
               "done",
-              "Reconciled from manually retried host thread",
+              isSameRunRecovered
+                ? "Reconciled from recovered host thread"
+                : "Reconciled from manually retried host thread",
               summary,
               undefined,
               { threadId: rawThreadId, runId: String(latestRun.id) },

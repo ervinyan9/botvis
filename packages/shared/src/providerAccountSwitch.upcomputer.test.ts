@@ -517,6 +517,42 @@ describe("summarizeProviderAccountQuotaWindows", () => {
         resetsAt: "2026-12-10T12:00:00.000Z",
       },
     ]);
+
+    const tiedExhausted = makeProvider({
+      instanceId: "antigravity_tied",
+      driver: ProviderDriverKind.make("antigravity"),
+      usageLimits: {
+        checkedAt: "2026-12-04T11:55:00.000Z",
+        windows: [
+          {
+            id: "gemini-weekly",
+            kind: "weekly",
+            label: "Gemini · Weekly",
+            usedPercent: 100,
+            windowDurationMins: 10080,
+          },
+          {
+            id: "3p-weekly",
+            kind: "weekly",
+            label: "Claude & GPT (shared) · Weekly",
+            usedPercent: 100,
+            windowDurationMins: 10080,
+            resetsAt: "2026-12-08T14:00:00.000Z",
+          },
+        ],
+      },
+    });
+    expect(summarizeProviderAccountQuotaWindows(tiedExhausted, NOW)).toEqual([
+      {
+        exhausted: true,
+        usedPercent: 100,
+        remainingPercent: 0,
+        windowKind: "weekly",
+        windowDurationMins: 10080,
+        windowLabel: "Claude & GPT (shared) · Weekly",
+        resetsAt: "2026-12-08T14:00:00.000Z",
+      },
+    ]);
   });
 
   it("treats server-reported rateLimitedUntil as exhausted even without exhausted usageLimits windows", () => {

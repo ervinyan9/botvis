@@ -17,13 +17,18 @@ import {
   FolderOpenIcon,
   Loader2Icon,
   MessagesSquareIcon,
+  PanelLeftOpenIcon,
   PinIcon,
   PinOffIcon,
   PlusIcon,
   SearchIcon,
 } from "lucide-react";
 
-import { SidebarCompactTooltip, useSidebarCompact } from "~/adaptiveSidebar/adaptiveSidebar";
+import {
+  expandCompactSidebar,
+  SidebarCompactTooltip,
+  useSidebarCompact,
+} from "~/adaptiveSidebar/adaptiveSidebar";
 import { openCommandPalette } from "~/commandPaletteBus";
 import { clearSessionNavStack } from "~/state/sessionNavStack";
 import {
@@ -47,7 +52,6 @@ import {
 } from "~/components/ui/dialog";
 import { Input } from "~/components/ui/input";
 import { ScrollArea } from "~/components/ui/scroll-area";
-import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "~/components/ui/sidebar";
 import { SidebarInboxButton, SidebarVersionBadge } from "~/components/sidebar/SidebarVersionBadge";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { isElectron } from "~/env";
@@ -107,6 +111,7 @@ import {
 } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
 import { conversationIdForHostThread } from "../scheduledTasksAdapter.ts";
+import { getSilentScheduleConversationIds } from "@t3tools/client-runtime/state/task-run-badges";
 import { resolveActiveConversationForBot } from "./botLiveStatus.logic.ts";
 import { useAllUnifiedSessions } from "./useAllUnifiedSessions.ts";
 import { useLiveBotRoster } from "./useLiveBotRoster.ts";
@@ -213,6 +218,7 @@ function BotvisBotsSidebarSection() {
   const compact = useSidebarCompact();
   const {
     allSessionsDialogOpen,
+    botSettingsOpen,
     eventVersion,
     localBotReadState,
     selectedBotId,
@@ -424,7 +430,10 @@ function BotvisBotsSidebarSection() {
     const clickedBot = bots.find((entry) => entry.id === botId);
     const currentConvId = selectedConversationByBot[botId] ?? null;
     const isAlreadyViewingBot =
-      pathname === "/botvis" && workspaceMode === "bot" && selectedBotId === botId;
+      pathname === "/botvis" &&
+      workspaceMode === "bot" &&
+      !botSettingsOpen &&
+      selectedBotId === botId;
     const activeConvIdOnScreen = isAlreadyViewingBot
       ? (currentConvId ??
         pickConversationForBot(conversations, botId, null, { botName: clickedBot?.name }))
@@ -436,6 +445,7 @@ function BotvisBotsSidebarSection() {
       currentConversationId: currentConvId,
       activeConversationId: activeConvIdOnScreen,
       threadLastVisitedAtById,
+      silentConversationIds: getSilentScheduleConversationIds(),
     });
     const scopedReadConvId = targetConvId ?? currentConvId;
     markReadNow(
@@ -911,131 +921,190 @@ function BotvisBotsSidebarSection() {
     return { botsByGroupId: grouped, ungroupedBots: ungrouped };
   }, [layout.botGroupById, layout.groups, listBots]);
 
-  const orderedCompactBots = useMemo(() => [...pinnedBots, ...listBots], [listBots, pinnedBots]);
   const hasCustomBots = useMemo(() => bots.some((bot) => bot.id !== DEFAULT_BOT_ID), [bots]);
+  const hasMacTrafficLights =
+    isElectron && typeof navigator !== "undefined" && isMacPlatform(navigator.platform);
 
   if (compact) {
+    const renderCompactBotTile = (bot: BotRosterItem, hero = false) => {
+      const active = isOnBotWorkspace && selectedBotId === bot.id;
+      const isUnread = isBotCompletionUnread(bot, localBotReadState[bot.id]);
+      const status = resolveBotSidebarStatus(bot, t, { isUnread });
+      const tooltipLabel = status.fullLabel ? `${bot.name} · ${status.fullLabel}` : bot.name;
+      return (
+        <SidebarCompactTooltip key={bot.id} label={tooltipLabel}>
+          <button
+            type="button"
+            aria-label={tooltipLabel}
+            data-track={`nav.bot.${bot.id}`}
+            data-bot-status={status.kind}
+            data-bot-interactive=""
+            data-active={active ? "true" : undefined}
+            onClick={() => openBot(bot.id)}
+            onContextMenu={(event) => void handleBotContextMenu(event, bot)}
+            className={cn(
+              "relative flex w-full cursor-pointer select-none items-center justify-center rounded-xl transition-[background-color,box-shadow,transform] duration-150 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:scale-95",
+              hero ? "h-10" : "h-9",
+              active
+                ? "bg-foreground/[0.09] text-sidebar-foreground ring-1 ring-inset ring-sidebar-border/85 dark:bg-white/[0.12]"
+                : "text-sidebar-foreground/85 hover:bg-sidebar-row-hover/80 hover:text-sidebar-foreground",
+            )}
+          >
+            <span className="relative inline-flex items-center justify-center">
+              <BotvisBotAvatar
+                avatar={bot.avatar}
+                botId={bot.id}
+                state={resolveBotCharacterState(bot)}
+                active={active}
+                size={hero ? 30 : 26}
+                decorative
+              />
+              {status.kind === "running" || status.kind === "waiting" ? (
+                <BotActivityDot
+                  kind={status.kind}
+                  className="absolute -top-0.5 -right-0.5 rounded-full ring-2 ring-sidebar"
+                />
+              ) : status.kind === "attention" ? (
+                <span
+                  aria-hidden="true"
+                  className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-[var(--botvis-signal,#e54826)] ring-2 ring-sidebar"
+                />
+              ) : status.kind === "unread" ? (
+                <span
+                  aria-hidden="true"
+                  className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-emerald-500 ring-2 ring-sidebar"
+                />
+              ) : null}
+            </span>
+          </button>
+        </SidebarCompactTooltip>
+      );
+    };
+
+    const allSessionsCompactLabel = allSessionsStatus.fullLabel
+      ? `${t("All Sessions", "全部会话")} · ${allSessionsStatus.fullLabel}`
+      : t("All Sessions", "全部会话");
+
     return (
-      <div className="flex flex-col items-center gap-1 py-1" data-botvis-sidebar-bots="">
-        <SidebarMenu>
-          <SidebarMenuItem>
+      <div
+        className="flex min-h-0 flex-1 flex-col overflow-hidden"
+        data-botvis-sidebar-bots=""
+        data-botvis-sidebar-compact=""
+        onContextMenu={(event) => void handleSidebarPanelContextMenu(event)}
+      >
+        {/* Fixed 2×2 quick-action dock below the macOS traffic-lights clearance */}
+        <div
+          data-botvis-compact-dock=""
+          className={cn(
+            "shrink-0 border-b border-sidebar-border/60 px-1.5 pb-2",
+            hasMacTrafficLights ? "pt-0.5" : "pt-2",
+          )}
+        >
+          <div className="grid grid-cols-2 gap-1">
+            <SidebarCompactTooltip label={gt("Toggle main sidebar")}>
+              <button
+                type="button"
+                aria-label={gt("Toggle main sidebar")}
+                data-track="sidebar.expand"
+                onClick={expandCompactSidebar}
+                className="inline-flex h-8 w-full cursor-pointer items-center justify-center rounded-lg border border-sidebar-border/60 bg-sidebar-row-hover/35 text-sidebar-muted-foreground transition-[background-color,border-color,color,transform] duration-150 outline-none hover:border-sidebar-border hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:scale-95"
+              >
+                <PanelLeftOpenIcon className="size-3.5" />
+              </button>
+            </SidebarCompactTooltip>
             <SidebarCompactTooltip
               label={t("Search Bots, projects, threads...", "搜索 Bot、项目、会话...")}
             >
-              <SidebarMenuButton
-                data-track="sidebar.botvis.search"
-                size="icon"
+              <button
+                type="button"
                 aria-label={t("Search", "搜索")}
+                data-track="sidebar.botvis.search"
                 onClick={() => openCommandPalette()}
+                className="inline-flex h-8 w-full cursor-pointer items-center justify-center rounded-lg border border-sidebar-border/60 bg-sidebar-row-hover/35 text-sidebar-muted-foreground transition-[background-color,border-color,color,transform] duration-150 outline-none hover:border-sidebar-border hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:scale-95"
               >
-                <SearchIcon className="size-4 text-sidebar-muted-foreground" />
-              </SidebarMenuButton>
+                <SearchIcon className="size-3.5" />
+              </button>
             </SidebarCompactTooltip>
-          </SidebarMenuItem>
-          <SidebarMenuItem>
-            <SidebarCompactTooltip
-              label={
-                allSessionsStatus.fullLabel
-                  ? `${t("All Sessions", "全部会话")} · ${allSessionsStatus.fullLabel}`
-                  : t("All Sessions", "全部会话")
-              }
-            >
-              <SidebarMenuButton
+            <SidebarCompactTooltip label={allSessionsCompactLabel}>
+              <button
+                type="button"
+                aria-label={allSessionsCompactLabel}
                 data-botvis-all-sessions-trigger=""
                 data-track="sidebar.botvis.all_sessions"
                 data-bot-status={allSessionsStatus.kind}
                 data-active={allSessionsDialogOpen ? "true" : undefined}
-                isActive={allSessionsDialogOpen}
-                size="icon"
-                aria-label={t("All Sessions", "全部会话")}
                 onClick={openBotvisAllSessionsDialog}
+                className={cn(
+                  "relative inline-flex h-8 w-full cursor-pointer items-center justify-center rounded-lg border transition-[background-color,border-color,color,transform] duration-150 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:scale-95",
+                  allSessionsDialogOpen
+                    ? "border-sidebar-foreground/25 bg-foreground/[0.09] text-sidebar-foreground dark:bg-white/[0.12]"
+                    : "border-sidebar-border/60 bg-sidebar-row-hover/35 text-sidebar-muted-foreground hover:border-sidebar-border hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
+                )}
               >
-                <span className="relative inline-flex items-center justify-center">
-                  <MessagesSquareIcon className="size-4 text-sidebar-muted-foreground" />
-                  {allSessionsStatus.kind === "running" || allSessionsStatus.kind === "waiting" ? (
-                    <BotActivityDot
-                      kind={allSessionsStatus.kind}
-                      className="absolute -top-1 -right-1 rounded-full ring-2 ring-sidebar"
-                    />
-                  ) : allSessionsStatus.kind === "attention" ? (
-                    <span
-                      aria-hidden="true"
-                      className="absolute -top-1 -right-1 size-2 rounded-full bg-[var(--botvis-signal,#e54826)] ring-2 ring-sidebar"
-                    />
-                  ) : allSessionsStatus.kind === "unread" ? (
-                    <span
-                      aria-hidden="true"
-                      className="absolute -top-1 -right-1 size-2 rounded-full bg-sky-500 ring-2 ring-sidebar"
-                    />
-                  ) : null}
-                </span>
-              </SidebarMenuButton>
+                <MessagesSquareIcon className="size-3.5" />
+                {allSessionsStatus.kind === "running" || allSessionsStatus.kind === "waiting" ? (
+                  <BotActivityDot
+                    kind={allSessionsStatus.kind}
+                    className="absolute top-1 right-1 rounded-full ring-2 ring-sidebar"
+                  />
+                ) : allSessionsStatus.kind === "attention" ? (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-1 right-1 size-1.5 rounded-full bg-[var(--botvis-signal,#e54826)] ring-2 ring-sidebar"
+                  />
+                ) : allSessionsStatus.kind === "unread" ? (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-1 right-1 size-1.5 rounded-full bg-emerald-500 ring-2 ring-sidebar"
+                  />
+                ) : null}
+              </button>
             </SidebarCompactTooltip>
-          </SidebarMenuItem>
-          {orderedCompactBots.map((bot) => {
-            const active = isOnBotWorkspace && selectedBotId === bot.id;
-            const isUnread = isBotCompletionUnread(bot, localBotReadState[bot.id]);
-            const status = resolveBotSidebarStatus(bot, t, { isUnread });
-            const tooltipLabel = status.compactLabel
-              ? `${bot.name} · ${status.compactLabel}`
-              : bot.name;
-            return (
-              <SidebarMenuItem key={bot.id}>
-                <SidebarCompactTooltip label={tooltipLabel}>
-                  <SidebarMenuButton
-                    data-track={`nav.bot.${bot.id}`}
-                    data-bot-status={status.kind}
-                    data-bot-interactive=""
-                    data-active={active ? "true" : undefined}
-                    isActive={active}
-                    size="icon"
-                    className={
-                      active
-                        ? "bg-foreground/[0.1]! text-sidebar-foreground dark:bg-white/[0.12]!"
-                        : undefined
-                    }
-                    onClick={() => openBot(bot.id)}
-                    onContextMenu={(event) => void handleBotContextMenu(event, bot)}
-                  >
-                    <span className="relative inline-flex items-center justify-center">
-                      <BotvisBotAvatar
-                        avatar={bot.avatar}
-                        botId={bot.id}
-                        state={resolveBotCharacterState(bot)}
-                        active={active}
-                        size={28}
-                        decorative
-                      />
-                      {status.kind === "running" || status.kind === "waiting" ? (
-                        <BotActivityDot
-                          kind={status.kind}
-                          className="absolute -top-0.5 -right-0.5 ring-2 ring-sidebar rounded-full"
-                        />
-                      ) : status.kind === "attention" ? (
-                        <span
-                          aria-hidden="true"
-                          className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-amber-500 ring-2 ring-sidebar"
-                        />
-                      ) : status.kind === "unread" ? (
-                        <span
-                          aria-hidden="true"
-                          className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-emerald-500 ring-2 ring-sidebar"
-                        />
-                      ) : null}
-                    </span>
-                  </SidebarMenuButton>
-                </SidebarCompactTooltip>
-              </SidebarMenuItem>
-            );
-          })}
-          <SidebarMenuItem>
+            <SidebarInboxButton variant="compact-tile" />
+          </div>
+        </div>
+
+        {/* Independently scrollable 2-column Bot avatar rail */}
+        <ScrollArea
+          hideScrollbars
+          scrollFade
+          scrollFadePadding={false}
+          viewportTabIndex={-1}
+          className="h-auto min-h-0 flex-1 [&>[data-slot=scroll-area-viewport]]:[--fade-size:0.75rem]"
+        >
+          <div className="flex flex-col px-1.5 py-2" data-botvis-compact-bot-grid="">
+            {pinnedBots.length > 0 ? (
+              <div
+                className={cn(pinnedBots.length === 1 ? "flex flex-col" : "grid grid-cols-2 gap-1")}
+                data-botvis-compact-pinned=""
+              >
+                {pinnedBots.map((bot) => renderCompactBotTile(bot, pinnedBots.length === 1))}
+              </div>
+            ) : null}
+
+            {pinnedBots.length > 0 && listBots.length > 0 ? (
+              <div aria-hidden="true" className="mx-1.5 my-1.5 h-px bg-sidebar-border/60" />
+            ) : null}
+
+            {listBots.length > 0 ? (
+              <div className="grid grid-cols-2 gap-1" data-botvis-compact-list="">
+                {listBots.map((bot) => renderCompactBotTile(bot, false))}
+              </div>
+            ) : null}
+
             <SidebarCompactTooltip label={t("New Bot", "新建 Bot")}>
-              <SidebarMenuButton data-track="nav.botvis.new_bot" size="icon" onClick={createBot}>
-                <PlusIcon className="size-4 text-sidebar-muted-foreground" />
-              </SidebarMenuButton>
+              <button
+                type="button"
+                aria-label={t("New Bot", "新建 Bot")}
+                data-track="nav.botvis.new_bot"
+                onClick={createBot}
+                className="mt-1.5 inline-flex h-8 w-full cursor-pointer items-center justify-center rounded-lg border border-dashed border-sidebar-border/75 text-sidebar-muted-foreground transition-[background-color,border-color,color,transform] duration-150 outline-none hover:border-sidebar-border hover:bg-sidebar-row-hover/70 hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:scale-95"
+              >
+                <PlusIcon className="size-3.5" />
+              </button>
             </SidebarCompactTooltip>
-          </SidebarMenuItem>
-        </SidebarMenu>
+          </div>
+        </ScrollArea>
         {allDialogs}
       </div>
     );
@@ -1462,9 +1531,6 @@ function BotvisBotsSidebarSection() {
     );
   };
 
-  const hasMacTrafficLights =
-    isElectron && typeof navigator !== "undefined" && isMacPlatform(navigator.platform);
-
   return (
     <div
       className="flex min-h-0 flex-1 flex-col overflow-hidden"
@@ -1636,10 +1702,10 @@ function BotvisBotsSidebarSection() {
           })()}
         </div>
 
-        {/* Compact Pinned Bots Grid (3 columns, fixed above the scrollable bot list) */}
+        {/* Adaptive Pinned Bots Grid (auto-fills columns by sidebar width, fixed above the scrollable bot list) */}
         {pinnedBots.length > 0 ? (
           <div
-            className="grid grid-cols-3 gap-x-1 gap-y-1.5 px-2.5 pt-1 pb-2"
+            className="grid grid-cols-[repeat(auto-fill,minmax(4.5rem,1fr))] gap-x-1 gap-y-1.5 px-2.5 pt-1 pb-2"
             data-botvis-pinned-grid=""
           >
             {pinnedBots.map((bot) => {
@@ -1706,7 +1772,7 @@ function BotvisBotsSidebarSection() {
                     clearDragState();
                   }}
                   onDragEnd={clearDragState}
-                  className={`group/pinned-bot relative ${isDraggingPinned ? "opacity-45" : ""}`}
+                  className={`group/pinned-bot relative min-w-0 ${isDraggingPinned ? "opacity-45" : ""}`}
                   onContextMenu={(event) => void handleBotContextMenu(event, bot)}
                 >
                   {pinnedDropPos === "before" ? (

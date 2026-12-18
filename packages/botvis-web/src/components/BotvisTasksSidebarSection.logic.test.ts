@@ -1283,10 +1283,14 @@ describe("BotvisTasksSidebarSection.logic", () => {
       now: new Date("2026-12-11T10:00:00.000Z"),
     });
 
-    // Under Schedules tree, all 4 runs remain visible for inspection.
+    // Under Schedules tree, all 4 runs remain visible for inspection,
+    // while silent running checks do not inflate runningCount.
     expect(scheduleGroups).toHaveLength(1);
     expect(scheduleGroups[0]?.notifyPolicy).toBe("on_report");
     expect(scheduleGroups[0]?.runs).toHaveLength(4);
+    expect(scheduleGroups[0]?.runningCount).toBe(0);
+    expect(scheduleGroups[0]?.approvalCount).toBe(1);
+    expect(scheduleGroups[0]?.failedCount).toBe(1);
 
     // Visible Runs list excludes silent running & silent completed runs, but keeps approval & failed.
     const visibleRuns = allRuns.filter((run) => !isTaskRunSilenced(run));

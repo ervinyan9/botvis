@@ -410,19 +410,22 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
           yield* resolveBotvisTurnContext(cp, ask("fact", "记住：部署使用蓝绿切换"));
           const plain = yield* resolveBotvisTurnContext(cp, ask("plain", "你好", next.id));
           expect(plain.text).toContain("用中文写周报");
-          expect(plain.text).not.toContain("蓝绿切换");
+          // Unmatched on-demand memory appears in the passive scope index (not Relevant memories).
+          expect(plain.text).toContain("[Other memories in scope ·");
+          expect(plain.text).not.toContain("[Relevant memories ·");
           const match = yield* resolveBotvisTurnContext(cp, {
             ...ask("query", "帮我发布版本", next.id),
             deliveredMarker: plain.marker!,
           });
+          expect(match.update).toContain("[Relevant memories ·");
           expect(match.update).toContain("蓝绿切换");
           expect(match.update).not.toContain("用中文写周报");
           const cleared = yield* resolveBotvisTurnContext(cp, {
             ...ask("clear", "你好", next.id),
             deliveredMarker: match.marker!,
           });
-          expect(cleared.update).toContain("No additional");
-          expect(cleared.text).not.toContain("蓝绿切换");
+          expect(cleared.update).toContain("[Other memories in scope ·");
+          expect(cleared.text).not.toContain("[Relevant memories ·");
           const citations = cp.store.inbox.listThreadTurnContexts(`botvis:conv:${next.id}`);
           expect(
             citations.find((row) => row.messageId === "plain")?.citations?.map((c) => c.content),
@@ -465,7 +468,7 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
             botId: bot.id,
             scope: "bot",
             summary: "签名流程",
-            content: "正文".repeat(501) + "仅详情可见",
+            content: "正文".repeat(2001) + "仅详情可见",
             sourceRef: "ops",
             contentRef: "inline:ops",
             topics: ["发布/商店", "发布/手机"],
@@ -487,15 +490,21 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
           expect(related.items).toMatchObject([{ id: note.id }]);
           const page = yield* lookupThreadMemories(cp, threadId, { kind: "read", id: note.id });
           expect(page).toMatchObject({
-            nextOffset: 1000,
-            items: [{ content: "正文".repeat(500) }],
+            nextOffset: 4000,
+            items: [{ content: "正文".repeat(2000) }],
           });
           const tail = yield* lookupThreadMemories(cp, threadId, {
             kind: "read",
             id: note.id,
-            offset: 1000,
+            offset: 4000,
           });
           expect(tail.items).toMatchObject([{ content: "正文仅详情可见" }]);
+          const batch = yield* lookupThreadMemories(cp, threadId, {
+            kind: "read",
+            ids: [note.id, hidden.id],
+          });
+          expect(batch.items).toHaveLength(1);
+          expect(batch.items[0]).toMatchObject({ id: note.id, truncated: true });
           cp.store.governance.deleteBotMemory(note.id);
           expect(
             (yield* lookupThreadMemories(cp, threadId, { kind: "read", id: note.id })).items,

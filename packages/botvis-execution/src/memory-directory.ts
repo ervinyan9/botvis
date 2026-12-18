@@ -8,10 +8,17 @@ import { memoryConnections } from "./memory-recall.ts";
 import type { MemoryGraphHit } from "./memory-graph.ts";
 import type { BotMemoryEntry } from "./types.ts";
 
+export const READ_MEMORY_PAGE_CHARS = 4000;
+
 export type MemoryLookup =
   | { kind: "list"; parent?: string | undefined; offset?: number | undefined }
   | { kind: "topic"; topic: string; offset?: number | undefined }
-  | { kind: "read"; id: string; offset?: number | undefined }
+  | {
+      kind: "read";
+      id?: string | undefined;
+      ids?: ReadonlyArray<string> | undefined;
+      offset?: number | undefined;
+    }
   | {
       kind: "related";
       entityId?: string | undefined;
@@ -36,23 +43,48 @@ export function lookupMemories(
       ? request.offset
       : 0;
   if (request.kind === "read") {
-    const memory = entries.find((m) => m.id === request.id);
-    if (!memory) return { items: [] };
-    const text = memory.content ?? memory.summary ?? memory.contentRef;
-    const content = text.slice(offset, offset + 1000);
-    return {
-      items: [
-        {
-          id: memory.id,
-          scope: memory.scope,
-          projectId: memory.projectId,
-          topics: effectiveMemoryTopics(memory),
-          content,
-          updatedAt: memory.updatedAt,
-        },
-      ],
-      ...(offset + content.length < text.length ? { nextOffset: offset + content.length } : {}),
-    };
+    const requestedIds = request.ids?.length
+      ? [...new Set(request.ids.map((id) => id.trim()).filter(Boolean))].slice(0, 8)
+      : request.id?.trim()
+        ? [request.id.trim()]
+        : [];
+    if (requestedIds.length === 0) return { items: [] };
+    if (requestedIds.length === 1) {
+      const memory = entries.find((m) => m.id === requestedIds[0]);
+      if (!memory) return { items: [] };
+      const text = memory.content ?? memory.summary ?? memory.contentRef;
+      const content = text.slice(offset, offset + READ_MEMORY_PAGE_CHARS);
+      return {
+        items: [
+          {
+            id: memory.id,
+            scope: memory.scope,
+            projectId: memory.projectId,
+            topics: effectiveMemoryTopics(memory),
+            content,
+            updatedAt: memory.updatedAt,
+          },
+        ],
+        ...(offset + content.length < text.length ? { nextOffset: offset + content.length } : {}),
+      };
+    }
+    const items = [];
+    for (const id of requestedIds) {
+      const memory = entries.find((m) => m.id === id);
+      if (!memory) continue;
+      const text = memory.content ?? memory.summary ?? memory.contentRef;
+      const content = text.slice(0, READ_MEMORY_PAGE_CHARS);
+      items.push({
+        id: memory.id,
+        scope: memory.scope,
+        projectId: memory.projectId,
+        topics: effectiveMemoryTopics(memory),
+        content,
+        ...(content.length < text.length ? { truncated: true } : {}),
+        updatedAt: memory.updatedAt,
+      });
+    }
+    return { items };
   }
   const prefix =
     request.kind === "topic" ? request.topic : request.kind === "list" ? request.parent : undefined;

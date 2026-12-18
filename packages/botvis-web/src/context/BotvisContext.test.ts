@@ -3,6 +3,12 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import {
   clearBotvisChatReturnTarget,
   consumeBotvisChatReturnTarget,
+  getBotvisStoreSnapshot,
+  openBotvisAllSessionsDialog,
+  openBotvisAttentionDrawer,
+  openBotvisBotSettings,
+  openBotvisScheduleDrawer,
+  openBotvisTaskDrawer,
   resetBotvisNavigationStateForTest,
   selectBotvisBot,
   selectBotvisConversation,
@@ -106,5 +112,60 @@ describe("BotvisContext navigation return target", () => {
     } finally {
       unsubscribe();
     }
+  });
+
+  it("closes bot settings and detail drawers when switching to another bot or re-selecting the active bot", () => {
+    resetBotvisNavigationStateForTest();
+
+    openBotvisBotSettings("bot-1", "defaults");
+    openBotvisTaskDrawer("task-sub-1");
+    openBotvisScheduleDrawer("sched-1");
+    openBotvisAttentionDrawer();
+    openBotvisAllSessionsDialog();
+    expect(getBotvisStoreSnapshot().botSettingsOpen).toBe(true);
+    expect(getBotvisStoreSnapshot().activeTaskId).toBe("task-sub-1");
+    expect(getBotvisStoreSnapshot().activeScheduleTarget).toEqual({
+      kind: "botvis",
+      scheduleId: "sched-1",
+    });
+
+    // Switching to another bot must land directly in chat view with drawers dismissed.
+    selectBotvisBot("bot-2");
+    const afterSwitch = getBotvisStoreSnapshot();
+    expect(afterSwitch.selectedBotId).toBe("bot-2");
+    expect(afterSwitch.workspaceMode).toBe("bot");
+    expect(afterSwitch.botSettingsOpen).toBe(false);
+    expect(afterSwitch.activeTaskId).toBeNull();
+    expect(afterSwitch.activeScheduleTarget).toBeNull();
+    expect(afterSwitch.attentionDrawerOpen).toBe(false);
+    expect(afterSwitch.allSessionsDialogOpen).toBe(false);
+
+    // Re-selecting the same bot while on its settings page also returns to chat.
+    openBotvisBotSettings("bot-2", "tasks");
+    selectBotvisBot("bot-2");
+    expect(getBotvisStoreSnapshot().botSettingsOpen).toBe(false);
+
+    // Inline settings save can explicitly preserve settings view.
+    openBotvisBotSettings("bot-2", "defaults");
+    selectBotvisBot("bot-2", { keepSettingsOpen: true });
+    expect(getBotvisStoreSnapshot().botSettingsOpen).toBe(true);
+  });
+
+  it("closes bot settings when consuming a chat return target", () => {
+    resetBotvisNavigationStateForTest();
+
+    openBotvisBotSettings("bot-1", "schedules");
+    setBotvisChatReturnTarget({
+      kind: "bot",
+      botId: "bot-1",
+      conversationId: "conv-1",
+    });
+    setBotvisWorkspaceMode("tasks");
+
+    consumeBotvisChatReturnTarget();
+    const snap = getBotvisStoreSnapshot();
+    expect(snap.workspaceMode).toBe("bot");
+    expect(snap.botSettingsOpen).toBe(false);
+    expect(snap.selectedBotId).toBe("bot-1");
   });
 });

@@ -1682,6 +1682,28 @@ describe("botvis MCP tools & clean prompt builders", () => {
             );
             expect(taskSave.isError).toBe(false);
 
+            // Long checklists/manuals saved as always fold automatically to on_demand for progressive recall
+            const longSave = yield* invoke(
+              "botvis_save_memory",
+              {
+                content: "视频制作重点项目清单：" + "项目详细说明与渠道规范。".repeat(25),
+                category: "constraint",
+                recallMode: "always",
+                summary: "视频制作重点项目清单",
+                topics: ["Video/Scope"],
+              },
+              botThreadId,
+            );
+            expect(longSave.isError).toBe(false);
+            const longPayload = JSON.parse((longSave.content[0] as { text: string }).text) as {
+              status: string;
+              note?: string;
+              memory: { recallMode: string };
+            };
+            expect(longPayload.status).toBe("saved");
+            expect(longPayload.memory.recallMode).toBe("on_demand");
+            expect(longPayload.note).toContain("on_demand");
+
             // 6. Rejects secrets, locked edits/forgets, plan mode, subagents, and webhooks
             const secretRes = yield* invoke(
               "botvis_save_memory",

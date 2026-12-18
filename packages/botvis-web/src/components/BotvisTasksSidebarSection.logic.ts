@@ -1,6 +1,7 @@
 import {
   buildTaskRunsReadBatch,
   getTaskRunActivityAt,
+  isTaskRunSilenced,
   isTaskRunUnread,
   isTaskRunWithinRetentionWindow,
   TASK_RUN_RETENTION_DAYS,
@@ -601,9 +602,10 @@ function buildScheduleGroupSummary(input: {
   let todayFailedCount = 0;
 
   for (const run of input.runs) {
+    const silenced = isTaskRunSilenced(run);
     if (run.needsApproval || run.needsInput) approvalCount += 1;
-    else if (run.status === "running" || run.status === "pending") runningCount += 1;
     else if (run.status === "failed") failedCount += 1;
+    else if (!silenced && (run.status === "running" || run.status === "pending")) runningCount += 1;
     else if (run.status === "completed") completedCount += 1;
 
     const ms = parseIsoMs(run.scheduledAt);

@@ -462,7 +462,7 @@ export function BotAllSessionsDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogPopup className="max-w-2xl" data-botvis-all-sessions-dialog="">
+      <DialogPopup className="max-w-4xl xl:max-w-5xl" data-botvis-all-sessions-dialog="">
         <DialogHeader>
           <div className="flex items-center gap-2 pr-6">
             <MessagesSquareIcon className="size-4 text-muted-foreground" />

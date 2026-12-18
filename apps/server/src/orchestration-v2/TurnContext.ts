@@ -42,6 +42,8 @@ export interface TurnContextNotice {
   readonly title: string;
   readonly message: string;
   readonly detail?: string;
+  /** Defaults to `"error"` (retryable failure card); `"info"` renders as a non-blocking `system_notice`. */
+  readonly severity?: "error" | "info";
 }
 type Resolver = (input: TurnContextInput) => Effect.Effect<TurnContext, Error>;
 const resolvers: Resolver[] = [];

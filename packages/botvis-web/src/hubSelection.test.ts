@@ -8,6 +8,7 @@ import {
   DEFAULT_BOT_ID,
   DEFAULT_CONVERSATION_ID,
   getHiddenBotConversations,
+  getPriorityBotConversations,
   getVisibleBotConversations,
   isScheduleChildConversationId,
   pickConversationForBot,
@@ -110,10 +111,18 @@ describe("resolveHubSelection", () => {
     });
   });
 
-  it("keeps current, busy and unread tabs and folds read conversations back into history", () => {
-    const sorted = ["main", "read", "busy", "queued", "approval", "done", "conv_sched_result"].map(
-      (id) => makeConv(id, "bot-ops"),
-    );
+  it("keeps unclosed regular tabs plus selected, busy and unread tabs eligible while folding closed and idle scheduled tabs into history", () => {
+    const sorted = [
+      "main",
+      "read",
+      "closed_read",
+      "busy",
+      "queued",
+      "approval",
+      "done",
+      "conv_sched_result",
+      "conv_sched_idle",
+    ].map((id) => makeConv(id, "bot-ops"));
     const statuses = new Map([
       ["busy", "running"],
       ["queued", "waiting"],
@@ -121,10 +130,22 @@ describe("resolveHubSelection", () => {
       ["done", "unread"],
       ["conv_sched_result", "unread"],
     ] as const);
-    const closed = new Set(["busy"]);
+    const closed = new Set(["busy", "closed_read"]);
     const tabs = (selected: string | null) =>
       getVisibleBotConversations(sorted, closed, selected, statuses);
+    const priorityTabs = (selected: string | null) =>
+      getPriorityBotConversations(sorted, closed, selected, statuses);
+
     expect(tabs("read").map((c) => c.id)).toEqual([
+      "main",
+      "read",
+      "busy",
+      "queued",
+      "approval",
+      "done",
+      "conv_sched_result",
+    ]);
+    expect(priorityTabs("read").map((c) => c.id)).toEqual([
       "read",
       "busy",
       "queued",
@@ -135,12 +156,19 @@ describe("resolveHubSelection", () => {
     statuses.delete("done");
     expect(tabs("done").map((c) => c.id)).toContain("done");
     expect(getHiddenBotConversations(sorted, tabs("busy")).map((c) => c.id)).toEqual([
-      "main",
-      "read",
-      "done",
+      "closed_read",
+      "conv_sched_idle",
     ]);
     closed.add("conv_sched_result");
-    expect(tabs(null).map((c) => c.id)).toEqual(["busy", "queued", "approval"]);
+    expect(priorityTabs(null).map((c) => c.id)).toEqual(["busy", "queued", "approval"]);
+    expect(tabs(null).map((c) => c.id)).toEqual([
+      "main",
+      "read",
+      "busy",
+      "queued",
+      "approval",
+      "done",
+    ]);
   });
 
   it("orders the main conversation first and falls back to the most recent available chat", () => {
@@ -234,7 +262,7 @@ describe("resolveHubSelection", () => {
     expect(pickConversationForBot(convs, "bot-ops", childId)).toBe(childId);
     expect(
       getVisibleBotConversations(sorted, new Set(), childId, new Map()).map((c) => c.id),
-    ).toEqual([childId]);
+    ).toEqual(["conv-main", childId]);
     expect(
       pickConversationForBot(convs, "bot-ops", null, {
         conversationStatusById: new Map([[childId, "unread"]]),
@@ -297,6 +325,17 @@ describe("resolveHubSelection", () => {
     expect(hidden.map((c) => c.id)).toEqual([
       "conv-closed-active",
       "conv_sched_task-1",
+      "conv-closed-idle",
+    ]);
+
+    const hiddenWithoutSilent = getHiddenBotConversations(
+      sortedWithClosed,
+      visibleIdle,
+      { "conv-closed-active": "2026-12-08T01:00:00Z" },
+      new Set(["conv_sched_task-1"]),
+    );
+    expect(hiddenWithoutSilent.map((c) => c.id)).toEqual([
+      "conv-closed-active",
       "conv-closed-idle",
     ]);
   });

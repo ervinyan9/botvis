@@ -73,8 +73,11 @@ import {
   ChevronDownIcon,
   FolderIcon,
   ListFilterIcon,
+  PanelLeftOpenIcon,
   PlusIcon,
+  SearchIcon,
   SettingsIcon,
+  SquarePenIcon,
 } from "lucide-react";
 import {
   useEffect,
@@ -307,7 +310,12 @@ import {
   SidebarThreadFilterBar,
   SidebarThreadFilterFooter,
 } from "../sidebarThreadsFilter/SidebarThreadFilterBar";
-import { useSidebarCompact } from "../adaptiveSidebar/adaptiveSidebar";
+import {
+  expandCompactSidebar,
+  SidebarCompactTooltip,
+  useSidebarCompact,
+} from "../adaptiveSidebar/adaptiveSidebar";
+import { ScrollArea } from "./ui/scroll-area";
 import {
   clearSidebarProjectLocate,
   usePendingSidebarProjectLocate,
@@ -4909,13 +4917,141 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       )}
     </SidebarContent>
   );
+  const hasMacTrafficLights =
+    isElectron && typeof navigator !== "undefined" && isMacPlatform(navigator.platform);
+  const compactBotvisProjectsRail =
+    isBotvisProjectsView && sidebarCompact ? (
+      <div
+        ref={sidebarContentRef}
+        className="flex min-h-0 flex-1 flex-col overflow-hidden"
+        data-botvis-projects-compact=""
+      >
+        <div
+          className={cn(
+            "shrink-0 border-b border-sidebar-border/60 px-1.5 pb-2",
+            hasMacTrafficLights ? "pt-0.5" : "pt-2",
+          )}
+        >
+          <div className="grid grid-cols-2 gap-1">
+            <SidebarCompactTooltip label={gt("Toggle main sidebar")}>
+              <button
+                type="button"
+                aria-label={gt("Toggle main sidebar")}
+                data-track="sidebar.expand"
+                onClick={expandCompactSidebar}
+                className="inline-flex h-8 w-full cursor-pointer items-center justify-center rounded-lg border border-sidebar-border/60 bg-sidebar-row-hover/35 text-sidebar-muted-foreground transition-[background-color,border-color,color,transform] duration-150 outline-none hover:border-sidebar-border hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:scale-95"
+              >
+                <PanelLeftOpenIcon className="size-3.5" />
+              </button>
+            </SidebarCompactTooltip>
+            <SidebarCompactTooltip label={gt("Search")}>
+              <button
+                type="button"
+                aria-label={gt("Search")}
+                data-track="sidebar.search"
+                onClick={() => openCommandPalette()}
+                className="inline-flex h-8 w-full cursor-pointer items-center justify-center rounded-lg border border-sidebar-border/60 bg-sidebar-row-hover/35 text-sidebar-muted-foreground transition-[background-color,border-color,color,transform] duration-150 outline-none hover:border-sidebar-border hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:scale-95"
+              >
+                <SearchIcon className="size-3.5" />
+              </button>
+            </SidebarCompactTooltip>
+            <SidebarCompactTooltip label={gt("New thread")}>
+              <button
+                type="button"
+                aria-label={gt("New thread")}
+                data-track="sidebar.new_thread"
+                disabled={projects.length === 0}
+                onClick={handleNewThreadClick}
+                className="inline-flex h-8 w-full cursor-pointer items-center justify-center rounded-lg border border-sidebar-border/60 bg-sidebar-row-hover/35 text-sidebar-muted-foreground transition-[background-color,border-color,color,transform] duration-150 outline-none hover:border-sidebar-border hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:scale-95 disabled:pointer-events-none disabled:opacity-45"
+              >
+                <SquarePenIcon className="size-3.5" />
+              </button>
+            </SidebarCompactTooltip>
+            <SidebarCompactTooltip label={gt("Add project")}>
+              <button
+                type="button"
+                aria-label={gt("Add project")}
+                data-track="sidebar.add_project"
+                onClick={openAddProjectCommandPalette}
+                className="inline-flex h-8 w-full cursor-pointer items-center justify-center rounded-lg border border-sidebar-border/60 bg-sidebar-row-hover/35 text-sidebar-muted-foreground transition-[background-color,border-color,color,transform] duration-150 outline-none hover:border-sidebar-border hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:scale-95"
+              >
+                <PlusIcon className="size-3.5" />
+              </button>
+            </SidebarCompactTooltip>
+          </div>
+        </div>
+        <ScrollArea
+          hideScrollbars
+          scrollFade
+          scrollFadePadding={false}
+          viewportTabIndex={-1}
+          className="h-auto min-h-0 flex-1 [&>[data-slot=scroll-area-viewport]]:[--fade-size:0.75rem]"
+        >
+          <div className="flex flex-col px-1.5 py-2">
+            {(() => {
+              const pinnedKeys = new Set(pinnedProjects.map((project) => project.projectKey));
+              const otherProjects = projectGroups.filter(
+                (project) => !pinnedKeys.has(project.projectKey),
+              );
+              const renderCompactProjectTile = (project: SidebarProjectSnapshot) => {
+                const active = activeRouteProjectKey === project.projectKey;
+                return (
+                  <SidebarCompactTooltip key={project.projectKey} label={project.displayName}>
+                    <button
+                      type="button"
+                      aria-label={project.displayName}
+                      data-active={active ? "true" : undefined}
+                      onClick={() => openProjectPrimarySession(project)}
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        handleProjectFolderContextMenu(
+                          project,
+                          { x: event.clientX, y: event.clientY },
+                          "mouse",
+                        );
+                      }}
+                      className={cn(
+                        "relative flex h-9 w-full cursor-pointer items-center justify-center rounded-xl transition-[background-color,box-shadow,transform] duration-150 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:scale-95",
+                        active
+                          ? "bg-foreground/[0.09] text-sidebar-foreground ring-1 ring-inset ring-sidebar-border/85 dark:bg-white/[0.12]"
+                          : "text-sidebar-foreground/85 hover:bg-sidebar-row-hover/80 hover:text-sidebar-foreground",
+                      )}
+                    >
+                      <ProjectFavicon project={project} className="size-5 shrink-0" />
+                    </button>
+                  </SidebarCompactTooltip>
+                );
+              };
+              return (
+                <>
+                  {pinnedProjects.length > 0 ? (
+                    <div className="grid grid-cols-2 gap-1">
+                      {pinnedProjects.map(renderCompactProjectTile)}
+                    </div>
+                  ) : null}
+                  {pinnedProjects.length > 0 && otherProjects.length > 0 ? (
+                    <div aria-hidden="true" className="mx-1.5 my-1.5 h-px bg-sidebar-border/60" />
+                  ) : null}
+                  {otherProjects.length > 0 ? (
+                    <div className="grid grid-cols-2 gap-1">
+                      {otherProjects.map(renderCompactProjectTile)}
+                    </div>
+                  ) : null}
+                </>
+              );
+            })()}
+          </div>
+        </ScrollArea>
+      </div>
+    ) : null;
+
   return (
     <SidebarFolderDrop>
       <SidebarChromeHeader
         isElectron={isElectron}
-        hideVersionBadge={isBotvisCustomSidebarView && !sidebarCompact}
+        hideVersionBadge={isBotvisCustomSidebarView || (isBotvisProjectsView && sidebarCompact)}
       />
-      {isBotvisCustomSidebarView && !sidebarCompact ? (
+      {isBotvisCustomSidebarView ? (
         <div
           ref={sidebarContentRef}
           className="flex min-h-0 flex-1 flex-col overflow-hidden"
@@ -4924,6 +5060,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         >
           <ProductSidebarSections />
         </div>
+      ) : compactBotvisProjectsRail ? (
+        compactBotvisProjectsRail
       ) : wrapFixedSidebarWithDnd ? (
         wrapThreadDnd(sidebarContentNode)
       ) : (

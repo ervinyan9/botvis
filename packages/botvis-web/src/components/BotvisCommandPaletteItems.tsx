@@ -38,6 +38,10 @@ import {
 } from "../context/BotvisContext.tsx";
 import { normalizeBotvisLocale } from "../i18n.ts";
 import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
+import {
+  getSilentScheduleConversationIds,
+  subscribeSilentScheduleTargets,
+} from "@t3tools/client-runtime/state/task-run-badges";
 import { resolveActiveConversationForBot } from "./botLiveStatus.logic.ts";
 import {
   isBotCompletionUnread,
@@ -199,6 +203,7 @@ export function buildBotvisCommandPaletteItems(
           threads: scopedThreads,
           currentConversationId,
           threadLastVisitedAtById: useUiStateStore.getState().threadLastVisitedAtById,
+          silentConversationIds: getSilentScheduleConversationIds(),
         });
         const unreadNow = isBotCompletionUnread(bot, currentStore.localBotReadState[bot.id]);
         const hasUnreadOverride = currentStore.localBotReadState[bot.id]?.mode === "unread";
@@ -226,7 +231,9 @@ export function buildBotvisCommandPaletteItems(
     });
   }
 
+  const silentConversationIds = getSilentScheduleConversationIds();
   for (const conv of conversations) {
+    if (silentConversationIds.has(conv.id)) continue;
     const title = conv.title.trim();
     if (!title) continue;
     const ownerBotId = conv.botId ?? DEFAULT_BOT_ID;
@@ -252,6 +259,7 @@ export function buildBotvisCommandPaletteItems(
       icon: <MessageSquareIcon className={ICON_CLASS} />,
       run: async ({ navigate }) => {
         setSidebarViewMode("bots");
+        setBotvisDraftConversation(ownerBotId, false);
         selectBotvisBot(ownerBotId);
         selectBotvisConversation(ownerBotId, conv.id);
         await navigate({ to: "/$", params: { _splat: "botvis" } });
@@ -484,12 +492,14 @@ export function subscribeBotvisCommandPaletteItems(
   const unsubscribeStore = subscribeBotvisStore(onChange);
   const unsubscribeTaskReadState = subscribeTaskRunReadState(onChange);
   const unsubscribeSidebarUnread = subscribeSidebarViewUnreadCounts(onChange);
+  const unsubscribeSilentSchedules = subscribeSilentScheduleTargets(onChange);
   remoteDataListeners.add(onChange);
   refreshRemoteData(baseUrl);
   return () => {
     unsubscribeStore();
     unsubscribeTaskReadState();
     unsubscribeSidebarUnread();
+    unsubscribeSilentSchedules();
     remoteDataListeners.delete(onChange);
   };
 }

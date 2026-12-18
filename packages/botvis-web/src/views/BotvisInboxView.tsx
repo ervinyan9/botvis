@@ -1,5 +1,10 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "@tanstack/react-router";
+import {
+  getSilentScheduleOccurrenceIds,
+  getSilentScheduleTaskIds,
+  subscribeSilentScheduleTargets,
+} from "@t3tools/client-runtime/state/task-run-badges";
 import {
   ArchiveIcon,
   ArrowLeftIcon,
@@ -49,7 +54,10 @@ import {
 
 import { ThreadId } from "@t3tools/contracts";
 import { readInboxProposal } from "../contracts.ts";
-import { extractTaskSessionTarget } from "../components/BotTaskStatusBar.logic.ts";
+import {
+  extractTaskSessionTarget,
+  filterVisibleBotTasks,
+} from "../components/BotTaskStatusBar.logic.ts";
 import { resolveTaskTargetBotId } from "../components/BotvisThreadIntegration.logic.ts";
 import { BotvisProjectPicker } from "../components/BotvisProjectPicker.tsx";
 import { BotvisShell } from "../components/BotvisShell.tsx";
@@ -180,12 +188,30 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
     [conversations],
   );
 
-  const decision = useMemo(() => partitionDecisionInbox(tasks, approvals), [approvals, tasks]);
+  const silentTaskIds = useSyncExternalStore(
+    subscribeSilentScheduleTargets,
+    getSilentScheduleTaskIds,
+    getSilentScheduleTaskIds,
+  );
+  const silentOccurrenceIds = useSyncExternalStore(
+    subscribeSilentScheduleTargets,
+    getSilentScheduleOccurrenceIds,
+    getSilentScheduleOccurrenceIds,
+  );
+
+  const decision = useMemo(
+    () =>
+      partitionDecisionInbox(tasks, approvals, {
+        silentTaskIds,
+        silentOccurrenceIds,
+      }),
+    [approvals, silentOccurrenceIds, silentTaskIds, tasks],
+  );
 
   const visibleTasks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return sortInboxTasks(
-      tasks.filter((task) => {
+      filterVisibleBotTasks(tasks, { silentTaskIds, silentOccurrenceIds }).filter((task) => {
         if (readFilter === "unread" && task.isRead) return false;
         if (readFilter === "needs_action" && !task.needsAction) return false;
         if (statusFilter && task.status !== statusFilter) return false;
@@ -200,7 +226,7 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
         return true;
       }),
     );
-  }, [readFilter, searchQuery, statusFilter, tasks]);
+  }, [readFilter, searchQuery, silentOccurrenceIds, silentTaskIds, statusFilter, tasks]);
 
   const statusSelectItems = useMemo(
     () => [

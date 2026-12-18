@@ -5,6 +5,7 @@ import { id } from "./id.ts";
 import type { InboxStore } from "./inbox-store.ts";
 import { containsPlaintextSecret, PlaintextSecretError } from "./keychain.ts";
 import { normalizedMemoryText } from "./memory-history.ts";
+import { inferMemoryEntityIds } from "./memory-organizer.ts";
 import { parseJson, type BotvisDatabase, type EventLogStore } from "./projection-db.ts";
 import {
   RISK_ACTIONS,
@@ -974,6 +975,26 @@ export class GovernanceStore {
             restored?.role ?? entity.role ?? (entity.kind === "decision" ? "decision" : "subject"),
             restored?.createdAt ?? entry.updatedAt,
           );
+        }
+      } else if (
+        patch.content !== undefined ||
+        patch.summary !== undefined ||
+        patch.topics !== undefined
+      ) {
+        const inferred = inferMemoryEntityIds(this.db, {
+          ownerId: entry.ownerId,
+          projectId: entry.projectId,
+          text: [entry.summary ?? "", entry.content ?? "", ...(patch.topics ?? [])]
+            .filter(Boolean)
+            .join("\n"),
+        });
+        if (inferred.length > 0) {
+          const insertAuto = this.db.prepare(
+            "INSERT OR IGNORE INTO memory_entity_links (memory_id,entity_id,role,created_at) VALUES (?, ?, 'subject', ?)",
+          );
+          for (const entityId of inferred) {
+            insertAuto.run(entry.id, entityId, entry.updatedAt);
+          }
         }
       }
     }

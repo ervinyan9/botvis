@@ -10,6 +10,7 @@ import {
   summarizeProviderAccountQuotaWindows,
   type ProviderAccountQuotaSummary,
 } from "@t3tools/shared/providerAccountSwitch";
+import { resetCountdown } from "@t3tools/shared/usageLimits";
 import { formatResetsIn } from "@t3tools/shared/usageLimitsCopy";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
@@ -90,11 +91,126 @@ function AccountStatusDot(props: { readonly indicator: AccountStatusIndicator })
   );
 }
 
+interface ExhaustedQuotaResetItem {
+  readonly key: string;
+  readonly tag: string;
+  readonly compactReset: string;
+  readonly fullResetsIn: string;
+}
+
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+
+function isQuotaWindowExhausted(window: ProviderAccountQuotaSummary): boolean {
+  return window.exhausted || window.remainingPercent === 0;
+}
+
+function formatCompactDuration(ms: number): string {
+  const remaining = Math.max(0, ms);
+  const days = Math.floor(remaining / DAY_MS);
+  const hours = Math.floor((remaining % DAY_MS) / HOUR_MS);
+  const minutes = Math.floor((remaining % HOUR_MS) / MINUTE_MS);
+  if (days > 0) return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+  if (hours > 0) return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+  return `${Math.max(1, minutes)}m`;
+}
+
+function formatCompactQuotaReset(window: ProviderAccountQuotaSummary, now: number): string | null {
+  if (!window.resetsAt) return null;
+  const countdown = resetCountdown(
+    {
+      id: window.windowKind,
+      kind: window.windowKind,
+      label: window.windowLabel,
+      usedPercent: window.usedPercent,
+      resetsAt: window.resetsAt,
+    },
+    now,
+  );
+  if (countdown === null) return null;
+  if (countdown.kind === "now") return "↻ 0m";
+  if (countdown.kind === "momentarily") return "↻ <1m";
+  return `↻ ${formatCompactDuration(countdown.ms)}`;
+}
+
+function formatQuotaWindowResetsIn(
+  window: ProviderAccountQuotaSummary,
+  now: number,
+  resolve: ReturnType<typeof useMessages>,
+): string | null {
+  if (!window.resetsAt) return null;
+  return formatResetsIn(
+    {
+      id: window.windowKind,
+      kind: window.windowKind,
+      label: window.windowLabel,
+      usedPercent: window.usedPercent,
+      resetsAt: window.resetsAt,
+    },
+    now,
+    resolve,
+  );
+}
+
+function collectExhaustedWindowResets(
+  windows: ReadonlyArray<ProviderAccountQuotaSummary>,
+  now: number,
+  resolve: ReturnType<typeof useMessages>,
+): ReadonlyArray<ExhaustedQuotaResetItem> {
+  const items: ExhaustedQuotaResetItem[] = [];
+  for (const window of windows) {
+    if (!isQuotaWindowExhausted(window)) continue;
+    const compactReset = formatCompactQuotaReset(window, now);
+    const fullResetsIn = formatQuotaWindowResetsIn(window, now, resolve);
+    if (!compactReset || !fullResetsIn) continue;
+    const tag = formatQuotaWindowTag(window);
+    items.push({
+      key: `${window.windowKind}-${tag}`,
+      tag,
+      compactReset,
+      fullResetsIn,
+    });
+  }
+  return items;
+}
+
+function QuotaResetHint(props: {
+  readonly item: ExhaustedQuotaResetItem;
+  readonly label?: string | undefined;
+  readonly ariaLabel?: string | undefined;
+  readonly className?: string | undefined;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <span
+            data-quota-reset-window={props.item.tag}
+            aria-label={props.ariaLabel ?? props.item.fullResetsIn}
+            className={cn(
+              "whitespace-nowrap font-mono text-2xs tabular-nums text-warning/85",
+              props.className,
+            )}
+          >
+            {props.label ?? props.item.compactReset}
+          </span>
+        }
+      />
+      <TooltipPopup side="top" sideOffset={6}>
+        {props.item.fullResetsIn}
+      </TooltipPopup>
+    </Tooltip>
+  );
+}
+
 function AccountQuotaWindows(props: {
   readonly windows: ReadonlyArray<ProviderAccountQuotaSummary>;
   readonly layout: "inline" | "stacked";
+  readonly now: number;
 }) {
   const gt = useGT();
+  const m = useMessages();
   if (props.windows.length === 0) return null;
   return (
     <span
@@ -108,14 +224,22 @@ function AccountQuotaWindows(props: {
     >
       {props.windows.map((window) => {
         const tag = formatQuotaWindowTag(window);
-        const isWarning = window.exhausted || window.remainingPercent <= 15;
+        const isWarning = isQuotaWindowExhausted(window) || window.remainingPercent <= 15;
+        const resetsIn = formatQuotaWindowResetsIn(window, props.now, m);
+        const ariaLabel = resetsIn
+          ? gt("{label}: {remaining}% left, {resetsIn}", {
+              label: window.windowLabel,
+              remaining: window.remainingPercent,
+              resetsIn,
+            })
+          : gt("{label}: {remaining}% left", {
+              label: window.windowLabel,
+              remaining: window.remainingPercent,
+            });
         return (
           <span
             key={`${window.windowKind}-${tag}`}
-            aria-label={gt("{label}: {remaining}% left", {
-              label: window.windowLabel,
-              remaining: window.remainingPercent,
-            })}
+            aria-label={ariaLabel}
             className={cn(
               "whitespace-nowrap",
               isWarning ? "font-medium text-warning" : "text-muted-foreground",
@@ -206,19 +330,7 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
     const exhaustedWindow = input.quotaWindows.find((window) => window.exhausted);
     if (exhaustedWindow) {
       const windowTag = formatQuotaWindowTag(exhaustedWindow);
-      const resetsIn = exhaustedWindow.resetsAt
-        ? formatResetsIn(
-            {
-              id: exhaustedWindow.windowKind,
-              kind: exhaustedWindow.windowKind,
-              label: exhaustedWindow.windowLabel,
-              usedPercent: exhaustedWindow.usedPercent,
-              resetsAt: exhaustedWindow.resetsAt,
-            },
-            effectiveNow,
-            m,
-          )
-        : null;
+      const resetsIn = formatQuotaWindowResetsIn(exhaustedWindow, effectiveNow, m);
       return {
         state: "quota_exhausted",
         dotClass: "bg-warning",
@@ -337,60 +449,85 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
     });
   };
 
+  const selectedExhaustedResets = collectExhaustedWindowResets(
+    selectedQuotaWindows,
+    effectiveNow,
+    m,
+  );
   const refreshLabel = isRefreshingQuota ? gt("Refreshing quota…") : gt("Refresh quota");
 
   const headerContent = (
     <>
-      {isAutoSelected ? (
-        <Badge variant="secondary" size="sm">
-          <RefreshCwIcon aria-hidden="true" className="size-2.5 shrink-0" />
-          <T context="short badge indicating automatic account failover is on">Auto</T>
-        </Badge>
-      ) : null}
-      <AccountStatusDot indicator={selectedStatus} />
-      <span
-        className={cn(
-          "min-w-0 flex-1 truncate text-xs",
-          isAutoSelected ? "text-muted-foreground" : "font-medium text-foreground",
-        )}
-      >
-        {selectedLabel}
-      </span>
-      {selectedStatus.state === "rate_limited" ? (
-        <Badge variant="warning" size="sm">
-          <T context="short badge indicating an account is temporarily in rate-limit cooldown">
-            Cooldown
-          </T>
-        </Badge>
-      ) : null}
-      {selectedCodexHomeConflict && selectedCodexHomeConflictTooltip ? (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Badge
-                variant="warning"
-                size="sm"
-                data-codex-home-conflict="true"
-                aria-label={selectedCodexHomeConflictTooltip}
-              >
-                <AlertTriangleIcon aria-hidden="true" className="size-2.5 shrink-0" />
-                <T context="short warning badge when multiple Codex accounts share the same CODEX_HOME directory">
-                  Shared home
-                </T>
-              </Badge>
-            }
-          />
-          <TooltipPopup side="top" sideOffset={6}>
-            {selectedCodexHomeConflictTooltip}
-          </TooltipPopup>
-        </Tooltip>
-      ) : null}
-      {selectedPlanBadge ? (
-        <Badge variant="secondary" size="sm">
-          {selectedPlanBadge}
-        </Badge>
-      ) : null}
-      <AccountQuotaWindows windows={selectedQuotaWindows} layout="inline" />
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {isAutoSelected ? (
+            <Badge variant="secondary" size="sm">
+              <RefreshCwIcon aria-hidden="true" className="size-2.5 shrink-0" />
+              <T context="short badge indicating automatic account failover is on">Auto</T>
+            </Badge>
+          ) : null}
+          <AccountStatusDot indicator={selectedStatus} />
+          <span
+            className={cn(
+              "min-w-0 flex-1 truncate text-xs",
+              isAutoSelected ? "text-muted-foreground" : "font-medium text-foreground",
+            )}
+          >
+            {selectedLabel}
+          </span>
+          {selectedStatus.state === "rate_limited" ? (
+            <Badge variant="warning" size="sm">
+              <T context="short badge indicating an account is temporarily in rate-limit cooldown">
+                Cooldown
+              </T>
+            </Badge>
+          ) : null}
+          {selectedCodexHomeConflict && selectedCodexHomeConflictTooltip ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Badge
+                    variant="warning"
+                    size="sm"
+                    data-codex-home-conflict="true"
+                    aria-label={selectedCodexHomeConflictTooltip}
+                  >
+                    <AlertTriangleIcon aria-hidden="true" className="size-2.5 shrink-0" />
+                    <T context="short warning badge when multiple Codex accounts share the same CODEX_HOME directory">
+                      Shared home
+                    </T>
+                  </Badge>
+                }
+              />
+              <TooltipPopup side="top" sideOffset={6}>
+                {selectedCodexHomeConflictTooltip}
+              </TooltipPopup>
+            </Tooltip>
+          ) : null}
+          {selectedPlanBadge ? (
+            <Badge variant="secondary" size="sm">
+              {selectedPlanBadge}
+            </Badge>
+          ) : null}
+          <AccountQuotaWindows windows={selectedQuotaWindows} layout="inline" now={effectiveNow} />
+        </div>
+        {selectedExhaustedResets.length > 0 ? (
+          <div
+            data-model-picker-header-quota-resets="true"
+            className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5"
+          >
+            {selectedExhaustedResets.map((item) => (
+              <QuotaResetHint
+                key={item.key}
+                item={item}
+                label={`${item.tag} ${item.compactReset}`}
+                ariaLabel={`${item.tag}: ${item.fullResetsIn}`}
+                className="text-warning/90"
+              />
+            ))}
+          </div>
+        ) : null}
+      </div>
       {isMultiAccount ? (
         <ChevronDownIcon
           aria-hidden="true"
@@ -553,6 +690,16 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
                 const trailingQuotaWindows = weeklyQuotaWindow
                   ? quotaWindows.filter((window) => window !== weeklyQuotaWindow)
                   : quotaWindows;
+                const weeklyExhaustedReset =
+                  weeklyQuotaWindow && isQuotaWindowExhausted(weeklyQuotaWindow)
+                    ? (collectExhaustedWindowResets([weeklyQuotaWindow], effectiveNow, m)[0] ??
+                      null)
+                    : null;
+                const trailingExhaustedResets = collectExhaustedWindowResets(
+                  trailingQuotaWindows,
+                  effectiveNow,
+                  m,
+                );
                 const statusIndicator = resolveAccountStatusIndicator({
                   entry,
                   ready,
@@ -596,115 +743,147 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
                   >
                     <AccountStatusDot indicator={statusIndicator} />
                     <div className="min-w-0 flex-1">
-                      <div className="flex min-w-0 items-center gap-1">
-                        <span className="min-w-0 truncate text-xs font-medium text-foreground">
-                          {primaryLabel}
-                        </span>
-                        {statusIndicator.state === "rate_limited" ? (
-                          <Badge variant="warning" size="sm">
-                            <T context="short badge indicating an account is temporarily in rate-limit cooldown">
-                              Cooldown
-                            </T>
-                          </Badge>
-                        ) : null}
-                        {codexHomeConflict && codexHomeConflictTooltip ? (
-                          <Tooltip>
-                            <TooltipTrigger
-                              render={
-                                <Badge
-                                  variant="warning"
-                                  size="sm"
-                                  data-codex-home-conflict="true"
-                                  aria-label={codexHomeConflictTooltip}
-                                >
-                                  <AlertTriangleIcon
-                                    aria-hidden="true"
-                                    className="size-2.5 shrink-0"
-                                  />
-                                  <T context="short warning badge when multiple Codex accounts share the same CODEX_HOME directory">
-                                    Shared home
-                                  </T>
-                                </Badge>
-                              }
-                            />
-                            <TooltipPopup side="top" sideOffset={6}>
-                              {codexHomeConflictTooltip}
-                            </TooltipPopup>
-                          </Tooltip>
-                        ) : null}
-                        {isAutoSelected && isAccountActive ? (
-                          <Badge variant="outline" size="sm">
-                            <T context="badge indicating the account currently active under automatic switching">
-                              Active
-                            </T>
-                          </Badge>
-                        ) : null}
-                        {planBadge ? (
-                          <Badge variant="secondary" size="sm">
-                            {planBadge}
-                          </Badge>
-                        ) : null}
-                        {subscriptionExpiry ? (
-                          <Tooltip>
-                            <TooltipTrigger
-                              render={
-                                <Badge
-                                  variant={
-                                    subscriptionExpiry.state === "expired"
-                                      ? "error"
-                                      : subscriptionExpiry.state === "expiringSoon"
-                                        ? "warning"
-                                        : "outline"
-                                  }
-                                  size="sm"
-                                  aria-label={formatProviderSubscriptionExpiryTitle(
-                                    subscriptionExpiry,
-                                    m,
-                                  )}
-                                >
-                                  {formatProviderSubscriptionExpiryBadge(subscriptionExpiry, m)}
-                                </Badge>
-                              }
-                            />
-                            <TooltipPopup side="top" sideOffset={6}>
-                              {formatProviderSubscriptionExpiryTitle(subscriptionExpiry, m)}
-                            </TooltipPopup>
-                          </Tooltip>
-                        ) : null}
-                        {entry.isDefault ? (
-                          <Badge variant="secondary" size="sm">
-                            <T context="badge for the default provider account">Default</T>
-                          </Badge>
-                        ) : null}
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <div className="flex min-w-0 flex-1 items-center gap-1">
+                          <span className="min-w-0 truncate text-xs font-medium text-foreground">
+                            {primaryLabel}
+                          </span>
+                          {statusIndicator.state === "rate_limited" ? (
+                            <Badge variant="warning" size="sm">
+                              <T context="short badge indicating an account is temporarily in rate-limit cooldown">
+                                Cooldown
+                              </T>
+                            </Badge>
+                          ) : null}
+                          {codexHomeConflict && codexHomeConflictTooltip ? (
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <Badge
+                                    variant="warning"
+                                    size="sm"
+                                    data-codex-home-conflict="true"
+                                    aria-label={codexHomeConflictTooltip}
+                                  >
+                                    <AlertTriangleIcon
+                                      aria-hidden="true"
+                                      className="size-2.5 shrink-0"
+                                    />
+                                    <T context="short warning badge when multiple Codex accounts share the same CODEX_HOME directory">
+                                      Shared home
+                                    </T>
+                                  </Badge>
+                                }
+                              />
+                              <TooltipPopup side="top" sideOffset={6}>
+                                {codexHomeConflictTooltip}
+                              </TooltipPopup>
+                            </Tooltip>
+                          ) : null}
+                          {isAutoSelected && isAccountActive ? (
+                            <Badge variant="outline" size="sm">
+                              <T context="badge indicating the account currently active under automatic switching">
+                                Active
+                              </T>
+                            </Badge>
+                          ) : null}
+                          {planBadge ? (
+                            <Badge variant="secondary" size="sm">
+                              {planBadge}
+                            </Badge>
+                          ) : null}
+                          {subscriptionExpiry ? (
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <Badge
+                                    variant={
+                                      subscriptionExpiry.state === "expired"
+                                        ? "error"
+                                        : subscriptionExpiry.state === "expiringSoon"
+                                          ? "warning"
+                                          : "outline"
+                                    }
+                                    size="sm"
+                                    aria-label={formatProviderSubscriptionExpiryTitle(
+                                      subscriptionExpiry,
+                                      m,
+                                    )}
+                                  >
+                                    {formatProviderSubscriptionExpiryBadge(subscriptionExpiry, m)}
+                                  </Badge>
+                                }
+                              />
+                              <TooltipPopup side="top" sideOffset={6}>
+                                {formatProviderSubscriptionExpiryTitle(subscriptionExpiry, m)}
+                              </TooltipPopup>
+                            </Tooltip>
+                          ) : null}
+                          {entry.isDefault ? (
+                            <Badge variant="secondary" size="sm">
+                              <T context="badge for the default provider account">Default</T>
+                            </Badge>
+                          ) : null}
+                        </div>
+                        <AccountQuotaWindows
+                          windows={trailingQuotaWindows}
+                          layout="inline"
+                          now={effectiveNow}
+                        />
                       </div>
-                      {weeklyQuotaWindow || secondaryLabel ? (
-                        <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground">
-                          {weeklyQuotaWindow ? (
-                            <AccountQuotaWindows windows={[weeklyQuotaWindow]} layout="inline" />
+                      {weeklyQuotaWindow || trailingExhaustedResets.length > 0 || secondaryLabel ? (
+                        <div className="mt-0.5 flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-2xs text-muted-foreground">
+                          {weeklyQuotaWindow || secondaryLabel ? (
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              {weeklyQuotaWindow ? (
+                                <AccountQuotaWindows
+                                  windows={[weeklyQuotaWindow]}
+                                  layout="inline"
+                                  now={effectiveNow}
+                                />
+                              ) : null}
+                              {weeklyQuotaWindow && weeklyExhaustedReset ? (
+                                <QuotaResetHint item={weeklyExhaustedReset} />
+                              ) : null}
+                              {weeklyQuotaWindow && secondaryLabel ? (
+                                <span aria-hidden="true">·</span>
+                              ) : null}
+                              {secondaryLabel ? (
+                                <span className="min-w-0 truncate">{secondaryLabel}</span>
+                              ) : null}
+                            </div>
                           ) : null}
-                          {weeklyQuotaWindow && secondaryLabel ? (
-                            <span aria-hidden="true">·</span>
-                          ) : null}
-                          {secondaryLabel ? (
-                            <span className="min-w-0 truncate">{secondaryLabel}</span>
+                          {trailingExhaustedResets.length > 0 ? (
+                            <div className="ml-auto flex shrink-0 items-center gap-1.5">
+                              {trailingExhaustedResets.map((item) => (
+                                <QuotaResetHint
+                                  key={item.key}
+                                  item={item}
+                                  label={
+                                    trailingExhaustedResets.length > 1
+                                      ? `${item.tag} ${item.compactReset}`
+                                      : item.compactReset
+                                  }
+                                />
+                              ))}
+                            </div>
                           ) : null}
                         </div>
                       ) : !ready ? (
-                        <div className="truncate text-2xs text-muted-foreground">
+                        <div className="mt-0.5 truncate text-2xs text-muted-foreground">
                           {entry.snapshot.message?.trim() || gt("Not ready")}
                         </div>
                       ) : null}
                     </div>
-                    <div className="flex shrink-0 items-center gap-1">
-                      <AccountQuotaWindows windows={trailingQuotaWindows} layout="stacked" />
-                      {!isAutoSelected ? (
-                        isSelected ? (
+                    {!isAutoSelected ? (
+                      <div className="flex shrink-0 items-center">
+                        {isSelected ? (
                           <CheckIcon aria-hidden="true" className="size-3.5 text-foreground" />
                         ) : (
                           <span aria-hidden="true" className="size-3.5" />
-                        )
-                      ) : null}
-                    </div>
+                        )}
+                      </div>
+                    ) : null}
                   </button>
                 );
               })}

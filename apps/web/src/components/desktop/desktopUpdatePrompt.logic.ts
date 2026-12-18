@@ -2,6 +2,7 @@ import type { DesktopUpdateState } from "@t3tools/contracts";
 
 export const UPDATE_PROMPT_SNOOZE_STORAGE_KEY = "botvis:desktop-update-prompt-snooze:v1";
 export const UPDATE_PROMPT_SNOOZE_MS = 4 * 60 * 60 * 1000;
+export const UPDATE_NOTICE_VISIBLE_MS = 10 * 1000;
 export const USER_ACTIVITY_REPORT_INTERVAL_MS = 60 * 1000;
 
 export interface UpdatePromptSnooze {
@@ -53,6 +54,7 @@ export function writeUpdatePromptSnooze(
 }
 
 export type DesktopUpdatePromptTarget =
+  | { readonly mode: "installing"; readonly version: string | null }
   | { readonly mode: "install"; readonly version: string }
   | { readonly mode: "download"; readonly version: string; readonly failedDownload: boolean };
 
@@ -71,6 +73,13 @@ export function resolveDesktopUpdatePrompt(input: {
 }): DesktopUpdatePromptTarget | null {
   const { state, snooze, nowMs } = input;
   if (!state || !state.enabled) return null;
+
+  if (state.installing) {
+    return {
+      mode: "installing",
+      version: state.downloadedVersion ?? state.availableVersion ?? null,
+    };
+  }
 
   if (state.status === "downloaded" && state.downloadedVersion && !state.installPendingIdle) {
     if (isPromptSnoozed(state.downloadedVersion, snooze, nowMs)) {

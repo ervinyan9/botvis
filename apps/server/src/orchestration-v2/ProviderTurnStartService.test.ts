@@ -3241,6 +3241,40 @@ effectIt.effect("shows a turn context notice in the thread and still runs the tu
   ),
 );
 
+effectIt.effect(
+  "renders info-severity turn context notices as non-blocking system_notice items",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const harness = makeLocalCommandHarness({
+          text: "Continue",
+          openFailure: new Error("provider session rejected"),
+        });
+        yield* registerTurnContextResolver(() =>
+          Effect.succeed({
+            text: "",
+            notice: {
+              code: "botvis_memory_budget",
+              severity: "info",
+              title: "Some saved memories were collapsed to on-demand lookup",
+              message: "Locked constraints were kept inline.",
+            },
+          }),
+        );
+
+        yield* harness.start;
+
+        expect(harness.open).toHaveBeenCalledOnce();
+        expect(harness.projection().turnItems[0]).toMatchObject({
+          type: "system_notice",
+          status: "completed",
+          title: "Some saved memories were collapsed to on-demand lookup",
+          message: "Locked constraints were kept inline.",
+        });
+      }),
+    ),
+);
+
 effectIt.effect("leaves the run starting when a session-open failure will be retried", () =>
   Effect.gen(function* () {
     const harness = makeLocalCommandHarness({

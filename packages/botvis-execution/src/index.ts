@@ -5,6 +5,7 @@ export * from "./keychain-import.ts";
 export * from "./data-dir.ts";
 export * from "./secret-vault.ts";
 export * from "./ontology-store.ts";
+export * from "./memory-organizer.ts";
 export * from "./context-assembler.ts";
 export * from "./providers/adapter.ts";
 export * from "./providers/local-cli-provider.ts";

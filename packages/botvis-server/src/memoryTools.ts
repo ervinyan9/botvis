@@ -7,7 +7,11 @@ import {
   type BotProfile,
   type ProjectInstance,
 } from "@botvis/contracts";
-import { normalizedMemoryText, PlaintextSecretError } from "@botvis/execution";
+import {
+  MAX_INLINE_ALWAYS_CHARS,
+  normalizedMemoryText,
+  PlaintextSecretError,
+} from "@botvis/execution";
 import type { BotvisControlPlane } from "./runtime.ts";
 
 export interface MemoryToolCaller {
@@ -150,11 +154,30 @@ export function saveBotvisMemory(
 
   const summary = args.summary?.trim() ? args.summary.trim().slice(0, 200) : undefined;
   const category = args.category && VALID_CATEGORIES.has(args.category) ? args.category : undefined;
-  const recallMode =
+  const requestedRecallMode =
     args.recallMode && VALID_RECALL_MODES.has(args.recallMode) ? args.recallMode : undefined;
   const topics = normalizeTopics(args.topics);
   const bot = caller.botId ? cp.store.getBot(caller.botId) : null;
   const sourceRef = `mcp:chat:${caller.threadId ?? caller.conversationId ?? "unknown"}`;
+
+  // Prevent AI agents from bloating always-loaded context with long procedures or checklists.
+  // Long non-locked entries stay visible in the progressive summary/topic index and are read on demand.
+  const resolveBotWriteRecallMode = (
+    effectiveCat: BotMemoryCategory,
+    existingRecall?: BotMemoryRecallMode,
+  ): { mode: BotMemoryRecallMode | undefined; foldedNote?: string } => {
+    const candidate = requestedRecallMode ?? existingRecall ?? "auto";
+    const effectivelyAlways =
+      candidate === "always" ||
+      (candidate === "auto" && (effectiveCat === "constraint" || effectiveCat === "preference"));
+    if (content.length > MAX_INLINE_ALWAYS_CHARS && effectivelyAlways) {
+      return {
+        mode: "on_demand",
+        foldedNote: `Saved as on_demand because content exceeds ${MAX_INLINE_ALWAYS_CHARS} chars; its summary stays visible in the progressive memory index and can be read in full via botvis_read_memory.`,
+      };
+    }
+    return { mode: requestedRecallMode };
+  };
 
   // Update an existing unlocked memory in place (e.g. refining an auto-captured memory).
   const memoryId = args.memoryId?.trim();
@@ -164,6 +187,11 @@ export function saveBotvisMemory(
       throw new Error(`Memory "${memoryId}" not found.`);
     }
     assertWritableMemoryOwnership(cp, caller, bot, existing, "edit");
+    const effectiveUpdateCategory = category ?? existing.category ?? "fact";
+    const { mode: updateRecallMode, foldedNote } = resolveBotWriteRecallMode(
+      effectiveUpdateCategory,
+      existing.recallMode,
+    );
     try {
       const updated = cp.store.governance.updateBotMemory(
         memoryId,
@@ -171,7 +199,7 @@ export function saveBotvisMemory(
           content,
           ...(summary !== undefined ? { summary } : {}),
           ...(category !== undefined ? { category } : {}),
-          ...(recallMode !== undefined ? { recallMode } : {}),
+          ...(updateRecallMode !== undefined ? { recallMode: updateRecallMode } : {}),
           ...(topics !== undefined ? { topics } : {}),
           status: "active",
         },
@@ -189,6 +217,7 @@ export function saveBotvisMemory(
       return {
         status: "updated" as const,
         memory: summarizeEntry(cp, updated),
+        ...(foldedNote ? { note: foldedNote } : {}),
       };
     } catch (error) {
       if (error instanceof PlaintextSecretError) {
@@ -370,6 +399,7 @@ export function saveBotvisMemory(
     };
   }
 
+  const { mode: saveRecallMode, foldedNote } = resolveBotWriteRecallMode(effectiveCategory);
   try {
     const saved = cp.store.governance.saveBotMemory({
       botId: targetBotId,
@@ -378,7 +408,7 @@ export function saveBotvisMemory(
       projectId: targetProjectId,
       conversationId: targetConversationId,
       category: effectiveCategory,
-      recallMode: recallMode ?? "auto",
+      recallMode: saveRecallMode ?? "auto",
       summary,
       sourceRef,
       contentRef: `inline:mcp:${targetScope}`,
@@ -398,6 +428,7 @@ export function saveBotvisMemory(
     return {
       status: "saved" as const,
       memory: summarizeEntry(cp, saved),
+      ...(foldedNote ? { note: foldedNote } : {}),
     };
   } catch (error) {
     if (error instanceof PlaintextSecretError) {

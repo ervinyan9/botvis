@@ -121,22 +121,26 @@ function BotvisTrayUnreadCoordinatorActive() {
   const silentScheduleTargets = useMemo(() => {
     const conversationIds = new Set<string>();
     const threadKeys = new Set<string>();
+    const taskIds = new Set<string>();
+    const occurrenceIds = new Set<string>();
     for (const run of taskRunsModel.allRuns) {
       if (!isTaskRunSilenced(run)) continue;
       if (run.conversationId) {
         conversationIds.add(run.conversationId);
       }
       if (run.rootTaskId) {
+        taskIds.add(run.rootTaskId);
         conversationIds.add(`conv_sched_${run.rootTaskId}`);
       }
       if (run.occurrenceId) {
+        occurrenceIds.add(run.occurrenceId);
         conversationIds.add(`conv_sched_occ_${run.occurrenceId}`);
       }
       if (run.threadId && run.environmentId) {
         threadKeys.add(`${run.environmentId}:${run.threadId}`);
       }
     }
-    return { conversationIds, threadKeys };
+    return { conversationIds, threadKeys, taskIds, occurrenceIds };
   }, [taskRunsModel.allRuns]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- shares silent schedule targets with Bot roster and desktop notification suppression
@@ -306,6 +310,7 @@ function BotvisTrayUnreadCoordinatorActive() {
             threads,
             currentConversationId,
             threadLastVisitedAtById,
+            silentConversationIds: silentScheduleTargets.conversationIds,
           });
         if (targetBot) {
           const isUnread = isBotCompletionUnread(targetBot, localBotReadState[targetBot.id]);
@@ -359,6 +364,7 @@ function BotvisTrayUnreadCoordinatorActive() {
     pathname,
     projects,
     selectedConversationByBot,
+    silentScheduleTargets.conversationIds,
     threadLastVisitedAtById,
     threads,
   ]);

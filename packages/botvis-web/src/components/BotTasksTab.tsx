@@ -1,5 +1,10 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "@tanstack/react-router";
+import {
+  getSilentScheduleOccurrenceIds,
+  getSilentScheduleTaskIds,
+  subscribeSilentScheduleTargets,
+} from "@t3tools/client-runtime/state/task-run-badges";
 import {
   ArrowUpRightIcon,
   ExternalLinkIcon,
@@ -34,6 +39,7 @@ import {
   summarizeBotTaskCounts,
   type BotTaskFilter,
 } from "./BotTasksTab.logic.ts";
+import { filterVisibleBotTasks } from "./BotTaskStatusBar.logic.ts";
 import { extractTaskSessionTarget } from "./BotTaskStatusBar.tsx";
 import { BotvisProjectIdentity } from "./BotvisProjectIdentity.tsx";
 import { TaskStatusBadge } from "./StatusBadges.tsx";
@@ -90,6 +96,17 @@ export function BotTasksTab({
     [projects],
   );
 
+  const silentTaskIds = useSyncExternalStore(
+    subscribeSilentScheduleTargets,
+    getSilentScheduleTaskIds,
+    getSilentScheduleTaskIds,
+  );
+  const silentOccurrenceIds = useSyncExternalStore(
+    subscribeSilentScheduleTargets,
+    getSilentScheduleOccurrenceIds,
+    getSilentScheduleOccurrenceIds,
+  );
+
   const botTasks = useMemo(() => {
     const matched = tasks.filter(
       (task) =>
@@ -99,8 +116,8 @@ export function BotTasksTab({
           botConversationIds.has(task.sourceConversationId)) ||
         activityTaskIds.has(task.id),
     );
-    return sortInboxTasks(matched);
-  }, [activityTaskIds, bot.id, botConversationIds, tasks]);
+    return sortInboxTasks(filterVisibleBotTasks(matched, { silentTaskIds, silentOccurrenceIds }));
+  }, [activityTaskIds, bot.id, botConversationIds, silentOccurrenceIds, silentTaskIds, tasks]);
 
   const filteredTasks = useMemo(() => filterBotTasks(botTasks, filter), [botTasks, filter]);
 

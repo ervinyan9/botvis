@@ -546,3 +546,204 @@ it("warns on Codex accounts that share the same effective CODEX_HOME", async () 
   await expect.element(betaBadge).toBeVisible();
   await expect.element(betaBadge).toHaveTextContent("Shared home");
 });
+
+it("shows estimated reset countdowns when 7d or 5h quota windows are exhausted", async () => {
+  mockState.autoSwitch = true;
+  mockState.canWriteSettings = true;
+  mockState.canReadOrchestration = true;
+  mockState.providerInstances = {};
+
+  const nowIso = "2026-12-18T12:00:00.000Z";
+  using _now = vi.spyOn(Date, "now").mockReturnValue(Date.parse(nowIso));
+
+  const weeklyExhaustedId = ProviderInstanceId.make("antigravity_weekly");
+  const sessionExhaustedId = ProviderInstanceId.make("antigravity_session");
+  const bothExhaustedId = ProviderInstanceId.make("antigravity_both");
+  const healthyId = ProviderInstanceId.make("antigravity_healthy");
+
+  const entries = deriveProviderInstanceEntries([
+    {
+      instanceId: weeklyExhaustedId,
+      driver: ProviderDriverKind.make("antigravity"),
+      displayName: "Antigravity - weekly@example.com",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated", email: "weekly@example.com" },
+      checkedAt: nowIso,
+      models: [{ slug: "gemini-3", name: "Gemini 3", isCustom: false, capabilities: {} }],
+      slashCommands: [],
+      skills: [],
+      usageLimits: {
+        checkedAt: nowIso,
+        windows: [
+          {
+            id: "gemini-5h",
+            kind: "session",
+            label: "Gemini · 5-hour",
+            usedPercent: 0,
+            windowDurationMins: 300,
+            resetsAt: "2026-12-18T17:00:00.000Z",
+          },
+          {
+            id: "gemini-weekly",
+            kind: "weekly",
+            label: "Gemini · Weekly",
+            usedPercent: 100,
+            windowDurationMins: 10080,
+            resetsAt: "2026-12-21T16:00:00.000Z",
+          },
+        ],
+      },
+    },
+    {
+      instanceId: sessionExhaustedId,
+      driver: ProviderDriverKind.make("antigravity"),
+      displayName: "Antigravity - session@example.com",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated", email: "session@example.com" },
+      checkedAt: nowIso,
+      models: [{ slug: "gemini-3", name: "Gemini 3", isCustom: false, capabilities: {} }],
+      slashCommands: [],
+      skills: [],
+      usageLimits: {
+        checkedAt: nowIso,
+        windows: [
+          {
+            id: "gemini-5h",
+            kind: "session",
+            label: "Gemini · 5-hour",
+            usedPercent: 100,
+            windowDurationMins: 300,
+            resetsAt: "2026-12-18T14:15:00.000Z",
+          },
+          {
+            id: "gemini-weekly",
+            kind: "weekly",
+            label: "Gemini · Weekly",
+            usedPercent: 40,
+            windowDurationMins: 10080,
+            resetsAt: "2026-12-24T12:00:00.000Z",
+          },
+        ],
+      },
+    },
+    {
+      instanceId: bothExhaustedId,
+      driver: ProviderDriverKind.make("antigravity"),
+      displayName: "Antigravity - both@example.com",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated", email: "both@example.com" },
+      checkedAt: nowIso,
+      models: [{ slug: "gemini-3", name: "Gemini 3", isCustom: false, capabilities: {} }],
+      slashCommands: [],
+      skills: [],
+      usageLimits: {
+        checkedAt: nowIso,
+        windows: [
+          {
+            id: "gemini-5h",
+            kind: "session",
+            label: "Gemini · 5-hour",
+            usedPercent: 100,
+            windowDurationMins: 300,
+            resetsAt: "2026-12-18T13:30:00.000Z",
+          },
+          {
+            id: "gemini-weekly",
+            kind: "weekly",
+            label: "Gemini · Weekly",
+            usedPercent: 100,
+            windowDurationMins: 10080,
+            resetsAt: "2026-12-20T18:00:00.000Z",
+          },
+        ],
+      },
+    },
+    {
+      instanceId: healthyId,
+      driver: ProviderDriverKind.make("antigravity"),
+      displayName: "Antigravity - healthy@example.com",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated", email: "healthy@example.com" },
+      checkedAt: nowIso,
+      models: [{ slug: "gemini-3", name: "Gemini 3", isCustom: false, capabilities: {} }],
+      slashCommands: [],
+      skills: [],
+      usageLimits: {
+        checkedAt: nowIso,
+        windows: [
+          {
+            id: "gemini-5h",
+            kind: "session",
+            label: "Gemini · 5-hour",
+            usedPercent: 12,
+            windowDurationMins: 300,
+            resetsAt: "2026-12-18T16:00:00.000Z",
+          },
+          {
+            id: "gemini-weekly",
+            kind: "weekly",
+            label: "Gemini · Weekly",
+            usedPercent: 72,
+            windowDurationMins: 10080,
+            resetsAt: "2026-12-23T12:00:00.000Z",
+          },
+        ],
+      },
+    },
+  ]);
+  const group = groupModelPickerInstances(entries)[0]!;
+
+  await using screen = await render(
+    <ModelPickerAccountSwitcher
+      environmentId={ENV_ID}
+      group={group}
+      selectedInstanceId={weeklyExhaustedId}
+      onSelectAccount={vi.fn()}
+    />,
+  );
+
+  // Header shows the selected account's exhausted 7d compact reset countdown with full text in tooltip/aria-label.
+  const trigger = screen.getByRole("button", { name: "Switch account for Antigravity" });
+  const headerReset = trigger.getByText("7d ↻ 3d 4h");
+  await expect.element(headerReset).toBeVisible();
+  await expect.element(headerReset).toHaveAttribute("aria-label", "7d: resets in 3d 4h");
+
+  await trigger.click();
+
+  // 7d exhausted only: shows compact countdown right beside 7d 0%.
+  const weeklyOption = page.getByRole("option", { name: /weekly@example\.com/ });
+  await expect.element(weeklyOption.getByText("7d 0%")).toBeVisible();
+  const weeklyReset = weeklyOption.getByText("↻ 3d 4h");
+  await expect.element(weeklyReset).toBeVisible();
+  await expect.element(weeklyReset).toHaveAttribute("aria-label", "resets in 3d 4h");
+  await expect.element(weeklyOption.getByText("5h 100%")).toBeVisible();
+
+  // 5h exhausted only: shows compact countdown aligned under 5h 0%.
+  const sessionOption = page.getByRole("option", { name: /session@example\.com/ });
+  await expect.element(sessionOption.getByText("5h 0%")).toBeVisible();
+  const sessionReset = sessionOption.getByText("↻ 2h 15m");
+  await expect.element(sessionReset).toBeVisible();
+  await expect.element(sessionReset).toHaveAttribute("aria-label", "resets in 2h 15m");
+  await expect.element(sessionOption.getByText("7d 60%")).toBeVisible();
+
+  // Both 7d and 5h exhausted: shows both compact countdowns cleanly on the left (7d) and right (5h).
+  const bothOption = page.getByRole("option", { name: /both@example\.com/ });
+  await expect.element(bothOption.getByText("↻ 2d 6h")).toBeVisible();
+  await expect.element(bothOption.getByText("↻ 1h 30m")).toBeVisible();
+
+  // Healthy account: does not clutter the row with reset countdowns.
+  const healthyOption = page.getByRole("option", { name: /healthy@example\.com/ });
+  expect(healthyOption.element().querySelector("[data-quota-reset-window]")).toBeNull();
+});

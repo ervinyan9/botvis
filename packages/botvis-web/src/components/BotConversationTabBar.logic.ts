@@ -9,9 +9,118 @@ export interface TabStripOverflowState {
 }
 
 const DEFAULT_OVERFLOW_EPSILON = 2;
+const DEFAULT_TAB_GAP_PX = 4;
 
+export const MAX_MEASURED_IDLE_TABS = 64;
 export const DEFAULT_HIDDEN_MENU_TODAY_LIMIT = 8;
 export const DEFAULT_HIDDEN_MENU_NON_TODAY_LIMIT = 3;
+
+export interface MeasuredTabCandidate {
+  readonly id: string;
+  /** True for selected, draft, running/waiting/attention, or unread tabs that must not be auto-hidden. */
+  readonly priority: boolean;
+  /** Measured tab width in px. */
+  readonly width: number;
+  /** Latest activity timestamp in ms used to keep recent read tabs ahead of older ones when overflowing. */
+  readonly activityMs: number;
+  /** Creation timestamp in ms as tie-breaker. */
+  readonly createdMs: number;
+}
+
+function computeRowWidth(widths: ReadonlyArray<number>, gapPx: number): number {
+  if (widths.length === 0) return 0;
+  let total = 0;
+  for (const width of widths) {
+    total += width;
+  }
+  return total + (widths.length - 1) * gapPx;
+}
+
+/**
+ * Auto-hides lowest-priority read/idle tabs only when all candidate tabs cannot fit.
+ * Priority tabs (selected, draft, running/waiting/attention, unread) are never auto-hidden.
+ */
+export function selectAutoHiddenTabIds(input: {
+  readonly candidates: ReadonlyArray<MeasuredTabCandidate>;
+  readonly containerWidth: number;
+  readonly newChatButtonWidth: number;
+  readonly menuTriggerWidth: number;
+  readonly hasBaseHistoryEntries: boolean;
+  readonly gapPx?: number;
+  readonly epsilon?: number;
+}): Set<string> {
+  const hiddenIds = new Set<string>();
+  const gapPx = input.gapPx ?? DEFAULT_TAB_GAP_PX;
+  const epsilon = input.epsilon ?? DEFAULT_OVERFLOW_EPSILON;
+
+  if (input.candidates.length === 0 || input.containerWidth <= 0) {
+    return hiddenIds;
+  }
+
+  // Never auto-hide before DOM measurements are available.
+  if (input.candidates.some((candidate) => candidate.width <= 0)) {
+    return hiddenIds;
+  }
+
+  const stripAreaBudget = Math.max(0, input.containerWidth - input.newChatButtonWidth - gapPx);
+  const menuReservation = input.menuTriggerWidth > 0 ? input.menuTriggerWidth + gapPx : 0;
+  const budgetWhenAllFit = input.hasBaseHistoryEntries
+    ? Math.max(0, stripAreaBudget - menuReservation)
+    : stripAreaBudget;
+
+  const allTabsWidth = computeRowWidth(
+    input.candidates.map((candidate) => candidate.width),
+    gapPx,
+  );
+  if (allTabsWidth <= budgetWhenAllFit + epsilon) {
+    return hiddenIds;
+  }
+
+  // Not all tabs fit: reserve space for the dropdown menu and auto-hide lowest-priority read tabs.
+  const budgetWithMenu = Math.max(0, stripAreaBudget - menuReservation);
+  let usedWidth = 0;
+  let keptCount = 0;
+
+  const nonPriority: Array<{ readonly candidate: MeasuredTabCandidate; readonly index: number }> =
+    [];
+  for (let index = 0; index < input.candidates.length; index += 1) {
+    const candidate = input.candidates[index]!;
+    if (candidate.priority) {
+      usedWidth += (keptCount > 0 ? gapPx : 0) + candidate.width;
+      keptCount += 1;
+    } else {
+      nonPriority.push({ candidate, index });
+    }
+  }
+
+  nonPriority.sort((a, b) => {
+    if (a.candidate.activityMs !== b.candidate.activityMs) {
+      return b.candidate.activityMs - a.candidate.activityMs;
+    }
+    if (a.candidate.createdMs !== b.candidate.createdMs) {
+      return b.candidate.createdMs - a.candidate.createdMs;
+    }
+    return b.index - a.index;
+  });
+
+  let packingStopped = false;
+  for (const { candidate } of nonPriority) {
+    if (packingStopped) {
+      hiddenIds.add(candidate.id);
+      continue;
+    }
+    const addedWidth = (keptCount > 0 ? gapPx : 0) + candidate.width;
+    if (usedWidth + addedWidth <= budgetWithMenu + epsilon) {
+      usedWidth += addedWidth;
+      keptCount += 1;
+    } else {
+      packingStopped = true;
+      hiddenIds.add(candidate.id);
+    }
+  }
+
+  return hiddenIds;
+}
 
 export function computeTabStripOverflow(
   metrics: {
@@ -92,9 +201,56 @@ export interface PartitionedHiddenConversations {
   readonly clearableIdleIds: string[];
 }
 
+function resolveMenuStatusPriorityRank(status: BotSidebarStatusKind): number {
+  switch (status) {
+    case "attention":
+      return 1;
+    case "running":
+      return 2;
+    case "waiting":
+      return 3;
+    case "unread":
+      return 4;
+    case "idle":
+      return 5;
+  }
+}
+
+export interface ConversationMenuTabLike {
+  readonly id: string;
+  readonly active: boolean;
+  readonly status: BotSidebarStatusKind;
+  readonly isDraft?: boolean | undefined;
+  readonly activityMs: number;
+  readonly createdMs: number;
+}
+
+/**
+ * Orders open tabs inside the overflow dropdown while keeping the top tab strip order untouched:
+ * New Chat draft -> attention / running / waiting -> unread -> read (active first, then latest activity).
+ */
+export function sortTabsForConversationMenu<T extends ConversationMenuTabLike>(
+  tabs: ReadonlyArray<T>,
+): T[] {
+  return tabs
+    .map((tab, index) => ({
+      tab,
+      index,
+      rank: tab.isDraft ? 0 : resolveMenuStatusPriorityRank(tab.status),
+    }))
+    .sort((a, b) => {
+      if (a.rank !== b.rank) return a.rank - b.rank;
+      if (a.tab.active !== b.tab.active) return a.tab.active ? -1 : 1;
+      if (a.tab.activityMs !== b.tab.activityMs) return b.tab.activityMs - a.tab.activityMs;
+      if (a.tab.createdMs !== b.tab.createdMs) return b.tab.createdMs - a.tab.createdMs;
+      return a.index - b.index;
+    })
+    .map((entry) => entry.tab);
+}
+
 /**
  * Caps read/idle hidden & scheduled conversations in the Bot conversation dropdown:
- * - Always keeps unread/active hidden conversations visible.
+ * - Always keeps unread/active hidden conversations visible, ordered by attention/running/waiting/unread.
  * - For read/idle conversations: shows more when they happened today (default up to 8);
  *   for non-today items, caps to at most 3 total (filling up to 3 when today has fewer than 3).
  */
@@ -110,16 +266,27 @@ export function partitionHiddenConversationsForMenu(input: {
   const todayLimit = input.todayLimit ?? DEFAULT_HIDDEN_MENU_TODAY_LIMIT;
   const nonTodayLimit = input.nonTodayLimit ?? DEFAULT_HIDDEN_MENU_NON_TODAY_LIMIT;
 
-  const priorityHidden: Conversation[] = [];
+  const priorityEntries: Array<{
+    readonly conv: Conversation;
+    readonly rank: number;
+    readonly index: number;
+  }> = [];
   const idleHidden: Conversation[] = [];
-  for (const conv of input.hiddenConversations) {
+  for (let index = 0; index < input.hiddenConversations.length; index += 1) {
+    const conv = input.hiddenConversations[index]!;
     const status = input.conversationStatusById.get(conv.id) ?? "idle";
     if (status !== "idle") {
-      priorityHidden.push(conv);
+      priorityEntries.push({
+        conv,
+        rank: resolveMenuStatusPriorityRank(status),
+        index,
+      });
     } else {
       idleHidden.push(conv);
     }
   }
+  priorityEntries.sort((a, b) => a.rank - b.rank || a.index - b.index);
+  const priorityHidden = priorityEntries.map((entry) => entry.conv);
 
   const todayIdle: Conversation[] = [];
   const olderIdle: Conversation[] = [];

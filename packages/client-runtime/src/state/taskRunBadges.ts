@@ -30,6 +30,8 @@ export function isTaskRunSilenced(
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 let silentScheduleConversationIds: ReadonlySet<string> = EMPTY_STRING_SET;
 let silentScheduleThreadKeys: ReadonlySet<string> = EMPTY_STRING_SET;
+let silentScheduleTaskIds: ReadonlySet<string> = EMPTY_STRING_SET;
+let silentScheduleOccurrenceIds: ReadonlySet<string> = EMPTY_STRING_SET;
 const silentScheduleListeners = new Set<() => void>();
 
 function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
@@ -43,14 +45,23 @@ function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
 export function setSilentScheduleTargets(input: {
   readonly conversationIds: ReadonlySet<string>;
   readonly threadKeys: ReadonlySet<string>;
+  readonly taskIds?: ReadonlySet<string> | undefined;
+  readonly occurrenceIds?: ReadonlySet<string> | undefined;
 }): void {
+  const nextTaskIds = input.taskIds ?? EMPTY_STRING_SET;
+  const nextOccurrenceIds = input.occurrenceIds ?? EMPTY_STRING_SET;
   const convChanged = !setsEqual(silentScheduleConversationIds, input.conversationIds);
   const threadChanged = !setsEqual(silentScheduleThreadKeys, input.threadKeys);
-  if (!convChanged && !threadChanged) return;
+  const taskChanged = !setsEqual(silentScheduleTaskIds, nextTaskIds);
+  const occChanged = !setsEqual(silentScheduleOccurrenceIds, nextOccurrenceIds);
+  if (!convChanged && !threadChanged && !taskChanged && !occChanged) return;
   silentScheduleConversationIds =
     input.conversationIds.size === 0 ? EMPTY_STRING_SET : new Set(input.conversationIds);
   silentScheduleThreadKeys =
     input.threadKeys.size === 0 ? EMPTY_STRING_SET : new Set(input.threadKeys);
+  silentScheduleTaskIds = nextTaskIds.size === 0 ? EMPTY_STRING_SET : new Set(nextTaskIds);
+  silentScheduleOccurrenceIds =
+    nextOccurrenceIds.size === 0 ? EMPTY_STRING_SET : new Set(nextOccurrenceIds);
   for (const listener of silentScheduleListeners) {
     listener();
   }
@@ -60,8 +71,39 @@ export function getSilentScheduleConversationIds(): ReadonlySet<string> {
   return silentScheduleConversationIds;
 }
 
+export function getSilentScheduleTaskIds(): ReadonlySet<string> {
+  return silentScheduleTaskIds;
+}
+
+export function getSilentScheduleOccurrenceIds(): ReadonlySet<string> {
+  return silentScheduleOccurrenceIds;
+}
+
 export function isSilentScheduleThreadKey(threadKey: string): boolean {
   return silentScheduleThreadKeys.has(threadKey);
+}
+
+export function isSilentScheduleTask(
+  task: {
+    readonly id: string;
+    readonly status: string;
+    readonly needsAction?: boolean | undefined;
+    readonly occurrenceId?: string | null | undefined;
+  },
+  silentTaskIds: ReadonlySet<string>,
+  silentOccurrenceIds?: ReadonlySet<string> | undefined,
+): boolean {
+  if (
+    task.status === "failed" ||
+    task.status === "needs_user" ||
+    task.status === "approval" ||
+    task.needsAction === true
+  ) {
+    return false;
+  }
+  if (silentTaskIds.has(task.id)) return true;
+  if (task.occurrenceId && silentOccurrenceIds?.has(task.occurrenceId)) return true;
+  return false;
 }
 
 export function subscribeSilentScheduleTargets(listener: () => void): () => void {

@@ -83,6 +83,19 @@ describe("desktopUpdatePrompt.logic", () => {
     ).toBe(false);
   });
 
+  it("returns installing mode even when snoozed or installPendingIdle is set", () => {
+    expect(
+      resolveDesktopUpdatePrompt({
+        state: makeUpdateState({
+          installing: true,
+          installPendingIdle: true,
+        }),
+        snooze: { version: "0.2.0", untilMs: 10_000_000 },
+        nowMs: 1_000,
+      }),
+    ).toEqual({ mode: "installing", version: "0.2.0" });
+  });
+
   it("prompts to download when autoDownload is disabled or background download failed", () => {
     expect(
       resolveDesktopUpdatePrompt({

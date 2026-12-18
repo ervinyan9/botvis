@@ -4,6 +4,7 @@ import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import { id } from "./id.ts";
 import { MemoryHistory } from "./memory-history.ts";
+import { reorganizeLegacyMemories } from "./memory-organizer.ts";
 import {
   SqliteExecutionPersistence,
   type BotMemoryEntry,
@@ -17,7 +18,7 @@ export interface BotvisDatabaseOptions {
   backupsDir?: string | undefined;
 }
 
-export const PROJECTION_SCHEMA_VERSION = 7;
+export const PROJECTION_SCHEMA_VERSION = 8;
 
 const RECALL_MODE_COLUMN =
   "TEXT NOT NULL DEFAULT 'auto' CHECK (recall_mode IN ('auto', 'always', 'on_demand'))";
@@ -834,6 +835,10 @@ export class BotvisDatabase {
     this.ensureColumn("bot_memory_proposals", "source_ref", "TEXT");
     this.ensureColumn("bot_memory_proposals", "linked_entity_ids", "TEXT NOT NULL DEFAULT '[]'");
     if (priorVersion < 7) this.transaction(() => this.memoryHistory.migrate());
+    const nowIso = new Date().toISOString();
+    if (priorVersion > 0 && priorVersion < 8) {
+      this.transaction(() => reorganizeLegacyMemories(this.handle, nowIso));
+    }
     this.handle.exec(`
       CREATE INDEX IF NOT EXISTS idx_bot_memory_proposals_source ON bot_memory_proposals(source_ref) WHERE source_ref IS NOT NULL;
       CREATE INDEX IF NOT EXISTS idx_bot_memories_lookup ON bot_memories(bot_id, scope, project_id, status);
@@ -844,7 +849,6 @@ export class BotvisDatabase {
       CREATE INDEX IF NOT EXISTS idx_conversations_bot_archive_updated ON conversations(bot_id, archived_at, updated_at DESC);
     `);
 
-    const nowIso = new Date().toISOString();
     for (let v = 1; v <= PROJECTION_SCHEMA_VERSION; v += 1) {
       this.handle
         .prepare("INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)")

@@ -69,9 +69,11 @@ function triggerToneClassName(tone: VersionBadgeTone, onBackdrop: boolean): stri
 export const SidebarInboxButton = memo(function SidebarInboxButton({
   onBackdrop = false,
   size = "xs",
+  variant = "pill",
 }: {
   readonly onBackdrop?: boolean;
   readonly size?: "xs" | "sm" | "md";
+  readonly variant?: "pill" | "compact-tile";
 }) {
   const gt = useGT();
   const navigate = useNavigate();
@@ -96,6 +98,43 @@ export const SidebarInboxButton = memo(function SidebarInboxButton({
   };
 
   const inboxLabel = pendingInboxCount > 0 ? `${gt("Inbox")} (${pendingInboxCount})` : gt("Inbox");
+
+  if (variant === "compact-tile") {
+    return (
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <button
+              type="button"
+              data-testid="sidebar-inbox-button"
+              data-active={isInboxOpen ? "true" : undefined}
+              aria-label={inboxLabel}
+              aria-pressed={isInboxOpen}
+              onClick={handleToggleInbox}
+              className={cn(
+                "relative inline-flex h-8 w-full cursor-pointer items-center justify-center rounded-lg border transition-[background-color,border-color,color,transform] duration-150 outline-none [-webkit-app-region:no-drag] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:scale-95",
+                isInboxOpen
+                  ? "border-sidebar-foreground/25 bg-foreground/[0.09] text-sidebar-foreground dark:bg-white/[0.12]"
+                  : pendingInboxCount > 0
+                    ? "border-warning/30 bg-warning-surface text-warning-foreground hover:border-warning/45 hover:bg-warning/15"
+                    : "border-sidebar-border/60 bg-sidebar-row-hover/35 text-sidebar-muted-foreground hover:border-sidebar-border hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
+              )}
+            />
+          }
+        >
+          <InboxIcon aria-hidden className="size-3.5 shrink-0" />
+          {pendingInboxCount > 0 ? (
+            <span
+              aria-hidden="true"
+              className="absolute top-1 right-1 size-1.5 rounded-full bg-warning ring-2 ring-sidebar"
+            />
+          ) : null}
+        </TooltipTrigger>
+        <TooltipPopup side="right">{inboxLabel}</TooltipPopup>
+      </Tooltip>
+    );
+  }
+
   const sizeClassName =
     size === "md"
       ? pendingInboxCount > 0
@@ -330,19 +369,28 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
                   <div className="flex items-start gap-2">
                     <RotateCwIcon
                       aria-hidden
-                      className="mt-0.5 size-3.5 shrink-0 text-success-foreground"
+                      className={cn(
+                        "mt-0.5 size-3.5 shrink-0 text-success-foreground",
+                        state?.installing && "animate-spin",
+                      )}
                     />
                     <div className="min-w-0 flex-1">
                       <p className="text-xs font-medium text-foreground">
-                        {presentation.targetVersion
-                          ? gt("v{version} is ready to install", {
-                              version: presentation.targetVersion,
-                            })
-                          : gt("Update is ready to install")}
+                        {state?.installing
+                          ? gt("Updating…")
+                          : presentation.targetVersion
+                            ? gt("v{version} is ready to install", {
+                                version: presentation.targetVersion,
+                              })
+                            : gt("Update is ready to install")}
                       </p>
                       <p className="mt-0.5 text-2xs leading-4 text-muted-foreground">
-                        {state?.installPendingIdle ? (
+                        {state?.installing ? (
+                          <T>Installing update… Botvis will restart automatically.</T>
+                        ) : state?.installPendingIdle ? (
                           <T>Will install automatically when active tasks finish.</T>
+                        ) : state?.autoInstallOnIdle !== false ? (
+                          <T>Will install automatically when idle, or restart now to update.</T>
                         ) : (
                           <T>Restart the app to apply the downloaded update.</T>
                         )}
@@ -352,14 +400,17 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
                   <Button
                     size="xs"
                     className="w-full"
-                    disabled={pending}
+                    disabled={pending || Boolean(state?.installing)}
                     onClick={() => {
                       setOpen(false);
                       updates.install();
                     }}
                   >
-                    <RotateCwIcon aria-hidden className="size-3.5" />
-                    <T>Restart to update</T>
+                    <RotateCwIcon
+                      aria-hidden
+                      className={cn("size-3.5", state?.installing && "animate-spin")}
+                    />
+                    {state?.installing ? <T>Updating…</T> : <T>Restart to update</T>}
                   </Button>
                 </div>
               ) : presentation.tone === "downloading" ? (

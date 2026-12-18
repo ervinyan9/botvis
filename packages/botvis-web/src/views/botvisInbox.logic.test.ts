@@ -162,5 +162,23 @@ describe("botvisInbox.logic", () => {
     expect(partitioned.todoAttention.map((t) => t.id)).toEqual(["t-needs-user"]);
     expect(partitioned.updates.map((t) => t.id)).toEqual(["t-update"]);
     expect(getInboxTaskSummary(partitioned.updates[0]!)).toBe("Docs synced for v1.4");
+
+    const withSilent = [
+      ...tasks,
+      makeTask({
+        id: "t-silent-schedule",
+        status: "done",
+        occurrenceId: "occ-silent-1",
+      }),
+      makeTask({
+        id: "t-silent-failed",
+        status: "failed",
+        occurrenceId: "occ-silent-2",
+      }),
+    ];
+    const filteredPartition = partitionDecisionInbox(withSilent, [approval], {
+      silentTaskIds: new Set(["t-silent-schedule", "t-silent-failed"]),
+    });
+    expect(filteredPartition.updates.map((t) => t.id)).toEqual(["t-update", "t-silent-failed"]);
   });
 });

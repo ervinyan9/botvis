@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { memo, useState } from "react";
 
+import { useSidebarCompact } from "~/adaptiveSidebar/adaptiveSidebar";
 import { isDesktopLocalConnectionTarget } from "~/connection/desktopLocal";
 import { cn } from "~/lib/utils";
 import { selectSidebarComputer } from "~/sidebarComputers/sidebarComputerSelection";
@@ -76,6 +77,7 @@ export const SidebarHostSwitcher = memo(function SidebarHostSwitcher() {
   const navigate = useNavigate();
   const gt = useGT();
   const m = useMessages();
+  const compact = useSidebarCompact();
   const { environments } = useEnvironments();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const httpBaseUrl = useEnvironmentHttpBaseUrl(primaryEnvironmentId);
@@ -328,7 +330,7 @@ export const SidebarHostSwitcher = memo(function SidebarHostSwitcher() {
         </div>
 
         {/* Compact icon-rail trigger */}
-        <div data-sidebar-host-switcher-compact="" className="hidden justify-center">
+        <div data-sidebar-host-switcher-compact="" className="hidden w-full">
           <Tooltip>
             <TooltipTrigger
               render={
@@ -337,7 +339,7 @@ export const SidebarHostSwitcher = memo(function SidebarHostSwitcher() {
                     <button
                       type="button"
                       aria-label={gt("切换宿主机")}
-                      className="relative flex size-10 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground transition-colors outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      className="flex h-7.5 w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-sidebar-border/65 bg-sidebar-row-hover/35 px-1.5 text-2xs font-medium text-sidebar-muted-foreground transition-colors outline-none hover:border-sidebar-border hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                     />
                   }
                 >
@@ -345,17 +347,24 @@ export const SidebarHostSwitcher = memo(function SidebarHostSwitcher() {
                     <EnvironmentMachineIcon
                       aria-hidden
                       kind={activeHost.machineKind}
-                      className="size-4"
+                      className="size-3.5 shrink-0"
                     />
                   ) : (
-                    <LaptopIcon aria-hidden className="size-4" />
+                    <LaptopIcon aria-hidden className="size-3.5 shrink-0" />
                   )}
-                  <span
-                    className={cn(
-                      "absolute right-1.5 bottom-1.5 size-2 rounded-full ring-2 ring-sidebar",
-                      activeDotClass,
-                    )}
+                  <ConnectionStatusDot
+                    dotClassName={activeDotClass}
+                    pingClassName={activePingClass}
                   />
+                  {switcher.hasMultipleHosts ? (
+                    <span className="truncate font-mono text-3xs tabular-nums">
+                      {switcher.onlineCount}/{switcher.totalCount}
+                    </span>
+                  ) : (
+                    <span className="truncate text-2xs text-sidebar-foreground/85">
+                      {activeHost?.isLocal !== false ? gt("本机") : activeHost.label}
+                    </span>
+                  )}
                 </PopoverTrigger>
               }
             />
@@ -365,7 +374,13 @@ export const SidebarHostSwitcher = memo(function SidebarHostSwitcher() {
           </Tooltip>
         </div>
 
-        <PopoverPopup side="top" align="start" padding="compact" width="sm" className="w-64">
+        <PopoverPopup
+          side={compact ? "right" : "top"}
+          align={compact ? "end" : "start"}
+          padding="compact"
+          width="sm"
+          className="w-64"
+        >
           <div className="flex items-center justify-between px-1 pb-1.5">
             <span className="text-2xs font-semibold tracking-wide text-muted-foreground">
               {switcher.hasMultipleHosts ? gt("切换宿主机") : gt("当前宿主机")}

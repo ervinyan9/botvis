@@ -8,6 +8,7 @@ import type {
   ScheduleOccurrence,
 } from "@botvis/contracts";
 
+import { isSilentScheduleTask } from "@t3tools/client-runtime/state/task-run-badges";
 import { isPendingInboxProposal, readInboxProposal } from "../contracts.ts";
 import type { HostScheduledTaskLike } from "../scheduledTasksAdapter.ts";
 
@@ -208,6 +209,48 @@ export interface BotTaskStatusSummary {
   readonly inProgressTasks: ReadonlyArray<InboxTask>;
   readonly recentFinishedTasks: ReadonlyArray<InboxTask>;
   readonly hiddenFinishedCount: number;
+}
+
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+
+export function filterVisibleBotTasks(
+  tasks: ReadonlyArray<InboxTask>,
+  options?: {
+    readonly silentTaskIds?: ReadonlySet<string> | undefined;
+    readonly silentOccurrenceIds?: ReadonlySet<string> | undefined;
+    readonly scheduleOccurrencesById?:
+      | ReadonlyMap<string, ReadonlyArray<ScheduleOccurrence>>
+      | undefined;
+  },
+): InboxTask[] {
+  const baseTaskIds = options?.silentTaskIds ?? EMPTY_STRING_SET;
+  const baseOccurrenceIds = options?.silentOccurrenceIds ?? EMPTY_STRING_SET;
+  const hasLocalOccurrences = (options?.scheduleOccurrencesById?.size ?? 0) > 0;
+  if (baseTaskIds.size === 0 && baseOccurrenceIds.size === 0 && !hasLocalOccurrences) {
+    return [...tasks];
+  }
+
+  let effectiveTaskIds = baseTaskIds;
+  let effectiveOccurrenceIds = baseOccurrenceIds;
+  if (hasLocalOccurrences && options?.scheduleOccurrencesById) {
+    const mergedTaskIds = new Set(baseTaskIds);
+    const mergedOccurrenceIds = new Set(baseOccurrenceIds);
+    for (const occList of options.scheduleOccurrencesById.values()) {
+      for (const occ of occList) {
+        if (occ.silent && occ.status === "completed") {
+          if (occ.rootTaskId) mergedTaskIds.add(occ.rootTaskId);
+          mergedOccurrenceIds.add(occ.id);
+        }
+      }
+    }
+    effectiveTaskIds = mergedTaskIds;
+    effectiveOccurrenceIds = mergedOccurrenceIds;
+  }
+
+  return tasks.filter((task) => {
+    if (isPendingInboxProposal(task)) return true;
+    return !isSilentScheduleTask(task, effectiveTaskIds, effectiveOccurrenceIds);
+  });
 }
 
 export function partitionBotTasksForStatusBar(

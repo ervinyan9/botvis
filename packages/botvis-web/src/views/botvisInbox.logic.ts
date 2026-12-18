@@ -4,6 +4,7 @@ import type {
   InboxTask,
   InboxTaskPriority,
 } from "@botvis/contracts";
+import { isSilentScheduleTask } from "@t3tools/client-runtime/state/task-run-badges";
 import {
   INBOX_STATUS_RANK,
   isInboxDecisionTask,
@@ -48,10 +49,18 @@ export function countPendingInboxDecisions(
   return pendingApprovals.length + taskCount;
 }
 
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+
 export function partitionDecisionInbox(
   tasks: ReadonlyArray<InboxTask>,
   approvals: ReadonlyArray<ApprovalRequest>,
+  options?: {
+    readonly silentTaskIds?: ReadonlySet<string> | undefined;
+    readonly silentOccurrenceIds?: ReadonlySet<string> | undefined;
+  },
 ): DecisionInboxPartition {
+  const silentTaskIds = options?.silentTaskIds ?? EMPTY_STRING_SET;
+  const silentOccurrenceIds = options?.silentOccurrenceIds ?? EMPTY_STRING_SET;
   const todoApprovals = approvals
     .filter((item) => item.status === "pending")
     .toSorted((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -82,6 +91,13 @@ export function partitionDecisionInbox(
 
     if (isInboxDecisionTask(task)) {
       todoAttention.push(task);
+      continue;
+    }
+
+    if (
+      (silentTaskIds.size > 0 || silentOccurrenceIds.size > 0) &&
+      isSilentScheduleTask(task, silentTaskIds, silentOccurrenceIds)
+    ) {
       continue;
     }
 

@@ -936,14 +936,7 @@ export const layer: Layer.Layer<
       if (turnContext.notice !== undefined) {
         const now = yield* DateTime.now;
         const { notice } = turnContext;
-        const failure = makeProviderFailure({
-          class: "validation_error",
-          code: notice.code,
-          retryable: true,
-          message: notice.message,
-          ...(notice.detail === undefined ? {} : { detail: notice.detail }),
-        });
-        const item: OrchestrationV2TurnItem = {
+        const baseNoticeItem = {
           id: idAllocator.derive.runSignalTurnItem({ runId, signal: "turn-context-notice" }),
           threadId: projection.thread.id,
           runId,
@@ -959,15 +952,32 @@ export const layer: Layer.Layer<
                 .filter((entry) => entry.runId === runId)
                 .map((entry) => entry.ordinal),
             ) + 1,
-          // The turn still runs; "failed" makes the thread show the notice with its Retry.
-          status: "failed",
           startedAt: now,
           completedAt: now,
           updatedAt: now,
-          type: "error",
           title: notice.title,
-          failure,
         };
+        const item: OrchestrationV2TurnItem =
+          notice.severity === "info"
+            ? {
+                ...baseNoticeItem,
+                status: "completed",
+                type: "system_notice",
+                message: notice.detail ? `${notice.message} (${notice.detail})` : notice.message,
+              }
+            : {
+                ...baseNoticeItem,
+                // The turn still runs; "failed" makes the thread show the notice with its Retry.
+                status: "failed",
+                type: "error",
+                failure: makeProviderFailure({
+                  class: "validation_error",
+                  code: notice.code,
+                  retryable: true,
+                  message: notice.message,
+                  ...(notice.detail === undefined ? {} : { detail: notice.detail }),
+                }),
+              };
         // The notice explains the reply, so losing it must not stop the turn.
         yield* eventSink
           .writeIfRunCurrent({

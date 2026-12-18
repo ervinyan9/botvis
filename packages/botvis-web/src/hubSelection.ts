@@ -112,6 +112,79 @@ function lookupActivityTimestamp(
   return (map as Readonly<Record<string, string>>)[convId] ?? null;
 }
 
+export function resolveConversationActivityMs(
+  conv: Pick<Conversation, "id" | "createdAt" | "updatedAt">,
+  latestActivityAtByConversationId?:
+    | ReadonlyMap<string, string>
+    | Readonly<Record<string, string>>
+    | undefined,
+): number {
+  return parseTimestampMs(
+    pickLaterTimestamp(
+      lookupActivityTimestamp(latestActivityAtByConversationId, conv.id),
+      pickLaterTimestamp(conv.updatedAt, conv.createdAt),
+    ),
+  );
+}
+
+export function sortConversationsByLatestActivity(
+  conversations: ReadonlyArray<Conversation>,
+  latestActivityAtByConversationId?:
+    | ReadonlyMap<string, string>
+    | Readonly<Record<string, string>>
+    | undefined,
+): Conversation[] {
+  return conversations
+    .map((conv, index) => ({
+      conv,
+      index,
+      activityMs: resolveConversationActivityMs(conv, latestActivityAtByConversationId),
+      createdMs: parseTimestampMs(conv.createdAt),
+    }))
+    .sort((a, b) => {
+      if (a.activityMs !== b.activityMs) return b.activityMs - a.activityMs;
+      if (a.createdMs !== b.createdMs) return b.createdMs - a.createdMs;
+      return a.index - b.index;
+    })
+    .map((entry) => entry.conv);
+}
+
+export function isPriorityBotConversation(
+  conversationId: string,
+  closedConversationIds: ReadonlySet<string>,
+  selectedConversationId: string | null,
+  conversationStatusById: ReadonlyMap<string, BotSidebarStatusKind>,
+): boolean {
+  const status = conversationStatusById.get(conversationId);
+  return (
+    conversationId === selectedConversationId ||
+    isActiveConversationStatus(status) ||
+    (status === "unread" && !closedConversationIds.has(conversationId))
+  );
+}
+
+export function getPriorityBotConversations(
+  sortedConversations: ReadonlyArray<Conversation>,
+  closedConversationIds: ReadonlySet<string>,
+  selectedConversationId: string | null,
+  conversationStatusById: ReadonlyMap<string, BotSidebarStatusKind>,
+): Conversation[] {
+  return sortedConversations.filter(({ id }) =>
+    isPriorityBotConversation(
+      id,
+      closedConversationIds,
+      selectedConversationId,
+      conversationStatusById,
+    ),
+  );
+}
+
+/**
+ * Returns all conversations eligible to appear in the Bot tab strip when width permits:
+ * priority conversations (selected, active, or unclosed unread, including schedule runs)
+ * plus unclosed regular conversations. Excess read tabs are auto-hidden by
+ * `BotConversationTabBar` only when the strip width cannot fit them all.
+ */
 export function getVisibleBotConversations(
   sortedConversations: ReadonlyArray<Conversation>,
   closedConversationIds: ReadonlySet<string>,
@@ -119,12 +192,17 @@ export function getVisibleBotConversations(
   conversationStatusById: ReadonlyMap<string, BotSidebarStatusKind>,
 ): Conversation[] {
   return sortedConversations.filter(({ id }) => {
-    const status = conversationStatusById.get(id);
-    return (
-      id === selectedConversationId ||
-      isActiveConversationStatus(status) ||
-      (status === "unread" && !closedConversationIds.has(id))
-    );
+    if (
+      isPriorityBotConversation(
+        id,
+        closedConversationIds,
+        selectedConversationId,
+        conversationStatusById,
+      )
+    ) {
+      return true;
+    }
+    return !isScheduleChildConversationId(id) && !closedConversationIds.has(id);
   });
 }
 
@@ -140,27 +218,16 @@ export function getHiddenBotConversations(
     | ReadonlyMap<string, string>
     | Readonly<Record<string, string>>
     | undefined,
+  silentConversationIds?: ReadonlySet<string> | undefined,
 ): Conversation[] {
   const visibleIds = new Set(visibleConversations.map((conv) => conv.id));
-  return sortedConversations
-    .filter((conv) => !conv.archivedAt && !visibleIds.has(conv.id))
-    .map((conv, index) => ({
-      conv,
-      index,
-      activityMs: parseTimestampMs(
-        pickLaterTimestamp(
-          lookupActivityTimestamp(latestActivityAtByConversationId, conv.id),
-          pickLaterTimestamp(conv.updatedAt, conv.createdAt),
-        ),
-      ),
-      createdMs: parseTimestampMs(conv.createdAt),
-    }))
-    .sort((a, b) => {
-      if (a.activityMs !== b.activityMs) return b.activityMs - a.activityMs;
-      if (a.createdMs !== b.createdMs) return b.createdMs - a.createdMs;
-      return a.index - b.index;
-    })
-    .map((entry) => entry.conv);
+  return sortConversationsByLatestActivity(
+    sortedConversations.filter(
+      (conv) =>
+        !conv.archivedAt && !visibleIds.has(conv.id) && !silentConversationIds?.has(conv.id),
+    ),
+    latestActivityAtByConversationId,
+  );
 }
 
 export function pickConversationForBot(
@@ -187,7 +254,7 @@ export function pickConversationForBot(
     return preferredConversationId;
   }
   const priority = options?.conversationStatusById
-    ? getVisibleBotConversations(sorted, closed, null, options.conversationStatusById)
+    ? getPriorityBotConversations(sorted, closed, null, options.conversationStatusById)
     : [];
   const visible =
     priority.length > 0

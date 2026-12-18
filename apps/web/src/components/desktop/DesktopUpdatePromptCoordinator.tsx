@@ -1,44 +1,47 @@
 import { useGT } from "gt-react";
-import { ArrowDownToLineIcon, ClockIcon, Loader2Icon, TriangleAlertIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { useDesktopUpdateState } from "../../state/desktopUpdate";
 import { useVisibleThreadShells } from "../../state/entities";
 import { getDesktopUpdateReleaseUrl } from "../desktopUpdate.logic";
-import { openDesktopUpdateReleaseNotes } from "../desktopUpdate.toast";
+import { ReleaseNotesLink } from "../desktopUpdate.toast";
 import { downloadLocalUpdate, installLocalUpdate } from "../sidebar/SidebarUpdatePill";
-import { Alert, AlertDescription } from "../ui/alert";
-import { Button } from "../ui/button";
-import {
-  Dialog,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogPanel,
-  DialogPopup,
-  DialogTitle,
-} from "../ui/dialog";
-import { toastManager } from "../ui/toast";
+import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
   readUpdatePromptSnooze,
   resolveDesktopUpdatePrompt,
   shouldReportUserActivity,
-  UPDATE_PROMPT_SNOOZE_MS,
-  type UpdatePromptSnooze,
+  UPDATE_NOTICE_VISIBLE_MS,
   writeUpdatePromptSnooze,
 } from "./desktopUpdatePrompt.logic";
+
+type UpdateToastKind = "installing" | "install" | "download" | "download-failed";
+
+interface ActiveUpdateToast {
+  readonly toastId: ReturnType<typeof toastManager.add>;
+  readonly kind: UpdateToastKind;
+  readonly version: string | null;
+}
+
+const SCHEDULED_TOAST_VISIBLE_MS = 5_000;
+
+function closeActiveToast(activeToastRef: { current: ActiveUpdateToast | null }) {
+  const active = activeToastRef.current;
+  if (!active) return;
+  toastManager.close(active.toastId);
+  activeToastRef.current = null;
+}
 
 export function DesktopUpdatePromptCoordinator() {
   const gt = useGT();
   const state = useDesktopUpdateState();
   const threads = useVisibleThreadShells(true);
-  const [snooze, setSnooze] = useState<UpdatePromptSnooze | null>(() => readUpdatePromptSnooze());
-  const [promptCheckNowMs, setPromptCheckNowMs] = useState<number>(() => Date.now());
-  const [dismissedVersion, setDismissedVersion] = useState<string | null>(null);
-  const [installing, setInstalling] = useState(false);
-  const [downloading, setDownloading] = useState(false);
-  const [schedulingIdle, setSchedulingIdle] = useState(false);
+  const [localInstallingVersion, setLocalInstallingVersion] = useState<string | null>(null);
   const lastActivityReportedRef = useRef<number | null>(null);
+  const activeToastRef = useRef<ActiveUpdateToast | null>(null);
+  const notifiedKeysRef = useRef(new Set<string>());
+  const dismissedInstallingKeyRef = useRef<string | null>(null);
+  const busyActionRef = useRef(false);
 
   const runningTaskCount = threads.filter((thread) => {
     const runtimeStatus = thread.runtime?.status;
@@ -76,217 +79,256 @@ export function DesktopUpdatePromptCoordinator() {
     };
   }, []);
 
-  const promptTarget = resolveDesktopUpdatePrompt({
-    state,
-    snooze,
-    nowMs: promptCheckNowMs,
-  });
-  const targetVersion =
-    promptTarget?.version ?? state?.downloadedVersion ?? state?.availableVersion ?? null;
-  // Refresh the snooze evaluation timestamp whenever a snoozed update expires.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-evaluates snooze expiration against a timer when a snoozed update expires
-  useEffect(() => {
-    if (!snooze || snooze.version !== targetVersion) return;
-    const delayMs = Math.max(0, snooze.untilMs - Date.now());
-    const timer = window.setTimeout(() => {
-      setPromptCheckNowMs(Date.now());
-      setDismissedVersion((prev) => (prev === targetVersion ? null : prev));
-    }, delayMs);
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [targetVersion, snooze]);
-
-  const isRemoteInstalling = Boolean(state?.installing);
-  const isInstalling = installing || isRemoteInstalling;
-  const open =
-    promptTarget !== null &&
-    (dismissedVersion !== promptTarget.version ||
-      (promptTarget.mode === "install" && isInstalling));
-
-  if (!open || !state || !promptTarget) {
-    return null;
-  }
-
-  const promptVersion = promptTarget.version;
-  const isInstallPrompt = promptTarget.mode === "install";
-  const isFailedDownload = promptTarget.mode === "download" && promptTarget.failedDownload;
-  const isBusy = isInstalling || downloading || schedulingIdle;
-  const releaseNote = state.releaseNotes[0] ?? null;
-  const releaseUrl = getDesktopUpdateReleaseUrl(promptVersion);
-  const canScheduleIdle = typeof window.desktopBridge?.scheduleInstallWhenIdle === "function";
-
-  const handleLater = () => {
-    const nextSnooze = writeUpdatePromptSnooze(promptVersion);
-    setPromptCheckNowMs(nextSnooze.untilMs - UPDATE_PROMPT_SNOOZE_MS);
-    setSnooze(nextSnooze);
-    setDismissedVersion(promptVersion);
-  };
-
-  const handleInstallWhenIdle = () => {
+  const handleUpdateNow = useEffectEvent((version: string) => {
     const bridge = window.desktopBridge;
-    if (!bridge?.scheduleInstallWhenIdle || isBusy) return;
-    setSchedulingIdle(true);
+    if (!bridge || busyActionRef.current) return;
+    busyActionRef.current = true;
+    dismissedInstallingKeyRef.current = null;
+    setLocalInstallingVersion(version);
+    void installLocalUpdate(bridge, undefined, version).finally(() => {
+      busyActionRef.current = false;
+      setLocalInstallingVersion(null);
+    });
+  });
+
+  const handleInstallWhenIdle = useEffectEvent((version: string) => {
+    const bridge = window.desktopBridge;
+    if (!bridge?.scheduleInstallWhenIdle || busyActionRef.current) return;
+    busyActionRef.current = true;
+    closeActiveToast(activeToastRef);
     void bridge
       .scheduleInstallWhenIdle(true)
       .then(() => {
-        setDismissedVersion(promptVersion);
-        toastManager.add({
-          type: "info",
-          title: gt("Update scheduled"),
-          description: gt(
-            "Botvis {version} will install automatically once running tasks finish.",
-            {
-              version: promptVersion,
+        toastManager.add(
+          stackedThreadToast({
+            type: "info",
+            title: gt("Update scheduled"),
+            description: gt(
+              "Botvis {version} will install automatically once running tasks finish.",
+              { version },
+            ),
+            timeout: 0,
+            data: {
+              dismissAfterVisibleMs: SCHEDULED_TOAST_VISIBLE_MS,
+              hideCopyButton: true,
             },
-          ),
-        });
+          }),
+        );
       })
       .finally(() => {
-        setSchedulingIdle(false);
+        busyActionRef.current = false;
       });
-  };
+  });
 
-  const handleUpdateNow = () => {
+  const handleDownloadNow = useEffectEvent(() => {
     const bridge = window.desktopBridge;
-    if (!bridge || isBusy) return;
-    setInstalling(true);
-    void installLocalUpdate(bridge, undefined, promptVersion)
-      .then((ok) => {
-        if (ok) {
-          setDismissedVersion(promptVersion);
-        }
-      })
-      .finally(() => {
-        setInstalling(false);
-      });
-  };
-
-  const handleDownloadNow = () => {
-    const bridge = window.desktopBridge;
-    if (!bridge || isBusy) return;
-    setDownloading(true);
-    void downloadLocalUpdate(bridge, { notifyDownloaded: false }).finally(() => {
-      setDownloading(false);
+    if (!bridge || busyActionRef.current) return;
+    busyActionRef.current = true;
+    closeActiveToast(activeToastRef);
+    void downloadLocalUpdate(bridge, { notifyDownloaded: true }).finally(() => {
+      busyActionRef.current = false;
     });
-  };
+  });
 
-  return (
-    <Dialog
-      open={open}
-      onOpenChange={(nextOpen) => {
-        if (!nextOpen && !isBusy) {
-          handleLater();
+  const syncUpdateToast = useEffectEvent(
+    (currentState: typeof state, installingVersion: string | null) => {
+      const effectiveState =
+        currentState && installingVersion !== null
+          ? {
+              ...currentState,
+              installing: true,
+              downloadedVersion: currentState.downloadedVersion ?? installingVersion,
+            }
+          : currentState;
+
+      const rawTarget = resolveDesktopUpdatePrompt({
+        state: effectiveState,
+        snooze: null,
+        nowMs: Date.now(),
+      });
+
+      if (!rawTarget || !effectiveState) {
+        dismissedInstallingKeyRef.current = null;
+        closeActiveToast(activeToastRef);
+        return;
+      }
+
+      if (rawTarget.mode === "installing") {
+        const installingKey = `installing:${rawTarget.version ?? ""}`;
+        if (dismissedInstallingKeyRef.current === installingKey) {
+          return;
         }
-      }}
-    >
-      <DialogPopup className="max-w-md" showCloseButton={!isBusy}>
-        <DialogHeader>
-          <DialogTitle>
-            <span className="inline-flex items-center gap-2">
-              {isInstallPrompt && isInstalling ? (
-                <Loader2Icon className="size-4 animate-spin text-primary" />
-              ) : (
-                <ArrowDownToLineIcon className="size-4 text-primary" />
-              )}
-              <span>
-                {isInstallPrompt
-                  ? gt("Update {version} ready to install", { version: promptVersion })
-                  : gt("Update available")}
-              </span>
-            </span>
-          </DialogTitle>
-          <DialogDescription>
-            {isInstallPrompt
-              ? isInstalling
-                ? gt("Installing update {version}… Botvis will restart automatically.", {
-                    version: promptVersion,
-                  })
-                : gt("A new version of Botvis has been downloaded and verified.")
-              : isFailedDownload
-                ? (state.message ??
+        const active = activeToastRef.current;
+        if (active?.kind === "installing" && active.version === rawTarget.version) {
+          return;
+        }
+        closeActiveToast(activeToastRef);
+        const toastId = toastManager.add(
+          stackedThreadToast({
+            type: "loading",
+            title: gt("Updating…"),
+            description: rawTarget.version
+              ? gt("Installing update {version}… Botvis will restart automatically.", {
+                  version: rawTarget.version,
+                })
+              : gt("Installing update… Botvis will restart automatically."),
+            timeout: 0,
+            data: {
+              hideCopyButton: true,
+              onClose: () => {
+                dismissedInstallingKeyRef.current = installingKey;
+                if (activeToastRef.current?.toastId === toastId) {
+                  activeToastRef.current = null;
+                }
+              },
+            },
+          }),
+        );
+        activeToastRef.current = {
+          toastId,
+          kind: "installing",
+          version: rawTarget.version,
+        };
+        return;
+      }
+
+      dismissedInstallingKeyRef.current = null;
+
+      const kind: UpdateToastKind =
+        rawTarget.mode === "install"
+          ? "install"
+          : rawTarget.failedDownload
+            ? "download-failed"
+            : "download";
+      const noticeKey = `${kind}:${rawTarget.version}`;
+
+      if (notifiedKeysRef.current.has(noticeKey)) {
+        const active = activeToastRef.current;
+        if (active && (active.kind !== kind || active.version !== rawTarget.version)) {
+          closeActiveToast(activeToastRef);
+        }
+        return;
+      }
+
+      const snoozedTarget = resolveDesktopUpdatePrompt({
+        state: effectiveState,
+        snooze: readUpdatePromptSnooze(),
+        nowMs: Date.now(),
+      });
+      if (!snoozedTarget) {
+        return;
+      }
+
+      closeActiveToast(activeToastRef);
+      notifiedKeysRef.current.add(noticeKey);
+      writeUpdatePromptSnooze(rawTarget.version);
+
+      const bridge = window.desktopBridge;
+      const releaseUrl = getDesktopUpdateReleaseUrl(rawTarget.version);
+      const releaseLink =
+        bridge && releaseUrl ? <ReleaseNotesLink releaseUrl={releaseUrl} shell={bridge} /> : null;
+
+      if (rawTarget.mode === "install") {
+        const canScheduleIdle =
+          runningTaskCount > 0 && typeof bridge?.scheduleInstallWhenIdle === "function";
+        const descriptionText =
+          effectiveState.autoInstallOnIdle !== false
+            ? gt("Will install automatically when idle, or restart now to update.")
+            : gt("A new version of Botvis has been downloaded and verified.");
+
+        const toastId = toastManager.add(
+          stackedThreadToast({
+            type: "info",
+            title: gt("Update {version} ready to install", { version: rawTarget.version }),
+            description: (
+              <>
+                {descriptionText}
+                {releaseLink}
+              </>
+            ),
+            timeout: 0,
+            actionProps: {
+              children: gt("Update now"),
+              onClick: () => handleUpdateNow(rawTarget.version),
+            },
+            data: {
+              dismissAfterVisibleMs: UPDATE_NOTICE_VISIBLE_MS,
+              hideCopyButton: true,
+              ...(canScheduleIdle
+                ? {
+                    secondaryActionProps: {
+                      children: gt("Update when tasks finish"),
+                      onClick: () => handleInstallWhenIdle(rawTarget.version),
+                    },
+                  }
+                : {}),
+              onClose: () => {
+                if (activeToastRef.current?.toastId === toastId) {
+                  activeToastRef.current = null;
+                }
+              },
+            },
+          }),
+        );
+        activeToastRef.current = {
+          toastId,
+          kind,
+          version: rawTarget.version,
+        };
+        return;
+      }
+
+      const toastId = toastManager.add(
+        stackedThreadToast({
+          type: rawTarget.failedDownload ? "warning" : "info",
+          title: gt("Update available"),
+          description: (
+            <>
+              {rawTarget.failedDownload
+                ? (effectiveState.message ??
                   gt("Download failed for {version}. Click to retry.", {
-                    version: promptVersion,
+                    version: rawTarget.version,
                   }))
-                : gt("Update {version} ready to download", { version: promptVersion })}
-          </DialogDescription>
-        </DialogHeader>
-
-        <DialogPanel>
-          <div className="space-y-3">
-            {releaseNote && (releaseNote.intro || releaseNote.items.length > 0) ? (
-              <div className="space-y-1.5 rounded-lg border border-border/70 bg-muted/25 p-3 text-xs">
-                {releaseNote.intro ? (
-                  <p className="text-foreground/90">{releaseNote.intro}</p>
-                ) : null}
-                {releaseNote.items.length > 0 ? (
-                  <ul className="list-disc space-y-1 pl-4 text-muted-foreground">
-                    {releaseNote.items.slice(0, 5).map((item) => (
-                      <li key={item}>{item}</li>
-                    ))}
-                  </ul>
-                ) : null}
-                {releaseUrl ? (
-                  <button
-                    type="button"
-                    className="pt-1 text-xs font-medium text-primary hover:underline"
-                    onClick={() =>
-                      void openDesktopUpdateReleaseNotes(window.desktopBridge, releaseUrl)
-                    }
-                  >
-                    {gt("View full release notes")}
-                  </button>
-                ) : null}
-              </div>
-            ) : null}
-
-            {isInstallPrompt && !isInstalling && runningTaskCount > 0 ? (
-              <Alert variant="warning">
-                <TriangleAlertIcon />
-                <AlertDescription>
-                  {gt(
-                    "{count, plural, one {{count} task is currently running. Updating now will interrupt it, or you can install automatically when it finishes.} other {{count} tasks are currently running. Updating now will interrupt them, or you can install automatically when they finish.}}",
-                    { count: runningTaskCount },
-                  )}
-                </AlertDescription>
-              </Alert>
-            ) : null}
-          </div>
-        </DialogPanel>
-
-        <DialogFooter className="flex-wrap">
-          <Button type="button" variant="outline" disabled={isBusy} onClick={handleLater}>
-            {gt("Later")}
-          </Button>
-          {isInstallPrompt && !isInstalling && runningTaskCount > 0 && canScheduleIdle ? (
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={isBusy}
-              onClick={() => void handleInstallWhenIdle()}
-            >
-              <ClockIcon className="size-3.5" />
-              {schedulingIdle ? gt("Scheduling…") : gt("Update when tasks finish")}
-            </Button>
-          ) : null}
-          {isInstallPrompt ? (
-            <Button type="button" disabled={isBusy} onClick={() => void handleUpdateNow()}>
-              {isInstalling ? (
-                <>
-                  <Loader2Icon className="size-3.5 animate-spin" />
-                  {gt("Updating…")}
-                </>
-              ) : (
-                gt("Update now")
-              )}
-            </Button>
-          ) : (
-            <Button type="button" disabled={isBusy} onClick={() => void handleDownloadNow()}>
-              {downloading ? gt("Downloading…") : gt("Download update")}
-            </Button>
-          )}
-        </DialogFooter>
-      </DialogPopup>
-    </Dialog>
+                : gt("Update {version} ready to download", { version: rawTarget.version })}
+              {releaseLink}
+            </>
+          ),
+          timeout: 0,
+          actionProps: {
+            children: rawTarget.failedDownload ? gt("Retry") : gt("Download update"),
+            onClick: () => handleDownloadNow(),
+          },
+          data: {
+            dismissAfterVisibleMs: UPDATE_NOTICE_VISIBLE_MS,
+            hideCopyButton: true,
+            onClose: () => {
+              if (activeToastRef.current?.toastId === toastId) {
+                activeToastRef.current = null;
+              }
+            },
+          },
+        }),
+      );
+      activeToastRef.current = {
+        toastId,
+        kind,
+        version: rawTarget.version,
+      };
+    },
   );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors desktop updater state transitions into non-blocking toastManager notifications
+  useEffect(() => {
+    syncUpdateToast(state, localInstallingVersion);
+  }, [state, localInstallingVersion]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes any active update toast when the coordinator unmounts
+  useEffect(
+    () => () => {
+      closeActiveToast(activeToastRef);
+    },
+    [],
+  );
+
+  return null;
 }

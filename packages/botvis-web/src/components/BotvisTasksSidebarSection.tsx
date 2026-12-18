@@ -24,6 +24,7 @@ import {
   HistoryIcon,
   ListFilterIcon,
   Loader2Icon,
+  PanelLeftOpenIcon,
   PlayIcon,
   RefreshCwIcon,
   SearchIcon,
@@ -31,11 +32,14 @@ import {
   XIcon,
 } from "lucide-react";
 
-import { SidebarCompactTooltip, useSidebarCompact } from "~/adaptiveSidebar/adaptiveSidebar";
+import {
+  expandCompactSidebar,
+  SidebarCompactTooltip,
+  useSidebarCompact,
+} from "~/adaptiveSidebar/adaptiveSidebar";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "~/components/ui/menu";
 import { SlidingTabIndicator } from "~/components/ui/motion";
 import { ScrollArea } from "~/components/ui/scroll-area";
-import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "~/components/ui/sidebar";
 import { SidebarInboxButton, SidebarVersionBadge } from "~/components/sidebar/SidebarVersionBadge";
 import { toastManager } from "~/components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
@@ -934,74 +938,114 @@ export function BotvisTasksSidebarSection() {
   // Compact icon-rail mode
   if (compact) {
     return (
-      <SidebarMenu className="items-center gap-1 px-1 py-1.5" data-botvis-tasks-sidebar-compact="">
-        {clearableUnreadCount > 0 ? (
-          <SidebarMenuItem>
-            <SidebarCompactTooltip
-              label={t(
-                clearableUnreadCount === 1
-                  ? "Clear 1 unread alert"
-                  : `Clear ${clearableUnreadCount} unread alerts`,
-                `一键清空 ${clearableUnreadCount} 条未读提醒`,
-              )}
-            >
-              <SidebarMenuButton
-                size="icon"
-                data-testid="tasks-sidebar-compact-clear-alerts"
-                aria-label={t("Clear all alerts", "一键清空提醒")}
-                onClick={() => clearAllAlerts()}
+      <div
+        className="flex min-h-0 flex-1 flex-col overflow-hidden"
+        data-botvis-sidebar-tasks=""
+        data-botvis-tasks-sidebar-compact=""
+      >
+        <div
+          className={cn(
+            "shrink-0 border-b border-sidebar-border/60 px-1.5 pb-2",
+            hasMacTrafficLights ? "pt-0.5" : "pt-2",
+          )}
+        >
+          <div className="grid grid-cols-2 gap-1">
+            <SidebarCompactTooltip label={t("Expand sidebar", "展开侧边栏")}>
+              <button
+                type="button"
+                aria-label={t("Expand sidebar", "展开侧边栏")}
+                data-track="sidebar.expand"
+                onClick={expandCompactSidebar}
+                className="inline-flex h-8 w-full cursor-pointer items-center justify-center rounded-lg border border-sidebar-border/60 bg-sidebar-row-hover/35 text-sidebar-muted-foreground transition-[background-color,border-color,color,transform] duration-150 outline-none hover:border-sidebar-border hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:scale-95"
               >
-                <div className="relative flex size-6 items-center justify-center">
-                  <CheckCheckIcon className="size-4" />
+                <PanelLeftOpenIcon className="size-3.5" />
+              </button>
+            </SidebarCompactTooltip>
+            {clearableUnreadCount > 0 ? (
+              <SidebarCompactTooltip
+                label={t(
+                  clearableUnreadCount === 1
+                    ? "Clear 1 unread alert"
+                    : `Clear ${clearableUnreadCount} unread alerts`,
+                  `一键清空 ${clearableUnreadCount} 条未读提醒`,
+                )}
+              >
+                <button
+                  type="button"
+                  data-testid="tasks-sidebar-compact-clear-alerts"
+                  aria-label={t("Clear all alerts", "一键清空提醒")}
+                  onClick={() => clearAllAlerts()}
+                  className="relative inline-flex h-8 w-full cursor-pointer items-center justify-center rounded-lg border border-sidebar-border/60 bg-sidebar-row-hover/35 text-sidebar-muted-foreground transition-[background-color,border-color,color,transform] duration-150 outline-none hover:border-sidebar-border hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:scale-95"
+                >
+                  <CheckCheckIcon className="size-3.5" />
                   <span
                     aria-hidden="true"
                     className={cn(
-                      "absolute -top-0.5 -right-0.5 size-1.5 rounded-full",
+                      "absolute top-1 right-1 size-1.5 rounded-full ring-2 ring-sidebar",
                       hasUnreadFailedRun ? "bg-[#E54826] dark:bg-[#FF5A36]" : "bg-emerald-500",
                     )}
                   />
-                </div>
-              </SidebarMenuButton>
-            </SidebarCompactTooltip>
-          </SidebarMenuItem>
-        ) : null}
-        {scheduleGroups.slice(0, 12).map((group) => {
-          const latestRun = group.runs[0] ?? null;
-          const tooltipText = [
-            group.name,
-            group.botName ? `${t("Bot", "Bot")}: ${group.botName}` : null,
-            group.latestStatus
-              ? getRunStatusLabel(group.latestStatus, t)
-              : t("No runs yet", "暂无记录"),
-          ]
-            .filter(Boolean)
-            .join(" · ");
-          return (
-            <SidebarMenuItem key={group.key}>
-              <SidebarCompactTooltip label={tooltipText}>
-                <SidebarMenuButton
-                  size="icon"
-                  aria-label={tooltipText}
-                  onClick={() => {
-                    if (latestRun) {
-                      void openRunSession(latestRun);
-                    } else {
-                      openScheduleDetail(group);
-                    }
-                  }}
+                </button>
+              </SidebarCompactTooltip>
+            ) : (
+              <SidebarCompactTooltip label={t("All Schedules", "全部定时任务")}>
+                <button
+                  type="button"
+                  aria-label={t("All Schedules", "全部定时任务")}
+                  onClick={openAllSchedulesPage}
+                  className="inline-flex h-8 w-full cursor-pointer items-center justify-center rounded-lg border border-sidebar-border/60 bg-sidebar-row-hover/35 text-sidebar-muted-foreground transition-[background-color,border-color,color,transform] duration-150 outline-none hover:border-sidebar-border hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:scale-95"
                 >
-                  <div className="relative flex size-6 items-center justify-center">
+                  <ArrowUpRightIcon className="size-3.5" />
+                </button>
+              </SidebarCompactTooltip>
+            )}
+          </div>
+        </div>
+
+        <ScrollArea
+          hideScrollbars
+          scrollFade
+          scrollFadePadding={false}
+          viewportTabIndex={-1}
+          className="h-auto min-h-0 flex-1 [&>[data-slot=scroll-area-viewport]]:[--fade-size:0.75rem]"
+        >
+          <div className="grid grid-cols-2 gap-1 px-1.5 py-2">
+            {scheduleGroups.map((group) => {
+              const latestRun = group.runs[0] ?? null;
+              const tooltipText = [
+                group.name,
+                group.botName ? `${t("Bot", "Bot")}: ${group.botName}` : null,
+                group.latestStatus
+                  ? getRunStatusLabel(group.latestStatus, t)
+                  : t("No runs yet", "暂无记录"),
+              ]
+                .filter(Boolean)
+                .join(" · ");
+              return (
+                <SidebarCompactTooltip key={group.key} label={tooltipText}>
+                  <button
+                    type="button"
+                    aria-label={tooltipText}
+                    onClick={() => {
+                      if (latestRun) {
+                        void openRunSession(latestRun);
+                      } else {
+                        openScheduleDetail(group);
+                      }
+                    }}
+                    className="relative flex h-9 w-full cursor-pointer items-center justify-center rounded-xl text-sidebar-muted-foreground transition-[background-color,color,transform] duration-150 outline-none hover:bg-sidebar-row-hover/80 hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:scale-95"
+                  >
                     <CalendarClockIcon className="size-4" />
-                    <span className="absolute -top-0.5 -right-0.5">
+                    <span className="absolute top-1.5 right-1.5">
                       <ScheduleHealthDot group={group} />
                     </span>
-                  </div>
-                </SidebarMenuButton>
-              </SidebarCompactTooltip>
-            </SidebarMenuItem>
-          );
-        })}
-      </SidebarMenu>
+                  </button>
+                </SidebarCompactTooltip>
+              );
+            })}
+          </div>
+        </ScrollArea>
+      </div>
     );
   }
 

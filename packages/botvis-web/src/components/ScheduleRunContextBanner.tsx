@@ -2,6 +2,7 @@ import { useCallback, useState } from "react";
 import type { Schedule, ScheduleOccurrence } from "@botvis/contracts";
 import {
   AlertCircleIcon,
+  BellOffIcon,
   CalendarClockIcon,
   CheckCircle2Icon,
   FileTextIcon,
@@ -10,6 +11,7 @@ import {
   SlidersHorizontalIcon,
 } from "lucide-react";
 
+import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 
 import type { TaskDetailResponse } from "../api.ts";
@@ -192,6 +194,12 @@ export function ScheduleRunContextBanner({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <OccurrenceStatusBadge status={effectiveStatus} />
+          {occurrence?.silent && effectiveStatus !== "failed" ? (
+            <Badge size="sm" variant="outline" className="gap-1">
+              <BellOffIcon className="size-2.5 shrink-0" />
+              <span>{t("Silent", "静默")}</span>
+            </Badge>
+          ) : null}
           <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-foreground">
             <CalendarClockIcon className="size-3.5 shrink-0 text-muted-foreground" />
             <span className="truncate">{scheduleName}</span>

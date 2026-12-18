@@ -18,15 +18,23 @@ import { SlidingTabIndicator } from "~/components/ui/motion";
 import { Popover, PopoverClose, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
 import { observeResize } from "~/lib/observeResize";
 
-import { isScheduleChildConversationId } from "../hubSelection.ts";
+import {
+  isScheduleChildConversationId,
+  resolveConversationActivityMs,
+  sortConversationsByLatestActivity,
+} from "../hubSelection.ts";
 import { useBotvisText } from "../i18n.ts";
 import type { BotSidebarStatusKind } from "./BotvisSidebarSection.logic.ts";
 import { isActiveConversationStatus } from "./botLiveStatus.logic.ts";
 import {
   computeConversationMenuBadgeCount,
   computeTabStripOverflow,
+  MAX_MEASURED_IDLE_TABS,
   partitionHiddenConversationsForMenu,
   resolveHorizontalWheelDelta,
+  selectAutoHiddenTabIds,
+  sortTabsForConversationMenu,
+  type MeasuredTabCandidate,
   type TabStripOverflowState,
 } from "./BotConversationTabBar.logic.ts";
 
@@ -68,6 +76,21 @@ const INITIAL_OVERFLOW: TabStripOverflowState = {
   isOverflowing: false,
 };
 
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+
+function areStringSetsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const item of a) {
+    if (!b.has(item)) return false;
+  }
+  return true;
+}
+
+function parseCreatedMs(createdAt: string): number {
+  const parsed = Date.parse(createdAt);
+  return Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed;
+}
+
 interface BotConversationTabBarProps {
   readonly conversations: ReadonlyArray<Conversation>;
   readonly hiddenConversations?: ReadonlyArray<Conversation> | undefined;
@@ -105,81 +128,15 @@ export function BotConversationTabBar({
 }: BotConversationTabBarProps) {
   const gt = useGT();
   const t = useBotvisText();
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const measureRef = useRef<HTMLDivElement | null>(null);
+  const measureMenuRef = useRef<HTMLSpanElement | null>(null);
+  const newChatRef = useRef<HTMLButtonElement | null>(null);
   const availableRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const tablistRef = useRef<HTMLDivElement | null>(null);
   const [overflow, setOverflow] = useState<TabStripOverflowState>(INITIAL_OVERFLOW);
-
-  const syncOverflow = useCallback(() => {
-    const el = viewportRef.current;
-    const available = availableRef.current;
-    const list = tablistRef.current;
-    if (!el || !available || !list) return;
-    const next = computeTabStripOverflow({
-      scrollLeft: el.scrollLeft,
-      scrollWidth: list.offsetWidth,
-      availableWidth: available.clientWidth,
-      clientWidth: el.clientWidth,
-    });
-    setOverflow((prev) =>
-      prev.canScrollLeft === next.canScrollLeft &&
-      prev.canScrollRight === next.canScrollRight &&
-      prev.isOverflowing === next.isOverflowing
-        ? prev
-        : next,
-    );
-  }, []);
-
-  const revealActiveTab = useCallback(() => {
-    const viewport = viewportRef.current;
-    const active = tablistRef.current?.querySelector<HTMLElement>('[data-conv-tab="active"]');
-    if (!viewport || !active) return;
-    const left = active.offsetLeft;
-    const right = left + active.offsetWidth;
-    if (left < viewport.scrollLeft || active.offsetWidth > viewport.clientWidth) {
-      viewport.scrollLeft = left;
-    } else if (right > viewport.scrollLeft + viewport.clientWidth) {
-      viewport.scrollLeft = right - viewport.clientWidth;
-    }
-  }, []);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep the selected tab visible when navigation changes outside the strip
-  useLayoutEffect(() => {
-    if (isDraftConversation || selectedConversationId) revealActiveTab();
-    syncOverflow();
-  }, [selectedConversationId, isDraftConversation, revealActiveTab, syncOverflow]);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- observe the actual tab widths and handle non-passive wheel input
-  useLayoutEffect(() => {
-    const el = viewportRef.current;
-    const available = availableRef.current;
-    const list = tablistRef.current;
-    if (!el || !available || !list) return;
-
-    const handleWheel = (event: WheelEvent) => {
-      if (event.ctrlKey || el.scrollWidth <= el.clientWidth) return;
-      const delta = resolveHorizontalWheelDelta(event);
-      if (delta === null) return;
-      event.preventDefault();
-      el.scrollLeft += delta;
-    };
-
-    // The menu changes the viewport width. Defer layout writes past ResizeObserver delivery.
-    let frame = 0;
-    const stopResize = observeResize([available, el, list], () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        revealActiveTab();
-        syncOverflow();
-      });
-    });
-    el.addEventListener("wheel", handleWheel, { passive: false });
-    return () => {
-      cancelAnimationFrame(frame);
-      stopResize();
-      el.removeEventListener("wheel", handleWheel);
-    };
-  }, [revealActiveTab, syncOverflow]);
+  const [autoHiddenIds, setAutoHiddenIds] = useState<ReadonlySet<string>>(EMPTY_STRING_SET);
 
   const resolveStatusLabel = (convStatus: BotSidebarStatusKind): string | null =>
     convStatus === "running"
@@ -192,17 +149,22 @@ export function BotConversationTabBar({
             ? t("New completed reply", "有新的已完成结果")
             : null;
 
-  const tabs = conversations.map((conv) => {
+  const allTabs = conversations.map((conv) => {
     const child = isScheduleChildConversationId(conv.id);
     const status = conversationStatusById.get(conv.id) ?? "idle";
     const label = resolveStatusLabel(status);
     const Icon = child ? CalendarClockIcon : MessageSquareIcon;
+    const active = !isDraftConversation && conv.id === selectedConversationId;
     const canClose = !isActiveConversationStatus(status);
     return {
       id: conv.id,
       title: conv.title,
-      active: !isDraftConversation && conv.id === selectedConversationId,
+      active,
       status,
+      isDraft: false,
+      priority: active || status !== "idle",
+      activityMs: resolveConversationActivityMs(conv, latestActivityAtByConversationId),
+      createdMs: parseCreatedMs(conv.createdAt),
       icon:
         status !== "idle" && label ? (
           <ConversationTabStatusDot status={status} label={label} />
@@ -215,11 +177,15 @@ export function BotConversationTabBar({
     };
   });
   if (isDraftConversation) {
-    tabs.push({
+    allTabs.push({
       id: "__draft__",
       title: gt("New Chat"),
       active: true,
-      status: "idle",
+      status: "idle" as const,
+      isDraft: true,
+      priority: true,
+      activityMs: Number.POSITIVE_INFINITY,
+      createdMs: Number.POSITIVE_INFINITY,
       icon: <MessageSquareIcon className="size-3 shrink-0 opacity-70" />,
       select: onOpenNewChat,
       close: selectedConversationId ? onCloseNewChat : undefined,
@@ -227,8 +193,117 @@ export function BotConversationTabBar({
     });
   }
 
+  // Bound the offscreen measurement mirror for Bots with huge unclosed histories.
+  const nonPriorityTabs = allTabs
+    .map((tab, index) => ({ tab, index }))
+    .filter(({ tab }) => !tab.priority);
+  const cappedIdleIds: ReadonlySet<string> =
+    nonPriorityTabs.length <= MAX_MEASURED_IDLE_TABS
+      ? EMPTY_STRING_SET
+      : (() => {
+          const ranked = [...nonPriorityTabs].sort((a, b) => {
+            if (a.tab.activityMs !== b.tab.activityMs) return b.tab.activityMs - a.tab.activityMs;
+            if (a.tab.createdMs !== b.tab.createdMs) return b.tab.createdMs - a.tab.createdMs;
+            return b.index - a.index;
+          });
+          const capped = new Set<string>();
+          for (let index = MAX_MEASURED_IDLE_TABS; index < ranked.length; index += 1) {
+            capped.add(ranked[index]!.tab.id);
+          }
+          return capped;
+        })();
+  const measuredTabs =
+    cappedIdleIds.size === 0 ? allTabs : allTabs.filter((tab) => !cappedIdleIds.has(tab.id));
+
+  const hasBaseHistoryEntries =
+    hiddenConversations.length > 0 || archivedConversationCount > 0 || cappedIdleIds.size > 0;
+
+  let basePriorityHiddenCount = 0;
+  for (const conv of hiddenConversations) {
+    if ((conversationStatusById.get(conv.id) ?? "idle") !== "idle") {
+      basePriorityHiddenCount += 1;
+    }
+  }
+
+  const syncTabFit = useCallback(() => {
+    const root = rootRef.current;
+    const measure = measureRef.current;
+    const newChat = newChatRef.current;
+    if (!root || !measure || !newChat) return;
+
+    const containerWidth = Math.floor(root.getBoundingClientRect().width);
+    const newChatButtonWidth = Math.ceil(newChat.getBoundingClientRect().width);
+    const menuTriggerWidth = measureMenuRef.current
+      ? Math.ceil(measureMenuRef.current.getBoundingClientRect().width)
+      : 0;
+
+    const widthById = new Map<string, number>();
+    for (const node of measure.querySelectorAll<HTMLElement>("[data-measure-tab-id]")) {
+      const id = node.dataset.measureTabId;
+      if (!id) continue;
+      widthById.set(id, Math.ceil(node.getBoundingClientRect().width));
+    }
+
+    const candidates: MeasuredTabCandidate[] = measuredTabs.map((tab) => ({
+      id: tab.id,
+      priority: tab.priority,
+      width: widthById.get(tab.id) ?? 0,
+      activityMs: tab.activityMs,
+      createdMs: tab.createdMs,
+    }));
+
+    const nextHidden = selectAutoHiddenTabIds({
+      candidates,
+      containerWidth,
+      newChatButtonWidth,
+      menuTriggerWidth,
+      hasBaseHistoryEntries,
+    });
+    for (const id of cappedIdleIds) {
+      nextHidden.add(id);
+    }
+
+    setAutoHiddenIds((prev) => (areStringSetsEqual(prev, nextHidden) ? prev : nextHidden));
+  }, [cappedIdleIds, hasBaseHistoryEntries, measuredTabs]);
+
+  const effectiveAutoHiddenIds: ReadonlySet<string> =
+    autoHiddenIds.size === 0 && cappedIdleIds.size === 0
+      ? EMPTY_STRING_SET
+      : (() => {
+          const next = new Set<string>();
+          for (const tab of allTabs) {
+            if (tab.priority) continue;
+            if (cappedIdleIds.has(tab.id) || autoHiddenIds.has(tab.id)) {
+              next.add(tab.id);
+            }
+          }
+          return next;
+        })();
+
+  const tabs =
+    effectiveAutoHiddenIds.size === 0
+      ? allTabs
+      : allTabs.filter((tab) => !effectiveAutoHiddenIds.has(tab.id));
+  const menuTabs = sortTabsForConversationMenu(tabs);
+
+  const effectiveHiddenConversations =
+    effectiveAutoHiddenIds.size === 0
+      ? hiddenConversations
+      : (() => {
+          const autoHiddenConversations = conversations.filter((conv) =>
+            effectiveAutoHiddenIds.has(conv.id),
+          );
+          if (autoHiddenConversations.length === 0) {
+            return hiddenConversations;
+          }
+          return sortConversationsByLatestActivity(
+            [...autoHiddenConversations, ...hiddenConversations],
+            latestActivityAtByConversationId,
+          );
+        })();
+
   const partitionedHidden = partitionHiddenConversationsForMenu({
-    hiddenConversations,
+    hiddenConversations: effectiveHiddenConversations,
     conversationStatusById,
     latestActivityAtByConversationId,
   });
@@ -254,7 +329,94 @@ export function BotConversationTabBar({
     };
   });
 
-  const hasHistoryEntries = hiddenConversations.length > 0 || archivedConversationCount > 0;
+  const hasHistoryEntries =
+    effectiveHiddenConversations.length > 0 || archivedConversationCount > 0;
+
+  const syncOverflow = useCallback(() => {
+    const el = viewportRef.current;
+    const available = availableRef.current;
+    const list = tablistRef.current;
+    if (!el || !available || !list) return;
+    const next = computeTabStripOverflow({
+      scrollLeft: el.scrollLeft,
+      scrollWidth: list.offsetWidth,
+      availableWidth: hasHistoryEntries ? el.clientWidth : available.clientWidth,
+      clientWidth: el.clientWidth,
+    });
+    setOverflow((prev) =>
+      prev.canScrollLeft === next.canScrollLeft &&
+      prev.canScrollRight === next.canScrollRight &&
+      prev.isOverflowing === next.isOverflowing
+        ? prev
+        : next,
+    );
+  }, [hasHistoryEntries]);
+
+  const revealActiveTab = useCallback(() => {
+    const viewport = viewportRef.current;
+    const active = tablistRef.current?.querySelector<HTMLElement>('[data-conv-tab="active"]');
+    if (!viewport || !active) return;
+    const left = active.offsetLeft;
+    const right = left + active.offsetWidth;
+    if (left < viewport.scrollLeft || active.offsetWidth > viewport.clientWidth) {
+      viewport.scrollLeft = left;
+    } else if (right > viewport.scrollLeft + viewport.clientWidth) {
+      viewport.scrollLeft = right - viewport.clientWidth;
+    }
+  }, []);
+
+  const menuMeasureBadgeCount = computeConversationMenuBadgeCount({
+    openTabCount: allTabs.length,
+    priorityHiddenCount: basePriorityHiddenCount,
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measure candidate tab widths before paint to auto-hide read tabs only on overflow
+  useLayoutEffect(() => {
+    syncTabFit();
+  }, [syncTabFit]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep the selected tab visible when navigation or visible tabs change
+  useLayoutEffect(() => {
+    if (isDraftConversation || selectedConversationId) revealActiveTab();
+    syncOverflow();
+  }, [selectedConversationId, isDraftConversation, revealActiveTab, syncOverflow]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- observe container and tab widths and handle non-passive wheel input
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    const measure = measureRef.current;
+    const newChat = newChatRef.current;
+    const el = viewportRef.current;
+    const available = availableRef.current;
+    const list = tablistRef.current;
+    if (!root || !measure || !newChat || !el || !available || !list) return;
+
+    const handleWheel = (event: WheelEvent) => {
+      if (event.ctrlKey || el.scrollWidth <= el.clientWidth) return;
+      const delta = resolveHorizontalWheelDelta(event);
+      if (delta === null) return;
+      event.preventDefault();
+      el.scrollLeft += delta;
+    };
+
+    // The menu changes the viewport width. Defer layout writes past ResizeObserver delivery.
+    let frame = 0;
+    const stopResize = observeResize([root, measure, newChat, available, el, list], () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        syncTabFit();
+        revealActiveTab();
+        syncOverflow();
+      });
+    });
+    el.addEventListener("wheel", handleWheel, { passive: false });
+    return () => {
+      cancelAnimationFrame(frame);
+      stopResize();
+      el.removeEventListener("wheel", handleWheel);
+    };
+  }, [revealActiveTab, syncOverflow, syncTabFit]);
+
   const showConversationMenu = overflow.isOverflowing || hasHistoryEntries;
   const menuBadgeCount = computeConversationMenuBadgeCount({
     openTabCount: tabs.length,
@@ -264,7 +426,45 @@ export function BotConversationTabBar({
   const hasHiddenUnread = partitionedHidden.priorityHiddenCount > 0;
 
   return (
-    <div className="flex min-w-0 flex-1 items-center gap-1">
+    <div ref={rootRef} className="relative flex min-w-0 flex-1 items-center gap-1">
+      <div
+        aria-hidden="true"
+        inert
+        className="pointer-events-none invisible absolute inset-0 -z-10 overflow-hidden"
+      >
+        <div ref={measureRef} className="flex h-0 w-max items-center gap-1">
+          {measuredTabs.map((tab) => (
+            <div
+              key={tab.id}
+              data-measure-tab-id={tab.id}
+              className={`inline-flex max-w-[12.5rem] shrink-0 items-center rounded-md text-xs ${
+                tab.active || tab.status === "unread" ? "font-medium" : ""
+              }`}
+            >
+              <span
+                className={`inline-flex min-w-0 items-center gap-1.5 py-1 pl-2.5 ${
+                  tab.close ? "pr-1" : "pr-2.5"
+                }`}
+              >
+                <span className="size-3 shrink-0" />
+                <span className="truncate">{tab.title}</span>
+              </span>
+              {tab.close ? <span className="mr-1 inline-flex size-4 shrink-0" /> : null}
+            </div>
+          ))}
+          <span
+            ref={measureMenuRef}
+            className="inline-flex h-7 shrink-0 items-center gap-1 border border-transparent px-[calc(--spacing(2)-1px)] text-sm font-medium sm:h-6 sm:text-xs"
+          >
+            <span className="size-3.5 shrink-0" />
+            <span className="tabular-nums">{menuMeasureBadgeCount}</span>
+            {basePriorityHiddenCount > 0 ? (
+              <span className="inline-flex size-1.5 shrink-0 rounded-full" />
+            ) : null}
+          </span>
+        </div>
+      </div>
+
       <div ref={availableRef} className="flex min-w-0 items-center gap-1">
         <div className="relative min-w-0">
           <div
@@ -353,7 +553,7 @@ export function BotConversationTabBar({
             />
             <PopoverPopup align="end" padding="none" width="sm">
               <div className="max-h-72 overflow-y-auto p-1">
-                {tabs.map((tab) => (
+                {menuTabs.map((tab) => (
                   <div
                     key={tab.id}
                     className={`flex items-center gap-1 rounded-md text-xs transition-colors ${
@@ -464,6 +664,7 @@ export function BotConversationTabBar({
       </div>
 
       <Button
+        ref={newChatRef}
         size="icon-xs"
         variant="ghost"
         className="shrink-0 [-webkit-app-region:no-drag]"

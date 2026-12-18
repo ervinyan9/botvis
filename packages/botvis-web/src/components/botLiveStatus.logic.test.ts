@@ -625,4 +625,78 @@ describe("botLiveStatus.logic", () => {
       }),
     ).toBe("conv-attention");
   });
+
+  it("ignores silent scheduled conversations in tab statuses and Bot landing unless they need attention", () => {
+    const silentConvId = "conv_sched_task-silent-check";
+    const conversations = [
+      { id: "conv-main", botId: "bot-1" },
+      { id: silentConvId, botId: "bot-1" },
+    ];
+    const silentUnreadThread = makeBotThread({
+      id: `botvis:conv:${silentConvId}`,
+      title: "7 台服务器巡检",
+      latestRun: {
+        id: "run-silent" as NonNullable<EnvironmentThreadShell["latestRun"]>["id"],
+        status: "completed",
+        completedAt: "2026-12-08T03:05:58.000Z",
+      } as EnvironmentThreadShell["latestRun"],
+      lastVisitedAt: null,
+    });
+    const silentRunningThread = makeBotThread({
+      id: `botvis:conv:${silentConvId}`,
+      title: "7 台服务器巡检",
+      runtime: {
+        status: "running",
+        updatedAt: "2026-12-08T03:05:10.000Z",
+      } as EnvironmentThreadShell["runtime"],
+    });
+    const silentAttentionThread = makeBotThread({
+      id: `botvis:conv:${silentConvId}`,
+      title: "7 台服务器巡检",
+      hasPendingApprovals: true,
+      runtime: {
+        status: "running",
+        updatedAt: "2026-12-08T03:05:20.000Z",
+      } as EnvironmentThreadShell["runtime"],
+    });
+    const silentSet = new Set([silentConvId]);
+
+    expect(
+      resolveConversationTabStatusMap({
+        threads: [silentUnreadThread],
+        silentConversationIds: silentSet,
+      }).get(silentConvId),
+    ).toBeUndefined();
+    expect(
+      resolveConversationTabStatusMap({
+        threads: [silentRunningThread],
+        silentConversationIds: silentSet,
+      }).get(silentConvId),
+    ).toBeUndefined();
+    expect(
+      resolveConversationTabStatusMap({
+        threads: [silentAttentionThread],
+        silentConversationIds: silentSet,
+      }).get(silentConvId),
+    ).toBe("attention");
+
+    expect(
+      resolveActiveConversationForBot({
+        botId: "bot-1",
+        conversations,
+        threads: [silentUnreadThread],
+        currentConversationId: "conv-main",
+        silentConversationIds: silentSet,
+      }),
+    ).toBeNull();
+    expect(
+      resolveActiveConversationForBot({
+        botId: "bot-1",
+        conversations,
+        threads: [silentAttentionThread],
+        currentConversationId: "conv-main",
+        silentConversationIds: silentSet,
+      }),
+    ).toBe(silentConvId);
+  });
 });

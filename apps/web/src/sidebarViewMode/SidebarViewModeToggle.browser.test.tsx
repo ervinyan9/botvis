@@ -1,6 +1,9 @@
+import "../index.css";
+import "../adaptiveSidebar/adaptiveSidebar.css";
 import { expect, it } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 import { render } from "../../test/render";
+import { SIDEBAR_COMPACT_WIDTH } from "../adaptiveSidebar/sidebarWidthMode";
 import { SidebarViewModeToggle } from "./SidebarViewModeToggle";
 import { resetSidebarViewModeForTest, setSidebarViewUnreadCounts } from "./sidebarViewMode";
 
@@ -60,6 +63,39 @@ it("displays completion progress ratios while work is running and totals once fi
   await expect.element(tasksBadge).toHaveTextContent("4");
   await expect.element(tasksBadge).toHaveAttribute("data-badge-tone", "unread");
   expect(tasksBadge.element().getAttribute("data-badge-progress")).toBeNull();
+
+  resetSidebarViewModeForTest();
+});
+
+it("keeps compact rail badges inline beside icons without overlapping them", async () => {
+  resetSidebarViewModeForTest();
+  setSidebarViewUnreadCounts({
+    bots: { pendingApproval: 0, running: 2, unread: 0 },
+    projects: { pendingApproval: 0, running: 2, unread: 0 },
+    tasks: { pendingApproval: 0, running: 2, unread: 0 },
+  });
+  await using screen = await render(
+    <div data-sidebar-compact="true">
+      <div data-app-sidebar="" style={{ width: SIDEBAR_COMPACT_WIDTH }}>
+        <div data-sidebar="footer">
+          <ul data-sidebar="menu" className="w-full">
+            <SidebarViewModeToggle />
+          </ul>
+        </div>
+      </div>
+    </div>,
+  );
+
+  for (const category of ["bots", "projects", "tasks"] as const) {
+    const tab = screen.getByTestId(`sidebar-view-mode-${category}`).element();
+    const icon = tab.querySelector("svg")!;
+    const badge = screen.getByTestId(`sidebar-view-mode-${category}-badge`).element();
+    const tabBox = tab.getBoundingClientRect();
+    const iconBox = icon.getBoundingClientRect();
+    const badgeBox = badge.getBoundingClientRect();
+    expect(iconBox.right).toBeLessThanOrEqual(badgeBox.left + 0.5);
+    expect(badgeBox.right).toBeLessThanOrEqual(tabBox.right + 0.5);
+  }
 
   resetSidebarViewModeForTest();
 });

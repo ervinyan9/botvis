@@ -213,7 +213,11 @@ export function summarizeProviderAccountQuotaWindows(
   for (const window of activeWindows) {
     const key = quotaWindowHorizonKey(window);
     const existing = byHorizon.get(key);
-    if (!existing || window.usedPercent > existing.usedPercent) {
+    if (
+      !existing ||
+      window.usedPercent > existing.usedPercent ||
+      (window.usedPercent === existing.usedPercent && !existing.resetsAt && window.resetsAt)
+    ) {
       byHorizon.set(key, window);
     }
   }

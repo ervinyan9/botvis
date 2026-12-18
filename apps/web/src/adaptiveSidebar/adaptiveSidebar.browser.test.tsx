@@ -196,34 +196,31 @@ function SidebarFrame(props: { readonly compact: boolean }) {
 describe("sidebar scroll under the titlebar row and footer", () => {
   const hitAt = (x: number, y: number) => document.elementFromPoint(x, y);
 
-  it.each([false, true])(
-    "keeps the pointer on the titlebar row over a row scrolled under it (compact %s)",
-    async (compact) => {
-      await using screen = await render(<SidebarFrame compact={compact} />);
-      const header = screen.container.querySelector<HTMLElement>("[data-sidebar-chrome-header]")!;
-      const firstRow = screen.getByRole("button", { name: "Row 0" }).element();
-      const rest = header.getBoundingClientRect();
-      expect(firstRow.getBoundingClientRect().top).toBeGreaterThanOrEqual(rest.bottom);
-      const scroller = compact
-        ? screen.container.querySelector<HTMLElement>("[data-sidebar=sidebar]")!
-        : screen.container.querySelector<HTMLElement>("[data-slot=scroll-area-viewport]")!;
-      await act(() => {
-        scroller.scrollTop = 200;
-      });
-      const box = header.getBoundingClientRect();
-      expect([box.top, box.bottom]).toEqual([rest.top, rest.bottom]);
-      const x = box.left + 20;
-      const y = (box.top + box.bottom) / 2;
-      const under = screen.container.querySelectorAll("[data-slot=sidebar-content] button");
-      expect(
-        [...under].some((row) => {
-          const rect = row.getBoundingClientRect();
-          return rect.top <= y && y <= rect.bottom;
-        }),
-      ).toBe(true);
-      expect(hitAt(x, y)).toBe(header);
-    },
-  );
+  it("keeps the pointer on the titlebar row over a row scrolled under it in full mode", async () => {
+    await using screen = await render(<SidebarFrame compact={false} />);
+    const header = screen.container.querySelector<HTMLElement>("[data-sidebar-chrome-header]")!;
+    const firstRow = screen.getByRole("button", { name: "Row 0" }).element();
+    const rest = header.getBoundingClientRect();
+    expect(firstRow.getBoundingClientRect().top).toBeGreaterThanOrEqual(rest.bottom);
+    const scroller = screen.container.querySelector<HTMLElement>(
+      "[data-slot=scroll-area-viewport]",
+    )!;
+    await act(() => {
+      scroller.scrollTop = 200;
+    });
+    const box = header.getBoundingClientRect();
+    expect([box.top, box.bottom]).toEqual([rest.top, rest.bottom]);
+    const x = box.left + 20;
+    const y = (box.top + box.bottom) / 2;
+    const under = screen.container.querySelectorAll("[data-slot=sidebar-content] button");
+    expect(
+      [...under].some((row) => {
+        const rect = row.getBoundingClientRect();
+        return rect.top <= y && y <= rect.bottom;
+      }),
+    ).toBe(true);
+    expect(hitAt(x, y)).toBe(header);
+  });
 
   it("keeps the pointer on the footer over the rows under it, and pads the end by its height", async () => {
     await using screen = await render(<SidebarFrame compact={false} />);
@@ -252,22 +249,35 @@ describe("sidebar scroll under the titlebar row and footer", () => {
     );
   });
 
-  it("scrolls the compact column as one under the wheel, over a row and over the footer", async () => {
+  it("docks the header and footer in compact mode while scrolling the middle viewport", async () => {
     await using screen = await render(<SidebarFrame compact />);
-    const column = screen.container.querySelector<HTMLElement>("[data-sidebar=sidebar]")!;
+    const header = screen.container.querySelector<HTMLElement>("[data-sidebar-chrome-header]")!;
+    const viewport = screen.container.querySelector<HTMLElement>(
+      "[data-slot=scroll-area-viewport]",
+    )!;
+    const footer = screen.container.querySelector<HTMLElement>("[data-sidebar=footer]")!;
     const settings = screen.getByRole("button", { name: "Settings" });
-    expect(column.scrollHeight).toBeGreaterThan(column.clientHeight);
+    const headerRest = header.getBoundingClientRect();
+    const footerRest = footer.getBoundingClientRect();
+
+    expect(viewport.scrollHeight).toBeGreaterThan(viewport.clientHeight);
+    expect(viewport.getBoundingClientRect().top).toBeGreaterThanOrEqual(headerRest.bottom);
+    expect(viewport.getBoundingClientRect().bottom).toBeLessThanOrEqual(footerRest.top + 1);
+    await expect.element(settings).toBeInViewport();
+
     await userEvent.wheel(screen.getByRole("button", { name: "Row 3" }), { delta: { y: 120 } });
-    await vi.waitFor(() => expect(column.scrollTop).toBeGreaterThan(0));
-    const scrolled = column.scrollTop;
-    await userEvent.wheel(settings, { delta: { y: 120 } });
-    await vi.waitFor(() => expect(column.scrollTop).toBeGreaterThan(scrolled));
-    await userEvent.wheel(screen.getByRole("button", { name: "Row 12" }), {
-      delta: { y: 4000 },
+    await vi.waitFor(() => expect(viewport.scrollTop).toBeGreaterThan(0));
+
+    // Titlebar/traffic-light header stays untouched above the scroll viewport and footer stays pinned.
+    const headerBox = header.getBoundingClientRect();
+    expect([headerBox.top, headerBox.bottom]).toEqual([headerRest.top, headerRest.bottom]);
+    expect(hitAt(headerBox.left + 20, (headerBox.top + headerBox.bottom) / 2)).toBe(header);
+    expect(footer.getBoundingClientRect().top).toBe(footerRest.top);
+    await expect.element(settings).toBeInViewport();
+
+    await act(() => {
+      viewport.scrollTop = viewport.scrollHeight;
     });
-    await vi.waitFor(() =>
-      expect(column.scrollTop).toBe(column.scrollHeight - column.clientHeight),
-    );
     await expect.element(screen.getByRole("button", { name: "Row 29" })).toBeInViewport();
     await expect.element(settings).toBeInViewport();
   });

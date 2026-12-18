@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off
 import * as NodeEvents from "node:events";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import type {
   BotMemoryPolicy,
@@ -2113,11 +2114,63 @@ export class BotvisControlPlane {
   }
 }
 
-function hasExplicitDataDirOverride(): boolean {
-  return Boolean(
-    process.env.BOTVIS_DATA_DIR?.trim() ||
-    process.argv.some((a) => a === "--data-dir" || a.startsWith("--data-dir=")),
+function hasCliFlagValue(argv: ReadonlyArray<string>, flag: string): boolean {
+  const prefix = `${flag}=`;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i] ?? "";
+    if (arg === flag) {
+      if ((argv[i + 1] ?? "").trim().length > 0) return true;
+    } else if (arg.startsWith(prefix)) {
+      if (arg.slice(prefix.length).trim().length > 0) return true;
+    }
+  }
+  return false;
+}
+
+function expandHomeForPathCompare(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (trimmed === "~") return NodeOS.homedir();
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return NodePath.join(NodeOS.homedir(), trimmed.slice(2));
+  }
+  return trimmed;
+}
+
+function isSameResolvedPath(left: string | undefined, right: string | undefined): boolean {
+  const a = left?.trim();
+  const b = right?.trim();
+  if (!a || !b) return false;
+  return (
+    NodePath.resolve(expandHomeForPathCompare(a)) === NodePath.resolve(expandHomeForPathCompare(b))
   );
+}
+
+// Precedence matches apps/desktop-wails/internal/config/config.go:
+// --data-dir > --base-dir/--home-dir > BOTVIS_DATA_DIR (unless stale inherited desktop home) > stateDir.
+function resolveBotvisControlPlaneDataDir(serverConfig?: {
+  readonly baseDir?: string | undefined;
+  readonly stateDir: string;
+}): string | undefined {
+  if (hasCliFlagValue(process.argv, "--data-dir")) {
+    return undefined;
+  }
+  if (hasCliFlagValue(process.argv, "--base-dir") || hasCliFlagValue(process.argv, "--home-dir")) {
+    return serverConfig?.stateDir;
+  }
+  const envDataDir = process.env.BOTVIS_DATA_DIR?.trim();
+  if (envDataDir) {
+    const inheritedHome = process.env.BOTVIS_HOME?.trim() || process.env.BOTVIS_HOME_DIR?.trim();
+    const isStaleInheritedDesktopEnv = Boolean(
+      serverConfig?.baseDir &&
+      inheritedHome &&
+      isSameResolvedPath(envDataDir, inheritedHome) &&
+      !isSameResolvedPath(serverConfig.baseDir, envDataDir),
+    );
+    if (!isStaleInheritedDesktopEnv) {
+      return undefined;
+    }
+  }
+  return serverConfig?.stateDir;
 }
 
 export class BotvisControlPlaneService extends Context.Service<
@@ -2130,11 +2183,10 @@ export const BotvisControlPlaneLive = Layer.effect(
   Effect.acquireRelease(
     Effect.gen(function* () {
       const serverConfig = yield* Effect.serviceOption(ServerConfig);
-      const cp = hasExplicitDataDirOverride()
-        ? new BotvisControlPlane({})
-        : serverConfig._tag === "Some"
-          ? new BotvisControlPlane({ dataDir: serverConfig.value.stateDir })
-          : new BotvisControlPlane({});
+      const dataDir = resolveBotvisControlPlaneDataDir(
+        serverConfig._tag === "Some" ? serverConfig.value : undefined,
+      );
+      const cp = new BotvisControlPlane(dataDir ? { dataDir } : {});
       yield* registerExternalBotSyncListener((externalBots) => {
         syncExternalBotsToBotvis(cp, externalBots);
       });

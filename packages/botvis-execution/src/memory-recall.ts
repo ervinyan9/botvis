@@ -13,6 +13,17 @@ type Candidates = Pick<
   | "relatedProjectMemories"
 >;
 
+export interface RankedMemory {
+  readonly entry: BotMemoryEntry;
+  readonly body: string;
+  readonly priority: 0 | 1 | 2 | 3;
+  readonly score: number;
+  readonly reason: string;
+  readonly matchReason: string | null;
+  readonly topic: string;
+  readonly related: boolean;
+}
+
 export function memoryEntries(context: Candidates) {
   return [
     ...context.conversationMemories,
@@ -52,11 +63,12 @@ export function rankedMemories(
   relevance: (text: string) => number,
   options: {
     search?: boolean;
+    includeAll?: boolean;
     graph?: ReadonlyMap<string, MemoryGraphHit>;
     query?: string | undefined;
   } = {},
-) {
-  const ranked = [];
+): RankedMemory[] {
+  const ranked: RankedMemory[] = [];
   const query = options.query?.normalize("NFKC").toLowerCase().slice(0, 4096) ?? "";
   const intents = new Set(topicsForText(query));
   for (const entry of memoryEntries(context)) {
@@ -78,25 +90,35 @@ export function rankedMemories(
         (entry.topics?.length && topicsForText(topic).some((t) => intents.has(t))),
     );
     const topicScore = entry.topics?.length ? relevance(topics.join(" ")) : 0;
-    const textScore = always ? 0 : relevance(`${entry.summary ?? ""} ${body}`);
-    const reason = always
-      ? "always"
-      : exact
-        ? `topic → ${exact}`
-        : (graphHit?.reason ??
-          (intent || topicScore > 0 ? `topic → ${intent ?? topics[0]}` : "text"));
-    const score = always
-      ? 0
-      : (exact ? 5 : graphHit ? 4 : intent ? 2 : 0) + Math.max(topicScore, textScore);
-    if (!always && score === 0) continue;
-    const priority = !always
+    const textScore = relevance(`${entry.summary ?? ""} ${body}`);
+    const matchReason = exact
+      ? `topic → ${exact}`
+      : (graphHit?.reason ??
+        (intent || topicScore > 0
+          ? `topic → ${intent ?? topics[0]}`
+          : textScore > 0
+            ? "text"
+            : null));
+    const score = (exact ? 5 : graphHit ? 4 : intent ? 2 : 0) + Math.max(topicScore, textScore);
+    if (!always && score === 0 && !options.includeAll) continue;
+    const reason = always ? "always" : (matchReason ?? "index");
+    const priority: 0 | 1 | 2 | 3 = !always
       ? 0
       : entry.userLocked && entry.category === "constraint"
         ? 3
         : entry.category === "constraint" || entry.userLocked
           ? 2
           : 1;
-    ranked.push({ entry, body, priority, score, reason, topic: exact ?? intent ?? topics[0] });
+    ranked.push({
+      entry,
+      body,
+      priority,
+      score,
+      reason,
+      matchReason,
+      topic: exact ?? intent ?? topics[0] ?? `${entry.scope}/${entry.category ?? "fact"}`,
+      related,
+    });
   }
   return ranked.sort(
     (a, b) =>
