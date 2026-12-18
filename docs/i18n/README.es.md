@@ -33,6 +33,17 @@
     <a href="../RELAY_AND_MOBILE_PROTOCOL.md">Protocolo Relay y Móvil</a> ·
     <a href="../README.md">Documentación</a>
   </p>
+
+  <br />
+
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../../assets/readme/botvis-hero-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="../../assets/readme/botvis-hero-light.png" />
+    <img src="../../assets/readme/botvis-hero-dark.png" alt="Espacio multiagente Bot-first de Botvis con citas en vivo de memoria de 5 capas y ontología" width="100%" />
+  </picture>
+  <p>
+    <sub>Plano de control Bot-first con Bots especializados, citas de memoria de 5 capas en vivo y temas claro/oscuro automáticos.</sub>
+  </p>
 </div>
 
 ---
@@ -40,6 +51,14 @@
 Botvis es un plano de control de código abierto, local-first, y una aplicación de escritorio nativa para ejecutar Claude Code, Codex, Antigravity, Cursor, OpenCode, Grok Build, Pi, Kiro, Muse Code, fx y agentes ACP en decenas o cientos de repositorios.
 
 Desarrollado sobre la base de código abierto de [T3 Code](https://github.com/pingdotgg/t3code), Botvis replantea el trabajo con múltiples agentes de programación a escala: en lugar de gestionar hilos aislados repositorio por repositorio, comienzas con **Bots evolutivos e independientes de un solo repositorio** que comprenden todo tu portafolio, mantienen memoria en capas y un grafo de ontología de conocimiento, crean sub-ejecutores dinámicos bajo demanda, transfieren conversaciones limpiamente entre proveedores y aplican aprobaciones de seguridad localmente.
+
+## Recorrido del producto
+
+Recorrido rápido del flujo principal: **Hub Bot-First y citas de memoria** -> **Autodescubrimiento en 3 niveles** -> **Ontología y propuestas de memoria** -> **Tareas Cron por Bot** -> **Bóveda cifrada de secretos**.
+
+<p align="center">
+  <img src="../../assets/readme/botvis-demo.gif" alt="Demostración de Botvis con Bot Hub, descubrimiento de proyectos, grafo de ontología, horarios Cron y bóveda de secretos" width="100%" />
+</p>
 
 ## Filosofía de diseño central: en qué se diferencia Botvis de T3 Code
 
@@ -76,6 +95,40 @@ Usuario ──▶ Bot (Instrucciones + Habilidades + Memoria de 5 capas + Ontolo
 - **Traspaso entre proveedores y gestión de cuotas**: Mantén una misma conversación continua mientras transfieres la ejecución entre Claude Code, Codex, Antigravity, OpenCode, Cursor, Grok Build, Pi, Kiro, Muse Code, fx y ACP mediante paquetes `HandoffContext` versionados (objetivos, decisiones, commit base, artefactos de diff/test y secretos redactados).
 - **Bóveda cifrada, aprobaciones y auditoría**: Almacena claves API, tokens, contraseñas y claves SSH localmente con AES-256-GCM y permisos granulares por Bot y Skill. Operaciones sensibles (`modify_code`, `git_push`, `deploy`, `delete_resource`, `outbound_message`, `policy_change`) pasan por políticas de aprobación y auditoría inmutable.
 - **Escritorio nativo Go + Wails v3**: Arranque rápido y bajo consumo sin Chromium integrado. El IPC privilegiado usa inyección previa al `<head>` protegida por un nonce aleatorio de 256 bits por proceso (`X-Botvis-Bridge-Nonce`).
+
+## Recorrido visual
+
+### 1. Autodescubrimiento multiproyecto y portafolio protegido
+
+Escanea directorios raíz locales hasta 3 niveles de profundidad con detección de frameworks y Git, protegiendo permanentemente tus etiquetas, alias y logotipos personalizados.
+
+<p align="center">
+  <img src="../../assets/readme/feature-portfolio.png" alt="Vista de Proyectos y Descubrimiento de Botvis con escaneo de 3 niveles, etiquetas protegidas y tareas vinculadas" width="100%" />
+</p>
+
+### 2. Grafo de ontología de conocimiento y memoria gobernada de 5 capas
+
+Visualiza cómo se conectan líneas de producto, Bots, repositorios, entornos de despliegue y decisiones de arquitectura, y revisa las propuestas de promoción de memoria antes de aplicarlas globalmente.
+
+<p align="center">
+  <img src="../../assets/readme/feature-ontology.png" alt="Vista de Ontología y Memoria compartida de Botvis con propuestas pendientes y grafo interactivo" width="100%" />
+</p>
+
+### 3. Programaciones Cron por Bot e historial de ejecuciones
+
+Asocia tareas Cron y webhooks directamente a Bots especializados para que cada ejecución herede automáticamente su memoria más reciente, habilidades y política de alertas.
+
+<p align="center">
+  <img src="../../assets/readme/feature-schedules.png" alt="Vista de Programaciones de Botvis con automatizaciones Cron por Bot e historial de ejecuciones" width="100%" />
+</p>
+
+### 4. Bóveda local cifrada (AES-256-GCM) y migración entre dispositivos
+
+Guarda credenciales localmente en una bóveda `AES-256-GCM` (`0600`) fuera del paquete de la app, inyecta referencias `secret://` con ACL por Bot y puertas de aprobación, sin exportar secretos en texto plano.
+
+<p align="center">
+  <img src="../../assets/readme/feature-vault.png" alt="Vista de Bóveda de secretos de Botvis con cifrado AES-256-GCM, ACL por Bot y puertas de aprobación" width="100%" />
+</p>
 
 ## Arquitectura del sistema
 

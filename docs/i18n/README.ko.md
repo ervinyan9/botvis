@@ -33,6 +33,17 @@
     <a href="../RELAY_AND_MOBILE_PROTOCOL.md">릴레이 &amp; 모바일 프로토콜</a> ·
     <a href="../README.md">문서</a>
   </p>
+
+  <br />
+
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../../assets/readme/botvis-hero-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="../../assets/readme/botvis-hero-light.png" />
+    <img src="../../assets/readme/botvis-hero-dark.png" alt="실시간 5계층 메모리 및 온톨로지 인용을 보여주는 Botvis Bot 우선 멀티 에이전트 워크스페이스" width="100%" />
+  </picture>
+  <p>
+    <sub>전문화된 Bot, 실시간 5계층 메모리 인용, 자동 라이트/다크 테마를 갖춘 Bot 우선 컨트롤 플레인.</sub>
+  </p>
 </div>
 
 ---
@@ -40,6 +51,14 @@
 Botvis는 Claude Code, Codex, Antigravity, Cursor, OpenCode, Grok Build, Pi, Kiro, Muse Code, fx 및 ACP 에이전트를 수십에서 수백 개의 리포지토리에 걸쳐 통합 운영할 수 있는 오픈소스 로컬 우선 컨트롤 플레인이자 네이티브 데스크톱 앱입니다.
 
 [T3 Code](https://github.com/pingdotgg/t3code)의 오픈소스 기반 위에서 개발된 Botvis는 대규모 멀티 프로젝트 환경에서의 에이전트 협업 방식을 새롭게 정의합니다. 한 번에 하나의 저장소를 열어 스레드를 관리하는 대신, 포트폴리오를 이해하고 계층적 메모리와 지식 온톨로지 그래프를 진화시키며 필요 시 동적 하위 실행자를 생성하고 프로바이더 간 작업을 안전하게 인계하며 로컬 보안 승인을 집행하는 **성장 가능한 Bot**에서 출발합니다.
+
+## 제품 둘러보기
+
+핵심 워크플로 한눈에 보기: **Bot 허브 및 5계층 메모리 인용** -> **3단계 프로젝트 자동 발견** -> **지식 온톨로지 및 메모리 제안** -> **Bot 전용 Cron 스케줄** -> **로컬 암호화 시크릿 볼트**.
+
+<p align="center">
+  <img src="../../assets/readme/botvis-demo.gif" alt="Bot 허브, 포트폴리오 발견, 지식 온톨로지, 스케줄 및 시크릿 볼트를 보여주는 Botvis 제품 데모" width="100%" />
+</p>
 
 ## 핵심 설계 철학: Botvis가 T3 Code와 다른 점
 
@@ -76,6 +95,40 @@ Botvis는 실행 경계의 엄격한 격리를 유지하면서도 진입점을 *
 - **크로스 프로바이더 핸드오프 및 멀티 계정 쿼터 브로커링**: 목표, 수락 기준, 제약, 결정 사항, 기준 커밋, Diff/테스트 아티팩트, 마스킹된 시크릿 목록을 담은 `HandoffContext` 번들을 통해 동일한 사용자 대화를 유지하면서 Claude Code, Codex, Antigravity, OpenCode, Cursor 등으로 실행을 넘길 수 있습니다.
 - **AES-256-GCM Secret Vault 및 승인 감사 추적**: API 키, 토큰, 비밀번호, SSH 키를 로컬 암호화 볼트에 저장하고 Bot 및 Skill 단위로 접근을 통제합니다. `modify_code`, `git_push`, `deploy`, `delete_resource`, `outbound_message`, `policy_change` 등 고위험 작업은 승인 정책과 불변 감사 로그를 거칩니다.
 - **네이티브 Go + Wails v3 데스크톱**: Chromium 번들 없이 빠른 기동과 낮은 메모리 점유율을 제공합니다. 특권 로컬 IPC는 프로세스별 256비트 랜덤 Nonce(`X-Botvis-Bridge-Nonce`)로 보호됩니다.
+
+## 주요 화면 살펴보기
+
+### 1. 멀티 프로젝트 자동 발견 및 보호된 포트폴리오
+
+로컬 루트 디렉터리를 최대 3단계 깊이까지 스캔해 프레임워크와 Git 상태를 식별하며, 사용자 지정 태그·별칭·로고는 재스캔 시에도 영구 보호됩니다.
+
+<p align="center">
+  <img src="../../assets/readme/feature-portfolio.png" alt="3단계 워크스페이스 스캔, 보호된 사용자 태그, 자동 감지 태그 및 연결된 작업을 보여주는 Botvis 프로젝트 화면" width="100%" />
+</p>
+
+### 2. 지식 온톨로지 그래프 및 거버넌스 기반 5계층 메모리
+
+제품군, Bot, 저장소, 배포 환경, 세션 및 아키텍처 결정의 관계를 시각화하고, 프로젝트 간 메모리 승격 제안을 전역 적용 전에 검토할 수 있습니다.
+
+<p align="center">
+  <img src="../../assets/readme/feature-ontology.png" alt="대기 중인 메모리 승격 제안과 인터랙티브 관계 그래프를 보여주는 Botvis 온톨로지 및 공유 메모리 화면" width="100%" />
+</p>
+
+### 3. Bot 전용 Cron 스케줄 및 실행 이력
+
+반복 Cron 작업과 웹훅을 전문 Bot에 직접 연결해 매 실행마다 해당 Bot의 최신 메모리, 스킬, 프로젝트 범위 및 알림 정책을 자동 상속합니다.
+
+<p align="center">
+  <img src="../../assets/readme/feature-schedules.png" alt="Bot별 Cron 자동화, 범위 설정 및 실행 이력을 보여주는 Botvis 스케줄 화면" width="100%" />
+</p>
+
+### 4. 로컬 암호화 시크릿 볼트 및 기기 간 마이그레이션
+
+자격 증명을 앱 번들 외부의 `AES-256-GCM`(`0600`) 볼트에 저장하고 Bot별 ACL과 승인 게이트를 거쳐 `secret://` 참조로 실행 시점 주입하며, 평문 없이 자산 번들을 내보냅니다.
+
+<p align="center">
+  <img src="../../assets/readme/feature-vault.png" alt="AES-256-GCM 암호화 시크릿, Bot ACL, 만료 추적 및 승인 게이트를 보여주는 Botvis 시크릿 볼트 화면" width="100%" />
+</p>
 
 ## 시스템 아키텍처
 

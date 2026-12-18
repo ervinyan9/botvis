@@ -33,6 +33,17 @@
     <a href="../RELAY_AND_MOBILE_PROTOCOL.md">Relay &amp; Mobile-Protokoll</a> ·
     <a href="../README.md">Dokumentation</a>
   </p>
+
+  <br />
+
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../../assets/readme/botvis-hero-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="../../assets/readme/botvis-hero-light.png" />
+    <img src="../../assets/readme/botvis-hero-dark.png" alt="Bot-first Multi-Agent-Workspace von Botvis mit Live-Zitaten aus dem 5-Schichten-Speicher und der Ontologie" width="100%" />
+  </picture>
+  <p>
+    <sub>Bot-first Control Plane mit spezialisierten Bots, Live-5-Schichten-Speicherzitaten und automatischem Hell/Dunkel-Design.</sub>
+  </p>
 </div>
 
 ---
@@ -40,6 +51,14 @@
 Botvis ist eine quelloffene, Local-First-Steuerebene (Control Plane) und native Desktop-Anwendung für den gleichzeitigen Betrieb von Claude Code, Codex, Antigravity, Cursor, OpenCode, Grok Build, Pi, Kiro, Muse Code, fx und ACP-Agenten über Dutzende oder Hunderte von Repositories hinweg.
 
 Aufbauend auf den Open-Source-Grundlagen von [T3 Code](https://github.com/pingdotgg/t3code) denkt Botvis die Arbeit mit Coding-Agents im großen Maßstab neu: Statt isolierte Threads Repository für Repository zu verwalten, starten Sie mit **lernfähigen, projektunabhängigen Bots**, die Ihr gesamtes Portfolio verstehen, ein mehrschichtiges Gedächtnis sowie einen Wissens-Ontologie-Graphen pflegen, bei Bedarf dynamische Sub-Executors spawnen, Sitzungen sauber zwischen Anbietern übergeben und Sicherheitsfreigaben lokal durchsetzen.
+
+## Produkttour
+
+Kurzer Überblick über den Kern-Workflow: **Bot-Hub & 5-Schichten-Speicher** -> **3-Ebenen-Projekterkennung** -> **Wissensontologie & Speichervorschläge** -> **Bot-Cron-Zeitpläne** -> **Verschlüsselter Secret Vault**.
+
+<p align="center">
+  <img src="../../assets/readme/botvis-demo.gif" alt="Botvis Produktdemo mit Bot Hub, Portfolio-Erkennung, Ontologie-Graph, Zeitplänen und Secret Vault" width="100%" />
+</p>
 
 ## Kern-Designphilosophie: Wie sich Botvis von T3 Code unterscheidet
 
@@ -76,6 +95,40 @@ Benutzer ──▶ Bot (Instruktionen + Skills + 5-Schichten-Gedächtnis + Wisse
 - **Cross-Provider Handoff &amp; Multi-Account Scheduling**: Übergeben Sie laufende Konversationen samt versioniertem `HandoffContext` (Ziele, Entscheidungen, Basis-Commit, Diff-/Test-Artefakte, geschwärzte Secrets) zwischen Claude Code, Codex, Antigravity, OpenCode, Cursor, Grok Build, Pi, Kiro, Muse Code, fx und ACP.
 - **Verschlüsselter Secret Vault &amp; Audit-Trail**: Speichert API-Keys, Tokens, Passwörter und SSH-Schlüssel lokal im AES-256-GCM-Vault. Hochrisikoaktionen (`modify_code`, `git_push`, `deploy`, `delete_resource`, `outbound_message`, `policy_change`) durchlaufen Richtlinienprüfungen und werden unveränderlich protokolliert.
 - **Natives Go + Wails v3 Desktop**: Schneller Kaltstart und geringer RAM-Verbrauch ohne gebündeltes Chromium; privilegierte lokale IPC-Aufrufe sind durch ein 256-Bit-Nonce pro Prozess (`X-Botvis-Bridge-Nonce`) abgesichert.
+
+## Visueller Funktionsüberblick
+
+### 1. Automatische Multi-Projekt-Erkennung & geschütztes Portfolio
+
+Scannen Sie lokale Stammverzeichnisse bis zu 3 Ebenen tief inklusive Framework- und Git-Erkennung, während Ihre eigenen Tags, Aliase und Logos dauerhaft vor Überschreibungen geschützt bleiben.
+
+<p align="center">
+  <img src="../../assets/readme/feature-portfolio.png" alt="Botvis Projekte & Erkennung mit 3-Ebenen-Scan, geschützten Benutzer-Tags und verknüpften Aufgaben" width="100%" />
+</p>
+
+### 2. Wissensontologie-Graph & gesteuerter 5-Schichten-Speicher
+
+Visualisieren Sie Verbindungen zwischen Produktlinien, Bots, Repositories, Umgebungen und Architekturentscheidungen und prüfen Sie globale Speicher-Beförderungsvorschläge vorab.
+
+<p align="center">
+  <img src="../../assets/readme/feature-ontology.png" alt="Botvis Ontologie & gemeinsamer Speicher mit ausstehenden Vorschlägen und interaktivem Beziehungsgraph" width="100%" />
+</p>
+
+### 3. Bot-eigene Cron-Zeitpläne & Ausführungsverlauf
+
+Verknüpfen Sie wiederkehrende Cron-Jobs und Webhooks direkt mit spezialisierten Bots, sodass jeder Lauf automatisch aktuelle Erinnerungen, Skills und Benachrichtigungsregeln erbt.
+
+<p align="center">
+  <img src="../../assets/readme/feature-schedules.png" alt="Botvis Zeitpläne mit Bot-gesteuerten Cron-Automatisierungen und Ausführungsverlauf" width="100%" />
+</p>
+
+### 4. Verschlüsselter lokaler Secret Vault & Geräte-Migration
+
+Speichern Sie Zugangsdaten lokal im `AES-256-GCM`-Vault (`0600`) außerhalb des App-Bundles, nutzen Sie `secret://`-Referenzen mit Bot-ACLs und Freigabe-Gates und migrieren Sie Assets ohne Klartext-Secrets.
+
+<p align="center">
+  <img src="../../assets/readme/feature-vault.png" alt="Botvis Secret Vault mit AES-256-GCM-Verschlüsselung, Bot-ACLs, Ablaufdaten und Freigabe-Gates" width="100%" />
+</p>
 
 ## Systemarchitektur
 

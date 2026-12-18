@@ -33,6 +33,17 @@
     <a href="./docs/RELAY_AND_MOBILE_PROTOCOL.md">Relay &amp; Mobile Protocol</a> ·
     <a href="./docs/README.md">Docs</a>
   </p>
+
+  <br />
+
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/botvis-hero-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="./assets/readme/botvis-hero-light.png" />
+    <img src="./assets/readme/botvis-hero-dark.png" alt="Botvis Bot-first multi-agent workspace with live 5-layer memory and ontology citations" width="100%" />
+  </picture>
+  <p>
+    <sub>Bot-first control plane with specialized Bots, live 5-layer memory citations, and automatic light/dark themes.</sub>
+  </p>
 </div>
 
 ---
@@ -40,6 +51,14 @@
 Botvis is an open-source, local-first control plane and native desktop app for running Claude Code, Codex, Antigravity, Cursor, OpenCode, Grok Build, Pi, Kiro, Muse Code, fx, and ACP agents across dozens or hundreds of repositories.
 
 Built on the open-source foundation of [T3 Code](https://github.com/pingdotgg/t3code), Botvis reimagines how developers work with multiple coding agents at scale: instead of managing isolated threads inside one repository at a time, you start with **growable, project-independent Bots** that understand your portfolio, evolve layered memory and a knowledge ontology graph, spawn dynamic sub-executors on demand, hand off work cleanly across providers, and enforce security approvals locally.
+
+## Product Tour
+
+A quick walkthrough of the core workflow: **Bot-First Hub & 5-Layer Memory Citations** -> **3-Level Project Auto-Discovery** -> **Knowledge Ontology & Memory Proposals** -> **Bot-Owned Cron Schedules** -> **Encrypted Secret Vault**.
+
+<p align="center">
+  <img src="./assets/readme/botvis-demo.gif" alt="Botvis 5-scene product walkthrough showing Bot Hub, Portfolio Discovery, Knowledge Ontology Graph, Cron Schedules, and Encrypted Secret Vault" width="100%" />
+</p>
 
 ## Core Design Philosophy: How Botvis Differs from T3 Code
 
@@ -76,6 +95,40 @@ User ──▶ Bot (Instructions + Skills + 5-Layer Memory + Knowledge Ontology 
 - **Cross-Provider Handoff & Multi-Account Quota Brokering**: Keep one user-visible conversation while handing execution off between Claude Code, Codex, Antigravity, OpenCode, Cursor, Grok Build, Pi, Kiro, Muse Code, fx, and ACP providers via versioned `HandoffContext` bundles (goals, decisions, base commits, diff artifacts, test artifacts, and redacted secrets). Track local provider accounts and quota windows side by side with lease-based concurrency control and automatic failover.
 - **Encrypted Secret Vault, Approvals & Audit Trail**: Store API keys, tokens, passwords, and SSH secrets locally in an AES-256-GCM vault with Bot/Skill access policies. High-risk operations (`modify_code`, `git_push`, `deploy`, `delete_resource`, `outbound_message`, `policy_change`) pass through configurable approval policies and write immutable audit records.
 - **Native Go + Wails v3 Desktop & Remote Protocol**: Built without bundled Chromium for fast startup and low memory overhead. Desktop privileged IPC uses pre-head script injection guarded by a per-process 256-bit nonce (`X-Botvis-Bridge-Nonce`), and remote mobile/web access connects over an outbound-only framed tunnel with scoped Bearer tokens.
+
+## Visual Walkthrough
+
+### 1. Multi-Project Auto-Discovery & Protected Portfolio
+
+Scan local root directories up to 3 levels deep with framework and Git detection, while keeping your custom tags, aliases, and logos permanently protected across rescans.
+
+<p align="center">
+  <img src="./assets/readme/feature-portfolio.png" alt="Botvis Projects and Discovery showing bounded 3-level workspace scan, protected user tags, auto-detected tags, and linked tasks" width="100%" />
+</p>
+
+### 2. Knowledge Ontology Graph & Governed 5-Layer Memory
+
+Visualize how product lines, Bots, repositories, deployment environments, sessions, and architecture decisions connect, and review cross-project memory promotion proposals before they take effect globally.
+
+<p align="center">
+  <img src="./assets/readme/feature-ontology.png" alt="Botvis Ontology and Shared Memory view with pending memory promotion proposal and interactive entity relation graph" width="100%" />
+</p>
+
+### 3. Bot-Owned Cron Schedules & Occurrence History
+
+Attach recurring cron jobs and webhooks directly to specialized Bots so every scheduled run automatically inherits the Bot's latest memory, skills, project scope, and notification policy.
+
+<p align="center">
+  <img src="./assets/readme/feature-schedules.png" alt="Botvis Schedules view with Bot-owned cron automations, scope controls, and execution occurrence history" width="100%" />
+</p>
+
+### 4. Encrypted Local Secret Vault & Cross-Device Migration
+
+Store credentials locally in an `AES-256-GCM` (`0600`) vault outside the app bundle, inject `secret://` references just-in-time with per-Bot ACLs and approval gates, and export sanitized asset bundles without plaintext secrets.
+
+<p align="center">
+  <img src="./assets/readme/feature-vault.png" alt="Botvis Secret Vault and Data Migration showing AES-256-GCM encrypted secrets, per-Bot ACLs, expiry tracking, and approval-required gates" width="100%" />
+</p>
 
 ## System Architecture
 

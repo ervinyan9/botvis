@@ -33,6 +33,17 @@
     <a href="../RELAY_AND_MOBILE_PROTOCOL.md">中继与移动端协议</a> ·
     <a href="../README.md">文档中心</a>
   </p>
+
+  <br />
+
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../../assets/readme/botvis-hero-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="../../assets/readme/botvis-hero-light.png" />
+    <img src="../../assets/readme/botvis-hero-dark.png" alt="Botvis 以 Bot 为核心的多 Agent 工作台，展示五层记忆与知识本体实时引用" width="100%" />
+  </picture>
+  <p>
+    <sub>以 Bot 为核心入口的多 Agent 控制平面，内置五层记忆与知识本体实时引用，自动适配深浅色主题。</sub>
+  </p>
 </div>
 
 ---
@@ -40,6 +51,14 @@
 Botvis 是一个开源、本地优先的多 Agent 项目控制平面与原生桌面应用，用于在几十甚至上百个代码仓库之间统一调度与管理 Claude Code、Codex、Antigravity、Cursor、OpenCode、Grok Build、Pi、Kiro、Muse Code、fx 以及 ACP 协议智能体。
 
 Botvis 基于开源项目 [T3 Code](https://github.com/pingdotgg/t3code) 的基础源码开发，并围绕**规模化多项目协作**进行了核心架构重构：开发者不再需要在不同仓库与聊天窗口之间来回切换，而是从**可成长、独立于具体仓库的个人 Bot** 出发，通过分层记忆、知识本体图谱、动态执行者派发、跨 Provider 会话交接与本地安全审批治理来统一管理全部项目。
+
+## 产品演示
+
+快速浏览核心工作流：**Bot 优先工作台与五层记忆引用** -> **三层项目自动发现** -> **知识本体图谱与记忆提案** -> **Bot 专属定时任务** -> **本地加密密钥库**。
+
+<p align="center">
+  <img src="../../assets/readme/botvis-demo.gif" alt="Botvis 产品功能演示，涵盖 Bot 工作台、项目自动发现、知识本体图谱、定时任务与加密密钥库" width="100%" />
+</p>
 
 ## 核心设计理念：Botvis 与 T3 Code 的本质区别
 
@@ -76,6 +95,40 @@ Botvis 将主入口彻底切换为**“Bot 优先、全局理解、局部受控�
 - **跨 Provider 会话交接与多账号额度调度**：在保持同一条用户对话连续性的同时，通过版本化 `HandoffContext`（目标、验收标准、约束、决策、基线提交、Diff 产物、测试产物、脱敏密钥清单）在 Claude Code、Codex、Antigravity、OpenCode、Cursor、Grok Build、Pi、Kiro、Muse Code、fx 与 ACP 智能体之间交接任务；统一聚合多账号额度窗口与租约并发控制。
 - **AES-256-GCM 密钥库与高危审批审计**：所有 API Key、Token、密码与 SSH 私钥均保存在本地加密保险库中，按 Bot 与 Skill 精细授权；涉及 `modify_code`、`git_push`、`deploy`、`delete_resource`、`outbound_message`、`policy_change` 等高危操作受策略门控并落盘不可变审计记录。
 - **Go + Wails v3 原生桌面与安全边界**：无内置 Chromium，冷启动快、内存占用低；桌面特权 IPC 采用 `<head>` 前置注入与每进程 256 位随机 Nonce（`X-Botvis-Bridge-Nonce`）校验，远程与移动端通过出站加密隧道与最小权限令牌接入。
+
+## 核心界面一览
+
+### 1. 多项目三层自动发现与受保护资产台账
+
+配置工作区根目录后自动向下扫描最多 3 层，识别技术栈与 Git 状态，同时永久保护用户自定义的标签、别名和图标，不会被重扫覆盖。
+
+<p align="center">
+  <img src="../../assets/readme/feature-portfolio.png" alt="Botvis 项目与自动发现界面，展示三层受限扫描、受保护自定义标签、自动识别标签与关联任务" width="100%" />
+</p>
+
+### 2. 知识本体图谱与受控五层记忆演化
+
+直观呈现产品线、Bot、代码仓库、部署环境、会话与架构决策之间的依赖关系，并在跨项目记忆晋升为全局规则前提供人工确认门控。
+
+<p align="center">
+  <img src="../../assets/readme/feature-ontology.png" alt="Botvis 知识本体与共享记忆界面，展示待确认记忆提案与可视化实体关系图谱" width="100%" />
+</p>
+
+### 3. Bot 专属定时任务与执行历史
+
+为不同职责的 Bot 挂载专属 Cron 定时任务与 Webhook，每次触发自动继承该 Bot 最新的记忆、技能、项目范围与通知策略。
+
+<p align="center">
+  <img src="../../assets/readme/feature-schedules.png" alt="Botvis 定时任务界面，展示按 Bot 归属的 Cron 自动化规则、作用范围与历史执行记录" width="100%" />
+</p>
+
+### 4. 本地加密密钥库（AES-256-GCM）与跨设备迁移
+
+敏感凭据保存在应用本体之外的 `AES-256-GCM`（`0600`）加密保险库中，支持按 Bot 授权、高危审批门控与 `secret://` 运行时临时注入，资产迁移包绝不包含明文密钥。
+
+<p align="center">
+  <img src="../../assets/readme/feature-vault.png" alt="Botvis 密钥库与数据迁移界面，展示 AES-256-GCM 加密凭据、Bot 权限控制、有效期追踪与审批标记" width="100%" />
+</p>
 
 ## 系统架构
 

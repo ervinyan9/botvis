@@ -33,6 +33,17 @@
     <a href="../RELAY_AND_MOBILE_PROTOCOL.md">リレー &amp; モバイルプロトコル</a> ·
     <a href="../README.md">ドキュメント</a>
   </p>
+
+  <br />
+
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../../assets/readme/botvis-hero-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="../../assets/readme/botvis-hero-light.png" />
+    <img src="../../assets/readme/botvis-hero-dark.png" alt="5層メモリとナレッジオントロジー参照を備えた Botvis の Bot ファーストワークスペース" width="100%" />
+  </picture>
+  <p>
+    <sub>専門 Bot、リアルタイムの 5層メモリ参照、ライト/ダーク自動切替を備えた Bot ファースト制御プレーン。</sub>
+  </p>
 </div>
 
 ---
@@ -40,6 +51,14 @@
 Botvis は、Claude Code、Codex、Antigravity、Cursor、OpenCode、Grok Build、Pi、Kiro、Muse Code、fx、および ACP 対応エージェントを数十から数百のリポジトリ横断で統合運用するための、オープンソースかつローカルファーストのコントロールプレーン兼ネイティブデスクトップアプリです。
 
 [T3 Code](https://github.com/pingdotgg/t3code) のオープンソース基盤をもとに構築された Botvis は、大規模なマルチプロジェクト開発におけるエージェントの扱い方を根本から再設計しています。1 つのリポジトリを開いてスレッドを個別に管理するのではなく、ポートフォリオ全体を理解し、階層化メモリとナレッジオントロジーグラフを進化させ、必要なときに動的なサブエグゼキュータを起動し、プロバイダー間でシームレスに引き継ぎ、ローカルで安全な承認ガバナンスを実行できる**成長可能な Bot** を起点に作業します。
+
+## プロダクトツアー
+
+主要ワークフローの概要：**Bot ハブと 5層メモリ参照** -> **3階層プロジェクト自動検出** -> **ナレッジオントロジーとメモリ提案** -> **Bot 専属 Cron スケジュール** -> **ローカル暗号化シークレットボールト**。
+
+<p align="center">
+  <img src="../../assets/readme/botvis-demo.gif" alt="Bot ハブ、ポートフォリオ検出、ナレッジオントロジー、スケジュール、シークレットボールトを紹介する Botvis デモ" width="100%" />
+</p>
 
 ## コア設計思想：Botvis は T3 Code と何が違うのか
 
@@ -76,6 +95,40 @@ Botvis は起点となるパラダイムを**Bot ファースト・ポートフ�
 - **クロスプロバイダー・ハンドオフとマルチアカウント配分**：バージョニングされた `HandoffContext`（目標、受入条件、制約、決定事項、ベースコミット、Diff/テスト成果物、除外シークレット一覧）により、ユーザーに見えている会話 ID を維持したまま Claude Code や Codex など異なるプロバイダーへ作業を引き継ぎます。
 - **暗号化 Secret Vault とリスク承認監査**：API キーや SSH 鍵等を AES-256-GCM Vault に保管し、Bot/Skill ごとにアクセス制御。`modify_code`、`git_push`、`deploy`、`delete_resource`、`outbound_message`、`policy_change` 等の操作をポリシーで検証し監査ログを記録します。
 - **ネイティブ Go + Wails v3 デスクトップ**：Chromium を同梱しない軽量構成。`<head>` 直前の同期ブリッジ注入とプロセスごとの 256-bit ランダム Nonce（`X-Botvis-Bridge-Nonce`）でローカル特権 IPC を保護します。
+
+## 画面ハイライト
+
+### 1. マルチプロジェクト自動検出と保護されたポートフォリオ
+
+ローカルのルートディレクトリを最大 3 階層まで自動スキャンしてフレームワークや Git 状態を検出しつつ、ユーザー独自のタグ・エイリアス・ロゴは再スキャンから永続的に保護します。
+
+<p align="center">
+  <img src="../../assets/readme/feature-portfolio.png" alt="3階層スキャン、保護されたユーザータグ、自動検出タグ、関連タスクを表示する Botvis プロジェクト検出画面" width="100%" />
+</p>
+
+### 2. ナレッジオントロジーグラフと統制された 5層メモリ
+
+プロダクトライン、Bot、リポジトリ、デプロイ環境、セッション、設計決定のつながりを可視化し、クロスプロジェクトのメモリ昇格提案をグローバル反映前に確認できます。
+
+<p align="center">
+  <img src="../../assets/readme/feature-ontology.png" alt="承認待ちメモリ提案とエンティティ関係グラフを表示する Botvis オントロジーと共有メモリ画面" width="100%" />
+</p>
+
+### 3. Bot 専属 Cron スケジュールと実行履歴
+
+定期実行ジョブや Webhook を専門 Bot に直接紐付け、実行のたびに最新のメモリ・スキル・対象プロジェクト範囲・通知ポリシーを自動継承します。
+
+<p align="center">
+  <img src="../../assets/readme/feature-schedules.png" alt="Bot ごとの Cron 自動化ルール、対象範囲、実行履歴を表示する Botvis スケジュール画面" width="100%" />
+</p>
+
+### 4. ローカル暗号化シークレットボールトとデバイス間移行
+
+認証情報をアプリ本体外の `AES-256-GCM`（`0600`）ボールトに保存し、Bot ごとの ACL と承認ゲート付きで `secret://` 参照を実行時注入します。移行バンドルに平文シークレットは含まれません。
+
+<p align="center">
+  <img src="../../assets/readme/feature-vault.png" alt="AES-256-GCM 暗号化シークレット、Bot ACL、有効期限、承認ゲートを表示する Botvis シークレットボールト画面" width="100%" />
+</p>
 
 ## システムアーキテクチャ
 
