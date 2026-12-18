@@ -254,7 +254,12 @@ export function MobileComposerMentionBar({
                             <ItemIcon className="size-4" />
                           </span>
                           <span className="min-w-0 flex-1">
-                            <span className="block truncate font-medium text-sm text-foreground">
+                            <span
+                              className={cn(
+                                "block font-medium text-sm text-foreground",
+                                activeGroup === "bot" ? "break-words" : "truncate",
+                              )}
+                            >
                               {recipient.name}
                             </span>
                             <span className="block truncate text-xs text-muted-foreground">

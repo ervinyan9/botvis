@@ -1434,7 +1434,23 @@ describe("botvis MCP tools & clean prompt builders", () => {
             scope: "bot",
             botId: videoBot.id,
           });
+          const schedTask = cp.store.inbox.createTask({
+            title: "Daily Pinterest nurture",
+            scope: "bot",
+            assignedBotId: videoBot.id,
+            source: "schedule",
+          });
+          const schedPendingReply = cp.store.inbox.addConversationMessage({
+            conversationId: schedConv.id,
+            senderType: "bot",
+            senderId: videoBot.id,
+            taskId: schedTask.id,
+            kind: "text",
+            content: "",
+          });
+          const schedThreadId = ThreadId.make(`botvis:conv:${schedConv.id}`);
           const projectThreadId = ThreadId.make("thread-proj-alpha");
+          const scheduledProjectThreadId = ThreadId.make("thread-proj-alpha-sched");
           const planThreadId = ThreadId.make(`botvis:conv:${botConv.id}:plan`);
 
           const info = { name: "test", version: "1" };
@@ -1480,7 +1496,7 @@ describe("botvis MCP tools & clean prompt builders", () => {
             Layer.provideMerge(
               Layer.mock(ThreadManagementService)({
                 getThreadShell: (tid) => {
-                  if (tid === projectThreadId) {
+                  if (tid === projectThreadId || tid === scheduledProjectThreadId) {
                     return Effect.succeed({
                       ...liveThreadShell(tid),
                       projectId: ProjectId.make(alpha.id),
@@ -1495,14 +1511,24 @@ describe("botvis MCP tools & clean prompt builders", () => {
                   }
                   return Effect.succeed(liveThreadShell(tid));
                 },
-                getThreadRecords: () =>
+                getThreadRecords: (tid) =>
                   Effect.succeed({
-                    runs: [{ id: "run:mcp-test", userMessageId: "message" }],
+                    runs: [
+                      {
+                        id: "run:mcp-test",
+                        userMessageId:
+                          tid === schedThreadId ? `botvis:msg:${schedPendingReply.id}` : "message",
+                      },
+                    ],
                     messages: [
                       {
-                        id: "message",
+                        id:
+                          tid === schedThreadId ? `botvis:msg:${schedPendingReply.id}` : "message",
                         role: "user",
                         createdBy: "user",
+                        ...(tid === scheduledProjectThreadId
+                          ? { scheduledTaskId: "sched-task-1" }
+                          : {}),
                         text: "Remember this workflow rule",
                       },
                     ],
@@ -1617,7 +1643,46 @@ describe("botvis MCP tools & clean prompt builders", () => {
             );
             expect(projAsBot.isError).toBe(true);
 
-            // 5. Rejects secrets, locked edits/forgets, plan mode, subagents, webhooks, schedules
+            // 5. Scheduled conversations, scheduled project threads, and Bot tasks can save & forget memories
+            const schedSave = yield* invoke(
+              "botvis_save_memory",
+              { content: "新注册且已登录的账号统一汇交给内容出稿与发布运营。" },
+              schedThreadId,
+            );
+            expect(schedSave.isError).toBe(false);
+            const schedPayload = JSON.parse((schedSave.content[0] as { text: string }).text) as {
+              status: string;
+              memory: { id: string; scope: string; botId: string };
+            };
+            expect(schedPayload.status).toBe("saved");
+            expect(schedPayload.memory.scope).toBe("bot");
+            expect(schedPayload.memory.botId).toBe(videoBot.id);
+
+            const schedForget = yield* invoke(
+              "botvis_forget_memory",
+              { id: schedPayload.memory.id, reason: "Verified scheduled forget" },
+              schedThreadId,
+            );
+            expect(schedForget.isError).toBe(false);
+            expect(cp.store.governance.getBotMemory(schedPayload.memory.id)?.status).toBe(
+              "forgotten",
+            );
+
+            const schedProjSave = yield* invoke(
+              "botvis_save_memory",
+              { content: "alpha-web 定时巡检发现构建缓存需要每周清理一次" },
+              scheduledProjectThreadId,
+            );
+            expect(schedProjSave.isError).toBe(false);
+
+            const taskSave = yield* invoke(
+              "botvis_save_memory",
+              { content: "定时任务执行日志保留在工作区 logs/ 目录。" },
+              ThreadId.make(`botvis:task:${schedTask.id}`),
+            );
+            expect(taskSave.isError).toBe(false);
+
+            // 6. Rejects secrets, locked edits/forgets, plan mode, subagents, and webhooks
             const secretRes = yield* invoke(
               "botvis_save_memory",
               { content: "API key is sk-1234567890abcdefghijklmnop" },
@@ -1655,7 +1720,6 @@ describe("botvis MCP tools & clean prompt builders", () => {
               ["plan", planThreadId, undefined],
               ["subagent", botThreadId, { subagent: true }],
               ["webhook", ThreadId.make(`botvis:conv:${hookConv.id}`), undefined],
-              ["schedule", ThreadId.make(`botvis:conv:${schedConv.id}`), undefined],
             ] as const) {
               const blocked = yield* invoke(
                 "botvis_save_memory",

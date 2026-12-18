@@ -274,27 +274,40 @@ const CommandRow = memo(function CommandRow(props: {
           type="monochrome"
         />
       ) : null}
-      <Text
-        className={cn(
-          "shrink-0 text-base font-t3-medium text-foreground",
-          (props.item.type === "thread" || props.item.type === "recipient") && "max-w-[45%]",
-        )}
-        numberOfLines={1}
-      >
-        {props.isSlashSkill && props.item.type === "skill" ? (
-          <>
-            <Text className="text-foreground-muted">skill:</Text>
-            {props.item.skill.name}
-          </>
-        ) : (
-          props.item.label
-        )}
-      </Text>
-      {displayDescription ? (
-        <Text className="min-w-0 flex-1 text-xs text-foreground-muted" numberOfLines={1}>
-          {displayDescription}
-        </Text>
-      ) : null}
+      {props.item.type === "recipient" && props.item.group === "bot" ? (
+        <View className="min-w-0 flex-1 gap-0.5">
+          <Text className="text-base font-t3-medium text-foreground">{props.item.label}</Text>
+          {displayDescription ? (
+            <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+              {displayDescription}
+            </Text>
+          ) : null}
+        </View>
+      ) : (
+        <>
+          <Text
+            className={cn(
+              "shrink-0 text-base font-t3-medium text-foreground",
+              (props.item.type === "thread" || props.item.type === "recipient") && "max-w-[45%]",
+            )}
+            numberOfLines={1}
+          >
+            {props.isSlashSkill && props.item.type === "skill" ? (
+              <>
+                <Text className="text-foreground-muted">skill:</Text>
+                {props.item.skill.name}
+              </>
+            ) : (
+              props.item.label
+            )}
+          </Text>
+          {displayDescription ? (
+            <Text className="min-w-0 flex-1 text-xs text-foreground-muted" numberOfLines={1}>
+              {displayDescription}
+            </Text>
+          ) : null}
+        </>
+      )}
     </Pressable>
   );
 });

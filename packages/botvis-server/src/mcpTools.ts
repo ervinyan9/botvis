@@ -3025,7 +3025,7 @@ const BotvisSearchMemoriesTool = Tool.dynamic("botvis_search_memories", {
 
 const BotvisSaveMemoryTool = Tool.dynamic("botvis_save_memory", {
   description:
-    "Save or refine a durable memory in Botvis's file-backed layered memory (mirrored under assets/memories/). ALWAYS use this instead of global instructions_update (allChats) when the user asks you to remember a preference, habit, workflow rule, constraint, fact, or lesson in a Bot or Project chat. Defaults to 'bot' scope (this Bot's own memory) in Bot chats and 'project' scope (shared project memory) in Project chats. Pass scope 'project' with projectId/name for a project-specific rule in a Bot chat. Pass scope 'global' ONLY when the user explicitly asks to share a rule across all Bots and projects (submits a confirmation proposal). Pass memoryId to refine an existing unlocked memory in place without duplicating it. Never store secrets (use botvis_save_secret). Unavailable in plan mode, subagents, webhooks, or scheduled/background runs.",
+    "Save or refine a durable memory in Botvis's file-backed layered memory (mirrored under assets/memories/). ALWAYS use this instead of global instructions_update (allChats) when the user asks you to remember a preference, habit, workflow rule, constraint, fact, or lesson in a Bot or Project chat. Defaults to 'bot' scope (this Bot's own memory) in Bot chats and 'project' scope (shared project memory) in Project chats. Pass scope 'project' with projectId/name for a project-specific rule in a Bot chat. Pass scope 'global' ONLY when the user explicitly asks to share a rule across all Bots and projects (submits a confirmation proposal). Pass memoryId to refine an existing unlocked memory in place without duplicating it. Never store secrets (use botvis_save_secret). Unavailable in plan mode, subagents, or webhook runs.",
   parameters: {
     type: "object",
     additionalProperties: false,
@@ -4043,15 +4043,10 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
           if (thread.subagent) {
             return yield* Effect.fail(new Error("Subagents cannot save memories directly."));
           }
-          if (
-            caller.parentTaskId ||
-            caller.threadId?.startsWith("botvis:task:") ||
-            caller.conversationId?.startsWith("conv_sched_") ||
-            caller.conversationId?.startsWith("conv_hook_")
-          ) {
+          if (caller.conversationId?.startsWith("conv_hook_")) {
             return yield* Effect.fail(
               new Error(
-                "Background, scheduled, and webhook runs cannot save memories directly. Mention suggestions in your reply instead.",
+                "Webhook runs cannot save memories directly. Mention suggestions in your reply instead.",
               ),
             );
           }
@@ -4061,18 +4056,6 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
               .pipe(Effect.orElseSucceed(() => null));
             if (shell?.interactionMode === "plan") {
               return yield* Effect.fail(new Error("Memory writes are unavailable in plan mode."));
-            }
-            if (shell?.activeRunId) {
-              const turn = yield* activeDispatchTurn(cp, caller).pipe(
-                Effect.provideService(ThreadManagementService, threads.value),
-              );
-              if (!turn) {
-                return yield* Effect.fail(
-                  new Error(
-                    "Background, scheduled, and delegated runs cannot save memories directly. Mention suggestions in your reply instead.",
-                  ),
-                );
-              }
             }
           }
           const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
@@ -4126,15 +4109,8 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
           if (thread.subagent) {
             return yield* Effect.fail(new Error("Subagents cannot remove memories directly."));
           }
-          if (
-            caller.parentTaskId ||
-            caller.threadId?.startsWith("botvis:task:") ||
-            caller.conversationId?.startsWith("conv_sched_") ||
-            caller.conversationId?.startsWith("conv_hook_")
-          ) {
-            return yield* Effect.fail(
-              new Error("Background, scheduled, and webhook runs cannot remove memories directly."),
-            );
+          if (caller.conversationId?.startsWith("conv_hook_")) {
+            return yield* Effect.fail(new Error("Webhook runs cannot remove memories directly."));
           }
           if (Option.isSome(threads)) {
             const shell = yield* threads.value
@@ -4142,18 +4118,6 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
               .pipe(Effect.orElseSucceed(() => null));
             if (shell?.interactionMode === "plan") {
               return yield* Effect.fail(new Error("Memory writes are unavailable in plan mode."));
-            }
-            if (shell?.activeRunId) {
-              const turn = yield* activeDispatchTurn(cp, caller).pipe(
-                Effect.provideService(ThreadManagementService, threads.value),
-              );
-              if (!turn) {
-                return yield* Effect.fail(
-                  new Error(
-                    "Background, scheduled, and delegated runs cannot remove memories directly.",
-                  ),
-                );
-              }
             }
           }
           const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<

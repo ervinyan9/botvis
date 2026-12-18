@@ -179,7 +179,15 @@ function PickerBotRow(props: {
   readonly onSelect: () => void;
 }) {
   const t = useBotvisMobileText();
-  const roleLabel = resolveBotRoleLabel(props.bot, t, t("Bot", "Bot")) ?? t("Bot", "Bot");
+  const localizedDescription = props.bot.description
+    ? localizeBuiltInBotDescription(props.bot.description, t).trim()
+    : "";
+  const customRole = props.bot.customRoleLabel?.trim() ?? "";
+  const roleFallback = customRole ? (resolveBotRoleLabel(props.bot, t) ?? customRole) : "";
+  const descriptionText =
+    localizedDescription ||
+    roleFallback ||
+    t("Mention this Bot to collaborate or delegate", "提及此 Bot 协作或同步任务");
 
   return (
     <Pressable
@@ -191,7 +199,7 @@ function PickerBotRow(props: {
         props.mentioned ? "border-primary bg-primary/10" : "border-border-subtle bg-grouped-card",
       )}
     >
-      <View className="size-9 items-center justify-center rounded-xl bg-subtle">
+      <View className="size-9 shrink-0 items-center justify-center rounded-xl bg-subtle">
         <BotvisMobileBotAvatar
           botId={props.bot.id}
           avatar={props.bot.avatar}
@@ -200,25 +208,11 @@ function PickerBotRow(props: {
         />
       </View>
       <View className="min-w-0 flex-1 gap-0.5">
-        <View className="flex-row items-center gap-2">
-          <Text
-            textRole="footnote"
-            numberOfLines={1}
-            className="shrink font-t3-bold text-foreground"
-          >
-            {`@${props.bot.name}`}
-          </Text>
-          <View className="rounded-md bg-subtle px-1.5 py-0.5">
-            <Text textRole="micro" className="text-foreground-muted">
-              {roleLabel}
-            </Text>
-          </View>
-        </View>
+        <Text textRole="footnote" className="font-t3-bold text-foreground">
+          {`@${props.bot.name}`}
+        </Text>
         <Text textRole="caption" numberOfLines={1} className="text-foreground-muted">
-          {(props.bot.description
-            ? localizeBuiltInBotDescription(props.bot.description, t)
-            : ""
-          ).trim() || t("Mention this Bot to collaborate or delegate", "提及此 Bot 协作或同步任务")}
+          {descriptionText}
         </Text>
       </View>
       <SymbolView
