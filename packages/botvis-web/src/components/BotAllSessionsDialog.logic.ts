@@ -54,6 +54,7 @@ export interface AllBotSessionItem {
   readonly ownerName: string;
   readonly title: string;
   readonly status: BotSidebarStatusKind;
+  readonly needsConfirmation?: boolean | undefined;
   readonly bucket: AllBotSessionBucket;
   readonly isCurrent: boolean;
   readonly isScheduled: boolean;
@@ -948,8 +949,23 @@ export function buildAllBotSessionsModel(
       status = pickHigherPriorityStatus(status, runStatus);
     }
 
+    const hasPendingConfirmation =
+      bot.pendingConfirmationConversationIds?.includes(conv.id) === true ||
+      (isMostRecentBotConv &&
+        (bot.pendingConfirmations ?? 0) > 0 &&
+        !(
+          bot.pendingConfirmationConversationIds &&
+          bot.pendingConfirmationConversationIds.length > 0
+        ));
+    if (hasPendingConfirmation) {
+      status = pickHigherPriorityStatus(status, "attention");
+    }
+
     if (status === "idle" && isMostRecentBotConv) {
-      if (bot.approvals > 0 && !botLiveStatuses?.has("attention")) {
+      if (
+        (bot.approvals > 0 || (bot.pendingConfirmations ?? 0) > 0) &&
+        !botLiveStatuses?.has("attention")
+      ) {
         status = "attention";
       } else if (bot.running > 0 && !botLiveStatuses?.has("running")) {
         status = "running";
@@ -1019,6 +1035,7 @@ export function buildAllBotSessionsModel(
       ownerName: bot.name,
       title: matchedRun?.scheduleName || pickCleanSessionTitle(conv, thread, bot.name),
       status,
+      ...(hasPendingConfirmation ? { needsConfirmation: true } : {}),
       bucket,
       isCurrent,
       isScheduled,

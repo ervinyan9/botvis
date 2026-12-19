@@ -102,10 +102,11 @@ describe("extractProcessStepPreview", () => {
 });
 
 describe("buildBotRoster", () => {
-  it("tracks streaming conversations in running and pending/choice conversations in waiting", () => {
+  it("tracks streaming conversations in running, queued/pending in waiting, and interactive cards in pendingConfirmations", () => {
     const { store, orchestrator } = createTestStore();
     store.saveBot({ id: "bot-ops", name: "网站统一运维", enabled: true });
     store.saveBot({ id: "bot-qa", name: "QA Bot", enabled: true });
+    store.saveBot({ id: "bot-proj", name: "项目派发助手", enabled: true });
 
     const convStreaming = store.inbox.createConversation({
       id: "conv-stream",
@@ -127,14 +128,14 @@ describe("buildBotRoster", () => {
       metadata: { status: "streaming" },
     });
 
-    const convWaiting = store.inbox.createConversation({
+    const convChoice = store.inbox.createConversation({
       id: "conv-wait",
       botId: "bot-ops",
       title: "确认发布",
       scope: "bot",
     });
     store.inbox.addConversationMessage({
-      conversationId: convWaiting.id,
+      conversationId: convChoice.id,
       senderType: "bot",
       senderId: "bot-ops",
       content: "是否现在执行重启？",
@@ -161,16 +162,67 @@ describe("buildBotRoster", () => {
       metadata: { status: "pending" },
     });
 
+    const convProjectConfirm = store.inbox.createConversation({
+      id: "conv-proj-confirm",
+      botId: "bot-proj",
+      title: "多项目改造",
+      scope: "bot",
+    });
+    const confirmMsg = store.inbox.addConversationMessage({
+      conversationId: convProjectConfirm.id,
+      senderType: "bot",
+      senderId: "bot-proj",
+      content: "请确认要操作的项目。",
+      metadata: {
+        status: "completed",
+        projectAction: {
+          title: "批量检查",
+          taskPrompt: "检查依赖",
+          selectionMode: "multiple",
+          executionMode: "per_project",
+          suggestedProjectIds: ["proj-a", "proj-b"],
+          status: "pending",
+        },
+      },
+    });
+
     const roster = buildBotRoster(store, orchestrator);
     const ops = roster.find((b) => b.id === "bot-ops");
     const qa = roster.find((b) => b.id === "bot-qa");
+    const proj = roster.find((b) => b.id === "bot-proj");
 
     expect(ops?.running).toBe(1);
-    expect(ops?.waiting).toBe(1);
+    expect(ops?.waiting).toBe(0);
+    expect(ops?.pendingConfirmations).toBe(1);
+    expect(ops?.pendingConfirmationConversationIds).toEqual(["conv-wait"]);
     expect(qa?.running).toBe(0);
     expect(qa?.waiting).toBe(1);
+    expect(qa?.pendingConfirmations).toBe(0);
     // Skips empty pending placeholder and falls back to the latest suitable message.
     expect(qa?.lastMessagePreview).toBe("跑一遍登录回归");
+    expect(proj?.running).toBe(0);
+    expect(proj?.waiting).toBe(0);
+    expect(proj?.pendingConfirmations).toBe(1);
+    expect(proj?.pendingConfirmationConversationIds).toEqual(["conv-proj-confirm"]);
+    expect(proj?.hasUnreadCompletion).toBe(false);
+
+    // Once resolved, pendingConfirmations clears and unread completion can resume normally.
+    store.inbox.updateConversationMessage(confirmMsg.id, {
+      metadata: {
+        projectAction: {
+          title: "批量检查",
+          taskPrompt: "检查依赖",
+          selectionMode: "multiple",
+          executionMode: "per_project",
+          suggestedProjectIds: ["proj-a", "proj-b"],
+          status: "confirmed",
+        },
+      },
+    });
+    const afterResolve = buildBotRoster(store, orchestrator).find((b) => b.id === "bot-proj");
+    expect(afterResolve?.pendingConfirmations).toBe(0);
+    expect(afterResolve?.pendingConfirmationConversationIds).toBeUndefined();
+    expect(afterResolve?.hasUnreadCompletion).toBe(true);
   });
 
   it("counts only actively replying conversations in running without double-counting tasks or runs", () => {

@@ -125,6 +125,8 @@ export interface BotRosterItem extends BotProfile {
   readonly unread: number;
   readonly needsAction: number;
   readonly approvals: number;
+  readonly pendingConfirmations?: number | undefined;
+  readonly pendingConfirmationConversationIds?: ReadonlyArray<string> | undefined;
   readonly running: number;
   readonly waiting: number;
   readonly lastRunStatus: string | null;
@@ -803,6 +805,14 @@ function normalizeBotRosterItem(raw: Record<string, unknown>, idx = 0): BotRoste
     unread: Number(raw.unread ?? raw.unreadCount ?? 0),
     needsAction: Number(raw.needsAction ?? raw.needsActionCount ?? 0),
     approvals: Number(raw.approvals ?? raw.approvalCount ?? 0),
+    pendingConfirmations: Number(raw.pendingConfirmations ?? raw.pendingConfirmationCount ?? 0),
+    ...(Array.isArray(raw.pendingConfirmationConversationIds)
+      ? {
+          pendingConfirmationConversationIds: raw.pendingConfirmationConversationIds.filter(
+            (id): id is string => typeof id === "string" && id.trim().length > 0,
+          ),
+        }
+      : {}),
     running: Number(raw.running ?? raw.runningCount ?? 0),
     waiting: Number(raw.waiting ?? raw.waitingCount ?? 0),
     lastRunStatus: typeof raw.lastRunStatus === "string" ? raw.lastRunStatus : null,

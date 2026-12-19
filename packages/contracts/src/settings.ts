@@ -1438,6 +1438,9 @@ export const CloudSpeechCredentials = Schema.Struct({
   openrouter: CloudSpeechCredential,
 });
 
+export const ModelAccountSelectionMode = Schema.Literals(["auto", "manual"]);
+export type ModelAccountSelectionMode = typeof ModelAccountSelectionMode.Type;
+
 export const ServerSettings = Schema.Struct({
   /**
    * The user's "all chats" instructions, added to every provider session (see
@@ -1517,8 +1520,14 @@ export const ServerSettings = Schema.Struct({
   defaultModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  defaultModelAccountMode: ModelAccountSelectionMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed("auto" as const)),
+  ),
   fallbackModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  fallbackModelAccountMode: ModelAccountSelectionMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed("auto" as const)),
   ),
   defaultRuntimeMode: RuntimeMode.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_RUNTIME_MODE)),
@@ -1987,8 +1996,10 @@ export const ServerSettingsPatch = Schema.Struct({
     Schema.Record(ProjectId, Schema.NullOr(Schema.Boolean)),
   ),
   defaultModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  defaultModelAccountMode: Schema.optionalKey(ModelAccountSelectionMode),
   defaultRuntimeMode: Schema.optionalKey(RuntimeMode),
   fallbackModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  fallbackModelAccountMode: Schema.optionalKey(ModelAccountSelectionMode),
   /** Replaces each project's override set; null removes it. Omitted providerInstances retains its stored value. */
   projectSettingsOverrides: Schema.optionalKey(
     Schema.Record(

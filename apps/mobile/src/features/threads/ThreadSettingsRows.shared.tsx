@@ -22,6 +22,10 @@ export type ModelRowProps = {
 export type ChoiceRowProps = {
   readonly label: string;
   readonly description?: string;
+  readonly accessibilityLabel?: string;
+  readonly labelLeading?: ReactNode;
+  readonly labelTrailing?: ReactNode;
+  readonly footer?: ReactNode;
   readonly selected: boolean;
   readonly disabled?: boolean;
   readonly onPress: () => void;
@@ -167,7 +171,10 @@ export function ModelRowContent(
 export function ChoiceRowContent(props: ChoiceRowProps & RowSelectionProps) {
   return (
     <Pressable
-      accessibilityLabel={props.description ? `${props.label}. ${props.description}` : props.label}
+      accessibilityLabel={
+        props.accessibilityLabel ??
+        (props.description ? `${props.label}. ${props.description}` : props.label)
+      }
       accessibilityRole="radio"
       accessibilityState={{ checked: props.selected, disabled: props.disabled === true }}
       disabled={props.disabled}
@@ -180,10 +187,24 @@ export function ChoiceRowContent(props: ChoiceRowProps & RowSelectionProps) {
     >
       {props.leadingSelection}
       <View className={cn("min-w-0 flex-1 gap-0.5", props.disabled && "opacity-50")}>
-        <Text className="text-base font-t3-medium text-foreground">{props.label}</Text>
+        {props.labelLeading || props.labelTrailing ? (
+          <View className="flex-row items-center gap-1.5">
+            {props.labelLeading}
+            <Text
+              className="min-w-0 shrink text-base font-t3-medium text-foreground"
+              numberOfLines={1}
+            >
+              {props.label}
+            </Text>
+            {props.labelTrailing}
+          </View>
+        ) : (
+          <Text className="text-base font-t3-medium text-foreground">{props.label}</Text>
+        )}
         {props.description ? (
           <Text className="text-sm leading-5 text-foreground-muted">{props.description}</Text>
         ) : null}
+        {props.footer}
       </View>
       {props.trailingSelection}
     </Pressable>

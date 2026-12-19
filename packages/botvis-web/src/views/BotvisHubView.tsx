@@ -360,6 +360,13 @@ function BotvisHubViewContent() {
 
   const handleOpenActiveBotAttention = useCallback(() => {
     if (!activeBotForReadCheck) return;
+    const pendingConfirmConvId = activeBotForReadCheck.pendingConfirmationConversationIds?.[0];
+    if ((activeBotForReadCheck.pendingConfirmations ?? 0) > 0 && pendingConfirmConvId) {
+      setBotvisDraftConversation(activeBotForReadCheck.id, false);
+      selectBotvisConversation(activeBotForReadCheck.id, pendingConfirmConvId);
+      setBotvisSettingsOpen(false);
+      return;
+    }
     if (activeBotForReadCheck.approvals > 0) {
       const botConvIds = new Set(
         conversations
@@ -421,14 +428,20 @@ function BotvisHubViewContent() {
     getSilentScheduleConversationIds,
   );
 
+  const activeBotPendingConfirmConvIds = useMemo(() => {
+    const ids = activeBotForReadCheck?.pendingConfirmationConversationIds;
+    return ids && ids.length > 0 ? new Set(ids) : undefined;
+  }, [activeBotForReadCheck?.pendingConfirmationConversationIds]);
+
   const baseConversationStatusById = useMemo(
     () =>
       resolveConversationTabStatusMap({
         threads: liveThreads,
         threadLastVisitedAtById,
         silentConversationIds,
+        pendingConfirmationConversationIds: activeBotPendingConfirmConvIds,
       }),
-    [liveThreads, silentConversationIds, threadLastVisitedAtById],
+    [activeBotPendingConfirmConvIds, liveThreads, silentConversationIds, threadLastVisitedAtById],
   );
 
   const effectiveClosedConversationIds = useMemo(() => {

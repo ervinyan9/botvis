@@ -2776,6 +2776,42 @@ it.layer(
     ),
   );
 
+  it.effect(
+    "creates a missing isolated ~/.codex-* home directory when resolving terminal environment",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const fakeHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-terminal-codex-home-" });
+        const isolatedHome = path.join(fakeHome, ".codex-2");
+        expect(yield* fs.exists(isolatedHome)).toBe(false);
+
+        const serverSettings = yield* ServerSettings.ServerSettingsService;
+        const environment = yield* TerminalManager.resolveProviderInstanceTerminalEnvironment({
+          deriveProviderInstanceConfigMap,
+          serverSettings,
+          path,
+          fileSystem: fs,
+          rawProviderInstanceId: "codex_2",
+          env: undefined,
+        }).pipe(Effect.provideService(HostProcess.HomeDirectory, fakeHome));
+
+        expect(environment.CODEX_HOME).toBe(path.resolve(isolatedHome));
+        expect(yield* fs.exists(isolatedHome)).toBe(true);
+      }).pipe(
+        Effect.provide(
+          ServerSettings.layerTest({
+            providerInstances: {
+              [ProviderInstanceId.make("codex_2")]: {
+                driver: ProviderDriverKind.make("codex"),
+                config: { setupMode: "existing", homePath: "~/.codex-2" },
+              },
+            },
+          }),
+        ),
+      ),
+  );
+
   it.effect("restarts a running terminal when the resolved provider environment changes", () =>
     Effect.gen(function* () {
       const providerInstanceId = ProviderInstanceId.make("codex_work");

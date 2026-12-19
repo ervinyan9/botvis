@@ -18,7 +18,9 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const PreferenceFields = {
   defaultModelSelection: ServerSettings.fields.defaultModelSelection,
+  defaultModelAccountMode: ServerSettings.fields.defaultModelAccountMode,
   fallbackModelSelection: ServerSettings.fields.fallbackModelSelection,
+  fallbackModelAccountMode: ServerSettings.fields.fallbackModelAccountMode,
   textGenerationModelSelection: ServerSettings.fields.textGenerationModelSelection,
   defaultRuntimeMode: ServerSettings.fields.defaultRuntimeMode,
   defaultThreadEnvMode: ServerSettings.fields.defaultThreadEnvMode,
@@ -93,7 +95,9 @@ const EnvironmentPreferencesTool = Tool.make("t3_environment_preferences_update"
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     defaultModelSelection: ServerSettingsPatch.fields.defaultModelSelection,
+    defaultModelAccountMode: ServerSettingsPatch.fields.defaultModelAccountMode,
     fallbackModelSelection: ServerSettingsPatch.fields.fallbackModelSelection,
+    fallbackModelAccountMode: ServerSettingsPatch.fields.fallbackModelAccountMode,
     textGenerationModelSelection: ServerSettingsPatch.fields.textGenerationModelSelection,
     defaultRuntimeMode: ServerSettingsPatch.fields.defaultRuntimeMode,
     defaultThreadEnvMode: ServerSettingsPatch.fields.defaultThreadEnvMode,

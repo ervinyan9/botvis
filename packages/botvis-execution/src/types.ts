@@ -3374,6 +3374,7 @@ export interface ThreadProjectActionProposal {
   selectionMode: ThreadChoiceSelectionMode;
   executionMode?: ThreadProjectExecutionMode | undefined;
   suggestedProjectIds: string[];
+  executorSpec?: DynamicExecutorSpec | undefined;
   status?: "pending" | "confirmed" | "cancelled" | undefined;
   confirmedProjectIds?: string[] | undefined;
   createdTaskId?: string | undefined;

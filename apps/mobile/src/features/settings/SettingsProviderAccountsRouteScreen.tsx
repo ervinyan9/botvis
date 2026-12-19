@@ -31,6 +31,13 @@ import { serverEnvironment } from "../../state/server";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ListActionRow as SettingsActionRow } from "../../components/ui/ListActionRow";
+import { useNowMinuteMs } from "../../lib/clock";
+import { AccountQuotaBadges } from "../usage/AccountQuotaBadges";
+import {
+  hasVisibleAccountQuota,
+  summarizeMobileAccountQuota,
+  type AccountQuotaDisplay,
+} from "../usage/accountQuotaSummary";
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsScreen } from "./components/SettingsScreen";
@@ -106,6 +113,7 @@ function EnvironmentProviders({
   readonly environment: SettingsTarget;
   readonly providers: ReadonlyArray<ServerProvider>;
 }) {
+  const now = useNowMinuteMs();
   const accounts = providers.filter(canManageProvider);
   // Claude has no in-app sign-in; each account is its own instance on a signed-in config folder.
   const claudeAccounts = providers.filter(
@@ -122,6 +130,7 @@ function EnvironmentProviders({
           key={provider.instanceId}
           environment={environment}
           provider={provider}
+          now={now}
           divider={index > 0}
         />
       ))}
@@ -131,7 +140,12 @@ function EnvironmentProviders({
         </Text>
       ) : null}
       {claudeAccounts.map((provider) => (
-        <ClaudeAccount key={provider.instanceId} environment={environment} provider={provider} />
+        <ClaudeAccount
+          key={provider.instanceId}
+          environment={environment}
+          provider={provider}
+          now={now}
+        />
       ))}
       {canAddClaude ? <AddClaudeAccount environment={environment} /> : null}
     </>
@@ -157,10 +171,12 @@ function canManageProvider(provider: ServerProvider) {
 function ProviderAccount({
   environment,
   provider,
+  now,
   divider,
 }: {
   readonly environment: SettingsTarget;
   readonly provider: ServerProvider;
+  readonly now: number;
   readonly divider: boolean;
 }) {
   const gt = useGT();
@@ -256,6 +272,8 @@ function ProviderAccount({
   }
   const name = provider.displayName ?? provider.driver;
   const email = signedIn && !active && provider.enabled ? provider.auth.email?.trim() : undefined;
+  const quota =
+    signedIn && !active && provider.enabled ? summarizeMobileAccountQuota(provider, now) : null;
   const methods = state?.methods ?? [];
   // The status line says why a provider that is missing or turned off can't sign in.
   const canSignIn =
@@ -448,7 +466,13 @@ function ProviderAccount({
             : "min-h-16 flex-row items-center gap-3 px-4 py-3"
         }
       >
-        <ProviderAccountSummary key={email} name={name} status={status} email={email} />
+        <ProviderAccountSummary
+          key={email}
+          name={name}
+          status={status}
+          email={email}
+          quota={quota}
+        />
         {trailing}
       </View>
       {interaction?.type === "deviceCode" ||
@@ -556,13 +580,17 @@ function ProviderAccountSummary({
   name,
   status,
   email,
+  quota,
 }: {
   readonly name: string;
   readonly status: string | null | undefined;
   readonly email: string | undefined;
+  readonly quota: AccountQuotaDisplay | null;
 }) {
   const gt = useGT();
   const [revealed, setRevealed] = useState(false);
+  const showQuota = quota !== null && hasVisibleAccountQuota(quota);
+  const quotaSummary = showQuota ? quota.summaryText : null;
   const content = (
     <>
       <Text textRole="body" className="text-foreground" numberOfLines={1}>
@@ -571,13 +599,14 @@ function ProviderAccountSummary({
       <Text accessibilityLiveRegion="polite" textRole="footnote" className="text-foreground-muted">
         {email ? `${status} · ${revealed ? email : "••••••@••••••"}` : status}
       </Text>
+      {showQuota ? <AccountQuotaBadges quota={quota} className="mt-1" /> : null}
     </>
   );
   if (!email) {
     return (
       <View
         accessible
-        accessibilityLabel={[name, status].filter(Boolean).join(", ")}
+        accessibilityLabel={[name, status, quotaSummary].filter(Boolean).join(", ")}
         className="min-w-0 shrink grow gap-0.5"
       >
         {content}
@@ -587,7 +616,9 @@ function ProviderAccountSummary({
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={[name, status, revealed ? email : null].filter(Boolean).join(", ")}
+      accessibilityLabel={[name, status, revealed ? email : null, quotaSummary]
+        .filter(Boolean)
+        .join(", ")}
       accessibilityHint={revealed ? gt("Hides the account email") : gt("Reveals the account email")}
       onPress={() => setRevealed((value) => !value)}
       className="min-w-0 shrink grow gap-0.5"

@@ -886,6 +886,62 @@ func TestListBotRosterIncludesConversationPreviewsAndStreamingState(t *testing.T
 	if foundAfter.Running != 0 {
 		t.Fatalf("expected Running=0 after completion/archive/done-task, got %d", foundAfter.Running)
 	}
+
+	// Pending projectAction confirmation marks PendingConfirmations=1 and suppresses HasUnreadCompletion.
+	confirmTime := time.Now().UTC().Add(3 * time.Second).Format(time.RFC3339)
+	if _, err := env.st.DB().ExecContext(
+		ctx,
+		`INSERT INTO conversation_messages (id, conversation_id, sequence, sender_type, sender_id, kind, content_ref, content, metadata, created_at)
+		 VALUES ('msg-confirm', 'conv-ops-1', 4, 'bot', ?, 'text', 'inline', '请确认要操作的项目', '{"status":"completed","projectAction":{"title":"多项目检查","status":"pending"}}', ?)`,
+		bot.ID, confirmTime,
+	); err != nil {
+		t.Fatalf("insert pending projectAction message: %v", err)
+	}
+	rosterConfirm, err := env.svc.ListBotRoster(ctx)
+	if err != nil {
+		t.Fatalf("ListBotRoster with pending confirmation: %v", err)
+	}
+	foundConfirm := (*domain.BotRosterItem)(nil)
+	for i := range rosterConfirm {
+		if rosterConfirm[i].ID == bot.ID {
+			foundConfirm = &rosterConfirm[i]
+			break
+		}
+	}
+	if foundConfirm == nil {
+		t.Fatalf("bot %s not found in roster with pending confirmation", bot.ID)
+	}
+	if foundConfirm.PendingConfirmations != 1 {
+		t.Fatalf("expected PendingConfirmations=1, got %d", foundConfirm.PendingConfirmations)
+	}
+	if len(foundConfirm.PendingConfirmationConversationIDs) != 1 || foundConfirm.PendingConfirmationConversationIDs[0] != "conv-ops-1" {
+		t.Fatalf("expected PendingConfirmationConversationIDs=[conv-ops-1], got %v", foundConfirm.PendingConfirmationConversationIDs)
+	}
+	if foundConfirm.HasUnreadCompletion {
+		t.Fatalf("expected HasUnreadCompletion=false while pending confirmation exists")
+	}
+
+	// Resolving the projectAction clears PendingConfirmations.
+	if _, err := env.st.DB().ExecContext(
+		ctx,
+		`UPDATE conversation_messages SET metadata = '{"status":"completed","projectAction":{"title":"多项目检查","status":"confirmed"}}' WHERE id = 'msg-confirm'`,
+	); err != nil {
+		t.Fatalf("resolve projectAction message: %v", err)
+	}
+	rosterResolved, err := env.svc.ListBotRoster(ctx)
+	if err != nil {
+		t.Fatalf("ListBotRoster after resolving confirmation: %v", err)
+	}
+	for i := range rosterResolved {
+		if rosterResolved[i].ID == bot.ID {
+			if rosterResolved[i].PendingConfirmations != 0 {
+				t.Fatalf("expected PendingConfirmations=0 after confirm, got %d", rosterResolved[i].PendingConfirmations)
+			}
+			if !rosterResolved[i].HasUnreadCompletion {
+				t.Fatalf("expected HasUnreadCompletion=true once confirmation resolved")
+			}
+		}
+	}
 }
 
 func TestValidateBotAvatar(t *testing.T) {

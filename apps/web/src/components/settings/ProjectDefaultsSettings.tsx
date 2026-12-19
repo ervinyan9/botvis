@@ -5,6 +5,7 @@ import {
   type WorktreeSubmodules,
 } from "@t3tools/contracts";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
+import { checkPrimaryFallbackConflict } from "@t3tools/shared/fallbackModelConflict";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
@@ -277,7 +278,9 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
       settingKeys={["fallbackModelSelection"]}
       mixed={mixedFallback}
       {...searchableSetting("fallback-model")}
-      description={gt("Used for new threads when the default model's provider is out of usage.")}
+      description={gt(
+        "Used for new threads and scheduled task retries when the default agent fails or is out of usage.",
+      )}
       resetAction={
         mixedFallback || settings.fallbackModelSelection !== null ? (
           <SettingResetButton
@@ -298,19 +301,33 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
               modelOptionsByInstance={fallbackModelOptions}
               triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
               triggerAriaLabel={gt("Fallback model")}
+              accountSelectionMode={settings.fallbackModelAccountMode}
               {...(mixedFallback
                 ? { triggerLabel: gt("Mixed", { $context: "values differ across targets" }) }
                 : settings.fallbackModelSelection === null
                   ? { triggerLabel: gt("None", { $context: "no fallback model" }) }
                   : {})}
               getModelDisabledReason={modelDisabledReason}
-              onInstanceModelChange={(instanceId, model) => {
-                const reason = modelDisabledReason(instanceId, model);
-                if (reason) {
+              onAccountSelectionModeChange={(mode, instanceId, model) => {
+                const conflict = checkPrimaryFallbackConflict({
+                  primary: {
+                    selection: selection,
+                    accountMode: settings.defaultModelAccountMode,
+                  },
+                  fallback: {
+                    selection: { instanceId },
+                    accountMode: mode,
+                  },
+                  providers,
+                  providerInstances: settings.providerInstances,
+                });
+                if (conflict !== null) {
                   toastManager.add({
                     type: "error",
                     title: gt("Fallback model not saved"),
-                    description: reason,
+                    description: gt(
+                      "Choose a different agent or switch both agents to distinct specific accounts.",
+                    ),
                   });
                   return;
                 }
@@ -320,6 +337,49 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
                     instanceId,
                     model,
                   ),
+                  fallbackModelAccountMode: mode,
+                });
+              }}
+              onInstanceModelChange={(instanceId, model, accountMode) => {
+                const reason = modelDisabledReason(instanceId, model);
+                if (reason) {
+                  toastManager.add({
+                    type: "error",
+                    title: gt("Fallback model not saved"),
+                    description: reason,
+                  });
+                  return;
+                }
+                const nextMode = accountMode ?? settings.fallbackModelAccountMode;
+                const conflict = checkPrimaryFallbackConflict({
+                  primary: {
+                    selection: selection,
+                    accountMode: settings.defaultModelAccountMode,
+                  },
+                  fallback: {
+                    selection: { instanceId },
+                    accountMode: nextMode,
+                  },
+                  providers,
+                  providerInstances: settings.providerInstances,
+                });
+                if (conflict !== null) {
+                  toastManager.add({
+                    type: "error",
+                    title: gt("Fallback model not saved"),
+                    description: gt(
+                      "Choose a different agent or switch both agents to distinct specific accounts.",
+                    ),
+                  });
+                  return;
+                }
+                updateSettings({
+                  fallbackModelSelection: pickModelSelection(
+                    mixedFallback ? null : settings.fallbackModelSelection,
+                    instanceId,
+                    model,
+                  ),
+                  ...(accountMode !== undefined ? { fallbackModelAccountMode: accountMode } : {}),
                 });
               }}
             />

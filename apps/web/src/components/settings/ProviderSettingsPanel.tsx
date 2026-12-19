@@ -31,7 +31,7 @@ import {
   ProviderDriverKind,
   type ProjectId,
   type ProviderInstanceConfig,
-  type ProviderInstanceId,
+  ProviderInstanceId,
   type RuntimeMode,
   type ServerProvider,
   resolveEnvironmentMachineKind,
@@ -187,18 +187,23 @@ import {
 } from "./settingsLayout";
 import {
   buildDefaultAgentModelSelectionForDriver,
+  buildDefaultAgentModelSelectionForInstance,
   buildDefaultModelSelectionOverridePatch,
   buildDefaultRuntimeModeOverridePatch,
+  buildFallbackAgentSelectionForDriver,
   buildProviderEnvironmentOptions,
   buildProviderInstanceOverridePatch,
+  checkFallbackOptionConflict,
   classifyProviderEnvironmentAccess,
   isProviderSettingsEnvironmentAvailable,
   type ProviderEnvironmentAccess,
   type ProviderOperateAccess,
   resolveEffectiveDefaultAgentDriver,
+  resolveEffectiveFallbackAgent,
   resolveRemoteOperateAccess,
   resolveSelectedProviderEnvironmentId,
 } from "./ProviderSettingsPanel.logic";
+import { isAutoSwitchableDriver } from "@t3tools/shared/providerAccountSwitch";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { runtimeModeConfig, runtimeModeOptions } from "../chat/runtimeModeConfig";
 import { TraitsPicker } from "../chat/TraitsPicker";
@@ -1059,19 +1064,62 @@ export function EnvironmentProviderSettings({
   });
   const isProjectScoped = projectIds.length > 0;
   const canEditDefaultAgent = !readOnly && canWriteSettings;
-  const saveDefaultModelSelection = useStableCallback((nextSelection: ModelSelection | null) => {
-    if (isProjectScoped) {
-      updateSettings({
-        projectSettingsOverrides: buildDefaultModelSelectionOverridePatch(
-          settings,
-          projectIds,
-          nextSelection ?? undefined,
-        ),
-      });
-      return;
-    }
-    updateSettings({ defaultModelSelection: nextSelection });
+  const fallbackAgent = resolveEffectiveFallbackAgent({
+    settings,
+    serverProviders,
+    candidateDrivers: groupedDrivers,
   });
+  const effectiveDefaultAccountMode =
+    defaultAgent.driver !== null && !isAutoSwitchableDriver(defaultAgent.driver)
+      ? "manual"
+      : settings.defaultModelAccountMode;
+  const saveDefaultModelSelection = useStableCallback(
+    (nextSelection: ModelSelection | null, nextAccountMode?: "auto" | "manual") => {
+      if (isProjectScoped) {
+        updateSettings({
+          projectSettingsOverrides: buildDefaultModelSelectionOverridePatch(
+            settings,
+            projectIds,
+            nextSelection ?? undefined,
+          ),
+        });
+        return;
+      }
+      const resolvedNextMode = nextAccountMode ?? settings.defaultModelAccountMode;
+      const shouldClearFallback =
+        nextSelection !== null &&
+        settings.fallbackModelSelection !== null &&
+        checkFallbackOptionConflict({
+          primarySelection: nextSelection,
+          primaryDriver: null,
+          primaryAccountMode: resolvedNextMode,
+          candidateDriver:
+            fallbackAgent.driver ??
+            serverProviders.find(
+              (p) => p.instanceId === settings.fallbackModelSelection?.instanceId,
+            )?.driver ??
+            ProviderDriverKind.make(String(settings.fallbackModelSelection.instanceId)),
+          candidateInstanceId: settings.fallbackModelSelection.instanceId,
+          candidateAccountMode: fallbackAgent.accountMode,
+          settings,
+          serverProviders,
+        }) !== null;
+      updateSettings({
+        defaultModelSelection: nextSelection,
+        ...(nextAccountMode !== undefined ? { defaultModelAccountMode: nextAccountMode } : {}),
+        ...(shouldClearFallback ? { fallbackModelSelection: null } : {}),
+      });
+      if (shouldClearFallback) {
+        toastManager.add({
+          type: "info",
+          title: gt("Secondary default agent cleared"),
+          description: gt(
+            "Cleared the secondary default agent because it conflicted with the new default agent.",
+          ),
+        });
+      }
+    },
+  );
   const selectDefaultAgent = useStableCallback((driver: ProviderDriverKind) => {
     saveDefaultModelSelection(
       buildDefaultAgentModelSelectionForDriver({
@@ -1082,12 +1130,130 @@ export function EnvironmentProviderSettings({
       }),
     );
   });
+  const selectDefaultAccountMode = useStableCallback((value: string) => {
+    if (defaultAgent.driver === null) return;
+    if (value === "__auto__") {
+      const nextSelection =
+        defaultAgent.selection ??
+        buildDefaultAgentModelSelectionForDriver({
+          driver: defaultAgent.driver,
+          settings,
+          serverProviders,
+          projectId: null,
+        });
+      saveDefaultModelSelection(nextSelection, "auto");
+      return;
+    }
+    const instanceId = ProviderInstanceId.make(value);
+    const nextSelection = buildDefaultAgentModelSelectionForInstance({
+      instanceId,
+      driver: defaultAgent.driver,
+      settings,
+      serverProviders,
+      projectId: null,
+    });
+    saveDefaultModelSelection(nextSelection, "manual");
+  });
   const activeDefaultInstanceId = defaultAgent.selection?.instanceId ?? null;
   const selectDefaultModel = useStableCallback((instanceId: ProviderInstanceId, model: string) => {
     saveDefaultModelSelection(pickModelSelection(defaultAgent.selection, instanceId, model));
   });
   const resetDefaultAgent = useStableCallback(() => {
     saveDefaultModelSelection(null);
+  });
+  const selectFallbackAgent = useStableCallback((driver: ProviderDriverKind | null) => {
+    if (driver === null) {
+      updateSettings({ fallbackModelSelection: null });
+      return;
+    }
+    const built = buildFallbackAgentSelectionForDriver({
+      driver,
+      primarySelection: defaultAgent.selection,
+      primaryDriver: defaultAgent.driver,
+      primaryAccountMode: effectiveDefaultAccountMode,
+      settings,
+      serverProviders,
+    });
+    if (!built) {
+      toastManager.add({
+        type: "error",
+        title: gt("Secondary default agent conflicts with default agent"),
+        description: gt(
+          "Choose a different agent or switch both agents to distinct specific accounts.",
+        ),
+      });
+      return;
+    }
+    updateSettings({
+      fallbackModelSelection: built.selection,
+      fallbackModelAccountMode: built.accountMode,
+    });
+  });
+  const selectFallbackAccountMode = useStableCallback((value: string) => {
+    if (fallbackAgent.driver === null || fallbackAgent.selection === null) return;
+    if (value === "__auto__") {
+      const conflict = checkFallbackOptionConflict({
+        primarySelection: defaultAgent.selection,
+        primaryDriver: defaultAgent.driver,
+        primaryAccountMode: effectiveDefaultAccountMode,
+        candidateDriver: fallbackAgent.driver,
+        candidateInstanceId: fallbackAgent.selection.instanceId,
+        candidateAccountMode: "auto",
+        settings,
+        serverProviders,
+      });
+      if (conflict !== null) {
+        toastManager.add({
+          type: "error",
+          title: gt("Secondary default agent conflicts with default agent"),
+          description: gt("Auto-switch cannot share the same agent as the default agent."),
+        });
+        return;
+      }
+      updateSettings({ fallbackModelAccountMode: "auto" });
+      return;
+    }
+    const instanceId = ProviderInstanceId.make(value);
+    const conflict = checkFallbackOptionConflict({
+      primarySelection: defaultAgent.selection,
+      primaryDriver: defaultAgent.driver,
+      primaryAccountMode: effectiveDefaultAccountMode,
+      candidateDriver: fallbackAgent.driver,
+      candidateInstanceId: instanceId,
+      candidateAccountMode: "manual",
+      settings,
+      serverProviders,
+    });
+    if (conflict !== null) {
+      toastManager.add({
+        type: "error",
+        title: gt("Secondary default agent conflicts with default agent"),
+        description: gt("Choose a different account from the default agent."),
+      });
+      return;
+    }
+    const targetProvider = serverProviders.find((provider) => provider.instanceId === instanceId);
+    const preservedModel = targetProvider?.models.some(
+      (model) => model.slug === fallbackAgent.selection?.model,
+    )
+      ? fallbackAgent.selection.model
+      : (targetProvider?.models[0]?.slug ?? fallbackAgent.selection.model);
+    updateSettings({
+      fallbackModelSelection: createModelSelection(
+        instanceId,
+        preservedModel,
+        fallbackAgent.selection.options,
+      ),
+      fallbackModelAccountMode: "manual",
+    });
+  });
+  const selectFallbackModel = useStableCallback((instanceId: ProviderInstanceId, model: string) => {
+    updateSettings({
+      fallbackModelSelection: pickModelSelection(fallbackAgent.selection, instanceId, model),
+    });
+  });
+  const resetFallbackAgent = useStableCallback(() => {
+    updateSettings({ fallbackModelSelection: null });
   });
   const effectiveDefaultRuntimeMode: RuntimeMode = isProjectScoped
     ? resolveProjectSettings(settings, representativeProjectId ?? null).settings.defaultRuntimeMode
@@ -1146,6 +1312,32 @@ export function EnvironmentProviderSettings({
           activeDefaultInstanceId,
           activeDefaultModel,
         ).get(activeDefaultInstanceId) ?? [])
+      : [];
+  const defaultDriverEnabledAccounts =
+    !isProjectScoped && defaultAgent.driver !== null
+      ? defaultProviderEntries.filter(
+          (entry) => entry.driverKind === defaultAgent.driver && entry.enabled,
+        )
+      : [];
+  const activeFallbackInstanceId = fallbackAgent.selection?.instanceId ?? null;
+  const activeFallbackModel = fallbackAgent.selection?.model ?? "";
+  const activeFallbackEntry = activeFallbackInstanceId
+    ? defaultProviderEntries.find((entry) => entry.instanceId === activeFallbackInstanceId)
+    : undefined;
+  const fallbackModelOptions =
+    activeFallbackInstanceId !== null
+      ? (getCustomModelOptionsByInstance(
+          settings,
+          serverProviders,
+          activeFallbackInstanceId,
+          activeFallbackModel,
+        ).get(activeFallbackInstanceId) ?? [])
+      : [];
+  const fallbackDriverEnabledAccounts =
+    !isProjectScoped && fallbackAgent.driver !== null
+      ? defaultProviderEntries.filter(
+          (entry) => entry.driverKind === fallbackAgent.driver && entry.enabled,
+        )
       : [];
   const selectedRow =
     currentView.kind === "instance"
@@ -1589,124 +1781,847 @@ export function EnvironmentProviderSettings({
     </>
   );
 
-  if (currentView.kind === "import") {
-    const returnDriver = currentView.driver;
-    const returnDriverLabel = returnDriver
-      ? (providerClients.get(returnDriver)?.label ?? String(returnDriver))
-      : null;
-    return (
-      <>
-        <SubpageBackHeader
-          backLabel={
-            returnDriverLabel
-              ? gt("Back to {provider}", { provider: returnDriverLabel })
-              : gt("Back to Providers")
-          }
-          onBack={() =>
-            navigateView(
-              returnDriver ? { kind: "category", driver: returnDriver } : { kind: "overview" },
-            )
-          }
-        />
-        {renderDeviceTabsBar()}
-        {renderReadOnlyBanner()}
-        <SettingsSection title={gt("Import local accounts")} variant="plain">
-          <DiscoveredLocalAccountsSection
-            variant="page"
-            environmentId={environmentId}
-            selectedDriver={returnDriver}
-            open
-            allowedDrivers={allowedDiscoveryDrivers}
-            defaultShowAll={returnDriver === undefined}
-            showEmptyState
-            rescanSignal={localScanSignal}
-            onAdded={(added) => {
-              const last = added.at(-1);
-              if (last && added.length === 1) {
-                navigateView({
-                  kind: "instance",
-                  instanceId: last.instanceId,
-                  driver: last.driver,
-                });
-              }
-            }}
+  const renderCurrentView = () => {
+    if (currentView.kind === "import") {
+      const returnDriver = currentView.driver;
+      const returnDriverLabel = returnDriver
+        ? (providerClients.get(returnDriver)?.label ?? String(returnDriver))
+        : null;
+      return (
+        <>
+          <SubpageBackHeader
+            backLabel={
+              returnDriverLabel
+                ? gt("Back to {provider}", { provider: returnDriverLabel })
+                : gt("Back to Providers")
+            }
+            onBack={() =>
+              navigateView(
+                returnDriver ? { kind: "category", driver: returnDriver } : { kind: "overview" },
+              )
+            }
           />
-        </SettingsSection>
-        {renderAddInstanceDialog()}
-      </>
-    );
-  }
+          {renderDeviceTabsBar()}
+          {renderReadOnlyBanner()}
+          <SettingsSection title={gt("Import local accounts")} variant="plain">
+            <DiscoveredLocalAccountsSection
+              variant="page"
+              environmentId={environmentId}
+              selectedDriver={returnDriver}
+              open
+              allowedDrivers={allowedDiscoveryDrivers}
+              defaultShowAll={returnDriver === undefined}
+              showEmptyState
+              rescanSignal={localScanSignal}
+              onAdded={(added) => {
+                const last = added.at(-1);
+                if (last && added.length === 1) {
+                  navigateView({
+                    kind: "instance",
+                    instanceId: last.instanceId,
+                    driver: last.driver,
+                  });
+                }
+              }}
+            />
+          </SettingsSection>
+        </>
+      );
+    }
 
-  if (currentView.kind === "category") {
-    const categoryDriver = currentView.driver;
-    const categoryLabel = providerClients.get(categoryDriver)?.label ?? String(categoryDriver);
-    const categoryRows = rows.filter((row) => row.driver === categoryDriver);
-    const categorySummary = summarizeProviderAccounts(
-      categoryRows.map((row) => {
+    if (currentView.kind === "category") {
+      const categoryDriver = currentView.driver;
+      const categoryLabel = providerClients.get(categoryDriver)?.label ?? String(categoryDriver);
+      const categoryRows = rows.filter((row) => row.driver === categoryDriver);
+      const categorySummary = summarizeProviderAccounts(
+        categoryRows.map((row) => {
+          const instance = row.explicitInstance ?? { driver: row.driver };
+          const enabled = showProjectOverride
+            ? resolveProjectProviderInstanceEnabled(
+                settings,
+                representativeProjectId,
+                row.instanceId,
+              )
+            : resolveProviderInstanceEnabled(instance);
+          const liveProvider = liveProviderByInstanceId.get(row.instanceId);
+          return {
+            driver: row.driver,
+            enabled,
+            authenticated: enabled && liveProvider?.auth.status === "authenticated",
+          };
+        }),
+      );
+      const isRefreshingCategory =
+        isRefreshingProviders ||
+        categoryRows.some((row) => refreshingInstanceIds.has(row.instanceId));
+      let quotaAvailableCount = 0;
+      let quotaExhaustedCount = 0;
+      for (const row of categoryRows) {
         const instance = row.explicitInstance ?? { driver: row.driver };
         const enabled = showProjectOverride
           ? resolveProjectProviderInstanceEnabled(settings, representativeProjectId, row.instanceId)
           : resolveProviderInstanceEnabled(instance);
+        if (!enabled) continue;
         const liveProvider = liveProviderByInstanceId.get(row.instanceId);
-        return {
-          driver: row.driver,
-          enabled,
-          authenticated: enabled && liveProvider?.auth.status === "authenticated",
-        };
-      }),
-    );
-    const isRefreshingCategory =
-      isRefreshingProviders ||
-      categoryRows.some((row) => refreshingInstanceIds.has(row.instanceId));
-    let quotaAvailableCount = 0;
-    let quotaExhaustedCount = 0;
-    for (const row of categoryRows) {
-      const instance = row.explicitInstance ?? { driver: row.driver };
-      const enabled = showProjectOverride
-        ? resolveProjectProviderInstanceEnabled(settings, representativeProjectId, row.instanceId)
-        : resolveProviderInstanceEnabled(instance);
-      if (!enabled) continue;
-      const liveProvider = liveProviderByInstanceId.get(row.instanceId);
-      const summary = summarizeProviderAccountQuota(liveProvider, effectiveQuotaNow);
-      if (!summary) continue;
-      if (summary.exhausted) quotaExhaustedCount += 1;
-      else quotaAvailableCount += 1;
+        const summary = summarizeProviderAccountQuota(liveProvider, effectiveQuotaNow);
+        if (!summary) continue;
+        if (summary.exhausted) quotaExhaustedCount += 1;
+        else quotaAvailableCount += 1;
+      }
+
+      const representativeCategoryRow =
+        categoryRows.find((row) => row.isDefault) ?? categoryRows[0];
+      const representativeCategoryProvider = representativeCategoryRow
+        ? liveProviderByInstanceId.get(representativeCategoryRow.instanceId)
+        : undefined;
+      const categoryUpdateCandidate = categoryRows
+        .map((row) => liveProviderByInstanceId.get(row.instanceId))
+        .find(
+          (provider): provider is ServerProvider =>
+            provider !== undefined && isProviderSettingsUpdateCandidate(provider),
+        );
+      const isCategoryUpdating =
+        categoryUpdateCandidate !== undefined &&
+        (updatingProviderInstanceIds.has(categoryUpdateCandidate.instanceId) ||
+          isProviderUpdateActive(categoryUpdateCandidate));
+
+      return (
+        <>
+          <SubpageBackHeader
+            backLabel={gt("Back to Providers")}
+            onBack={() => navigateView({ kind: "overview" })}
+            trailing={renderRefreshAndUpdatesAction(categoryDriver)}
+          />
+          {renderDeviceTabsBar()}
+          {renderReadOnlyBanner()}
+          <SettingsSection
+            title={categoryLabel}
+            icon={
+              <ProviderInstanceIcon
+                driverKind={categoryDriver}
+                displayName={categoryLabel}
+                className="size-5 shrink-0"
+                iconClassName="size-4"
+              />
+            }
+            titleAction={
+              canAddProvider ? (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        size="icon-xs"
+                        variant="ghost-muted"
+                        onClick={() => {
+                          setAddInstanceInitialDriver(categoryDriver);
+                          setIsAddInstanceDialogOpen(true);
+                        }}
+                        aria-label={gt("Add {provider} account", { provider: categoryLabel })}
+                      >
+                        <PlusIcon />
+                      </Button>
+                    }
+                  />
+                  <TooltipPopup side="top">
+                    {gt("Add {provider} account", { provider: categoryLabel })}
+                  </TooltipPopup>
+                </Tooltip>
+              ) : null
+            }
+            headerAction={
+              <div className="flex flex-wrap items-center gap-1.5">
+                {canRefreshProviders && categorySummary.enabled > 0 ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={isRefreshingCategory}
+                    aria-busy={isRefreshingCategory}
+                    onClick={() => void refreshCategoryQuota(categoryRows)}
+                  >
+                    <RefreshIcon refreshing={isRefreshingCategory} />
+                    {isRefreshingCategory ? gt("Refreshing…") : gt("Refresh quota")}
+                  </Button>
+                ) : null}
+                {canAddProvider ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => {
+                      setLocalScanSignal((value) => value + 1);
+                      navigateView({ kind: "import", driver: categoryDriver });
+                    }}
+                  >
+                    <FolderSearchIcon aria-hidden />
+                    <T>Scan local accounts</T>
+                  </Button>
+                ) : null}
+              </div>
+            }
+            variant="plain"
+          >
+            <SettingsGroup divided={false} className="overflow-hidden">
+              {representativeCategoryRow ? (
+                <ProviderCategoryCliBar
+                  environmentId={environmentId}
+                  driver={categoryDriver}
+                  driverLabel={categoryLabel}
+                  representativeInstanceId={representativeCategoryRow.instanceId}
+                  representativeProvider={representativeCategoryProvider}
+                  binaryPath={configuredBinaryPath(
+                    representativeCategoryRow.explicitInstance?.config,
+                  )}
+                  readOnly={readOnly}
+                  onRunUpdate={
+                    !readOnly && categoryUpdateCandidate
+                      ? () => {
+                          if (!isCategoryUpdating) {
+                            void runProviderUpdate(categoryUpdateCandidate);
+                          }
+                        }
+                      : undefined
+                  }
+                  isUpdating={isCategoryUpdating}
+                />
+              ) : null}
+              {categorySummary.total > 0 ? (
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 border-b border-border/60 bg-muted/15 px-3 py-2.5 text-xs sm:px-4">
+                  <span className="font-medium text-foreground tabular-nums">
+                    {gt("{count, plural, one {{count} account} other {{count} accounts}}", {
+                      count: categorySummary.total,
+                    })}
+                  </span>
+                  <span className="text-2xs tabular-nums text-muted-foreground">
+                    {quotaAvailableCount + quotaExhaustedCount > 0
+                      ? gt(
+                          "{enabled} enabled · {available} with quota · {exhausted} limit reached",
+                          {
+                            enabled: categorySummary.enabled,
+                            available: quotaAvailableCount,
+                            exhausted: quotaExhaustedCount,
+                          },
+                        )
+                      : gt("{enabled} enabled · {authenticated} signed in", {
+                          enabled: categorySummary.enabled,
+                          authenticated: categorySummary.authenticated,
+                        })}
+                  </span>
+                </div>
+              ) : null}
+
+              {categoryRows.length > 0 ? (
+                <div className="divide-y divide-border/50">
+                  {categoryRows.map((row) => renderProviderInstance(row, "list"))}
+                </div>
+              ) : (
+                <div className="px-4 py-8 text-center text-sm text-muted-foreground">
+                  {gt("No {provider} accounts configured.", { provider: categoryLabel })}
+                </div>
+              )}
+
+              {canAddProvider ? (
+                <button
+                  type="button"
+                  className="flex w-full cursor-pointer items-center gap-3 border-t border-border/50 px-3 py-3 text-left text-sm text-muted-foreground transition-colors outline-none hover:bg-muted/25 hover:text-foreground focus-visible:bg-muted/25 focus-visible:text-foreground sm:px-4"
+                  onClick={() => {
+                    setAddInstanceInitialDriver(categoryDriver);
+                    setIsAddInstanceDialogOpen(true);
+                  }}
+                >
+                  <PlusIcon className="size-4 shrink-0" />
+                  {gt("Add {provider} account", { provider: categoryLabel })}
+                </button>
+              ) : null}
+            </SettingsGroup>
+          </SettingsSection>
+        </>
+      );
     }
 
-    const representativeCategoryRow = categoryRows.find((row) => row.isDefault) ?? categoryRows[0];
-    const representativeCategoryProvider = representativeCategoryRow
-      ? liveProviderByInstanceId.get(representativeCategoryRow.instanceId)
-      : undefined;
-    const categoryUpdateCandidate = categoryRows
-      .map((row) => liveProviderByInstanceId.get(row.instanceId))
-      .find(
-        (provider): provider is ServerProvider =>
-          provider !== undefined && isProviderSettingsUpdateCandidate(provider),
+    if (currentView.kind === "instance") {
+      const returnToCategoryDriver =
+        currentView.driver !== undefined &&
+        rows.filter((row) => row.driver === currentView.driver).length > 1
+          ? currentView.driver
+          : undefined;
+      const returnToCategoryLabel = returnToCategoryDriver
+        ? (providerClients.get(returnToCategoryDriver)?.label ?? String(returnToCategoryDriver))
+        : null;
+      const instanceDisplayName = selectedRow
+        ? providerInstanceName(selectedRow.explicitInstance ?? { driver: selectedRow.driver })
+        : null;
+      const backTarget: ProviderSettingsView =
+        currentView.section !== undefined && selectedRow !== null
+          ? {
+              kind: "instance",
+              instanceId: selectedRow.instanceId,
+              ...(currentView.driver !== undefined ? { driver: currentView.driver } : {}),
+            }
+          : returnToCategoryDriver !== undefined
+            ? { kind: "category", driver: returnToCategoryDriver }
+            : { kind: "overview" };
+      const backLabel =
+        currentView.section !== undefined && instanceDisplayName !== null
+          ? gt("Back to {provider}", { provider: instanceDisplayName })
+          : returnToCategoryLabel !== null
+            ? gt("Back to {provider}", { provider: returnToCategoryLabel })
+            : gt("Back to Providers");
+
+      return (
+        <>
+          <SubpageBackHeader
+            backLabel={backLabel}
+            onBack={() => navigateView(backTarget)}
+            trailing={refreshAndUpdatesAction}
+          />
+          {renderDeviceTabsBar()}
+          {renderReadOnlyBanner()}
+          <div data-provider-detail className="space-y-6">
+            {selectedRow ? (
+              renderProviderInstance(selectedRow, "editor", currentView.section)
+            ) : (
+              <SettingsGroup divided={false}>
+                <div className="flex flex-col items-start gap-3 p-6 text-sm text-muted-foreground">
+                  <p>
+                    {targetInstanceMissing
+                      ? gt("This provider instance is no longer available on this device.")
+                      : gt("No providers configured.")}
+                  </p>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => navigateView({ kind: "overview" })}
+                  >
+                    <T>Back to Providers</T>
+                  </Button>
+                </div>
+              </SettingsGroup>
+            )}
+          </div>
+        </>
       );
-    const isCategoryUpdating =
-      categoryUpdateCandidate !== undefined &&
-      (updatingProviderInstanceIds.has(categoryUpdateCandidate.instanceId) ||
-        isProviderUpdateActive(categoryUpdateCandidate));
+    }
 
     return (
       <>
-        <SubpageBackHeader
-          backLabel={gt("Back to Providers")}
-          onBack={() => navigateView({ kind: "overview" })}
-          trailing={renderRefreshAndUpdatesAction(categoryDriver)}
-        />
         {renderDeviceTabsBar()}
         {renderReadOnlyBanner()}
-        <SettingsSection
-          title={categoryLabel}
-          icon={
-            <ProviderInstanceIcon
-              driverKind={categoryDriver}
-              displayName={categoryLabel}
-              className="size-5 shrink-0"
-              iconClassName="size-4"
+        <SettingsSection title={gt("New threads")}>
+          <SettingsRow
+            {...searchableSetting("default-agent")}
+            description={
+              isProjectScoped
+                ? gt("Default agent used for new threads in this project.")
+                : gt("Default agent used for new threads.")
+            }
+            resetAction={
+              defaultAgent.isExplicit && canEditDefaultAgent ? (
+                <SettingResetButton
+                  ariaLabel={gt("Reset default agent to default")}
+                  onClick={resetDefaultAgent}
+                />
+              ) : null
+            }
+            control={
+              groupedRows.length > 0 ? (
+                <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+                  <Select
+                    disabled={!canEditDefaultAgent}
+                    value={defaultAgent.driver}
+                    onValueChange={(value) => {
+                      if (value && isProviderDriverKind(value)) {
+                        selectDefaultAgent(value);
+                      }
+                    }}
+                  >
+                    <SelectTrigger size="sm" className="min-w-44" aria-label={gt("Default agent")}>
+                      {defaultAgent.driver !== null ? (
+                        <ProviderInstanceIcon
+                          driverKind={defaultAgent.driver}
+                          displayName={
+                            providerClients.get(defaultAgent.driver)?.label ??
+                            String(defaultAgent.driver)
+                          }
+                          className="size-4 shrink-0"
+                          iconClassName="size-3.5"
+                        />
+                      ) : null}
+                      <SelectValue>
+                        {(value: string | null) =>
+                          value !== null && isProviderDriverKind(value)
+                            ? (providerClients.get(value)?.label ?? String(value))
+                            : gt("Automatic")
+                        }
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup align="end" alignItemWithTrigger={false}>
+                      {groupedRows.map((group) => {
+                        const groupLabel =
+                          providerClients.get(group.driver)?.label ?? String(group.driver);
+                        const driverCounts = accountsSummary.byDriver.find(
+                          (entry) => entry.driver === group.driver,
+                        );
+                        const enabledCount = driverCounts?.enabledCount ?? 0;
+                        const disabled =
+                          enabledCount === 0 ||
+                          !isManagedDriverAllowed(managedPolicy, group.driver);
+                        return (
+                          <SelectItem key={group.driver} value={group.driver} disabled={disabled}>
+                            <span className="inline-flex items-center gap-2">
+                              <ProviderInstanceIcon
+                                driverKind={group.driver}
+                                displayName={groupLabel}
+                                className="size-4 shrink-0"
+                                iconClassName="size-3.5"
+                              />
+                              <span>{groupLabel}</span>
+                            </span>
+                          </SelectItem>
+                        );
+                      })}
+                    </SelectPopup>
+                  </Select>
+                  {!isProjectScoped &&
+                  defaultAgent.driver !== null &&
+                  defaultDriverEnabledAccounts.length >= 2 ? (
+                    <Select
+                      disabled={!canEditDefaultAgent}
+                      value={
+                        effectiveDefaultAccountMode === "auto"
+                          ? "__auto__"
+                          : (activeDefaultInstanceId ?? null)
+                      }
+                      onValueChange={(value) => {
+                        if (value) {
+                          selectDefaultAccountMode(value);
+                        }
+                      }}
+                    >
+                      <SelectTrigger
+                        size="sm"
+                        className="min-w-36"
+                        aria-label={gt("Default agent account")}
+                      >
+                        <SelectValue>
+                          {(value: string | null) => {
+                            if (value === "__auto__") return gt("Auto-switch account");
+                            const matched = defaultDriverEnabledAccounts.find(
+                              (entry) => entry.instanceId === value,
+                            );
+                            return matched?.displayName ?? value ?? gt("Auto-switch account");
+                          }}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectPopup align="end" alignItemWithTrigger={false}>
+                        {isAutoSwitchableDriver(defaultAgent.driver) ? (
+                          <SelectItem value="__auto__">{gt("Auto-switch account")}</SelectItem>
+                        ) : null}
+                        {defaultDriverEnabledAccounts.map((entry) => (
+                          <SelectItem key={entry.instanceId} value={entry.instanceId}>
+                            {entry.displayName}
+                          </SelectItem>
+                        ))}
+                      </SelectPopup>
+                    </Select>
+                  ) : null}
+                </div>
+              ) : (
+                <span className="text-sm text-muted-foreground">
+                  <T>No providers available</T>
+                </span>
+              )
+            }
+          />
+          {activeDefaultInstanceId !== null && defaultModelOptions.length > 0 ? (
+            <SettingsRow
+              id="default-agent-model"
+              title={gt("Default model")}
+              description={
+                isProjectScoped
+                  ? gt("Model used for new threads in this project.")
+                  : gt("Model used for new threads.")
+              }
+              control={
+                <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+                  <Select
+                    disabled={!canEditDefaultAgent}
+                    value={activeDefaultModel || null}
+                    onValueChange={(value) => {
+                      if (value) {
+                        selectDefaultModel(activeDefaultInstanceId, value);
+                      }
+                    }}
+                  >
+                    <SelectTrigger size="sm" className="min-w-44" aria-label={gt("Default model")}>
+                      <SelectValue>
+                        {(value: string | null) => {
+                          const matched = defaultModelOptions.find(
+                            (option) => option.slug === value,
+                          );
+                          return matched?.name ?? value ?? gt("Automatic");
+                        }}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup align="end" alignItemWithTrigger={false}>
+                      {defaultModelOptions.map((option) => (
+                        <SelectItem
+                          key={option.slug}
+                          value={option.slug}
+                          disabled={option.isUnavailable === true}
+                        >
+                          {option.name}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                  {activeDefaultEntry && activeDefaultModel && canEditDefaultAgent ? (
+                    <TraitsPicker
+                      provider={activeDefaultEntry.driverKind}
+                      instanceId={activeDefaultInstanceId}
+                      models={activeDefaultEntry.models}
+                      model={activeDefaultModel}
+                      modelOptions={defaultAgent.selection?.options ?? []}
+                      allowPromptInjectedEffort={false}
+                      triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                      onModelOptionsChange={(options) =>
+                        saveDefaultModelSelection(
+                          createModelSelection(
+                            activeDefaultInstanceId,
+                            activeDefaultModel,
+                            options,
+                          ),
+                        )
+                      }
+                    />
+                  ) : null}
+                </div>
+              }
             />
-          }
+          ) : null}
+          {!isProjectScoped ? (
+            <>
+              <SettingsRow
+                {...searchableSetting("secondary-default-agent")}
+                description={gt(
+                  "Backup agent used to automatically retry scheduled tasks when the default agent fails or runs out of usage.",
+                )}
+                resetAction={
+                  settings.fallbackModelSelection !== null && canEditDefaultAgent ? (
+                    <SettingResetButton
+                      ariaLabel={gt("Reset secondary default agent")}
+                      onClick={resetFallbackAgent}
+                    />
+                  ) : null
+                }
+                control={
+                  groupedRows.length > 0 ? (
+                    <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+                      <Select
+                        disabled={!canEditDefaultAgent}
+                        value={fallbackAgent.driver ?? "__none__"}
+                        onValueChange={(value) => {
+                          if (value === "__none__") {
+                            selectFallbackAgent(null);
+                          } else if (value && isProviderDriverKind(value)) {
+                            selectFallbackAgent(value);
+                          }
+                        }}
+                      >
+                        <SelectTrigger
+                          size="sm"
+                          className="min-w-44"
+                          aria-label={gt("Secondary default agent")}
+                        >
+                          {fallbackAgent.driver !== null ? (
+                            <ProviderInstanceIcon
+                              driverKind={fallbackAgent.driver}
+                              displayName={
+                                providerClients.get(fallbackAgent.driver)?.label ??
+                                String(fallbackAgent.driver)
+                              }
+                              className="size-4 shrink-0"
+                              iconClassName="size-3.5"
+                            />
+                          ) : null}
+                          <SelectValue>
+                            {(value: string | null) =>
+                              value !== null && value !== "__none__" && isProviderDriverKind(value)
+                                ? (providerClients.get(value)?.label ?? String(value))
+                                : gt("None", { $context: "no fallback model" })
+                            }
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup align="end" alignItemWithTrigger={false}>
+                          <SelectItem value="__none__">
+                            {gt("None", { $context: "no fallback model" })}
+                          </SelectItem>
+                          {groupedRows.map((group) => {
+                            const groupLabel =
+                              providerClients.get(group.driver)?.label ?? String(group.driver);
+                            const driverCounts = accountsSummary.byDriver.find(
+                              (entry) => entry.driver === group.driver,
+                            );
+                            const enabledCount = driverCounts?.enabledCount ?? 0;
+                            const selectable =
+                              enabledCount > 0 &&
+                              isManagedDriverAllowed(managedPolicy, group.driver) &&
+                              buildFallbackAgentSelectionForDriver({
+                                driver: group.driver,
+                                primarySelection: defaultAgent.selection,
+                                primaryDriver: defaultAgent.driver,
+                                primaryAccountMode: effectiveDefaultAccountMode,
+                                settings,
+                                serverProviders,
+                              }) !== null;
+                            return (
+                              <SelectItem
+                                key={group.driver}
+                                value={group.driver}
+                                disabled={!selectable}
+                              >
+                                <span className="inline-flex items-center gap-2">
+                                  <ProviderInstanceIcon
+                                    driverKind={group.driver}
+                                    displayName={groupLabel}
+                                    className="size-4 shrink-0"
+                                    iconClassName="size-3.5"
+                                  />
+                                  <span>{groupLabel}</span>
+                                </span>
+                              </SelectItem>
+                            );
+                          })}
+                        </SelectPopup>
+                      </Select>
+                      {fallbackAgent.driver !== null &&
+                      fallbackDriverEnabledAccounts.length >= 2 ? (
+                        <Select
+                          disabled={!canEditDefaultAgent}
+                          value={
+                            fallbackAgent.accountMode === "auto"
+                              ? "__auto__"
+                              : (activeFallbackInstanceId ?? null)
+                          }
+                          onValueChange={(value) => {
+                            if (value) {
+                              selectFallbackAccountMode(value);
+                            }
+                          }}
+                        >
+                          <SelectTrigger
+                            size="sm"
+                            className="min-w-36"
+                            aria-label={gt("Secondary default agent account")}
+                          >
+                            <SelectValue>
+                              {(value: string | null) => {
+                                if (value === "__auto__") return gt("Auto-switch account");
+                                const matched = fallbackDriverEnabledAccounts.find(
+                                  (entry) => entry.instanceId === value,
+                                );
+                                return matched?.displayName ?? value ?? gt("Auto-switch account");
+                              }}
+                            </SelectValue>
+                          </SelectTrigger>
+                          <SelectPopup align="end" alignItemWithTrigger={false}>
+                            {isAutoSwitchableDriver(fallbackAgent.driver) ? (
+                              <SelectItem
+                                value="__auto__"
+                                disabled={
+                                  activeFallbackInstanceId !== null &&
+                                  checkFallbackOptionConflict({
+                                    primarySelection: defaultAgent.selection,
+                                    primaryDriver: defaultAgent.driver,
+                                    primaryAccountMode: effectiveDefaultAccountMode,
+                                    candidateDriver: fallbackAgent.driver,
+                                    candidateInstanceId: activeFallbackInstanceId,
+                                    candidateAccountMode: "auto",
+                                    settings,
+                                    serverProviders,
+                                  }) !== null
+                                }
+                              >
+                                {gt("Auto-switch account")}
+                              </SelectItem>
+                            ) : null}
+                            {fallbackDriverEnabledAccounts.map((entry) => {
+                              const disabled =
+                                checkFallbackOptionConflict({
+                                  primarySelection: defaultAgent.selection,
+                                  primaryDriver: defaultAgent.driver,
+                                  primaryAccountMode: effectiveDefaultAccountMode,
+                                  candidateDriver: entry.driverKind,
+                                  candidateInstanceId: entry.instanceId,
+                                  candidateAccountMode: "manual",
+                                  settings,
+                                  serverProviders,
+                                }) !== null;
+                              return (
+                                <SelectItem
+                                  key={entry.instanceId}
+                                  value={entry.instanceId}
+                                  disabled={disabled}
+                                >
+                                  {entry.displayName}
+                                </SelectItem>
+                              );
+                            })}
+                          </SelectPopup>
+                        </Select>
+                      ) : null}
+                    </div>
+                  ) : (
+                    <span className="text-sm text-muted-foreground">
+                      <T>No providers available</T>
+                    </span>
+                  )
+                }
+              />
+              {activeFallbackInstanceId !== null && fallbackModelOptions.length > 0 ? (
+                <SettingsRow
+                  id="secondary-default-agent-model"
+                  title={gt("Secondary default model")}
+                  description={gt("Model used when falling back to the secondary default agent.")}
+                  control={
+                    <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+                      <Select
+                        disabled={!canEditDefaultAgent}
+                        value={activeFallbackModel || null}
+                        onValueChange={(value) => {
+                          if (value) {
+                            selectFallbackModel(activeFallbackInstanceId, value);
+                          }
+                        }}
+                      >
+                        <SelectTrigger
+                          size="sm"
+                          className="min-w-44"
+                          aria-label={gt("Secondary default model")}
+                        >
+                          <SelectValue>
+                            {(value: string | null) => {
+                              const matched = fallbackModelOptions.find(
+                                (option) => option.slug === value,
+                              );
+                              return matched?.name ?? value ?? gt("Automatic");
+                            }}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup align="end" alignItemWithTrigger={false}>
+                          {fallbackModelOptions.map((option) => (
+                            <SelectItem
+                              key={option.slug}
+                              value={option.slug}
+                              disabled={option.isUnavailable === true}
+                            >
+                              {option.name}
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                      {activeFallbackEntry && activeFallbackModel && canEditDefaultAgent ? (
+                        <TraitsPicker
+                          provider={activeFallbackEntry.driverKind}
+                          instanceId={activeFallbackInstanceId}
+                          models={activeFallbackEntry.models}
+                          model={activeFallbackModel}
+                          modelOptions={fallbackAgent.selection?.options ?? []}
+                          allowPromptInjectedEffort={false}
+                          triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                          onModelOptionsChange={(options) =>
+                            updateSettings({
+                              fallbackModelSelection: createModelSelection(
+                                activeFallbackInstanceId,
+                                activeFallbackModel,
+                                options,
+                              ),
+                            })
+                          }
+                        />
+                      ) : null}
+                    </div>
+                  }
+                />
+              ) : null}
+            </>
+          ) : null}
+          <SettingsRow
+            id="default-agent-permissions"
+            title={gt("Default permissions")}
+            description={
+              isProjectScoped
+                ? gt("Permissions for new threads in this project.")
+                : gt(
+                    "Default permissions for new threads and Bots. Projects and Bots can override them.",
+                  )
+            }
+            resetAction={
+              isDefaultRuntimeModeExplicit && canEditDefaultAgent ? (
+                <SettingResetButton
+                  ariaLabel={gt("Reset default permissions to default")}
+                  onClick={resetDefaultRuntimeMode}
+                />
+              ) : null
+            }
+            control={
+              <Select
+                disabled={!canEditDefaultAgent}
+                value={mixedDefaultRuntimeMode ? null : effectiveDefaultRuntimeMode}
+                onValueChange={(value) => {
+                  if (value) {
+                    saveDefaultRuntimeMode(value as RuntimeMode);
+                  }
+                }}
+              >
+                <SelectTrigger
+                  size="sm"
+                  className="min-w-44"
+                  aria-label={gt("Default permissions")}
+                >
+                  {!mixedDefaultRuntimeMode ? (
+                    <DefaultPermissionIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                  ) : null}
+                  <SelectValue>
+                    {mixedDefaultRuntimeMode
+                      ? gt("Mixed", { $context: "values differ across targets" })
+                      : m(runtimeModeConfig[effectiveDefaultRuntimeMode].label)}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  {runtimeModeOptions.map((mode) => {
+                    const option = runtimeModeConfig[mode];
+                    const Icon = option.icon;
+                    const managedReason = managedRuntimeModeDenial(managedPolicy, mode, m);
+                    return (
+                      <SelectItem
+                        key={mode}
+                        value={mode}
+                        disabled={managedReason !== undefined}
+                        className="min-w-64"
+                      >
+                        <div className="grid gap-0.5">
+                          <span className="inline-flex items-center gap-1.5 font-medium">
+                            <Icon className="size-3.5 shrink-0 text-muted-foreground" />
+                            {m(option.label)}
+                          </span>
+                          <span className="text-xs leading-4 text-muted-foreground">
+                            {managedReason ?? m(option.description)}
+                          </span>
+                        </div>
+                      </SelectItem>
+                    );
+                  })}
+                </SelectPopup>
+              </Select>
+            }
+          />
+        </SettingsSection>
+
+        <SettingsSection
+          {...searchableSetting("providers")}
+          variant="plain"
           titleAction={
             canAddProvider ? (
               <Tooltip>
@@ -1716,986 +2631,578 @@ export function EnvironmentProviderSettings({
                       size="icon-xs"
                       variant="ghost-muted"
                       onClick={() => {
-                        setAddInstanceInitialDriver(categoryDriver);
+                        setAddInstanceInitialDriver(undefined);
                         setIsAddInstanceDialogOpen(true);
                       }}
-                      aria-label={gt("Add {provider} account", { provider: categoryLabel })}
+                      aria-label={gt("Add provider")}
+                      data-track="settings.providers.add"
                     >
                       <PlusIcon />
                     </Button>
                   }
                 />
                 <TooltipPopup side="top">
-                  {gt("Add {provider} account", { provider: categoryLabel })}
+                  <T>Add provider</T>
                 </TooltipPopup>
               </Tooltip>
             ) : null
           }
-          headerAction={
-            <div className="flex flex-wrap items-center gap-1.5">
-              {canRefreshProviders && categorySummary.enabled > 0 ? (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  disabled={isRefreshingCategory}
-                  aria-busy={isRefreshingCategory}
-                  onClick={() => void refreshCategoryQuota(categoryRows)}
-                >
-                  <RefreshIcon refreshing={isRefreshingCategory} />
-                  {isRefreshingCategory ? gt("Refreshing…") : gt("Refresh quota")}
-                </Button>
-              ) : null}
-              {canAddProvider ? (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  onClick={() => {
-                    setLocalScanSignal((value) => value + 1);
-                    navigateView({ kind: "import", driver: categoryDriver });
-                  }}
-                >
-                  <FolderSearchIcon aria-hidden />
-                  <T>Scan local accounts</T>
-                </Button>
-              ) : null}
-            </div>
-          }
-          variant="plain"
+          headerAction={refreshAndUpdatesAction}
         >
+          {canAddProvider && !localScanDismissed ? (
+            <DiscoveredLocalAccountsSection
+              variant="banner"
+              environmentId={environmentId}
+              open
+              allowedDrivers={allowedDiscoveryDrivers}
+              defaultShowAll
+              hideWhenNoNew
+              rescanSignal={localScanSignal}
+              onOpenImportPage={() => navigateView({ kind: "import" })}
+              onClose={() => {
+                setLocalScanDismissed(true);
+                setIsLocalScanBannerVisible(false);
+              }}
+              onVisibilityChange={setIsLocalScanBannerVisible}
+            />
+          ) : null}
           <SettingsGroup divided={false} className="overflow-hidden">
-            {representativeCategoryRow ? (
-              <ProviderCategoryCliBar
-                environmentId={environmentId}
-                driver={categoryDriver}
-                driverLabel={categoryLabel}
-                representativeInstanceId={representativeCategoryRow.instanceId}
-                representativeProvider={representativeCategoryProvider}
-                binaryPath={configuredBinaryPath(
-                  representativeCategoryRow.explicitInstance?.config,
-                )}
-                readOnly={readOnly}
-                onRunUpdate={
-                  !readOnly && categoryUpdateCandidate
-                    ? () => {
-                        if (!isCategoryUpdating) {
-                          void runProviderUpdate(categoryUpdateCandidate);
-                        }
-                      }
-                    : undefined
-                }
-                isUpdating={isCategoryUpdating}
-              />
-            ) : null}
-            {categorySummary.total > 0 ? (
+            {accountsSummary.total > 0 ? (
               <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 border-b border-border/60 bg-muted/15 px-3 py-2.5 text-xs sm:px-4">
                 <span className="font-medium text-foreground tabular-nums">
                   {gt("{count, plural, one {{count} account} other {{count} accounts}}", {
-                    count: categorySummary.total,
+                    count: accountsSummary.total,
                   })}
                 </span>
                 <span className="text-2xs tabular-nums text-muted-foreground">
-                  {quotaAvailableCount + quotaExhaustedCount > 0
+                  {gt("{enabled} enabled · {authenticated} signed in", {
+                    enabled: accountsSummary.enabled,
+                    authenticated: accountsSummary.authenticated,
+                  })}
+                </span>
+              </div>
+            ) : null}
+
+            <div className="divide-y divide-border/50">
+              {groupedRows.map((group) => {
+                const groupLabel = providerClients.get(group.driver)?.label ?? String(group.driver);
+                const driverCounts = accountsSummary.byDriver.find(
+                  (entry) => entry.driver === group.driver,
+                );
+                const enabledCount = driverCounts?.enabledCount ?? 0;
+                const authenticatedCount = driverCounts?.authenticatedCount ?? 0;
+                const hasAttention = group.items.some((row) => {
+                  const instance = row.explicitInstance ?? { driver: row.driver };
+                  const enabled = showProjectOverride
+                    ? resolveProjectProviderInstanceEnabled(
+                        settings,
+                        representativeProjectId,
+                        row.instanceId,
+                      )
+                    : resolveProviderInstanceEnabled(instance);
+                  const liveProvider = liveProviderByInstanceId.get(row.instanceId);
+                  const statusKey = getProviderStatusKey(
+                    liveProvider ? { ...liveProvider, enabled } : undefined,
+                    enabled,
+                  );
+                  return statusKey === "warning" || statusKey === "error";
+                });
+                const attentionDotClass = hasAttention
+                  ? PROVIDER_STATUS_STYLES.warning.dot
+                  : undefined;
+                const singleItem = group.items.length === 1 ? group.items[0] : undefined;
+                const singleInstance = singleItem
+                  ? (singleItem.explicitInstance ?? { driver: singleItem.driver })
+                  : undefined;
+                const singleEnabled = singleItem
+                  ? showProjectOverride
+                    ? resolveProjectProviderInstanceEnabled(
+                        settings,
+                        representativeProjectId,
+                        singleItem.instanceId,
+                      )
+                    : resolveProviderInstanceEnabled(singleInstance!)
+                  : false;
+                const singleLiveProvider = singleItem
+                  ? liveProviderByInstanceId.get(singleItem.instanceId)
+                  : undefined;
+                const singleDescriptor = singleItem
+                  ? resolveProviderAccountDescriptor({
+                      instance: singleInstance!,
+                      liveProvider: singleLiveProvider,
+                    })
+                  : null;
+                const singleHasDetailedQuota =
+                  singleEnabled &&
+                  (isProviderRateLimited(singleLiveProvider, effectiveQuotaNow) ||
+                    (singleLiveProvider?.usageLimits !== undefined &&
+                      (singleLiveProvider.usageLimits.windows.length > 0 ||
+                        singleLiveProvider.usageLimits.unavailable?.reason === "probeFailed")));
+                const singleQuota =
+                  singleItem && !singleHasDetailedQuota
+                    ? summarizeProviderAccountQuota(singleLiveProvider, effectiveQuotaNow)
+                    : null;
+                const singleQuotaText = singleQuota
+                  ? singleQuota.rateLimited
+                    ? gt("Rate-limited")
+                    : singleQuota.exhausted
+                      ? gt("Limit reached")
+                      : gt("{remaining}% left", { remaining: singleQuota.remainingPercent })
+                  : null;
+                let groupQuotaAvailableCount = 0;
+                let groupQuotaExhaustedCount = 0;
+                for (const row of group.items) {
+                  const instance = row.explicitInstance ?? { driver: row.driver };
+                  const enabled = showProjectOverride
+                    ? resolveProjectProviderInstanceEnabled(
+                        settings,
+                        representativeProjectId,
+                        row.instanceId,
+                      )
+                    : resolveProviderInstanceEnabled(instance);
+                  if (!enabled) continue;
+                  const summary = summarizeProviderAccountQuota(
+                    liveProviderByInstanceId.get(row.instanceId),
+                    effectiveQuotaNow,
+                  );
+                  if (!summary) continue;
+                  if (summary.exhausted) groupQuotaExhaustedCount += 1;
+                  else groupQuotaAvailableCount += 1;
+                }
+                const isRefreshingGroup =
+                  isRefreshingProviders ||
+                  group.items.some((row) => refreshingInstanceIds.has(row.instanceId));
+                const summaryLine =
+                  group.items.length > 1 && groupQuotaAvailableCount + groupQuotaExhaustedCount > 0
                     ? gt("{enabled} enabled · {available} with quota · {exhausted} limit reached", {
-                        enabled: categorySummary.enabled,
-                        available: quotaAvailableCount,
-                        exhausted: quotaExhaustedCount,
+                        enabled: enabledCount,
+                        available: groupQuotaAvailableCount,
+                        exhausted: groupQuotaExhaustedCount,
                       })
                     : gt("{enabled} enabled · {authenticated} signed in", {
-                        enabled: categorySummary.enabled,
-                        authenticated: categorySummary.authenticated,
-                      })}
-                </span>
-              </div>
-            ) : null}
-
-            {categoryRows.length > 0 ? (
-              <div className="divide-y divide-border/50">
-                {categoryRows.map((row) => renderProviderInstance(row, "list"))}
-              </div>
-            ) : (
-              <div className="px-4 py-8 text-center text-sm text-muted-foreground">
-                {gt("No {provider} accounts configured.", { provider: categoryLabel })}
-              </div>
-            )}
-
-            {canAddProvider ? (
-              <button
-                type="button"
-                className="flex w-full cursor-pointer items-center gap-3 border-t border-border/50 px-3 py-3 text-left text-sm text-muted-foreground transition-colors outline-none hover:bg-muted/25 hover:text-foreground focus-visible:bg-muted/25 focus-visible:text-foreground sm:px-4"
-                onClick={() => {
-                  setAddInstanceInitialDriver(categoryDriver);
-                  setIsAddInstanceDialogOpen(true);
-                }}
-              >
-                <PlusIcon className="size-4 shrink-0" />
-                {gt("Add {provider} account", { provider: categoryLabel })}
-              </button>
-            ) : null}
-          </SettingsGroup>
-        </SettingsSection>
-        {renderAddInstanceDialog()}
-      </>
-    );
-  }
-
-  if (currentView.kind === "instance") {
-    const returnToCategoryDriver =
-      currentView.driver !== undefined &&
-      rows.filter((row) => row.driver === currentView.driver).length > 1
-        ? currentView.driver
-        : undefined;
-    const returnToCategoryLabel = returnToCategoryDriver
-      ? (providerClients.get(returnToCategoryDriver)?.label ?? String(returnToCategoryDriver))
-      : null;
-    const instanceDisplayName = selectedRow
-      ? providerInstanceName(selectedRow.explicitInstance ?? { driver: selectedRow.driver })
-      : null;
-    const backTarget: ProviderSettingsView =
-      currentView.section !== undefined && selectedRow !== null
-        ? {
-            kind: "instance",
-            instanceId: selectedRow.instanceId,
-            ...(currentView.driver !== undefined ? { driver: currentView.driver } : {}),
-          }
-        : returnToCategoryDriver !== undefined
-          ? { kind: "category", driver: returnToCategoryDriver }
-          : { kind: "overview" };
-    const backLabel =
-      currentView.section !== undefined && instanceDisplayName !== null
-        ? gt("Back to {provider}", { provider: instanceDisplayName })
-        : returnToCategoryLabel !== null
-          ? gt("Back to {provider}", { provider: returnToCategoryLabel })
-          : gt("Back to Providers");
-
-    return (
-      <>
-        <SubpageBackHeader
-          backLabel={backLabel}
-          onBack={() => navigateView(backTarget)}
-          trailing={refreshAndUpdatesAction}
-        />
-        {renderDeviceTabsBar()}
-        {renderReadOnlyBanner()}
-        <div data-provider-detail className="space-y-6">
-          {selectedRow ? (
-            renderProviderInstance(selectedRow, "editor", currentView.section)
-          ) : (
-            <SettingsGroup divided={false}>
-              <div className="flex flex-col items-start gap-3 p-6 text-sm text-muted-foreground">
-                <p>
-                  {targetInstanceMissing
-                    ? gt("This provider instance is no longer available on this device.")
-                    : gt("No providers configured.")}
-                </p>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  onClick={() => navigateView({ kind: "overview" })}
-                >
-                  <T>Back to Providers</T>
-                </Button>
-              </div>
-            </SettingsGroup>
-          )}
-        </div>
-        {renderAddInstanceDialog()}
-      </>
-    );
-  }
-
-  return (
-    <>
-      {renderDeviceTabsBar()}
-      {renderReadOnlyBanner()}
-      <SettingsSection title={gt("New threads")}>
-        <SettingsRow
-          {...searchableSetting("default-agent")}
-          description={
-            isProjectScoped
-              ? gt("Default agent used for new threads in this project.")
-              : gt("Default agent used for new threads.")
-          }
-          resetAction={
-            defaultAgent.isExplicit && canEditDefaultAgent ? (
-              <SettingResetButton
-                ariaLabel={gt("Reset default agent to default")}
-                onClick={resetDefaultAgent}
-              />
-            ) : null
-          }
-          control={
-            groupedRows.length > 0 ? (
-              <Select
-                disabled={!canEditDefaultAgent}
-                value={defaultAgent.driver}
-                onValueChange={(value) => {
-                  if (value && isProviderDriverKind(value)) {
-                    selectDefaultAgent(value);
-                  }
-                }}
-              >
-                <SelectTrigger size="sm" className="min-w-44" aria-label={gt("Default agent")}>
-                  {defaultAgent.driver !== null ? (
-                    <ProviderInstanceIcon
-                      driverKind={defaultAgent.driver}
-                      displayName={
-                        providerClients.get(defaultAgent.driver)?.label ??
-                        String(defaultAgent.driver)
-                      }
-                      className="size-4 shrink-0"
-                      iconClassName="size-3.5"
-                    />
-                  ) : null}
-                  <SelectValue>
-                    {(value: string | null) =>
-                      value !== null && isProviderDriverKind(value)
-                        ? (providerClients.get(value)?.label ?? String(value))
-                        : gt("Automatic")
-                    }
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectPopup align="end" alignItemWithTrigger={false}>
-                  {groupedRows.map((group) => {
-                    const groupLabel =
-                      providerClients.get(group.driver)?.label ?? String(group.driver);
-                    const driverCounts = accountsSummary.byDriver.find(
-                      (entry) => entry.driver === group.driver,
-                    );
-                    const enabledCount = driverCounts?.enabledCount ?? 0;
-                    const disabled =
-                      enabledCount === 0 || !isManagedDriverAllowed(managedPolicy, group.driver);
-                    return (
-                      <SelectItem key={group.driver} value={group.driver} disabled={disabled}>
-                        <span className="inline-flex items-center gap-2">
-                          <ProviderInstanceIcon
-                            driverKind={group.driver}
-                            displayName={groupLabel}
-                            className="size-4 shrink-0"
-                            iconClassName="size-3.5"
-                          />
-                          <span>{groupLabel}</span>
-                        </span>
-                      </SelectItem>
-                    );
-                  })}
-                </SelectPopup>
-              </Select>
-            ) : (
-              <span className="text-sm text-muted-foreground">
-                <T>No providers available</T>
-              </span>
-            )
-          }
-        />
-        {activeDefaultInstanceId !== null && defaultModelOptions.length > 0 ? (
-          <SettingsRow
-            id="default-agent-model"
-            title={gt("Default model")}
-            description={
-              isProjectScoped
-                ? gt("Model used for new threads in this project.")
-                : gt("Model used for new threads.")
-            }
-            control={
-              <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
-                <Select
-                  disabled={!canEditDefaultAgent}
-                  value={activeDefaultModel || null}
-                  onValueChange={(value) => {
-                    if (value) {
-                      selectDefaultModel(activeDefaultInstanceId, value);
-                    }
-                  }}
-                >
-                  <SelectTrigger size="sm" className="min-w-44" aria-label={gt("Default model")}>
-                    <SelectValue>
-                      {(value: string | null) => {
-                        const matched = defaultModelOptions.find((option) => option.slug === value);
-                        return matched?.name ?? value ?? gt("Automatic");
-                      }}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup align="end" alignItemWithTrigger={false}>
-                    {defaultModelOptions.map((option) => (
-                      <SelectItem
-                        key={option.slug}
-                        value={option.slug}
-                        disabled={option.isUnavailable === true}
-                      >
-                        {option.name}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-                {activeDefaultEntry && activeDefaultModel && canEditDefaultAgent ? (
-                  <TraitsPicker
-                    provider={activeDefaultEntry.driverKind}
-                    instanceId={activeDefaultInstanceId}
-                    models={activeDefaultEntry.models}
-                    model={activeDefaultModel}
-                    modelOptions={defaultAgent.selection?.options ?? []}
-                    allowPromptInjectedEffort={false}
-                    triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-                    onModelOptionsChange={(options) =>
-                      saveDefaultModelSelection(
-                        createModelSelection(activeDefaultInstanceId, activeDefaultModel, options),
-                      )
-                    }
-                  />
-                ) : null}
-              </div>
-            }
-          />
-        ) : null}
-        <SettingsRow
-          id="default-agent-permissions"
-          title={gt("Default permissions")}
-          description={
-            isProjectScoped
-              ? gt("Permissions for new threads in this project.")
-              : gt(
-                  "Default permissions for new threads and Bots. Projects and Bots can override them.",
-                )
-          }
-          resetAction={
-            isDefaultRuntimeModeExplicit && canEditDefaultAgent ? (
-              <SettingResetButton
-                ariaLabel={gt("Reset default permissions to default")}
-                onClick={resetDefaultRuntimeMode}
-              />
-            ) : null
-          }
-          control={
-            <Select
-              disabled={!canEditDefaultAgent}
-              value={mixedDefaultRuntimeMode ? null : effectiveDefaultRuntimeMode}
-              onValueChange={(value) => {
-                if (value) {
-                  saveDefaultRuntimeMode(value as RuntimeMode);
-                }
-              }}
-            >
-              <SelectTrigger size="sm" className="min-w-44" aria-label={gt("Default permissions")}>
-                {!mixedDefaultRuntimeMode ? (
-                  <DefaultPermissionIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                ) : null}
-                <SelectValue>
-                  {mixedDefaultRuntimeMode
-                    ? gt("Mixed", { $context: "values differ across targets" })
-                    : m(runtimeModeConfig[effectiveDefaultRuntimeMode].label)}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup align="end" alignItemWithTrigger={false}>
-                {runtimeModeOptions.map((mode) => {
-                  const option = runtimeModeConfig[mode];
-                  const Icon = option.icon;
-                  const managedReason = managedRuntimeModeDenial(managedPolicy, mode, m);
-                  return (
-                    <SelectItem
-                      key={mode}
-                      value={mode}
-                      disabled={managedReason !== undefined}
-                      className="min-w-64"
-                    >
-                      <div className="grid gap-0.5">
-                        <span className="inline-flex items-center gap-1.5 font-medium">
-                          <Icon className="size-3.5 shrink-0 text-muted-foreground" />
-                          {m(option.label)}
-                        </span>
-                        <span className="text-xs leading-4 text-muted-foreground">
-                          {managedReason ?? m(option.description)}
-                        </span>
-                      </div>
-                    </SelectItem>
-                  );
-                })}
-              </SelectPopup>
-            </Select>
-          }
-        />
-      </SettingsSection>
-
-      <SettingsSection
-        {...searchableSetting("providers")}
-        variant="plain"
-        titleAction={
-          canAddProvider ? (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    size="icon-xs"
-                    variant="ghost-muted"
-                    onClick={() => {
-                      setAddInstanceInitialDriver(undefined);
-                      setIsAddInstanceDialogOpen(true);
-                    }}
-                    aria-label={gt("Add provider")}
-                    data-track="settings.providers.add"
-                  >
-                    <PlusIcon />
-                  </Button>
-                }
-              />
-              <TooltipPopup side="top">
-                <T>Add provider</T>
-              </TooltipPopup>
-            </Tooltip>
-          ) : null
-        }
-        headerAction={refreshAndUpdatesAction}
-      >
-        {canAddProvider && !localScanDismissed ? (
-          <DiscoveredLocalAccountsSection
-            variant="banner"
-            environmentId={environmentId}
-            open
-            allowedDrivers={allowedDiscoveryDrivers}
-            defaultShowAll
-            hideWhenNoNew
-            rescanSignal={localScanSignal}
-            onOpenImportPage={() => navigateView({ kind: "import" })}
-            onClose={() => {
-              setLocalScanDismissed(true);
-              setIsLocalScanBannerVisible(false);
-            }}
-            onVisibilityChange={setIsLocalScanBannerVisible}
-          />
-        ) : null}
-        <SettingsGroup divided={false} className="overflow-hidden">
-          {accountsSummary.total > 0 ? (
-            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 border-b border-border/60 bg-muted/15 px-3 py-2.5 text-xs sm:px-4">
-              <span className="font-medium text-foreground tabular-nums">
-                {gt("{count, plural, one {{count} account} other {{count} accounts}}", {
-                  count: accountsSummary.total,
-                })}
-              </span>
-              <span className="text-2xs tabular-nums text-muted-foreground">
-                {gt("{enabled} enabled · {authenticated} signed in", {
-                  enabled: accountsSummary.enabled,
-                  authenticated: accountsSummary.authenticated,
-                })}
-              </span>
-            </div>
-          ) : null}
-
-          <div className="divide-y divide-border/50">
-            {groupedRows.map((group) => {
-              const groupLabel = providerClients.get(group.driver)?.label ?? String(group.driver);
-              const driverCounts = accountsSummary.byDriver.find(
-                (entry) => entry.driver === group.driver,
-              );
-              const enabledCount = driverCounts?.enabledCount ?? 0;
-              const authenticatedCount = driverCounts?.authenticatedCount ?? 0;
-              const hasAttention = group.items.some((row) => {
-                const instance = row.explicitInstance ?? { driver: row.driver };
-                const enabled = showProjectOverride
-                  ? resolveProjectProviderInstanceEnabled(
+                        enabled: enabledCount,
+                        authenticated: authenticatedCount,
+                      });
+                const singleSubtitleParts = [
+                  singleDescriptor?.value,
+                  summaryLine,
+                  singleQuotaText,
+                ].filter((part): part is string => Boolean(part));
+                const groupCliAction = !readOnly
+                  ? resolveProviderGroupCliAction({
+                      driver: group.driver,
+                      items: group.items.map((row) => {
+                        const instance = row.explicitInstance ?? { driver: row.driver };
+                        const enabled = showProjectOverride
+                          ? resolveProjectProviderInstanceEnabled(
+                              settings,
+                              representativeProjectId,
+                              row.instanceId,
+                            )
+                          : resolveProviderInstanceEnabled(instance);
+                        return {
+                          instanceId: row.instanceId,
+                          binaryPath: configuredBinaryPath(row.explicitInstance?.config),
+                          enabled,
+                          liveProvider: liveProviderByInstanceId.get(row.instanceId),
+                        };
+                      }),
                       settings,
-                      representativeProjectId,
-                      row.instanceId,
-                    )
-                  : resolveProviderInstanceEnabled(instance);
-                const liveProvider = liveProviderByInstanceId.get(row.instanceId);
-                const statusKey = getProviderStatusKey(
-                  liveProvider ? { ...liveProvider, enabled } : undefined,
-                  enabled,
-                );
-                return statusKey === "warning" || statusKey === "error";
-              });
-              const attentionDotClass = hasAttention
-                ? PROVIDER_STATUS_STYLES.warning.dot
-                : undefined;
-              const singleItem = group.items.length === 1 ? group.items[0] : undefined;
-              const singleInstance = singleItem
-                ? (singleItem.explicitInstance ?? { driver: singleItem.driver })
-                : undefined;
-              const singleEnabled = singleItem
-                ? showProjectOverride
-                  ? resolveProjectProviderInstanceEnabled(
-                      settings,
-                      representativeProjectId,
-                      singleItem.instanceId,
-                    )
-                  : resolveProviderInstanceEnabled(singleInstance!)
-                : false;
-              const singleLiveProvider = singleItem
-                ? liveProviderByInstanceId.get(singleItem.instanceId)
-                : undefined;
-              const singleDescriptor = singleItem
-                ? resolveProviderAccountDescriptor({
-                    instance: singleInstance!,
-                    liveProvider: singleLiveProvider,
-                  })
-                : null;
-              const singleHasDetailedQuota =
-                singleEnabled &&
-                (isProviderRateLimited(singleLiveProvider, effectiveQuotaNow) ||
-                  (singleLiveProvider?.usageLimits !== undefined &&
-                    (singleLiveProvider.usageLimits.windows.length > 0 ||
-                      singleLiveProvider.usageLimits.unavailable?.reason === "probeFailed")));
-              const singleQuota =
-                singleItem && !singleHasDetailedQuota
-                  ? summarizeProviderAccountQuota(singleLiveProvider, effectiveQuotaNow)
+                      platformOs,
+                    })
                   : null;
-              const singleQuotaText = singleQuota
-                ? singleQuota.rateLimited
-                  ? gt("Rate-limited")
-                  : singleQuota.exhausted
-                    ? gt("Limit reached")
-                    : gt("{remaining}% left", { remaining: singleQuota.remainingPercent })
-                : null;
-              let groupQuotaAvailableCount = 0;
-              let groupQuotaExhaustedCount = 0;
-              for (const row of group.items) {
-                const instance = row.explicitInstance ?? { driver: row.driver };
-                const enabled = showProjectOverride
-                  ? resolveProjectProviderInstanceEnabled(
-                      settings,
-                      representativeProjectId,
-                      row.instanceId,
-                    )
-                  : resolveProviderInstanceEnabled(instance);
-                if (!enabled) continue;
-                const summary = summarizeProviderAccountQuota(
-                  liveProviderByInstanceId.get(row.instanceId),
-                  effectiveQuotaNow,
-                );
-                if (!summary) continue;
-                if (summary.exhausted) groupQuotaExhaustedCount += 1;
-                else groupQuotaAvailableCount += 1;
-              }
-              const isRefreshingGroup =
-                isRefreshingProviders ||
-                group.items.some((row) => refreshingInstanceIds.has(row.instanceId));
-              const summaryLine =
-                group.items.length > 1 && groupQuotaAvailableCount + groupQuotaExhaustedCount > 0
-                  ? gt("{enabled} enabled · {available} with quota · {exhausted} limit reached", {
-                      enabled: enabledCount,
-                      available: groupQuotaAvailableCount,
-                      exhausted: groupQuotaExhaustedCount,
-                    })
-                  : gt("{enabled} enabled · {authenticated} signed in", {
-                      enabled: enabledCount,
-                      authenticated: authenticatedCount,
-                    });
-              const singleSubtitleParts = [
-                singleDescriptor?.value,
-                summaryLine,
-                singleQuotaText,
-              ].filter((part): part is string => Boolean(part));
-              const groupCliAction = !readOnly
-                ? resolveProviderGroupCliAction({
-                    driver: group.driver,
-                    items: group.items.map((row) => {
-                      const instance = row.explicitInstance ?? { driver: row.driver };
-                      const enabled = showProjectOverride
-                        ? resolveProjectProviderInstanceEnabled(
-                            settings,
-                            representativeProjectId,
-                            row.instanceId,
-                          )
-                        : resolveProviderInstanceEnabled(instance);
-                      return {
-                        instanceId: row.instanceId,
-                        binaryPath: configuredBinaryPath(row.explicitInstance?.config),
-                        enabled,
-                        liveProvider: liveProviderByInstanceId.get(row.instanceId),
-                      };
-                    }),
-                    settings,
-                    platformOs,
-                  })
-                : null;
-              const groupUpdateTarget =
-                groupCliAction?.action.kind === "update_cli"
-                  ? liveProviderByInstanceId.get(groupCliAction.targetInstanceId)
-                  : undefined;
-              const isGroupUpdating =
-                groupUpdateTarget !== undefined &&
-                (updatingProviderInstanceIds.has(groupUpdateTarget.instanceId) ||
-                  isProviderUpdateActive(groupUpdateTarget));
+                const groupUpdateTarget =
+                  groupCliAction?.action.kind === "update_cli"
+                    ? liveProviderByInstanceId.get(groupCliAction.targetInstanceId)
+                    : undefined;
+                const isGroupUpdating =
+                  groupUpdateTarget !== undefined &&
+                  (updatingProviderInstanceIds.has(groupUpdateTarget.instanceId) ||
+                    isProviderUpdateActive(groupUpdateTarget));
 
-              return (
-                <div key={group.driver} data-provider-group={group.driver}>
-                  <div
-                    data-slot="settings-row"
-                    className="group relative flex min-h-16 items-center gap-3 px-3 py-3 transition-colors hover:bg-muted/25 sm:px-4"
-                  >
-                    <button
-                      type="button"
-                      className="absolute inset-0 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                      onClick={() =>
-                        singleItem
-                          ? navigateView({
-                              kind: "instance",
-                              instanceId: singleItem.instanceId,
-                            })
-                          : navigateView({ kind: "category", driver: group.driver })
-                      }
-                      aria-label={gt("Open {provider}", { provider: groupLabel })}
-                    />
-                    <div className="pointer-events-none flex min-w-0 flex-1 items-center gap-3">
-                      <ProviderInstanceIcon
-                        driverKind={group.driver}
-                        displayName={groupLabel}
-                        className="size-6 shrink-0"
-                        iconClassName="size-4.5"
+                return (
+                  <div key={group.driver} data-provider-group={group.driver}>
+                    <div
+                      data-slot="settings-row"
+                      className="group relative flex min-h-16 items-center gap-3 px-3 py-3 transition-colors hover:bg-muted/25 sm:px-4"
+                    >
+                      <button
+                        type="button"
+                        className="absolute inset-0 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                        onClick={() =>
+                          singleItem
+                            ? navigateView({
+                                kind: "instance",
+                                instanceId: singleItem.instanceId,
+                              })
+                            : navigateView({ kind: "category", driver: group.driver })
+                        }
+                        aria-label={gt("Open {provider}", { provider: groupLabel })}
                       />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
-                          <span className="truncate text-sm font-medium text-foreground">
-                            {groupLabel}
-                          </span>
-                          {defaultAgent.driver === group.driver ? (
-                            <Badge variant="info" size="sm" className="shrink-0">
-                              {gt("Default")}
-                            </Badge>
-                          ) : null}
-                          {group.items.length > 1 ? (
-                            <Badge variant="secondary" size="sm" className="shrink-0">
-                              {group.items.length}
-                            </Badge>
-                          ) : null}
-                          {attentionDotClass ? (
-                            <span
-                              className={cn("size-1.5 shrink-0 rounded-full", attentionDotClass)}
-                              aria-hidden
-                            />
-                          ) : null}
+                      <div className="pointer-events-none flex min-w-0 flex-1 items-center gap-3">
+                        <ProviderInstanceIcon
+                          driverKind={group.driver}
+                          displayName={groupLabel}
+                          className="size-6 shrink-0"
+                          iconClassName="size-4.5"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <span className="truncate text-sm font-medium text-foreground">
+                              {groupLabel}
+                            </span>
+                            {defaultAgent.driver === group.driver ? (
+                              <Badge variant="info" size="sm" className="shrink-0">
+                                {gt("Default")}
+                              </Badge>
+                            ) : null}
+                            {group.items.length > 1 ? (
+                              <Badge variant="secondary" size="sm" className="shrink-0">
+                                {group.items.length}
+                              </Badge>
+                            ) : null}
+                            {attentionDotClass ? (
+                              <span
+                                className={cn("size-1.5 shrink-0 rounded-full", attentionDotClass)}
+                                aria-hidden
+                              />
+                            ) : null}
+                          </div>
+                          <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                            {singleItem ? singleSubtitleParts.join(" · ") : summaryLine}
+                          </p>
                         </div>
-                        <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                          {singleItem ? singleSubtitleParts.join(" · ") : summaryLine}
-                        </p>
+                      </div>
+                      <div className="pointer-events-none relative flex shrink-0 items-center gap-1.5 *:pointer-events-auto">
+                        {groupCliAction?.action.kind === "install_managed" ? (
+                          <ManagedCliQuickInstallButton
+                            environmentId={environmentId}
+                            instanceId={groupCliAction.targetInstanceId}
+                            providerLabel={groupLabel}
+                            mode="install"
+                            disabled={readOnly}
+                            onSuccess={() => void refreshProviders()}
+                          />
+                        ) : groupCliAction?.action.kind === "update_managed" ? (
+                          <ManagedCliQuickInstallButton
+                            environmentId={environmentId}
+                            instanceId={groupCliAction.targetInstanceId}
+                            providerLabel={groupLabel}
+                            mode="update"
+                            disabled={readOnly}
+                            onSuccess={() => void refreshProviders()}
+                          />
+                        ) : groupCliAction?.action.kind === "install_terminal" ? (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              navigateView({
+                                kind: "instance",
+                                instanceId: groupCliAction.targetInstanceId,
+                                driver: group.driver,
+                              });
+                            }}
+                          >
+                            <DownloadIcon aria-hidden className="size-3.5" />
+                            <T>Install CLI</T>
+                          </Button>
+                        ) : groupCliAction?.action.kind === "sign_in_oauth" ||
+                          groupCliAction?.action.kind === "sign_in_terminal" ? (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="default"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              navigateView({
+                                kind: "instance",
+                                instanceId: groupCliAction.targetInstanceId,
+                                driver: group.driver,
+                              });
+                            }}
+                          >
+                            <LogInIcon aria-hidden className="size-3.5" />
+                            <T>Sign in</T>
+                          </Button>
+                        ) : groupCliAction?.action.kind === "update_cli" && groupUpdateTarget ? (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost-muted"
+                            disabled={isGroupUpdating}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              if (!isGroupUpdating) void runProviderUpdate(groupUpdateTarget);
+                            }}
+                          >
+                            <DownloadIcon aria-hidden className="size-3.5" />
+                            {isGroupUpdating ? gt("Updating…") : gt("Update CLI")}
+                          </Button>
+                        ) : null}
+                        {canRefreshProviders && enabledCount > 0 ? (
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  type="button"
+                                  size="icon-micro"
+                                  variant="ghost-muted"
+                                  disabled={isRefreshingGroup}
+                                  aria-busy={isRefreshingGroup}
+                                  aria-label={gt("Refresh {provider} quota", {
+                                    provider: groupLabel,
+                                  })}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    void refreshCategoryQuota(group.items);
+                                  }}
+                                >
+                                  <RefreshIcon refreshing={isRefreshingGroup} />
+                                </Button>
+                              }
+                            />
+                            <TooltipPopup side="top">
+                              {isRefreshingGroup ? gt("Refreshing…") : gt("Refresh quota")}
+                            </TooltipPopup>
+                          </Tooltip>
+                        ) : null}
+                        {canAddProvider ? (
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  type="button"
+                                  size="icon-micro"
+                                  variant="ghost-muted"
+                                  aria-label={gt("Add {provider} account", {
+                                    provider: groupLabel,
+                                  })}
+                                  onClick={() => {
+                                    setAddInstanceInitialDriver(group.driver);
+                                    setIsAddInstanceDialogOpen(true);
+                                  }}
+                                >
+                                  <PlusIcon />
+                                </Button>
+                              }
+                            />
+                            <TooltipPopup side="top">
+                              {gt("Add {provider} account", { provider: groupLabel })}
+                            </TooltipPopup>
+                          </Tooltip>
+                        ) : null}
+                        <ChevronRightIcon
+                          aria-hidden
+                          className="pointer-events-none size-4 shrink-0 text-muted-foreground"
+                        />
                       </div>
                     </div>
-                    <div className="pointer-events-none relative flex shrink-0 items-center gap-1.5 *:pointer-events-auto">
-                      {groupCliAction?.action.kind === "install_managed" ? (
-                        <ManagedCliQuickInstallButton
-                          environmentId={environmentId}
-                          instanceId={groupCliAction.targetInstanceId}
-                          providerLabel={groupLabel}
-                          mode="install"
-                          disabled={readOnly}
-                          onSuccess={() => void refreshProviders()}
+                    {group.items.length > 1 ? (
+                      <div className="divide-y divide-border/40 border-t border-border/40 bg-muted/10 ps-3 sm:ps-5">
+                        {group.items.map((item) => renderProviderInstance(item, "list"))}
+                      </div>
+                    ) : singleItem && singleHasDetailedQuota ? (
+                      <div className="px-3 pb-3 sm:px-4">
+                        <ProviderAccountQuotaPanel
+                          driver={singleItem.driver}
+                          accentColor={singleInstance?.accentColor}
+                          usageLimits={singleLiveProvider?.usageLimits}
+                          rateLimitedUntil={singleLiveProvider?.rateLimitedUntil}
+                          now={effectiveQuotaNow}
                         />
-                      ) : groupCliAction?.action.kind === "update_managed" ? (
-                        <ManagedCliQuickInstallButton
-                          environmentId={environmentId}
-                          instanceId={groupCliAction.targetInstanceId}
-                          providerLabel={groupLabel}
-                          mode="update"
-                          disabled={readOnly}
-                          onSuccess={() => void refreshProviders()}
-                        />
-                      ) : groupCliAction?.action.kind === "install_terminal" ? (
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="outline"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            navigateView({
-                              kind: "instance",
-                              instanceId: groupCliAction.targetInstanceId,
-                              driver: group.driver,
-                            });
-                          }}
-                        >
-                          <DownloadIcon aria-hidden className="size-3.5" />
-                          <T>Install CLI</T>
-                        </Button>
-                      ) : groupCliAction?.action.kind === "sign_in_oauth" ||
-                        groupCliAction?.action.kind === "sign_in_terminal" ? (
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="default"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            navigateView({
-                              kind: "instance",
-                              instanceId: groupCliAction.targetInstanceId,
-                              driver: group.driver,
-                            });
-                          }}
-                        >
-                          <LogInIcon aria-hidden className="size-3.5" />
-                          <T>Sign in</T>
-                        </Button>
-                      ) : groupCliAction?.action.kind === "update_cli" && groupUpdateTarget ? (
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="ghost-muted"
-                          disabled={isGroupUpdating}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            if (!isGroupUpdating) void runProviderUpdate(groupUpdateTarget);
-                          }}
-                        >
-                          <DownloadIcon aria-hidden className="size-3.5" />
-                          {isGroupUpdating ? gt("Updating…") : gt("Update CLI")}
-                        </Button>
-                      ) : null}
-                      {canRefreshProviders && enabledCount > 0 ? (
-                        <Tooltip>
-                          <TooltipTrigger
-                            render={
-                              <Button
-                                type="button"
-                                size="icon-micro"
-                                variant="ghost-muted"
-                                disabled={isRefreshingGroup}
-                                aria-busy={isRefreshingGroup}
-                                aria-label={gt("Refresh {provider} quota", {
-                                  provider: groupLabel,
-                                })}
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  void refreshCategoryQuota(group.items);
-                                }}
-                              >
-                                <RefreshIcon refreshing={isRefreshingGroup} />
-                              </Button>
-                            }
-                          />
-                          <TooltipPopup side="top">
-                            {isRefreshingGroup ? gt("Refreshing…") : gt("Refresh quota")}
-                          </TooltipPopup>
-                        </Tooltip>
-                      ) : null}
-                      {canAddProvider ? (
-                        <Tooltip>
-                          <TooltipTrigger
-                            render={
-                              <Button
-                                type="button"
-                                size="icon-micro"
-                                variant="ghost-muted"
-                                aria-label={gt("Add {provider} account", {
-                                  provider: groupLabel,
-                                })}
-                                onClick={() => {
-                                  setAddInstanceInitialDriver(group.driver);
-                                  setIsAddInstanceDialogOpen(true);
-                                }}
-                              >
-                                <PlusIcon />
-                              </Button>
-                            }
-                          />
-                          <TooltipPopup side="top">
-                            {gt("Add {provider} account", { provider: groupLabel })}
-                          </TooltipPopup>
-                        </Tooltip>
-                      ) : null}
-                      <ChevronRightIcon
-                        aria-hidden
-                        className="pointer-events-none size-4 shrink-0 text-muted-foreground"
-                      />
-                    </div>
+                      </div>
+                    ) : null}
                   </div>
-                  {group.items.length > 1 ? (
-                    <div className="divide-y divide-border/40 border-t border-border/40 bg-muted/10 ps-3 sm:ps-5">
-                      {group.items.map((item) => renderProviderInstance(item, "list"))}
-                    </div>
-                  ) : singleItem && singleHasDetailedQuota ? (
-                    <div className="px-3 pb-3 sm:px-4">
-                      <ProviderAccountQuotaPanel
-                        driver={singleItem.driver}
-                        accentColor={singleInstance?.accentColor}
-                        usageLimits={singleLiveProvider?.usageLimits}
-                        rateLimitedUntil={singleLiveProvider?.rateLimitedUntil}
-                        now={effectiveQuotaNow}
-                      />
-                    </div>
-                  ) : null}
+                );
+              })}
+
+              {groupedRows.length === 0 ? (
+                <div className="px-4 py-6 text-sm text-muted-foreground">
+                  <T>No providers configured.</T>
                 </div>
-              );
-            })}
-
-            {groupedRows.length === 0 ? (
-              <div className="px-4 py-6 text-sm text-muted-foreground">
-                <T>No providers configured.</T>
-              </div>
-            ) : null}
-
-            {canAddProvider ? (
-              <button
-                type="button"
-                className="flex w-full cursor-pointer items-center gap-3 px-3 py-3 text-left text-sm text-muted-foreground transition-colors outline-none hover:bg-muted/25 hover:text-foreground focus-visible:bg-muted/25 focus-visible:text-foreground sm:px-4"
-                onClick={() => {
-                  setAddInstanceInitialDriver(undefined);
-                  setIsAddInstanceDialogOpen(true);
-                }}
-                data-track="settings.providers.add"
-              >
-                <PlusIcon className="size-4 shrink-0" />
-                <T>Add provider</T>
-              </button>
-            ) : null}
-            {canAddProvider && (localScanDismissed || !isLocalScanBannerVisible) ? (
-              <button
-                type="button"
-                className="flex w-full cursor-pointer items-center justify-between gap-3 px-3 py-3 text-left text-sm text-muted-foreground transition-colors outline-none hover:bg-muted/25 hover:text-foreground focus-visible:bg-muted/25 focus-visible:text-foreground sm:px-4"
-                onClick={() => {
-                  setLocalScanDismissed(false);
-                  setLocalScanSignal((value) => value + 1);
-                  navigateView({ kind: "import" });
-                }}
-              >
-                <span className="flex items-center gap-3">
-                  <FolderSearchIcon className="size-4 shrink-0" />
-                  <T>Scan local accounts</T>
-                </span>
-                <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-              </button>
-            ) : null}
-          </div>
-        </SettingsGroup>
-      </SettingsSection>
-
-      <Collapsible open={effectiveGlobalAdvancedOpen} onOpenChange={setGlobalAdvancedOpen}>
-        <div className="overflow-hidden rounded-xl border border-border/70 bg-card">
-          <CollapsibleTrigger
-            render={
-              <button
-                type="button"
-                className="flex w-full cursor-pointer items-center justify-between gap-3 px-3 py-3 text-left transition-colors outline-none hover:bg-muted/25 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-4"
-              />
-            }
-          >
-            <span className="flex min-w-0 items-center gap-2.5">
-              <SlidersHorizontalIcon
-                aria-hidden
-                className="size-4 shrink-0 text-muted-foreground"
-              />
-              <span className="truncate text-sm font-medium text-foreground">
-                <T>Global auxiliary models & maintenance</T>
-              </span>
-            </span>
-            <span className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
-              <span className="hidden tabular-nums sm:inline">
-                {providerHealthRefreshIntervalSeconds > 0
-                  ? gt("Health check: {seconds}s", {
-                      seconds: providerHealthRefreshIntervalSeconds,
-                    })
-                  : gt("Health check: off")}
-              </span>
-              <ChevronDownIcon
-                aria-hidden
-                className={cn(
-                  "size-4 shrink-0 text-muted-foreground transition-transform",
-                  effectiveGlobalAdvancedOpen && "rotate-180",
-                )}
-              />
-            </span>
-          </CollapsibleTrigger>
-          <CollapsiblePanel>
-            <div className="space-y-6 border-t border-border/60 bg-muted/10 p-3 sm:p-4">
-              <UsageProviderSettings
-                key={environmentId}
-                environmentId={environmentId}
-                environmentLabel={environmentLabel}
-                sources={settings.usageLimitSources}
-                readOnly={readOnly}
-              />
-
-              {/* The server drops text generators under a provider allow-list. */}
-              {managedPolicy?.limits?.providers?.allowedDrivers === undefined ? (
-                <TextGeneratorsSettings
-                  key={`text-generators:${environmentId}`}
-                  environmentId={environmentId}
-                  environmentLabel={environmentLabel}
-                  providers={serverProviders}
-                  readOnly={readOnly}
-                />
               ) : null}
 
-              <SettingsSection title={gt("Advanced")}>
-                <SettingsRow
-                  id={searchableSetting("provider-health-check-interval").id}
-                  title={
-                    <span className="inline-flex items-center gap-1.5">
-                      {searchableSetting("provider-health-check-interval").title}
-                      <PolicyTooltip>
-                        {gt(
-                          "This interval is configured here, then the shared Background activity policy decides whether provider probes may run when the timer fires. Custom intervals appear as Advanced in Maintenance settings.",
-                        )}
-                      </PolicyTooltip>
-                    </span>
-                  }
-                  description={gt(
-                    "Refresh provider status, versions, and models in the background. Set to 0 to disable.",
+              {canAddProvider ? (
+                <button
+                  type="button"
+                  className="flex w-full cursor-pointer items-center gap-3 px-3 py-3 text-left text-sm text-muted-foreground transition-colors outline-none hover:bg-muted/25 hover:text-foreground focus-visible:bg-muted/25 focus-visible:text-foreground sm:px-4"
+                  onClick={() => {
+                    setAddInstanceInitialDriver(undefined);
+                    setIsAddInstanceDialogOpen(true);
+                  }}
+                  data-track="settings.providers.add"
+                >
+                  <PlusIcon className="size-4 shrink-0" />
+                  <T>Add provider</T>
+                </button>
+              ) : null}
+              {canAddProvider && (localScanDismissed || !isLocalScanBannerVisible) ? (
+                <button
+                  type="button"
+                  className="flex w-full cursor-pointer items-center justify-between gap-3 px-3 py-3 text-left text-sm text-muted-foreground transition-colors outline-none hover:bg-muted/25 hover:text-foreground focus-visible:bg-muted/25 focus-visible:text-foreground sm:px-4"
+                  onClick={() => {
+                    setLocalScanDismissed(false);
+                    setLocalScanSignal((value) => value + 1);
+                    navigateView({ kind: "import" });
+                  }}
+                >
+                  <span className="flex items-center gap-3">
+                    <FolderSearchIcon className="size-4 shrink-0" />
+                    <T>Scan local accounts</T>
+                  </span>
+                  <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                </button>
+              ) : null}
+            </div>
+          </SettingsGroup>
+        </SettingsSection>
+
+        <Collapsible open={effectiveGlobalAdvancedOpen} onOpenChange={setGlobalAdvancedOpen}>
+          <div className="overflow-hidden rounded-xl border border-border/70 bg-card">
+            <CollapsibleTrigger
+              render={
+                <button
+                  type="button"
+                  className="flex w-full cursor-pointer items-center justify-between gap-3 px-3 py-3 text-left transition-colors outline-none hover:bg-muted/25 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-4"
+                />
+              }
+            >
+              <span className="flex min-w-0 items-center gap-2.5">
+                <SlidersHorizontalIcon
+                  aria-hidden
+                  className="size-4 shrink-0 text-muted-foreground"
+                />
+                <span className="truncate text-sm font-medium text-foreground">
+                  <T>Global auxiliary models & maintenance</T>
+                </span>
+              </span>
+              <span className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+                <span className="hidden tabular-nums sm:inline">
+                  {providerHealthRefreshIntervalSeconds > 0
+                    ? gt("Health check: {seconds}s", {
+                        seconds: providerHealthRefreshIntervalSeconds,
+                      })
+                    : gt("Health check: off")}
+                </span>
+                <ChevronDownIcon
+                  aria-hidden
+                  className={cn(
+                    "size-4 shrink-0 text-muted-foreground transition-transform",
+                    effectiveGlobalAdvancedOpen && "rotate-180",
                   )}
-                  resetAction={
-                    providerHealthRefreshIntervalSeconds !==
-                    defaultProviderHealthRefreshIntervalSeconds ? (
-                      <span
+                />
+              </span>
+            </CollapsibleTrigger>
+            <CollapsiblePanel>
+              <div className="space-y-6 border-t border-border/60 bg-muted/10 p-3 sm:p-4">
+                <UsageProviderSettings
+                  key={environmentId}
+                  environmentId={environmentId}
+                  environmentLabel={environmentLabel}
+                  sources={settings.usageLimitSources}
+                  readOnly={readOnly}
+                />
+
+                {/* The server drops text generators under a provider allow-list. */}
+                {managedPolicy?.limits?.providers?.allowedDrivers === undefined ? (
+                  <TextGeneratorsSettings
+                    key={`text-generators:${environmentId}`}
+                    environmentId={environmentId}
+                    environmentLabel={environmentLabel}
+                    providers={serverProviders}
+                    readOnly={readOnly}
+                  />
+                ) : null}
+
+                <SettingsSection title={gt("Advanced")}>
+                  <SettingsRow
+                    id={searchableSetting("provider-health-check-interval").id}
+                    title={
+                      <span className="inline-flex items-center gap-1.5">
+                        {searchableSetting("provider-health-check-interval").title}
+                        <PolicyTooltip>
+                          {gt(
+                            "This interval is configured here, then the shared Background activity policy decides whether provider probes may run when the timer fires. Custom intervals appear as Advanced in Maintenance settings.",
+                          )}
+                        </PolicyTooltip>
+                      </span>
+                    }
+                    description={gt(
+                      "Refresh provider status, versions, and models in the background. Set to 0 to disable.",
+                    )}
+                    resetAction={
+                      providerHealthRefreshIntervalSeconds !==
+                      defaultProviderHealthRefreshIntervalSeconds ? (
+                        <span
+                          inert={!canWriteSettings}
+                          className={!canWriteSettings ? "opacity-50" : undefined}
+                        >
+                          <SettingResetButton
+                            ariaLabel={gt("Reset provider health check interval to default")}
+                            onClick={() =>
+                              updateSettings(
+                                backgroundActivityOverrideSettings(
+                                  settings.backgroundActivity,
+                                  resolvedBackgroundActivity,
+                                  { providerHealthRefreshInterval: undefined },
+                                ),
+                              )
+                            }
+                          />
+                        </span>
+                      ) : null
+                    }
+                    control={
+                      <div
                         inert={!canWriteSettings}
-                        className={!canWriteSettings ? "opacity-50" : undefined}
+                        aria-disabled={!canWriteSettings || undefined}
+                        className={cn(
+                          "flex shrink-0 items-center gap-2",
+                          !canWriteSettings && "opacity-50 select-none",
+                        )}
                       >
-                        <SettingResetButton
-                          ariaLabel={gt("Reset provider health check interval to default")}
-                          onClick={() =>
+                        <IntervalSecondsField
+                          labels={{
+                            decrease: gt("Decrease provider health check interval"),
+                            input: gt("Provider health check interval in seconds"),
+                            increase: gt("Increase provider health check interval"),
+                          }}
+                          value={providerHealthRefreshIntervalSeconds}
+                          min={0}
+                          step={PROVIDER_HEALTH_INTERVAL_STEP_SECONDS}
+                          onCommit={(seconds, options) =>
                             updateSettings(
                               backgroundActivityOverrideSettings(
                                 settings.backgroundActivity,
                                 resolvedBackgroundActivity,
-                                { providerHealthRefreshInterval: undefined },
+                                { providerHealthRefreshInterval: Duration.seconds(seconds) },
                               ),
+                              options,
                             )
                           }
                         />
-                      </span>
-                    ) : null
-                  }
-                  control={
-                    <div
-                      inert={!canWriteSettings}
-                      aria-disabled={!canWriteSettings || undefined}
-                      className={cn(
-                        "flex shrink-0 items-center gap-2",
-                        !canWriteSettings && "opacity-50 select-none",
-                      )}
-                    >
-                      <IntervalSecondsField
-                        labels={{
-                          decrease: gt("Decrease provider health check interval"),
-                          input: gt("Provider health check interval in seconds"),
-                          increase: gt("Increase provider health check interval"),
-                        }}
-                        value={providerHealthRefreshIntervalSeconds}
-                        min={0}
-                        step={PROVIDER_HEALTH_INTERVAL_STEP_SECONDS}
-                        onCommit={(seconds, options) =>
-                          updateSettings(
-                            backgroundActivityOverrideSettings(
-                              settings.backgroundActivity,
-                              resolvedBackgroundActivity,
-                              { providerHealthRefreshInterval: Duration.seconds(seconds) },
-                            ),
-                            options,
-                          )
-                        }
-                      />
-                      <span className="text-xs text-muted-foreground">
-                        <T>seconds</T>
-                      </span>
-                    </div>
-                  }
-                />
-                <CompactIdleThreadsRow />
-              </SettingsSection>
-            </div>
-          </CollapsiblePanel>
-        </div>
-      </Collapsible>
+                        <span className="text-xs text-muted-foreground">
+                          <T>seconds</T>
+                        </span>
+                      </div>
+                    }
+                  />
+                  <CompactIdleThreadsRow />
+                </SettingsSection>
+              </div>
+            </CollapsiblePanel>
+          </div>
+        </Collapsible>
+      </>
+    );
+  };
 
+  return (
+    <>
+      {renderCurrentView()}
       {renderAddInstanceDialog()}
     </>
   );

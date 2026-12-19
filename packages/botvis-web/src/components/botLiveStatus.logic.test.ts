@@ -636,10 +636,10 @@ describe("botLiveStatus.logic", () => {
       id: `botvis:conv:${silentConvId}`,
       title: "7 台服务器巡检",
       latestRun: {
-        id: "run-silent" as NonNullable<EnvironmentThreadShell["latestRun"]>["id"],
+        runId: "run-silent" as NonNullable<EnvironmentThreadShell["latestRun"]>["runId"],
         status: "completed",
         completedAt: "2026-12-08T03:05:58.000Z",
-      } as EnvironmentThreadShell["latestRun"],
+      } as NonNullable<EnvironmentThreadShell["latestRun"]>,
       lastVisitedAt: null,
     });
     const silentRunningThread = makeBotThread({
@@ -698,5 +698,50 @@ describe("botLiveStatus.logic", () => {
         silentConversationIds: silentSet,
       }),
     ).toBe(silentConvId);
+
+    // Pending confirmation conversations suppress unread completion and surface as attention.
+    const mergedWithConfirm = mergeBotsWithLiveThreads({
+      bots: [
+        makeBot({
+          id: "bot-1",
+          name: "Confirm Bot",
+          pendingConfirmations: 1,
+          pendingConfirmationConversationIds: ["conv-confirm"],
+          lastCompletedAt: "2026-12-08T03:00:00.000Z",
+          hasUnreadCompletion: false,
+        }),
+      ],
+      conversations: [{ id: "conv-confirm", botId: "bot-1", title: "确认项目" }],
+      threads: [
+        makeBotThread({
+          id: "botvis:conv:conv-confirm",
+          title: "确认项目",
+          latestRun: {
+            runId: "run-confirm" as NonNullable<EnvironmentThreadShell["latestRun"]>["runId"],
+            status: "completed",
+            completedAt: "2026-12-08T03:05:00.000Z",
+          } as NonNullable<EnvironmentThreadShell["latestRun"]>,
+        }),
+      ],
+    });
+    expect(mergedWithConfirm[0]?.hasUnreadCompletion).toBe(false);
+    expect(
+      resolveConversationTabStatusMap({
+        threads: [],
+        pendingConfirmationConversationIds: new Set(["conv-confirm"]),
+      }).get("conv-confirm"),
+    ).toBe("attention");
+    expect(
+      resolveActiveConversationForBot({
+        botId: "bot-1",
+        conversations: [
+          { id: "conv-main", botId: "bot-1" },
+          { id: "conv-confirm", botId: "bot-1" },
+        ],
+        threads: [],
+        currentConversationId: "conv-main",
+        pendingConfirmationConversationIds: new Set(["conv-confirm"]),
+      }),
+    ).toBe("conv-confirm");
   });
 });

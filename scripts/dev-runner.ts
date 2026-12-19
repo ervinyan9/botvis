@@ -332,13 +332,36 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
   };
 
   const path = yield* Path.Path;
-  // The server stores an explicit home's state in userdata, which for ~/.t3 is the live
-  // install. Left implicit, dev state goes to ~/.t3/dev.
-  const isLiveHome = resolvedBaseDir === path.join(yield* HostProcess.HomeDirectory, ".t3");
+  const homeDir = yield* HostProcess.HomeDirectory;
+  const liveT3Home = path.join(homeDir, ".t3");
+  const liveBotvisHome = path.join(homeDir, ".botvis");
+  // The server stores an explicit home's state in userdata, which for ~/.t3 or ~/.botvis is the
+  // live install. Left implicit, dev state goes to the isolated dev subdirectory.
+  const isLiveHome = resolvedBaseDir === liveT3Home || resolvedBaseDir === liveBotvisHome;
   if (configuredBaseDir !== undefined && !isLiveHome) {
     output.T3CODE_HOME = resolvedBaseDir;
+    output.BOTVIS_HOME = resolvedBaseDir;
+    output.BOTVIS_DATA_DIR = resolvedBaseDir;
+    delete output.BOTVIS_HOME_DIR;
+    delete output.UPCOMPUTER_HOME;
   } else {
     delete output.T3CODE_HOME;
+    delete output.BOTVIS_HOME;
+    delete output.BOTVIS_HOME_DIR;
+    delete output.UPCOMPUTER_HOME;
+    // Never let an inherited desktop or .env BOTVIS_DATA_DIR pointing at ~/.botvis hijack dev.
+    const rawBotvisDataDir = output.BOTVIS_DATA_DIR?.trim();
+    if (rawBotvisDataDir) {
+      const expandedBotvisDataDir =
+        rawBotvisDataDir === "~"
+          ? homeDir
+          : rawBotvisDataDir.startsWith("~/") || rawBotvisDataDir.startsWith("~\\")
+            ? path.join(homeDir, rawBotvisDataDir.slice(2))
+            : rawBotvisDataDir;
+      if (path.resolve(expandedBotvisDataDir) === liveBotvisHome) {
+        delete output.BOTVIS_DATA_DIR;
+      }
+    }
   }
 
   // Managed T3 service shells leak launcher variables that make dev servers fail version checks.

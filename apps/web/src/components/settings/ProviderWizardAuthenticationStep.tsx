@@ -56,7 +56,8 @@ export function ProviderWizardAuthenticationStep({
   const signedIn =
     provider?.auth.status === "authenticated" ||
     (provider?.auth.status === "unknown" && auth?.phase === "succeeded");
-  const isPreparingProvider = provider === undefined && !query.error;
+  const isPreparingProvider =
+    (provider === undefined || (provider.statusPending === true && !signedIn)) && !query.error;
   const isDiscovering =
     isPreparingProvider ||
     (provider?.driver === "acpRegistry" &&
@@ -87,7 +88,7 @@ export function ProviderWizardAuthenticationStep({
           </div>
         ) : null}
         <SettingsGroup variant="plain">
-          {driver === "antigravity" && provider ? (
+          {!isPreparingProvider && driver === "antigravity" && provider ? (
             <ProviderSetupSection
               environmentId={environmentId}
               environmentLabel={environmentLabel}
@@ -100,7 +101,24 @@ export function ProviderWizardAuthenticationStep({
               hideHealthyRuntimeControls
               onEnable={() => {}}
             />
-          ) : provider && (canAuthenticate || signedIn) ? (
+          ) : !isPreparingProvider &&
+            provider &&
+            driver &&
+            CLI_GUIDED_DRIVERS.has(driver) &&
+            !canAuthenticate ? (
+            <ProviderCliSetupSection
+              environmentId={environmentId}
+              instanceId={instanceId}
+              driver={provider.driver}
+              providerLabel={providerLabel}
+              provider={provider}
+              binaryPath={binaryPath}
+              settings={settings}
+              readOnly={false}
+              autoStartSignIn
+              showCodexQuickAuth={false}
+            />
+          ) : !isPreparingProvider && provider && (canAuthenticate || signedIn) ? (
             <ProviderAuthenticationSection
               environmentId={environmentId}
               environmentLabel={environmentLabel}
@@ -113,17 +131,6 @@ export function ProviderWizardAuthenticationStep({
                   canAuthenticate: canAuthenticate || Boolean(provider.setup?.canAuthenticate),
                 },
               }}
-              readOnly={false}
-            />
-          ) : provider && driver && CLI_GUIDED_DRIVERS.has(driver) ? (
-            <ProviderCliSetupSection
-              environmentId={environmentId}
-              instanceId={instanceId}
-              driver={provider.driver}
-              providerLabel={providerLabel}
-              provider={provider}
-              binaryPath={binaryPath}
-              settings={settings}
               readOnly={false}
             />
           ) : (

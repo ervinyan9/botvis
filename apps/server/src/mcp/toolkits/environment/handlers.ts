@@ -26,7 +26,9 @@ function settingsFailure(error: ServerSettingsError): OrchestratorMcpFailure {
 export function preferences(settings: ServerSettings) {
   const {
     defaultModelSelection,
+    defaultModelAccountMode,
     fallbackModelSelection,
+    fallbackModelAccountMode,
     textGenerationModelSelection,
     defaultRuntimeMode,
     defaultThreadEnvMode,
@@ -65,7 +67,9 @@ export function preferences(settings: ServerSettings) {
   const characters = Array.from(sourceControlWritingStyle.customInstructions);
   return {
     defaultModelSelection,
+    defaultModelAccountMode,
     fallbackModelSelection,
+    fallbackModelAccountMode,
     textGenerationModelSelection,
     defaultRuntimeMode,
     defaultThreadEnvMode,

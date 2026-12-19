@@ -234,6 +234,7 @@ export function countBotBadges<
     readonly enabled?: boolean;
     readonly approvals: number;
     readonly needsAction: number;
+    readonly pendingConfirmations?: number | undefined;
     readonly running: number;
     readonly waiting: number;
   },
@@ -243,8 +244,9 @@ export function countBotBadges<
   let unread = 0;
   for (const bot of bots) {
     if (bot.enabled === false) continue;
-    if (bot.approvals > 0 || bot.needsAction > 0) pendingApproval++;
-    else if (bot.running > 0 || bot.waiting > 0) running++;
+    if (bot.approvals > 0 || bot.needsAction > 0 || (bot.pendingConfirmations ?? 0) > 0) {
+      pendingApproval++;
+    } else if (bot.running > 0 || bot.waiting > 0) running++;
     else if (isUnread(bot)) unread++;
   }
   return { pendingApproval, running, unread };

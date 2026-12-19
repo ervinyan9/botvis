@@ -102,6 +102,7 @@ export function ProviderInlineSetupTerminal({
   serverConfig,
   command,
   kind,
+  autoFocus = false,
   onCommandFinished,
   onClose,
 }: {
@@ -112,6 +113,7 @@ export function ProviderInlineSetupTerminal({
   readonly serverConfig: Omit<ServerConfig, "providers">;
   readonly command: string;
   readonly kind: "install" | "signIn";
+  readonly autoFocus?: boolean;
   readonly onCommandFinished: () => void;
   readonly onClose: () => void;
 }) {
@@ -265,7 +267,7 @@ export function ProviderInlineSetupTerminal({
       }
       showTerminal={terminalReady}
       onSessionExited={onCommandFinished}
-      autoFocus={false}
+      autoFocus={autoFocus}
     />
   );
 }
@@ -381,6 +383,18 @@ export function ManagedCliQuickInstallButton({
   );
 }
 
+function readConfiguredHomePath(config: unknown): string | null {
+  if (config === null || typeof config !== "object") return null;
+  const record = config as Record<string, unknown>;
+  for (const key of ["shadowHomePath", "homePath"]) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim().length > 0) {
+      return value.trim();
+    }
+  }
+  return null;
+}
+
 /**
  * Full CLI Runtime & Account Sign-In control shown inside a provider's Account & Authentication
  * subpage (and optionally category header) so users can always install/update the underlying CLI
@@ -398,6 +412,8 @@ export function ProviderCliSetupSection({
   onRunUpdate,
   isUpdating = false,
   showSignInRow = true,
+  autoStartSignIn = false,
+  showCodexQuickAuth = true,
 }: {
   readonly environmentId: EnvironmentId;
   readonly instanceId: ProviderInstanceId;
@@ -410,6 +426,8 @@ export function ProviderCliSetupSection({
   readonly onRunUpdate?: (() => void) | undefined;
   readonly isUpdating?: boolean;
   readonly showSignInRow?: boolean;
+  readonly autoStartSignIn?: boolean;
+  readonly showCodexQuickAuth?: boolean;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -438,6 +456,7 @@ export function ProviderCliSetupSection({
   const [pendingAction, setPendingAction] = useState(false);
   const [installError, setInstallError] = useState<string | null>(null);
   const [terminalSession, setTerminalSession] = useState<CliTerminalSession | null>(null);
+  const [dismissedAutoSignIn, setDismissedAutoSignIn] = useState(false);
   const [codexAuthMode, setCodexAuthMode] = useState<CodexInstanceQuickAuthMode | null>(null);
 
   const platformOs = serverConfig?.environment.platform.os ?? "darwin";
@@ -451,6 +470,23 @@ export function ProviderCliSetupSection({
     provider && showSignInRow ? resolveProviderSignInCommand(provider, settings, platformOs) : null;
   const isUnauthenticated = provider?.auth.status === "unauthenticated";
   const isAuthenticated = provider?.auth.status === "authenticated";
+  const configuredHomePath = readConfiguredHomePath(settings.providerInstances[instanceId]?.config);
+  const autoTerminalSession: CliTerminalSession | null =
+    autoStartSignIn &&
+    !dismissedAutoSignIn &&
+    !readOnly &&
+    installed &&
+    !isAuthenticated &&
+    signInCommand !== null &&
+    canOperateTerminal &&
+    serverConfig
+      ? {
+          command: signInCommand,
+          kind: "signIn",
+          label: gt("Sign in to {provider}", { provider: providerLabel }),
+        }
+      : null;
+  const activeTerminalSession = terminalSession ?? autoTerminalSession;
 
   const prevPhaseRef = useRef<ProviderInstallState["phase"] | undefined>(undefined);
   const handleInstallCompleted = useEffectEvent(() => {
@@ -491,7 +527,8 @@ export function ProviderCliSetupSection({
     }
   }
 
-  const supportsCodexQuickAuth = driver === "codex" && !readOnly && canManageProviders;
+  const supportsCodexQuickAuth =
+    showCodexQuickAuth && driver === "codex" && !readOnly && canManageProviders;
   const showRuntimeRow =
     managedSupported || !installed || onRunUpdate !== undefined || nativeInstallCommand !== null;
   const showCliSignInRow = showSignInRow && (signInCommand !== null || supportsCodexQuickAuth);
@@ -666,6 +703,11 @@ export function ProviderCliSetupSection({
                     )
                   : gt("Run CLI login to connect or refresh this account.")
           }
+          status={
+            configuredHomePath ? (
+              <span className="font-mono text-2xs text-muted-foreground">{configuredHomePath}</span>
+            ) : undefined
+          }
           control={
             <div className="flex flex-wrap items-center justify-end gap-1.5">
               {signInCommand !== null ? (
@@ -677,6 +719,7 @@ export function ProviderCliSetupSection({
                     disabled={readOnly || !installed}
                     onClick={() => {
                       setCodexAuthMode(null);
+                      setDismissedAutoSignIn(false);
                       setTerminalSession({
                         command: signInCommand,
                         kind: "signIn",
@@ -756,22 +799,24 @@ export function ProviderCliSetupSection({
         </div>
       ) : null}
 
-      {terminalSession && serverConfig ? (
+      {activeTerminalSession && serverConfig ? (
         <div className="px-3 pb-3 sm:px-4">
           <ProviderInlineSetupTerminal
-            key={`${environmentId}:${instanceId}:${terminalSession.command}`}
+            key={`${environmentId}:${instanceId}:${activeTerminalSession.command}`}
             environmentId={environmentId}
             instanceId={instanceId}
             driver={driver}
             providerLabel={providerLabel}
             serverConfig={serverConfig}
-            command={terminalSession.command}
-            kind={terminalSession.kind}
+            command={activeTerminalSession.command}
+            kind={activeTerminalSession.kind}
+            autoFocus={autoStartSignIn}
             onCommandFinished={() => {
               void refreshProviders({ environmentId, input: { instanceId } });
             }}
             onClose={() => {
               setTerminalSession(null);
+              setDismissedAutoSignIn(true);
               void refreshProviders({ environmentId, input: { instanceId } });
             }}
           />

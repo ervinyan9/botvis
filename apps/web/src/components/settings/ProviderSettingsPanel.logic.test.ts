@@ -14,6 +14,7 @@ import {
   buildDefaultAgentModelSelectionForInstance,
   buildDefaultModelSelectionOverridePatch,
   buildDefaultRuntimeModeOverridePatch,
+  buildFallbackAgentSelectionForDriver,
   buildProviderInstanceOverridePatch,
   resolveEffectiveDefaultAgentDriver,
   resolveRemoteOperateAccess,
@@ -289,6 +290,50 @@ describe("default agent settings helpers", () => {
     expect(fallback).toEqual({
       instanceId: antigravitySecondaryId,
       model: "antigravity-default-model",
+    });
+  });
+
+  it("picks non-conflicting secondary default agent selections across drivers and accounts", () => {
+    // Same driver as primary when primary uses auto-switch -> blocked.
+    expect(
+      buildFallbackAgentSelectionForDriver({
+        driver: antigravityDriver,
+        primarySelection: { instanceId: antigravityId, model: "antigravity-default-model" },
+        primaryDriver: antigravityDriver,
+        primaryAccountMode: "auto",
+        settings: baseSettings,
+        serverProviders: providers,
+      }),
+    ).toBeNull();
+
+    // Same driver as primary when primary is pinned to a specific account -> picks distinct second account in manual mode.
+    expect(
+      buildFallbackAgentSelectionForDriver({
+        driver: antigravityDriver,
+        primarySelection: { instanceId: antigravityId, model: "antigravity-default-model" },
+        primaryDriver: antigravityDriver,
+        primaryAccountMode: "manual",
+        settings: baseSettings,
+        serverProviders: providers,
+      }),
+    ).toEqual({
+      selection: { instanceId: antigravitySecondaryId, model: "antigravity-default-model" },
+      accountMode: "manual",
+    });
+
+    // Different driver from primary -> allowed with auto-switch mode.
+    expect(
+      buildFallbackAgentSelectionForDriver({
+        driver: claudeDriver,
+        primarySelection: { instanceId: antigravityId, model: "antigravity-default-model" },
+        primaryDriver: antigravityDriver,
+        primaryAccountMode: "auto",
+        settings: baseSettings,
+        serverProviders: providers,
+      }),
+    ).toEqual({
+      selection: { instanceId: claudeId, model: "claudeAgent-default-model" },
+      accountMode: "auto",
     });
   });
 

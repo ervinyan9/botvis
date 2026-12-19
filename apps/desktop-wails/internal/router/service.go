@@ -868,6 +868,8 @@ func (s *Service) ListBotRoster(ctx context.Context) ([]domain.BotRosterItem, er
 		}
 
 		var waitingCount int
+		var pendingConfirmations int
+		var pendingConfirmationConvIDs []string
 		var lastMessagePreview *string
 		var lastMessageAt *string
 		if stats, ok := convStatsByBot[bot.ID]; ok {
@@ -875,6 +877,8 @@ func (s *Service) ListBotRoster(ctx context.Context) ([]domain.BotRosterItem, er
 				runningCount = stats.streamingCount
 			}
 			waitingCount = stats.waitingCount
+			pendingConfirmations = stats.pendingConfirmationCount
+			pendingConfirmationConvIDs = stats.pendingConfirmationConvIDs
 			lastMessagePreview = stats.lastMessagePreview
 			lastMessageAt = stats.lastMessageAt
 			if stats.lastCompletedAt != nil {
@@ -885,22 +889,25 @@ func (s *Service) ListBotRoster(ctx context.Context) ([]domain.BotRosterItem, er
 		effectiveReadAt := effectiveBotReadAt(watermarks, bot.ID)
 		hasUnreadCompletion := runningCount == 0 &&
 			waitingCount == 0 &&
+			pendingConfirmations == 0 &&
 			lastCompletedAt != nil &&
 			isISOTimestampAfter(*lastCompletedAt, effectiveReadAt)
 
 		roster = append(roster, domain.BotRosterItem{
-			BotProfile:          bot,
-			Unread:              unread,
-			NeedsAction:         needsAction,
-			Approvals:           approvalsCount,
-			Running:             runningCount,
-			Waiting:             waitingCount,
-			LastRunStatus:       lastRunStatus,
-			LastMessagePreview:  lastMessagePreview,
-			LastMessageAt:       lastMessageAt,
-			LastCompletedAt:     lastCompletedAt,
-			LastReadAt:          effectiveReadAt,
-			HasUnreadCompletion: hasUnreadCompletion,
+			BotProfile:                         bot,
+			Unread:                             unread,
+			NeedsAction:                        needsAction,
+			Approvals:                          approvalsCount,
+			PendingConfirmations:               pendingConfirmations,
+			PendingConfirmationConversationIDs: pendingConfirmationConvIDs,
+			Running:                            runningCount,
+			Waiting:                            waitingCount,
+			LastRunStatus:                      lastRunStatus,
+			LastMessagePreview:                 lastMessagePreview,
+			LastMessageAt:                      lastMessageAt,
+			LastCompletedAt:                    lastCompletedAt,
+			LastReadAt:                         effectiveReadAt,
+			HasUnreadCompletion:                hasUnreadCompletion,
 		})
 	}
 
@@ -908,11 +915,45 @@ func (s *Service) ListBotRoster(ctx context.Context) ([]domain.BotRosterItem, er
 }
 
 type botConversationRosterStats struct {
-	streamingCount     int
-	waitingCount       int
-	lastMessagePreview *string
-	lastMessageAt      *string
-	lastCompletedAt    *string
+	streamingCount             int
+	waitingCount               int
+	pendingConfirmationCount   int
+	pendingConfirmationConvIDs []string
+	lastMessagePreview         *string
+	lastMessageAt              *string
+	lastCompletedAt            *string
+}
+
+func hasPendingChoiceCardMeta(meta map[string]any) bool {
+	if meta == nil {
+		return false
+	}
+	card, ok := meta["choiceCard"].(map[string]any)
+	return ok && card != nil
+}
+
+func hasPendingProjectActionMeta(meta map[string]any) bool {
+	if meta == nil {
+		return false
+	}
+	action, ok := meta["projectAction"].(map[string]any)
+	if !ok || action == nil {
+		return false
+	}
+	status, _ := action["status"].(string)
+	return status == "pending"
+}
+
+func hasPendingQuickCommandProposalMeta(meta map[string]any) bool {
+	if meta == nil {
+		return false
+	}
+	proposal, ok := meta["quickCommandProposal"].(map[string]any)
+	if !ok || proposal == nil {
+		return false
+	}
+	status, _ := proposal["status"].(string)
+	return status == "pending"
 }
 
 var (
@@ -1144,10 +1185,27 @@ func (s *Service) loadBotConversationRosterStats(ctx context.Context, silentConv
 			if len(msgs) == 0 {
 				continue
 			}
-			for _, m := range msgs {
+
+			_, isStreaming := streamingConvs[conv.id]
+			_, isPending := pendingConvs[conv.id]
+			convNeedsConfirm := false
+
+			for idx, m := range msgs {
 				var meta map[string]any
 				_ = json.Unmarshal([]byte(m.metadata), &meta)
 				status, _ := meta["status"].(string)
+
+				if !isStreaming && !isPending && !convNeedsConfirm && m.senderType != "user" {
+					if idx == 0 &&
+						status != "pending" &&
+						status != "queued" &&
+						status != "streaming" &&
+						hasPendingChoiceCardMeta(meta) {
+						convNeedsConfirm = true
+					} else if hasPendingProjectActionMeta(meta) || hasPendingQuickCommandProposalMeta(meta) {
+						convNeedsConfirm = true
+					}
+				}
 
 				if stats.lastMessagePreview == nil &&
 					m.senderType != "system" &&
@@ -1178,7 +1236,11 @@ func (s *Service) loadBotConversationRosterStats(ctx context.Context, silentConv
 					status != "streaming" &&
 					status != "cancelled" &&
 					status != "steered" {
-					if formatBotRosterPreview(m.content, 96) != "" || status == "failed" {
+					if formatBotRosterPreview(m.content, 96) != "" ||
+						status == "failed" ||
+						hasPendingChoiceCardMeta(meta) ||
+						hasPendingProjectActionMeta(meta) ||
+						hasPendingQuickCommandProposalMeta(meta) {
 						completedAt := m.createdAt
 						if proc, ok := meta["process"].(map[string]any); ok {
 							if procDone, ok := proc["completedAt"].(string); ok && isValidISOTimestamp(procDone) {
@@ -1191,6 +1253,11 @@ func (s *Service) loadBotConversationRosterStats(ctx context.Context, silentConv
 						}
 					}
 				}
+			}
+
+			if convNeedsConfirm {
+				stats.pendingConfirmationCount++
+				stats.pendingConfirmationConvIDs = append(stats.pendingConfirmationConvIDs, conv.id)
 			}
 		}
 

@@ -77,7 +77,6 @@ import {
   sortDiscoveredLocalAccounts,
   useDiscoveredLocalAccounts,
 } from "./DiscoveredLocalAccountsSection";
-import { MultipleAccountsNote } from "./MultipleAccountsNote";
 import { ProviderEnvironmentSection } from "./ProviderInstanceCard";
 import { useSecretSources } from "./SecretSourceInput";
 
@@ -92,6 +91,8 @@ const GUIDED_SIGN_IN_DRIVERS = new Set<string>([
   "grok",
   "kiro",
 ]);
+// Drivers whose new accounts auto-isolate their CLI home directory and sign in directly via CLI.
+const DIRECT_CLI_SIGN_IN_DRIVERS = new Set<string>(["codex", "claudeAgent"]);
 const DEFAULT_DRIVER_OPTION = providerClients.definitions[0]!;
 const DRIVER_OPTIONS = providerClients.definitions.filter(
   (option) => option.driverKind !== ACP_REGISTRY_DRIVER_KIND,
@@ -258,7 +259,8 @@ export function AddProviderInstanceDialog({
 
   const configDraft = configByDriver[driver] ?? EMPTY_CONFIG_DRAFT;
   const isLocalAcp = isAcpRegistry && isManualAcpConfiguration && configDraft.source === "local";
-  const hasConfigStep = !isAcpRegistry && driverSettingsFields.length > 0;
+  const hasConfigStep =
+    !isAcpRegistry && !DIRECT_CLI_SIGN_IN_DRIVERS.has(driver) && driverSettingsFields.length > 0;
   const localCommandPath =
     typeof configDraft.commandPath === "string" ? configDraft.commandPath.trim() : "";
   const manualAgentId = typeof configDraft.agentId === "string" ? configDraft.agentId.trim() : "";
@@ -954,12 +956,6 @@ export function AddProviderInstanceDialog({
                       onClearAll={resetJsonImport}
                     />
                   ) : null}
-                </div>
-              ) : null}
-
-              {wizardStep === 0 ? (
-                <div className="pt-3 empty:hidden">
-                  <MultipleAccountsNote environmentId={environmentId} driver={driver} />
                 </div>
               ) : null}
 

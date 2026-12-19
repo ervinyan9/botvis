@@ -96,16 +96,18 @@ function formatLocalizedRelativeTime(iso: string | null | undefined, locale: "en
 
 function SessionStatusBadge({
   status,
+  needsConfirmation = false,
   t,
 }: {
   readonly status: BotSidebarStatusKind;
+  readonly needsConfirmation?: boolean | undefined;
   readonly t: (en: string, zh: string) => string;
 }) {
   if (status === "attention") {
     return (
       <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/14 px-2 py-0.5 text-[10.5px] font-medium text-amber-700 dark:text-amber-300">
         <span aria-hidden="true" className="size-1.5 rounded-full bg-amber-500" />
-        <span>{t("Needs action", "待处理")}</span>
+        <span>{needsConfirmation ? t("To confirm", "待确认") : t("Needs action", "待处理")}</span>
       </span>
     );
   }
@@ -270,7 +272,11 @@ function SessionRow({
               </span>
             ) : null}
           </div>
-          <SessionStatusBadge status={item.status} t={t} />
+          <SessionStatusBadge
+            status={item.status}
+            needsConfirmation={item.needsConfirmation}
+            t={t}
+          />
         </div>
 
         <p

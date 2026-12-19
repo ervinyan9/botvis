@@ -884,6 +884,23 @@ export class BotvisControlPlane {
     const bot = this.store.getBot(botId);
     const title = proposal.title.trim().slice(0, 96) || "Project Operation";
     const description = proposal.taskPrompt.trim() || proposal.title.trim();
+    const proposalExec = proposal.executorSpec;
+    const requestedExecutorSpec =
+      proposalExec &&
+      (proposalExec.instanceId?.trim() ||
+        proposalExec.provider?.trim() ||
+        proposalExec.model?.trim())
+        ? {
+            ...(proposalExec.instanceId?.trim()
+              ? { instanceId: proposalExec.instanceId.trim() }
+              : {}),
+            ...(proposalExec.provider?.trim() ? { provider: proposalExec.provider.trim() } : {}),
+            ...(proposalExec.model?.trim() ? { model: proposalExec.model.trim() } : {}),
+            ...(proposalExec.modelOptions && proposalExec.modelOptions.length > 0
+              ? { modelOptions: proposalExec.modelOptions }
+              : {}),
+          }
+        : undefined;
     const childTasks: Task[] = [];
     const dispatchTargets: Array<{
       readonly task: Task;
@@ -909,6 +926,7 @@ export class BotvisControlPlane {
           executionMode: "single_session",
           targetCount: 1,
           confirmedProjectIds: [primary.id],
+          ...(requestedExecutorSpec ? { requestedExecutorSpec } : {}),
           targetProjects: [
             {
               id: primary.id,
@@ -955,6 +973,7 @@ export class BotvisControlPlane {
           targetCount: selectedProjects.length,
           targetConversationId: targetConversation.id,
           confirmedProjectIds: selectedProjects.map((p) => p.id),
+          ...(requestedExecutorSpec ? { requestedExecutorSpec } : {}),
           targetProjects: selectedProjects.map((p) => ({
             id: p.id,
             name: p.name,
@@ -995,6 +1014,7 @@ export class BotvisControlPlane {
           executionMode: "per_project",
           targetCount: selectedProjects.length,
           confirmedProjectIds: selectedProjects.map((p) => p.id),
+          ...(requestedExecutorSpec ? { requestedExecutorSpec } : {}),
         },
       });
       for (const target of selectedProjects) {
@@ -1011,6 +1031,7 @@ export class BotvisControlPlane {
             sourceMessageId: messageId,
             executionMode: "per_project",
             projectName: target.name,
+            ...(requestedExecutorSpec ? { requestedExecutorSpec } : {}),
           },
         });
         childTasks.push(child);

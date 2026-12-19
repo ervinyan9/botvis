@@ -958,4 +958,33 @@ describe("EnvironmentProviderSettings default agent", () => {
       defaultModelSelection: null,
     });
   });
+
+  it("keeps AddProviderInstanceDialog on the sign-in step when creating navigates to the new instance", async () => {
+    await setup();
+    await setProviders([provider()]);
+    await using screen = await render(panel());
+
+    await userEvent.click(screen.getByRole("button", { name: "Add provider" }).first());
+    await expect.element(page.getByRole("button", { name: "Continue to sign-in" })).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Continue to sign-in" }));
+
+    await vi.waitFor(() =>
+      expect(state.mutateProviderInstance).toHaveBeenCalledWith({
+        operation: "create",
+        instanceId: ProviderInstanceId.make("codex_2"),
+        instance: {
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          displayName: "Codex",
+          config: { setupMode: "existing" },
+        },
+      }),
+    );
+
+    // The dialog must stay mounted on step 2 (Sign in) instead of remounting back to step 1.
+    await expect
+      .element(page.getByRole("button", { name: "Continue to sign-in" }))
+      .not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Skip for now" })).toBeVisible();
+  });
 });

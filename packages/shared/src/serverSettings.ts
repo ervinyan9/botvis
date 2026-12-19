@@ -30,6 +30,7 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import { deepMerge } from "./Struct.ts";
+import { checkPrimaryFallbackConflict } from "./fallbackModelConflict.ts";
 import { fromLenientJson } from "./schemaJson.ts";
 import { createModelSelection, readCustomModelEntries } from "./model.ts";
 import {
@@ -649,8 +650,14 @@ export function applyServerSettingsPatch(
     ...(patch.defaultModelSelection !== undefined
       ? { defaultModelSelection: patch.defaultModelSelection }
       : {}),
+    ...(patch.defaultModelAccountMode !== undefined
+      ? { defaultModelAccountMode: patch.defaultModelAccountMode }
+      : {}),
     ...(patch.fallbackModelSelection !== undefined
       ? { fallbackModelSelection: patch.fallbackModelSelection }
+      : {}),
+    ...(patch.fallbackModelAccountMode !== undefined
+      ? { fallbackModelAccountMode: patch.fallbackModelAccountMode }
       : {}),
     ...(patch.speechPostProcessingModelSelection !== undefined
       ? { speechPostProcessingModelSelection: patch.speechPostProcessingModelSelection }
@@ -697,6 +704,39 @@ export function applyServerSettingsPatch(
     ...(automaticGitFetchInterval !== undefined ? { automaticGitFetchInterval } : {}),
     ...(providerHealthRefreshInterval !== undefined ? { providerHealthRefreshInterval } : {}),
   };
+  const primaryFallbackConflict = checkPrimaryFallbackConflict({
+    primary: {
+      selection: nextWithReplacementsBase.defaultModelSelection,
+      accountMode: nextWithReplacementsBase.defaultModelAccountMode,
+    },
+    fallback: {
+      selection: nextWithReplacementsBase.fallbackModelSelection,
+      accountMode: nextWithReplacementsBase.fallbackModelAccountMode,
+    },
+    providerInstances: nextWithReplacementsBase.providerInstances,
+  });
+  const conflictResolvedFallback =
+    primaryFallbackConflict === null
+      ? {}
+      : patch.defaultModelSelection !== undefined || patch.defaultModelAccountMode !== undefined
+        ? { fallbackModelSelection: null }
+        : {
+            fallbackModelSelection:
+              checkPrimaryFallbackConflict({
+                primary: {
+                  selection: nextWithReplacementsBase.defaultModelSelection,
+                  accountMode: nextWithReplacementsBase.defaultModelAccountMode,
+                },
+                fallback: {
+                  selection: current.fallbackModelSelection,
+                  accountMode: current.fallbackModelAccountMode,
+                },
+                providerInstances: nextWithReplacementsBase.providerInstances,
+              }) === null
+                ? current.fallbackModelSelection
+                : null,
+            fallbackModelAccountMode: current.fallbackModelAccountMode,
+          };
   const normalizedBackgroundActivity = normalizeBackgroundActivitySettings(
     nextWithReplacementsBase.backgroundActivity,
   );
@@ -706,6 +746,7 @@ export function applyServerSettingsPatch(
   const nextWithReplacements = {
     ...withIdleCompaction(nextWithReplacementsBase, patchedIdleCompaction(current, patch)),
     ...deriveLegacyProjectOverrides(nextWithReplacementsBase),
+    ...conflictResolvedFallback,
     backgroundActivity: normalizedBackgroundActivity,
     automaticGitFetchInterval: resolvedBackgroundActivity.automaticGitFetchInterval,
     providerHealthRefreshInterval: resolvedBackgroundActivity.providerHealthRefreshInterval,

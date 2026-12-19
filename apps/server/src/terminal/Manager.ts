@@ -38,6 +38,7 @@ import {
   ClaudeSettings,
   CodexSettings,
   ProviderInstanceId,
+  isIsolatedProviderLocalConfigDirName,
 } from "@t3tools/contracts";
 import { makeKeyedCoalescingWorker } from "@t3tools/shared/KeyedCoalescingWorker";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -1708,6 +1709,7 @@ export const resolveProviderInstanceTerminalEnvironment = Effect.fn(
   readonly deriveProviderInstanceConfigMap: typeof deriveProviderInstanceConfigMap;
   readonly serverSettings: ServerSettings.ServerSettingsService["Service"];
   readonly path: Path.Path;
+  readonly fileSystem?: FileSystem.FileSystem;
   readonly rawProviderInstanceId: string;
   readonly env: Record<string, string> | undefined;
 }) {
@@ -1721,14 +1723,17 @@ export const resolveProviderInstanceTerminalEnvironment = Effect.fn(
   }
 
   let resolved = yield* mergeProviderInstanceEnvironment(instance.environment, input.env ?? {});
+  let isolatedHomeCandidate: string | undefined;
   if (instance.driver === "codex") {
     const config = decodeCodexSettings(instance.config ?? {});
     if (Option.isSome(config)) {
       const layout = yield* resolveCodexHomeLayout(config.value).pipe(
         Effect.provideService(Path.Path, input.path),
       );
-      if (layout.effectiveHomePath)
+      if (layout.effectiveHomePath) {
         resolved = { ...resolved, CODEX_HOME: layout.effectiveHomePath };
+        isolatedHomeCandidate = layout.effectiveHomePath;
+      }
     }
   } else if (instance.driver === "claudeAgent") {
     const config = decodeClaudeSettings(instance.config ?? {});
@@ -1736,6 +1741,28 @@ export const resolveProviderInstanceTerminalEnvironment = Effect.fn(
       resolved = yield* makeClaudeEnvironment(config.value, resolved).pipe(
         Effect.provideService(Path.Path, input.path),
       );
+      if (config.value.homePath.trim().length > 0 && resolved.CLAUDE_CONFIG_DIR) {
+        isolatedHomeCandidate = resolved.CLAUDE_CONFIG_DIR;
+      }
+    }
+  }
+
+  if (input.fileSystem !== undefined && isolatedHomeCandidate !== undefined) {
+    const homeDirectory = input.path.resolve(yield* HostProcess.HomeDirectory);
+    const targetHomePath = input.path.resolve(isolatedHomeCandidate);
+    if (
+      targetHomePath !== homeDirectory &&
+      input.path.dirname(targetHomePath) === homeDirectory &&
+      isIsolatedProviderLocalConfigDirName(instance.driver, input.path.basename(targetHomePath))
+    ) {
+      const exists = yield* input.fileSystem
+        .exists(targetHomePath)
+        .pipe(Effect.orElseSucceed(() => true));
+      if (!exists) {
+        yield* input.fileSystem
+          .makeDirectory(targetHomePath, { recursive: true, mode: 0o700 })
+          .pipe(Effect.ignore);
+      }
     }
   }
 
@@ -1754,6 +1781,7 @@ export const make = Effect.fn("TerminalManager.make")(function* (
   const portDiscovery = yield* PortScanner.PortDiscovery;
   const nativeTelemetry = yield* NativeTelemetryClient.NativeTelemetryClient;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const resolveProviderInstanceEnvironment = Effect.fn(
     "terminal.resolveProviderInstanceEnvironment",
@@ -1762,6 +1790,7 @@ export const make = Effect.fn("TerminalManager.make")(function* (
       deriveProviderInstanceConfigMap: deriveConfigMap,
       serverSettings,
       path,
+      fileSystem,
       rawProviderInstanceId,
       env,
     }),

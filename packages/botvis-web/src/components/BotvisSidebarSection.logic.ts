@@ -28,11 +28,21 @@ export function resolveMarkReadTimestamp(lastCompletedAt?: string | null): strin
 export function isBotCompletionUnread(
   bot: Pick<
     BotRosterItem,
-    "running" | "waiting" | "lastCompletedAt" | "lastReadAt" | "hasUnreadCompletion"
+    | "running"
+    | "waiting"
+    | "pendingConfirmations"
+    | "lastCompletedAt"
+    | "lastReadAt"
+    | "hasUnreadCompletion"
   >,
   localOverride?: BotLocalReadOverride | null,
 ): boolean {
-  if (bot.running > 0 || bot.waiting > 0 || !bot.lastCompletedAt) {
+  if (
+    bot.running > 0 ||
+    bot.waiting > 0 ||
+    (bot.pendingConfirmations ?? 0) > 0 ||
+    !bot.lastCompletedAt
+  ) {
     return false;
   }
   const completedMs = Date.parse(bot.lastCompletedAt);
@@ -66,36 +76,51 @@ export function isBotCompletionUnread(
 }
 
 export function resolveBotCharacterState(
-  bot: Pick<BotRosterItem, "running" | "waiting" | "approvals" | "needsAction">,
+  bot: Pick<
+    BotRosterItem,
+    "running" | "waiting" | "approvals" | "needsAction" | "pendingConfirmations"
+  >,
 ): BotCharacterState {
   if (bot.running > 0) return "working";
   if (bot.waiting > 0) return "waiting";
-  if (bot.approvals + bot.needsAction > 0) return "attention";
+  if (bot.approvals + bot.needsAction + (bot.pendingConfirmations ?? 0) > 0) return "attention";
   return "idle";
 }
 
 export function resolveBotSidebarStatus(
   bot: Pick<
     BotRosterItem,
-    "running" | "waiting" | "approvals" | "needsAction" | "hasUnreadCompletion"
+    | "running"
+    | "waiting"
+    | "approvals"
+    | "needsAction"
+    | "pendingConfirmations"
+    | "hasUnreadCompletion"
   >,
   t: BotvisTextTranslator,
   options?: { readonly isUnread?: boolean },
 ): BotSidebarStatusSummary {
-  const attention = bot.approvals + bot.needsAction;
+  const pendingConfirmations = bot.pendingConfirmations ?? 0;
+  const attention = bot.approvals + bot.needsAction + pendingConfirmations;
   if (attention > 0) {
-    if (bot.approvals > 0 && bot.needsAction > 0) {
+    if (pendingConfirmations > 0 && bot.approvals === 0 && bot.needsAction === 0) {
       return {
         kind: "attention",
-        count: attention,
-        compactLabel: t(`${attention} pending`, `${attention} 待处理`),
-        fullLabel: t(
-          `${bot.approvals} approval, ${bot.needsAction} task needs action`,
-          `${bot.approvals} 项等待我批准，${bot.needsAction} 项待处理任务`,
-        ),
+        count: pendingConfirmations,
+        compactLabel:
+          pendingConfirmations > 1
+            ? t(`${pendingConfirmations} to confirm`, `${pendingConfirmations} 待确认`)
+            : t("To confirm", "待确认"),
+        fullLabel:
+          pendingConfirmations > 1
+            ? t(
+                `${pendingConfirmations} items awaiting your confirmation`,
+                `${pendingConfirmations} 项等待你确认`,
+              )
+            : t("Awaiting your confirmation", "有内容等待你确认"),
       };
     }
-    if (bot.approvals > 0) {
+    if (bot.approvals > 0 && bot.needsAction === 0 && pendingConfirmations === 0) {
       return {
         kind: "attention",
         count: attention,
@@ -109,11 +134,44 @@ export function resolveBotSidebarStatus(
         ),
       };
     }
+    if (bot.needsAction > 0 && bot.approvals === 0 && pendingConfirmations === 0) {
+      return {
+        kind: "attention",
+        count: attention,
+        compactLabel: t(`${bot.needsAction} action`, `${bot.needsAction} 待处理`),
+        fullLabel: t(`${bot.needsAction} task needs action`, `${bot.needsAction} 项待处理任务`),
+      };
+    }
+    if (bot.needsAction === 0) {
+      return {
+        kind: "attention",
+        count: attention,
+        compactLabel: t(`${attention} to confirm`, `${attention} 待确认`),
+        fullLabel: t(
+          `${pendingConfirmations} awaiting confirmation, ${bot.approvals} awaiting approval`,
+          `${pendingConfirmations} 项待确认，${bot.approvals} 项等待我批准`,
+        ),
+      };
+    }
+    const detailParts: string[] = [];
+    if (pendingConfirmations > 0) {
+      detailParts.push(
+        t(`${pendingConfirmations} awaiting confirmation`, `${pendingConfirmations} 项待确认`),
+      );
+    }
+    if (bot.approvals > 0) {
+      detailParts.push(t(`${bot.approvals} approval`, `${bot.approvals} 项等待我批准`));
+    }
+    if (bot.needsAction > 0) {
+      detailParts.push(
+        t(`${bot.needsAction} task needs action`, `${bot.needsAction} 项待处理任务`),
+      );
+    }
     return {
       kind: "attention",
       count: attention,
-      compactLabel: t(`${bot.needsAction} action`, `${bot.needsAction} 待处理`),
-      fullLabel: t(`${bot.needsAction} task needs action`, `${bot.needsAction} 项待处理任务`),
+      compactLabel: t(`${attention} pending`, `${attention} 待处理`),
+      fullLabel: detailParts.join(t(", ", "，")),
     };
   }
 
@@ -951,7 +1009,8 @@ export function sortBotsByRecentActivity(
   isUnreadFn?: (bot: BotRosterItem) => boolean,
 ): BotRosterItem[] {
   const rankOf = (bot: BotRosterItem) => {
-    if (bot.running > 0) return 3;
+    if (bot.running > 0) return 4;
+    if ((bot.pendingConfirmations ?? 0) > 0 || bot.approvals > 0 || bot.needsAction > 0) return 3;
     if (bot.waiting > 0) return 2;
     const unread = isUnreadFn ? isUnreadFn(bot) : isBotCompletionUnread(bot);
     return unread ? 1 : 0;

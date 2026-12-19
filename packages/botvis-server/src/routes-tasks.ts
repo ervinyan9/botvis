@@ -45,6 +45,7 @@ import {
   launchBotvisChatTurn,
   launchBotvisTaskSession,
   patchTaskMetadata,
+  pickExplicitModelExecutorSpec,
   readSystemDefaultRuntimeMode,
   readThreadRuntimeMode,
   reconcileBotvisTaskStatus,
@@ -895,8 +896,16 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         ) {
           const allProjects = cp.store.listProjects();
           const projectById = new Map(allProjects.map((p) => [p.id, p]));
-          const baseExecutorSpec = {
-            ...responseBody.routePlan.executorSpec,
+          const {
+            instanceId: _routeInstanceId,
+            provider: _routeProvider,
+            model: _routeModel,
+            modelOptions: _routeModelOptions,
+            ...routeExecutionSpec
+          } = responseBody.routePlan.executorSpec ?? {};
+          const explicitBodyModel = pickExplicitModelExecutorSpec(body.executorSpec);
+          const baseExecutorSpec: DynamicExecutorSpec = {
+            ...routeExecutionSpec,
             ...body.executorSpec,
           };
           const hasExplicitRuntimeMode = Boolean(
@@ -926,6 +935,9 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
                 ? (projectById.get(child.primaryProjectId) ?? null)
                 : null;
               if (!childProj) continue;
+              if (explicitBodyModel) {
+                patchTaskMetadata(cp, child.id, { requestedExecutorSpec: explicitBodyModel });
+              }
               const childBot = child.assignedBotId
                 ? cp.store.getBot(child.assignedBotId)
                 : (responseBody.routePlan.workerBot ?? responseBody.routePlan.bot ?? null);
@@ -935,6 +947,7 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
                 bot: childBot,
                 targetProjects: [childProj],
                 executorSpec: resolveTaskExecutorSpec(childBot?.permissionMode),
+                modelDefaults: "system",
               }).pipe(Effect.orElseSucceed(() => false));
             }
           } else {
@@ -944,6 +957,11 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
                 ? (projectById.get(responseBody.task.primaryProjectId) ?? null)
                 : null);
             if (targetProj) {
+              if (explicitBodyModel) {
+                patchTaskMetadata(cp, responseBody.task.id, {
+                  requestedExecutorSpec: explicitBodyModel,
+                });
+              }
               const taskBot = responseBody.task.assignedBotId
                 ? cp.store.getBot(responseBody.task.assignedBotId)
                 : (responseBody.routePlan.bot ?? null);
@@ -953,6 +971,7 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
                 bot: taskBot,
                 targetProjects: [targetProj],
                 executorSpec: resolveTaskExecutorSpec(taskBot?.permissionMode),
+                modelDefaults: "system",
               }).pipe(Effect.orElseSucceed(() => false));
             }
           }
@@ -1114,13 +1133,20 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
               callerRuntimeMode,
               systemDefaultRuntimeMode,
             });
+            const requestedModel = pickExplicitModelExecutorSpec(
+              target.task.metadata?.requestedExecutorSpec &&
+                typeof target.task.metadata.requestedExecutorSpec === "object"
+                ? (target.task.metadata.requestedExecutorSpec as DynamicExecutorSpec)
+                : undefined,
+            );
             yield* launchBotvisTaskSession({
               cp,
               task: target.task,
               bot,
               targetProjects: target.projects,
               targetConversationId: target.targetConversationId,
-              executorSpec: { runtimeMode },
+              executorSpec: { ...requestedModel, runtimeMode },
+              modelDefaults: "system",
             });
           }
         }
@@ -1922,6 +1948,10 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
               prompt?: string;
               executionMode?: BotProjectExecutionMode;
               requireConfirmation?: boolean;
+              provider?: string;
+              instanceId?: string;
+              model?: string;
+              executorSpec?: DynamicExecutorSpec | null;
             }>(rawBody);
             if (typeof parsed.prompt !== "string" || !parsed.prompt.trim()) {
               throw new ValidationError("Field 'prompt' is required");
@@ -1931,6 +1961,11 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           catch: (err) => err,
         });
 
+        const explicitModel = pickExplicitModelExecutorSpec({
+          provider: body.provider ?? body.executorSpec?.provider,
+          instanceId: body.instanceId ?? body.executorSpec?.instanceId,
+          model: body.model ?? body.executorSpec?.model,
+        });
         const projectIds = Array.isArray(body.projectIds)
           ? body.projectIds.filter(
               (item): item is string => typeof item === "string" && item.trim().length > 0,
@@ -1950,6 +1985,9 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
               prompt: body.prompt!.trim(),
               title: typeof body.title === "string" ? body.title : undefined,
               ...(projectIds.length > 0 ? { projectIds } : {}),
+              ...(explicitModel?.provider ? { provider: explicitModel.provider } : {}),
+              ...(explicitModel?.instanceId ? { instanceId: explicitModel.instanceId } : {}),
+              ...(explicitModel?.model ? { model: explicitModel.model } : {}),
             },
             threadId,
           ).pipe(Effect.mapError((err) => new ValidationError(err.message)));
@@ -1977,6 +2015,9 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
                 : undefined,
             requireConfirmation: body.requireConfirmation === true,
             botId: typeof body.botId === "string" ? body.botId : undefined,
+            ...(explicitModel?.provider ? { provider: explicitModel.provider } : {}),
+            ...(explicitModel?.instanceId ? { instanceId: explicitModel.instanceId } : {}),
+            ...(explicitModel?.model ? { model: explicitModel.model } : {}),
           },
           threadId,
         ).pipe(Effect.mapError((err) => new ValidationError(err.message)));
@@ -2090,13 +2131,20 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
                 callerRuntimeMode,
                 systemDefaultRuntimeMode,
               });
+              const requestedModel = pickExplicitModelExecutorSpec(
+                targetItem.task.metadata?.requestedExecutorSpec &&
+                  typeof targetItem.task.metadata.requestedExecutorSpec === "object"
+                  ? (targetItem.task.metadata.requestedExecutorSpec as DynamicExecutorSpec)
+                  : undefined,
+              );
               yield* launchBotvisTaskSession({
                 cp,
                 task: targetItem.task,
                 bot,
                 targetProjects: targetItem.projects,
                 targetConversationId: targetItem.targetConversationId,
-                executorSpec: { runtimeMode },
+                executorSpec: { ...requestedModel, runtimeMode },
+                modelDefaults: "system",
               });
             }
           }
@@ -2206,6 +2254,7 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
             ? "single_session"
             : (executionMode ?? proposal.executionMode ?? "per_project");
 
+        const proposalModel = pickExplicitModelExecutorSpec(proposal.executorSpec);
         const dispatched = yield* dispatchBotvisProjectTask(
           cp,
           {
@@ -2215,6 +2264,9 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
             executionMode: effectiveMode,
             requireConfirmation: false,
             botId: existingEnrichment.botId ?? undefined,
+            ...(proposalModel?.provider ? { provider: proposalModel.provider } : {}),
+            ...(proposalModel?.instanceId ? { instanceId: proposalModel.instanceId } : {}),
+            ...(proposalModel?.model ? { model: proposalModel.model } : {}),
           },
           threadId,
         ).pipe(Effect.mapError((err) => new ValidationError(err.message)));

@@ -358,7 +358,7 @@ export function mergeBotsWithLiveThreads(
       : bot.lastRunStatus;
     const serverRunningCleared = (bot.running ?? 0) > 0 && nextRunning === 0;
     const nextHasUnreadCompletion =
-      nextRunning > 0 || nextWaiting > 0
+      nextRunning > 0 || nextWaiting > 0 || (bot.pendingConfirmations ?? 0) > 0
         ? false
         : liveHasNewerCompletion || serverRunningCleared
           ? nextLastCompletedAt !== null && isLaterIso(nextLastCompletedAt, bot.lastReadAt)
@@ -436,6 +436,7 @@ export interface ResolveConversationTabStatusMapInput {
   readonly threadLastVisitedAtById?: Readonly<Record<string, string>> | undefined;
   readonly activeConversationId?: string | null | undefined;
   readonly silentConversationIds?: ReadonlySet<string> | undefined;
+  readonly pendingConfirmationConversationIds?: ReadonlySet<string> | undefined;
 }
 
 /**
@@ -446,8 +447,19 @@ export interface ResolveConversationTabStatusMapInput {
 export function resolveConversationTabStatusMap(
   input: ResolveConversationTabStatusMapInput,
 ): ReadonlyMap<string, BotSidebarStatusKind> {
-  const { threads, threadLastVisitedAtById, activeConversationId, silentConversationIds } = input;
+  const {
+    threads,
+    threadLastVisitedAtById,
+    activeConversationId,
+    silentConversationIds,
+    pendingConfirmationConversationIds,
+  } = input;
   const statusByConversationId = new Map<string, BotSidebarStatusKind>();
+  if (pendingConfirmationConversationIds && pendingConfirmationConversationIds.size > 0) {
+    for (const convId of pendingConfirmationConversationIds) {
+      statusByConversationId.set(convId, "attention");
+    }
+  }
   if (threads.length === 0) {
     return statusByConversationId;
   }
@@ -462,7 +474,8 @@ export function resolveConversationTabStatusMap(
     if (
       thread.hasPendingApprovals ||
       thread.hasPendingUserInput ||
-      thread.pendingSubagentRequest != null
+      thread.pendingSubagentRequest != null ||
+      pendingConfirmationConversationIds?.has(convId) === true
     ) {
       status = "attention";
     } else if (silentConversationIds?.has(convId)) {
@@ -512,6 +525,7 @@ export function resolveActiveConversationForBot(input: {
   readonly activeConversationId?: string | null | undefined;
   readonly threadLastVisitedAtById?: Readonly<Record<string, string>> | undefined;
   readonly silentConversationIds?: ReadonlySet<string> | undefined;
+  readonly pendingConfirmationConversationIds?: ReadonlySet<string> | undefined;
 }): string | null {
   const {
     botId,
@@ -521,8 +535,8 @@ export function resolveActiveConversationForBot(input: {
     activeConversationId,
     threadLastVisitedAtById,
     silentConversationIds,
+    pendingConfirmationConversationIds,
   } = input;
-  if (threads.length === 0) return null;
 
   const botConvIds = new Set<string>();
   for (const conv of conversations) {
@@ -540,6 +554,16 @@ export function resolveActiveConversationForBot(input: {
       sortMs: number;
     }
   >();
+  if (pendingConfirmationConversationIds && pendingConfirmationConversationIds.size > 0) {
+    for (const convId of pendingConfirmationConversationIds) {
+      if (!botConvIds.has(convId)) continue;
+      bestByConvId.set(convId, {
+        status: "attention",
+        convStatusPriority: CONVERSATION_STATUS_PRIORITY.attention,
+        sortMs: 0,
+      });
+    }
+  }
   for (const thread of threads) {
     if (!isListedBotHostThread(thread)) continue;
     const convId = conversationIdForHostThread(thread);
@@ -550,7 +574,8 @@ export function resolveActiveConversationForBot(input: {
     if (
       thread.hasPendingApprovals ||
       thread.hasPendingUserInput ||
-      thread.pendingSubagentRequest != null
+      thread.pendingSubagentRequest != null ||
+      pendingConfirmationConversationIds?.has(convId) === true
     ) {
       status = "attention";
     } else if (silentConversationIds?.has(convId)) {

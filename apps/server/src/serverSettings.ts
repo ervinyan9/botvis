@@ -9,6 +9,7 @@ import {
   type ProviderInstanceConfig,
   type ProviderInstanceMutation,
   defaultInstanceIdForDriver,
+  isIsolatedProviderLocalConfigDirName,
   isProviderDriverKind,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -25,6 +26,8 @@ import {
   type SecretReference,
   withIdleCompaction,
 } from "@t3tools/contracts";
+import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as BackgroundNotices from "./background/BackgroundNotices.ts";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
@@ -526,9 +529,175 @@ function migrateLegacyProviderSettings(
 
 const ACP_REGISTRY_DRIVER = ProviderDriverKind.make("acpRegistry");
 const CODEX_DRIVER = ProviderDriverKind.make("codex");
+const AUTO_ISOLATED_CLI_HOME_SPECS: Readonly<
+  Record<string, { readonly dirPrefix: string; readonly envVar: string }>
+> = {
+  codex: { dirPrefix: ".codex", envVar: "CODEX_HOME" },
+  claudeAgent: { dirPrefix: ".claude", envVar: "CLAUDE_CONFIG_DIR" },
+};
 
 const hasNonEmptyConfigString = (value: unknown): boolean =>
   typeof value === "string" && value.trim().length > 0;
+
+function readConfigObject(config: unknown): Record<string, unknown> {
+  return config !== null && typeof config === "object" && !Array.isArray(config)
+    ? (config as Record<string, unknown>)
+    : {};
+}
+
+function deriveIsolatedHomeSlug(
+  driver: ProviderDriverKind,
+  instanceId: ProviderInstanceId,
+): string | null {
+  const raw = String(instanceId);
+  const driverLower = String(driver).toLowerCase();
+  const stripped = raw.toLowerCase().startsWith(`${driverLower}_`)
+    ? raw.slice(driverLower.length + 1)
+    : raw.toLowerCase().startsWith(`${driverLower}-`)
+      ? raw.slice(driverLower.length + 1)
+      : raw;
+  const slug = stripped
+    .replace(/[^a-zA-Z0-9_-]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^[-_]+|[-_]+$/g, "")
+    .toLowerCase();
+  return slug.length > 0 ? slug : null;
+}
+
+/**
+ * Allocates an unused isolated `$HOME/.<cli>-*` directory path when creating a non-default
+ * Codex or Claude instance without an explicit `homePath`, `shadowHomePath`, or home env var.
+ * Prevents newly created CLI accounts from silently aliasing the default `~/.codex` or `~/.claude`.
+ */
+const assignIsolatedCliHomeOnCreate = Effect.fn("ServerSettings.assignIsolatedCliHomeOnCreate")(
+  function* (input: {
+    readonly current: ServerSettings;
+    readonly mutation: ProviderInstanceMutation;
+    readonly managedPolicy: ManagedPolicySummary | undefined;
+    readonly fs: FileSystem.FileSystem;
+    readonly pathService: Path.Path;
+  }) {
+    const { current, mutation, managedPolicy, fs, pathService } = input;
+    if (mutation.operation !== "create") return mutation;
+
+    const spec = AUTO_ISOLATED_CLI_HOME_SPECS[mutation.instance.driver];
+    if (!spec) return mutation;
+    if (mutation.instanceId === defaultInstanceIdForDriver(mutation.instance.driver)) {
+      return mutation;
+    }
+
+    const lockedFields =
+      managedPolicy?.limits?.providers?.lockedInstanceFields?.[mutation.instance.driver];
+    if (lockedFields?.includes("config.homePath")) {
+      return mutation;
+    }
+
+    const configRecord = readConfigObject(mutation.instance.config);
+    if (
+      hasNonEmptyConfigString(configRecord.homePath) ||
+      (mutation.instance.driver === CODEX_DRIVER &&
+        hasNonEmptyConfigString(configRecord.shadowHomePath))
+    ) {
+      return mutation;
+    }
+
+    const hasExplicitHomeEnv = mutation.instance.environment?.some(
+      (variable) =>
+        variable.name === spec.envVar &&
+        (isSecretReference(variable.value) ||
+          (typeof variable.value === "string" && variable.value.trim().length > 0)),
+    );
+    if (hasExplicitHomeEnv) {
+      return mutation;
+    }
+
+    const homeDirectory = pathService.resolve(yield* HostProcess.HomeDirectory);
+    const reservedPaths = new Set<string>([
+      pathService.resolve(pathService.join(homeDirectory, spec.dirPrefix)),
+    ]);
+
+    for (const existing of Object.values(current.providerInstances)) {
+      if (existing.driver !== mutation.instance.driver) continue;
+      const existingConfig = readConfigObject(existing.config);
+      for (const candidate of [
+        existingConfig.homePath,
+        ...(existing.driver === CODEX_DRIVER ? [existingConfig.shadowHomePath] : []),
+      ]) {
+        if (typeof candidate === "string" && candidate.trim().length > 0) {
+          reservedPaths.add(pathService.resolve(expandHomePath(candidate, homeDirectory)));
+        }
+      }
+      for (const variable of existing.environment ?? []) {
+        if (
+          variable.name === spec.envVar &&
+          typeof variable.value === "string" &&
+          variable.value.trim().length > 0
+        ) {
+          reservedPaths.add(pathService.resolve(expandHomePath(variable.value, homeDirectory)));
+        }
+      }
+    }
+
+    const preferredSlug = deriveIsolatedHomeSlug(mutation.instance.driver, mutation.instanceId);
+    const candidateDirNames: Array<string> = [];
+    const seenCandidates = new Set<string>();
+    const addCandidate = (dirName: string) => {
+      if (
+        !seenCandidates.has(dirName) &&
+        isIsolatedProviderLocalConfigDirName(mutation.instance.driver, dirName)
+      ) {
+        seenCandidates.add(dirName);
+        candidateDirNames.push(dirName);
+      }
+    };
+
+    if (preferredSlug !== null) {
+      addCandidate(`${spec.dirPrefix}-${preferredSlug}`);
+    }
+    for (let suffix = 2; suffix < 10_000; suffix++) {
+      addCandidate(`${spec.dirPrefix}-${suffix}`);
+      if (candidateDirNames.length >= 64) break;
+    }
+
+    let selectedDirName: string | null = null;
+    for (const dirName of candidateDirNames) {
+      const fullPath = pathService.resolve(pathService.join(homeDirectory, dirName));
+      if (reservedPaths.has(fullPath)) continue;
+      const exists = yield* fs.exists(fullPath).pipe(Effect.orElseSucceed(() => false));
+      if (!exists) {
+        selectedDirName = dirName;
+        break;
+      }
+    }
+
+    if (selectedDirName === null) {
+      for (let suffix = 2; suffix < 10_000; suffix++) {
+        const dirName = `${spec.dirPrefix}-${suffix}`;
+        const fullPath = pathService.resolve(pathService.join(homeDirectory, dirName));
+        if (reservedPaths.has(fullPath)) continue;
+        const exists = yield* fs.exists(fullPath).pipe(Effect.orElseSucceed(() => false));
+        if (!exists) {
+          selectedDirName = dirName;
+          break;
+        }
+      }
+    }
+
+    if (selectedDirName === null) return mutation;
+
+    return {
+      ...mutation,
+      instance: {
+        ...mutation.instance,
+        config: {
+          ...configRecord,
+          ...(mutation.instance.driver === CODEX_DRIVER ? { setupMode: "existing" } : {}),
+          homePath: `~/${selectedDirName}`,
+        },
+      },
+    } satisfies ProviderInstanceMutation;
+  },
+);
 
 /**
  * Legacy "managed" Codex instances relied on a runtime-assigned shadow home directory.
@@ -631,7 +800,9 @@ const ATOMIC_SETTINGS_KEYS: ReadonlySet<string> = new Set([
   "sourceControlWriterModelSelection",
   "reviewGuideModelSelection",
   "textGenerationModelSelection",
+  "defaultModelAccountMode",
   "fallbackModelSelection",
+  "fallbackModelAccountMode",
   "pullRequestMergeMethod",
   // Empty by default, these hold one whole value, which a managed policy can default.
   ...Object.entries(DEFAULT_SERVER_SETTINGS).flatMap(([key, value]) =>
@@ -1564,7 +1735,14 @@ const make = Effect.gen(function* () {
               : undefined;
           }
           const patched = applyServerSettingsPatch(current, patch);
-          return applyProviderInstanceMutation(patched, mutation);
+          const resolvedMutation = yield* assignIsolatedCliHomeOnCreate({
+            current: patched,
+            mutation,
+            managedPolicy,
+            fs,
+            pathService,
+          });
+          return applyProviderInstanceMutation(patched, resolvedMutation);
         }),
       ).pipe(
         Effect.tapError((error) =>

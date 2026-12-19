@@ -46,6 +46,7 @@ import {
   reconcileStaleBotvisChatMessages,
   resolveHostModelSelection,
   retryBotvisChatMessage,
+  retryBotvisTaskSession,
   syncBotReadWatermarkToHostThreads,
   watchBotvisHostThreads,
   watchBotvisRestartContinuations,
@@ -282,7 +283,218 @@ describe("Botvis chatBridge", () => {
       Date.parse("2026-12-04T12:00:00.000Z"),
     );
     expect(pinnedResolved?.instanceId).toBe("codex");
+
+    // Explicit model alone matches the provider offering that model by slug or display name.
+    const claude = makeFakeProvider("claudeAgent", "claudeAgent", [
+      { slug: "claude-opus-4-6", name: "Claude Opus 4.6" },
+    ]);
+    const bySlug = resolveHostModelSelection(
+      [exhaustedPrimary, healthyBackup, claude],
+      { model: "claude-opus-4-6" },
+      null,
+      { instanceId: healthyBackup.instanceId, model: "gpt-6.3-astra" },
+      Date.parse("2026-12-04T12:00:00.000Z"),
+    );
+    expect(bySlug?.instanceId).toBe("claudeAgent");
+    expect(bySlug?.model).toBe("claude-opus-4-6");
+
+    const byName = resolveHostModelSelection(
+      [exhaustedPrimary, healthyBackup, claude],
+      { model: "Claude Opus 4.6" },
+      null,
+      { instanceId: healthyBackup.instanceId, model: "gpt-6.3-astra" },
+      Date.parse("2026-12-04T12:00:00.000Z"),
+    );
+    expect(byName?.instanceId).toBe("claudeAgent");
+    expect(byName?.model).toBe("claude-opus-4-6");
+
+    // Fallback without system default skips exhausted providers when a healthy one is available.
+    const fallbackResolved = resolveHostModelSelection(
+      [exhaustedPrimary, healthyBackup],
+      {},
+      null,
+      null,
+      Date.parse("2026-12-04T12:00:00.000Z"),
+    );
+    expect(fallbackResolved?.instanceId).toBe("codex_backup");
   });
+
+  it.effect(
+    "launchBotvisTaskSession and retryBotvisTaskSession use system default model unless explicitly overridden",
+    () =>
+      Effect.gen(function* () {
+        const tmpDir = NodeFS.mkdtempSync(
+          NodePath.join(NodeOS.tmpdir(), "botvis-task-model-default-"),
+        );
+        const cp = new BotvisControlPlane({ dataDir: tmpDir });
+        try {
+          const projDir = NodePath.join(tmpDir, "yinziai-v3");
+          NodeFS.mkdirSync(projDir, { recursive: true });
+          cp.syncWorkspaceProjects([{ name: "yinziai-v3", path: projDir }]);
+          const proj = cp.store.listProjects()[0]!;
+
+          const opsBot = cp.updateBot("bot-default", {
+            defaultInstanceId: "codex-personal",
+            defaultProvider: "codex",
+            defaultModel: "gpt-6.2-sol",
+          });
+
+          const systemDefault: ModelSelection = {
+            instanceId: ProviderInstanceId.make("antigravity-main"),
+            model: "gemini-4-neon",
+            options: [{ id: "effort", value: "high" }],
+          };
+          const settingsLayer = ServerSettingsService.layerTest({
+            defaultModelSelection: systemDefault,
+          });
+          const fakeProviders = Layer.mock(ProviderRegistry)({
+            getProviders: Effect.succeed([
+              makeFakeProvider("codex-personal", "codex", [
+                { slug: "gpt-6.2-sol", name: "6.2 Sol" },
+              ]),
+              makeFakeProvider("antigravity-main", "antigravity", [
+                { slug: "gemini-4-neon", name: "Gemini 4 Neon" },
+              ]),
+              makeFakeProvider("claudeAgent", "claudeAgent", [
+                { slug: "claude-opus-4-6", name: "Claude Opus 4.6" },
+              ]),
+            ]),
+          });
+          const fakeProjects = Layer.mock(ProjectService)({
+            bootstrap: (input) =>
+              Effect.succeed({
+                project: { id: input.projectId } as never,
+                created: false,
+              }),
+          });
+
+          const sentSelections: ModelSelection[] = [];
+          const runId = RunId.make("run:model-default");
+          const fakeThreads = Layer.mock(ThreadManagementService)({
+            hasReceipt: () => Effect.succeed(false),
+            dispatch: () => Effect.succeed({ sequence: 1 } as never),
+            sendToThread: (input) => {
+              if (input.modelSelection) sentSelections.push(input.modelSelection);
+              return Effect.succeed({ run: { id: runId, status: "running" } } as never);
+            },
+            streamDomainEvents: Stream.empty,
+            waitForThread: (input) =>
+              Effect.succeed({
+                threadId: input.threadId,
+                run: { id: runId, status: "completed" } as never,
+                timedOut: false,
+              }),
+            getThreadRecords: () =>
+              Effect.succeed({
+                messages: [
+                  {
+                    id: MessageId.make("msg:model-default"),
+                    role: "assistant",
+                    runId,
+                    text: "Done.",
+                    streaming: false,
+                  },
+                ],
+                runs: [{ id: runId, status: "completed" }],
+                turnItems: [],
+              } as never),
+          });
+          const runtime = Layer.mergeAll(settingsLayer, fakeProviders, fakeProjects, fakeThreads);
+
+          // 1. Default dispatched project task uses systemDefault instead of opsBot's codex model.
+          const defaultTask = cp.store.inbox.createTask({
+            title: "Fix backend extract-text",
+            description: "Investigate extract-text failures",
+            scope: "project",
+            primaryProjectId: proj.id,
+            assignedBotId: opsBot.id,
+            source: "chat",
+            status: "queued",
+          });
+          const defaultDone = yield* Deferred.make<void>();
+          const launchedDefault = yield* launchBotvisTaskSession({
+            cp,
+            task: defaultTask,
+            bot: opsBot,
+            targetProjects: [proj],
+            onComplete: () => Deferred.succeed(defaultDone, undefined).pipe(Effect.asVoid),
+          }).pipe(Effect.provide(runtime));
+          expect(launchedDefault).toBe(true);
+          yield* Deferred.await(defaultDone);
+          expect(sentSelections[0]).toEqual(systemDefault);
+          expect(cp.store.inbox.getTask(defaultTask.id)?.metadata?.model).toBe("gemini-4-neon");
+
+          // 2. Explicit model override is honored by launchBotvisTaskSession and preserved on retry.
+          const overrideTask = cp.store.inbox.createTask({
+            title: "Audit with Claude Opus",
+            description: "Run deep audit",
+            scope: "project",
+            primaryProjectId: proj.id,
+            assignedBotId: opsBot.id,
+            source: "chat",
+            status: "queued",
+            metadata: {
+              requestedExecutorSpec: { model: "claude-opus-4-6" },
+            },
+          });
+          const overrideDone = yield* Deferred.make<void>();
+          const launchedOverride = yield* launchBotvisTaskSession({
+            cp,
+            task: overrideTask,
+            bot: opsBot,
+            targetProjects: [proj],
+            executorSpec: { model: "claude-opus-4-6" },
+            onComplete: () => Deferred.succeed(overrideDone, undefined).pipe(Effect.asVoid),
+          }).pipe(Effect.provide(runtime));
+          expect(launchedOverride).toBe(true);
+          yield* Deferred.await(overrideDone);
+          expect(sentSelections[1]).toEqual({
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            model: "claude-opus-4-6",
+          });
+
+          // 3. Retrying a task without requestedExecutorSpec uses systemDefault, while
+          //    retrying one with requestedExecutorSpec preserves the requested model.
+          const retryDefaultDone = yield* Deferred.make<void>();
+          const retryOverrideDone = yield* Deferred.make<void>();
+          const unsub = cp.subscribe((ev) => {
+            if (ev.type !== "task.updated") return;
+            const t = (ev.payload as { task?: { id?: string; status?: string } })?.task;
+            if (t?.id === defaultTask.id && t.status === "done") {
+              Deferred.doneUnsafe(retryDefaultDone, Effect.void);
+            }
+            if (t?.id === overrideTask.id && t.status === "done") {
+              Deferred.doneUnsafe(retryOverrideDone, Effect.void);
+            }
+          });
+          try {
+            safeTransitionTaskStatus(cp, defaultTask.id, "failed", "rate limit");
+            const retriedDefault = yield* retryBotvisTaskSession(cp, defaultTask.id).pipe(
+              Effect.provide(runtime),
+            );
+            expect(retriedDefault).toBe(true);
+            yield* Deferred.await(retryDefaultDone);
+            expect(sentSelections[2]).toEqual(systemDefault);
+
+            safeTransitionTaskStatus(cp, overrideTask.id, "failed", "transient");
+            const retriedOverride = yield* retryBotvisTaskSession(cp, overrideTask.id).pipe(
+              Effect.provide(runtime),
+            );
+            expect(retriedOverride).toBe(true);
+            yield* Deferred.await(retryOverrideDone);
+            expect(sentSelections[3]).toEqual({
+              instanceId: ProviderInstanceId.make("claudeAgent"),
+              model: "claude-opus-4-6",
+            });
+          } finally {
+            unsub();
+          }
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
 
   it.effect(
     "dispatches a real provider turn and writes the assistant reply back to the message",
@@ -4397,6 +4609,191 @@ describe("Botvis chatBridge", () => {
         } finally {
           cp.close();
           NodeFS.rmSync(tmp, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.live(
+    "launchBotvisScheduleOccurrence automatically retries once with secondary fallback model on failure but skips retry when cancelled",
+    () =>
+      Effect.gen(function* () {
+        const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-sched-fallback-"));
+        const cp = new BotvisControlPlane({ dataDir: tmpDir });
+        try {
+          const bot = cp.store.getBot("bot-default")!;
+          const mainConv = cp.store.inbox.createConversation({
+            title: bot.name,
+            botId: bot.id,
+            scope: "bot",
+          });
+          const schedule = cp.store.schedules.createSchedule({
+            name: "Nightly Health Check",
+            botId: bot.id,
+            cron: "0 2 * * *",
+            promptTemplate: "Check all production hosts.",
+            reportConversationId: mainConv.id,
+          });
+
+          const primarySelection: ModelSelection = {
+            instanceId: ProviderInstanceId.make("codex-primary"),
+            model: "gpt-6.2-sol",
+          };
+          const fallbackSelection: ModelSelection = {
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            model: "claude-opus-4-6",
+            options: [{ id: "effort", value: "high" }],
+          };
+          const settings = ServerSettingsService.layerTest({
+            defaultModelSelection: primarySelection,
+            defaultModelAccountMode: "auto",
+            fallbackModelSelection: fallbackSelection,
+            fallbackModelAccountMode: "auto",
+          });
+          const fakeProviders = Layer.mock(ProviderRegistry)({
+            getProviders: Effect.succeed([
+              makeFakeProvider("codex-primary", "codex", [
+                { slug: "gpt-6.2-sol", name: "6.2 Sol" },
+              ]),
+              makeFakeProvider("claudeAgent", "claudeAgent", [
+                { slug: "claude-opus-4-6", name: "Claude Opus 4.6" },
+              ]),
+            ]),
+          });
+          const fakeProjects = Layer.mock(ProjectService)({
+            bootstrap: () =>
+              Effect.succeed({
+                project: { id: ProjectId.make("botvis-chat-project") } as never,
+                created: false,
+              }),
+          });
+
+          // Case 1: Primary fails -> automatically retries once on fallback and succeeds.
+          const trigFail = cp.store.schedules.triggerSchedule(schedule.id, {
+            scheduledAt: "2026-12-19T02:00:00.000Z",
+          });
+          const taskFail = trigFail.rootTask!;
+          const sentSelections: ModelSelection[] = [];
+          let attemptCount = 0;
+          const done1 = yield* Deferred.make<void>();
+          const unsub1 = cp.subscribe((ev) => {
+            if (ev.type !== "task.updated") return;
+            const t = (ev.payload as { task?: { id?: string; status?: string } })?.task;
+            if (t?.id === taskFail.id && (t.status === "done" || t.status === "failed")) {
+              Deferred.doneUnsafe(done1, Effect.void);
+            }
+          });
+          const fakeThreads1 = Layer.mock(ThreadManagementService)({
+            hasReceipt: () => Effect.succeed(false),
+            dispatch: () => Effect.succeed({ sequence: 1 } as never),
+            sendToThread: (input) => {
+              attemptCount += 1;
+              if (input.modelSelection) sentSelections.push(input.modelSelection);
+              return Effect.succeed({
+                run: { id: RunId.make(`run:fb-${attemptCount}`), status: "running" },
+              } as never);
+            },
+            streamDomainEvents: Stream.empty,
+            waitForThread: (input) => {
+              const isFirst = String(input.runId) === "run:fb-1";
+              return Effect.succeed({
+                threadId: input.threadId,
+                run: { id: input.runId, status: isFirst ? "failed" : "completed" } as never,
+                timedOut: false,
+              });
+            },
+            getThreadRecords: () =>
+              Effect.succeed({
+                messages: [
+                  {
+                    id: MessageId.make("msg:fb-2"),
+                    role: "assistant",
+                    runId: RunId.make("run:fb-2"),
+                    text: "Fallback check succeeded: all hosts healthy.",
+                    streaming: false,
+                  },
+                ],
+                runs: [
+                  { id: RunId.make("run:fb-1"), status: "failed" },
+                  { id: RunId.make("run:fb-2"), status: "completed" },
+                ],
+                turnItems: [],
+              } as never),
+          });
+          const launched1 = yield* launchBotvisScheduleOccurrence({
+            cp,
+            schedule,
+            occurrence: trigFail.occurrence,
+            rootTask: taskFail,
+            childTasks: trigFail.childTasks,
+          }).pipe(
+            Effect.provide(Layer.mergeAll(settings, fakeProviders, fakeProjects, fakeThreads1)),
+          );
+          expect(launched1).toBe(true);
+          yield* Deferred.await(done1);
+          unsub1();
+
+          expect(sentSelections).toEqual([primarySelection, fallbackSelection]);
+          const finished1 = cp.store.inbox.getTask(taskFail.id);
+          expect(finished1?.status).toBe("done");
+          expect(finished1?.metadata?.fallbackUsed).toBe(true);
+          expect(finished1?.metadata?.fallbackSucceeded).toBe(true);
+          expect(finished1?.metadata?.fallbackToModel).toBe("claude-opus-4-6");
+
+          // Case 2: Cancelled primary run does NOT trigger fallback retry.
+          const trigCancel = cp.store.schedules.triggerSchedule(schedule.id, {
+            scheduledAt: "2026-12-19T03:00:00.000Z",
+          });
+          const taskCancel = trigCancel.rootTask!;
+          const cancelSelections: ModelSelection[] = [];
+          const done2 = yield* Deferred.make<void>();
+          const unsub2 = cp.subscribe((ev) => {
+            if (ev.type !== "task.updated") return;
+            const t = (ev.payload as { task?: { id?: string; status?: string } })?.task;
+            if (t?.id === taskCancel.id && (t.status === "done" || t.status === "failed")) {
+              Deferred.doneUnsafe(done2, Effect.void);
+            }
+          });
+          const fakeThreads2 = Layer.mock(ThreadManagementService)({
+            hasReceipt: () => Effect.succeed(false),
+            dispatch: () => Effect.succeed({ sequence: 1 } as never),
+            sendToThread: (input) => {
+              if (input.modelSelection) cancelSelections.push(input.modelSelection);
+              return Effect.succeed({
+                run: { id: RunId.make("run:cancel-1"), status: "running" },
+              } as never);
+            },
+            streamDomainEvents: Stream.empty,
+            waitForThread: (input) =>
+              Effect.succeed({
+                threadId: input.threadId,
+                run: { id: input.runId, status: "cancelled" } as never,
+                timedOut: false,
+              }),
+            getThreadRecords: () =>
+              Effect.succeed({
+                messages: [],
+                runs: [{ id: RunId.make("run:cancel-1"), status: "cancelled" }],
+                turnItems: [],
+              } as never),
+          });
+          const launched2 = yield* launchBotvisScheduleOccurrence({
+            cp,
+            schedule,
+            occurrence: trigCancel.occurrence,
+            rootTask: taskCancel,
+            childTasks: trigCancel.childTasks,
+          }).pipe(
+            Effect.provide(Layer.mergeAll(settings, fakeProviders, fakeProjects, fakeThreads2)),
+          );
+          expect(launched2).toBe(true);
+          yield* Deferred.await(done2);
+          unsub2();
+
+          expect(cancelSelections).toEqual([primarySelection]);
+          expect(cp.store.inbox.getTask(taskCancel.id)?.metadata?.fallbackUsed).toBeUndefined();
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
         }
       }),
   );

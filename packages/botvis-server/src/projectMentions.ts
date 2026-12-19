@@ -61,6 +61,27 @@ export function explicitlyMentionedProjectIds(
   return ids;
 }
 
+export function hasAmbiguousProjectMention(
+  text: string,
+  activeProjects: readonly ProjectInstance[],
+  bots: readonly BotProfile[],
+): boolean {
+  for (const token of extractInlineMentionTokens(text)) {
+    const normalized = normalizeToken(token);
+    if (
+      bots.some(
+        (bot) =>
+          bot.enabled && [bot.name, bot.id].some((name) => normalizeToken(name) === normalized),
+      )
+    ) {
+      continue;
+    }
+    const matches = activeProjects.filter((project) => projectMatchesToken(project, token));
+    if (matches.length > 1) return true;
+  }
+  return false;
+}
+
 export function extractProjectHintsFromText(
   text: string,
   bots: BotProfile[],

@@ -1,5 +1,9 @@
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
-import { CodexSettings, ProviderDriverKind } from "@t3tools/contracts";
+import {
+  CodexSettings,
+  ProviderDriverKind,
+  isIsolatedProviderLocalConfigDirName,
+} from "@t3tools/contracts";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -193,10 +197,28 @@ export const CodexDriver: ProviderDriver<
           }),
       ),
     );
+    const homeDirectory = pathService.resolve(yield* HostProcess.HomeDirectory);
+    if (homeLayout.mode === "direct" && homeLayout.effectiveHomePath !== undefined) {
+      const targetHomePath = pathService.resolve(homeLayout.effectiveHomePath);
+      if (
+        targetHomePath !== homeDirectory &&
+        pathService.dirname(targetHomePath) === homeDirectory &&
+        isIsolatedProviderLocalConfigDirName(DRIVER_KIND, pathService.basename(targetHomePath))
+      ) {
+        const exists = yield* fileSystem
+          .exists(targetHomePath)
+          .pipe(Effect.orElseSucceed(() => true));
+        if (!exists) {
+          yield* fileSystem
+            .makeDirectory(targetHomePath, { recursive: true, mode: 0o700 })
+            .pipe(Effect.ignore);
+        }
+      }
+    }
     const effectiveConfig = {
       ...config,
       enabled,
-      binaryPath: expandHomePath(config.binaryPath, yield* HostProcess.HomeDirectory),
+      binaryPath: expandHomePath(config.binaryPath, homeDirectory),
       homePath: homeLayout.effectiveHomePath ?? "",
       launchArgs: codexHomeLaunchArgs(pathService, homeLayout, config.launchArgs),
     } satisfies CodexSettings;

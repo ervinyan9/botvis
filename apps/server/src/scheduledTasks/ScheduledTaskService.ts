@@ -60,6 +60,10 @@ import * as Metrics from "../observability/Metrics.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import {
+  resolvePrimaryThenFallbackScheduleSelection,
+  resolveScheduleFallbackRetrySelection,
+} from "@t3tools/shared/fallbackModelConflict";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { OrchestratorDispatchError } from "../orchestration-v2/Orchestrator.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
@@ -609,10 +613,11 @@ function resolveScheduledTaskRuntimeModelSelection(input: {
   readonly task: Pick<ScheduledTask, "projectId" | "modelSelection" | "followSystemDefault">;
   readonly settings: ServerSettings | null;
   readonly providers: ReadonlyArray<ServerProvider>;
-}): ModelSelection {
-  const { task, settings, providers } = input;
+  readonly nowMs: number;
+}): { readonly selection: ModelSelection; readonly usedFallback: boolean } {
+  const { task, settings, providers, nowMs } = input;
   if (!task.followSystemDefault) {
-    return task.modelSelection;
+    return { selection: task.modelSelection, usedFallback: false };
   }
 
   const projectSelection = settings
@@ -621,32 +626,53 @@ function resolveScheduledTaskRuntimeModelSelection(input: {
   const candidate = projectSelection ?? settings?.defaultModelSelection ?? null;
 
   if (providers.length > 0) {
+    const resolved = resolvePrimaryThenFallbackScheduleSelection({
+      primarySelection: candidate,
+      primaryAccountMode: settings?.defaultModelAccountMode ?? "auto",
+      settings,
+      providers,
+      projectId: task.projectId,
+      nowMs,
+    });
+    if (resolved) {
+      return {
+        selection: resolved.selection,
+        usedFallback: resolved.tier === "fallback",
+      };
+    }
+
     const fallbackHealthy = providers.find(
       (provider) => isProviderHealthyForSchedule(provider) && provider.models.length > 0,
     );
     if (candidate) {
       const matched = providers.find((provider) => provider.instanceId === candidate.instanceId);
       if (matched && isProviderHealthyForSchedule(matched)) {
-        return candidate;
+        return { selection: candidate, usedFallback: false };
       }
       if (fallbackHealthy) {
         return {
-          instanceId: fallbackHealthy.instanceId,
-          model: fallbackHealthy.models[0]!.slug,
+          selection: {
+            instanceId: fallbackHealthy.instanceId,
+            model: fallbackHealthy.models[0]!.slug,
+          },
+          usedFallback: false,
         };
       }
       if (matched) {
-        return candidate;
+        return { selection: candidate, usedFallback: false };
       }
     } else if (fallbackHealthy) {
       return {
-        instanceId: fallbackHealthy.instanceId,
-        model: fallbackHealthy.models[0]!.slug,
+        selection: {
+          instanceId: fallbackHealthy.instanceId,
+          model: fallbackHealthy.models[0]!.slug,
+        },
+        usedFallback: false,
       };
     }
   }
 
-  return candidate ?? task.modelSelection;
+  return { selection: candidate ?? task.modelSelection, usedFallback: false };
 }
 
 export const listDueTasks = Effect.fn("ScheduledTaskService.listDueTasks")(function* (
@@ -1152,61 +1178,139 @@ export const layer = Layer.effect(
       taskId: ScheduledTaskId,
       startedAtIso: string,
       threadId: ThreadId,
-      messageId: MessageId,
+      initialMessageId: MessageId,
+      fallbackCtx?: {
+        readonly followSystemDefault: boolean;
+        readonly usedFallback: boolean;
+        readonly prompt: string;
+        readonly createdBy: ScheduledTask["createdBy"];
+        readonly creationSource: ScheduledTask["creationSource"];
+        readonly baseCommandId: CommandId;
+      },
     ) {
-      const shell = yield* threadManagement.getThreadShell(threadId);
-      if (shell === null) return;
-      const thread = { projectId: shell.projectId, threadId };
-      const { runs } = yield* threadManagement.getProjectThreadRecords(thread, ["runs"]);
-      const dispatched = runs.find((run) => run.userMessageId === messageId);
-      if (dispatched === undefined) return;
-      const { run } = yield* threadManagement.waitForThread({
-        ...thread,
-        runId: dispatched.id,
-        timeoutMs: RUN_OUTCOME_WAIT_MS,
-      });
-      if (run === null || !ThreadManagementService.isTerminalRunStatus(run.status)) return;
-      if (run.status === "completed") {
-        const removed = yield* sql`
-          DELETE FROM scheduled_tasks
+      let messageId = initialMessageId;
+      let usedFallback = fallbackCtx?.usedFallback ?? false;
+
+      while (true) {
+        const shell = yield* threadManagement.getThreadShell(threadId);
+        if (shell === null) return;
+        const thread = { projectId: shell.projectId, threadId };
+        const { runs } = yield* threadManagement.getProjectThreadRecords(thread, ["runs"]);
+        const dispatched = runs.find((run) => run.userMessageId === messageId);
+        if (dispatched === undefined) return;
+        const { run } = yield* threadManagement.waitForThread({
+          ...thread,
+          runId: dispatched.id,
+          timeoutMs: RUN_OUTCOME_WAIT_MS,
+        });
+        if (run === null || !ThreadManagementService.isTerminalRunStatus(run.status)) return;
+        if (run.status === "completed") {
+          const removed = yield* sql`
+            DELETE FROM scheduled_tasks
+            WHERE task_id = ${taskId} AND last_run_at = ${startedAtIso}
+              AND last_run_status = 'succeeded' AND next_run_at IS NULL
+              AND json_extract(schedule_json, '$.type') = 'once'
+              AND julianday(last_run_at) >= julianday(json_extract(schedule_json, '$.runAt'))
+            RETURNING task_id
+          `;
+          if (removed.length > 0) yield* notifyChanged;
+          return;
+        }
+        // Only the run's failed errors feed latestRootProviderFailure; a long-lived task
+        // thread holds tens of thousands of items.
+        const { turnItems, messages } = yield* threadManagement.getProjectThreadRecords(
+          thread,
+          ["turnItems", "messages"],
+          {
+            messageIds: [messageId],
+            turnItemRunId: run.id,
+            turnItemTypes: ["error"],
+            turnItemStatuses: ["failed"],
+          },
+        );
+        // A queued message promoted to a steer cancels its run and joins the active one.
+        if (
+          run.status === "cancelled" &&
+          messages.find((message) => message.id === messageId)?.runId !== run.id
+        )
+          return;
+
+        if (
+          run.status !== "cancelled" &&
+          fallbackCtx &&
+          fallbackCtx.followSystemDefault &&
+          !usedFallback
+        ) {
+          const currentSettings = Option.isSome(serverSettings)
+            ? yield* serverSettings.value.getSettings.pipe(Effect.orElseSucceed(() => null))
+            : null;
+          const currentProviders = Option.isSome(providerRegistry)
+            ? yield* providerRegistry.value.getProviders.pipe(Effect.orElseSucceed(() => []))
+            : [];
+          const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+          const fallbackResolved = resolveScheduleFallbackRetrySelection({
+            settings: currentSettings,
+            providers: currentProviders,
+            projectId: shell.projectId,
+            nowMs,
+            excludedInstanceIds: new Set([run.providerInstanceId]),
+          });
+          if (fallbackResolved) {
+            usedFallback = true;
+            const fallbackCommandId = CommandId.make(
+              `${String(fallbackCtx.baseCommandId)}:fallback`,
+            );
+            const fallbackMessageId = MessageId.make(`${String(messageId)}:fallback`);
+            yield* Effect.logInfo("Scheduled task run failed; retrying with fallback model", {
+              category: "schedule",
+              taskId,
+              threadId,
+              fromInstanceId: run.providerInstanceId,
+              toInstanceId: fallbackResolved.selection.instanceId,
+              toModel: fallbackResolved.selection.model,
+            });
+            const fallbackSent = yield* Effect.exit(
+              threadManagement.sendToThread({
+                projectId: shell.projectId,
+                commandId: fallbackCommandId,
+                threadId,
+                messageId: fallbackMessageId,
+                scheduledTaskId: taskId,
+                text: fallbackCtx.prompt,
+                attachments: [],
+                modelSelection: fallbackResolved.selection,
+                mode: "queue",
+                freshContext: true,
+                createdBy: fallbackCtx.createdBy,
+                creationSource: fallbackCtx.creationSource,
+              }),
+            );
+            if (fallbackSent._tag === "Success") {
+              messageId = fallbackMessageId;
+              continue;
+            }
+            yield* Effect.logWarning("Scheduled task fallback retry dispatch failed", {
+              category: "schedule",
+              taskId,
+              threadId,
+              cause: fallbackSent.cause,
+            });
+          }
+        }
+
+        const error =
+          latestRootProviderFailure(run, turnItems)?.message ?? UNSUCCESSFUL_RUN_ERRORS[run.status];
+        const updated = yield* sql`
+          UPDATE scheduled_tasks
+          SET last_run_status = 'failed', last_run_error = ${error}
           WHERE task_id = ${taskId} AND last_run_at = ${startedAtIso}
-            AND last_run_status = 'succeeded' AND next_run_at IS NULL
-            AND json_extract(schedule_json, '$.type') = 'once'
-            AND julianday(last_run_at) >= julianday(json_extract(schedule_json, '$.runAt'))
+            AND (last_run_status = 'succeeded'
+              OR (last_run_status = 'failed' AND last_run_error = ${HELD_OCCURRENCE_ERROR}))
           RETURNING task_id
         `;
-        if (removed.length > 0) yield* notifyChanged;
+        if (updated.length > 0) yield* notifyChanged;
         return;
       }
-      // Only the run's failed errors feed latestRootProviderFailure; a long-lived task
-      // thread holds tens of thousands of items.
-      const { turnItems, messages } = yield* threadManagement.getProjectThreadRecords(
-        thread,
-        ["turnItems", "messages"],
-        {
-          messageIds: [messageId],
-          turnItemRunId: run.id,
-          turnItemTypes: ["error"],
-          turnItemStatuses: ["failed"],
-        },
-      );
-      // A queued message promoted to a steer cancels its run and joins the active one.
-      if (
-        run.status === "cancelled" &&
-        messages.find((message) => message.id === messageId)?.runId !== run.id
-      )
-        return;
-      const error =
-        latestRootProviderFailure(run, turnItems)?.message ?? UNSUCCESSFUL_RUN_ERRORS[run.status];
-      const updated = yield* sql`
-        UPDATE scheduled_tasks
-        SET last_run_status = 'failed', last_run_error = ${error}
-        WHERE task_id = ${taskId} AND last_run_at = ${startedAtIso}
-          AND (last_run_status = 'succeeded'
-            OR (last_run_status = 'failed' AND last_run_error = ${HELD_OCCURRENCE_ERROR}))
-        RETURNING task_id
-      `;
-      if (updated.length > 0) yield* notifyChanged;
     });
 
     const runTask = Effect.fn("ScheduledTaskService.runTask")(function* (
@@ -1339,17 +1443,25 @@ export const layer = Layer.effect(
         const messageId = MessageId.make(`scheduled-task-message:${fireKey}`);
         const prompt = webhook?.prompt ?? active.prompt;
         const threadMode = scheduledTaskThreadMode(active);
-        const runtimeModelSelection = active.followSystemDefault
+        const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+        const currentSettings = Option.isSome(serverSettings)
+          ? yield* serverSettings.value.getSettings.pipe(Effect.orElseSucceed(() => null))
+          : null;
+        const currentProviders = Option.isSome(providerRegistry)
+          ? yield* providerRegistry.value.getProviders.pipe(Effect.orElseSucceed(() => []))
+          : [];
+        const resolvedRuntimeModel = active.followSystemDefault
           ? resolveScheduledTaskRuntimeModelSelection({
               task: active,
-              settings: Option.isSome(serverSettings)
-                ? yield* serverSettings.value.getSettings.pipe(Effect.orElseSucceed(() => null))
-                : null,
-              providers: Option.isSome(providerRegistry)
-                ? yield* providerRegistry.value.getProviders.pipe(Effect.orElseSucceed(() => []))
-                : [],
+              settings: currentSettings,
+              providers: currentProviders,
+              nowMs,
             })
-          : active.modelSelection;
+          : { selection: active.modelSelection, usedFallback: false };
+        let runtimeModelSelection = resolvedRuntimeModel.selection;
+        let usedFallback = resolvedRuntimeModel.usedFallback;
+        let effectiveCommandId = commandId;
+        let effectiveMessageId = messageId;
 
         // A bound thread can move to another project (No project to a project) while
         // this fires. Follow it; one move needs at most two retries. Same ids replay safely.
@@ -1357,17 +1469,24 @@ export const layer = Layer.effect(
           threadId: ThreadId,
           projectId: ProjectId,
           retries: number,
+          override?: {
+            readonly commandId: CommandId;
+            readonly messageId: MessageId;
+            readonly modelSelection: ModelSelection;
+          },
         ): ReturnType<typeof threadManagement.sendToThread> =>
           threadManagement
             .sendToThread({
               projectId,
-              commandId,
+              commandId: override?.commandId ?? effectiveCommandId,
               threadId,
-              messageId,
+              messageId: override?.messageId ?? effectiveMessageId,
               scheduledTaskId: active.id,
               text: prompt,
               attachments: [],
-              ...(active.followSystemDefault ? { modelSelection: runtimeModelSelection } : {}),
+              ...(active.followSystemDefault
+                ? { modelSelection: override?.modelSelection ?? runtimeModelSelection }
+                : {}),
               mode: "queue",
               ...(threadMode === "fresh_session" ? { freshContext: true } : {}),
               createdBy: active.createdBy,
@@ -1383,7 +1502,7 @@ export const layer = Layer.effect(
                         Effect.flatMap((shell) =>
                           shell === null || shell.projectId === projectId
                             ? Effect.fail(error)
-                            : sendBound(threadId, shell.projectId, retries - 1),
+                            : sendBound(threadId, shell.projectId, retries - 1, override),
                         ),
                       ),
               }),
@@ -1392,32 +1511,24 @@ export const layer = Layer.effect(
         // Capture defects and interrupts too so dispatch failures still reach markCompleted.
         const target = active.schedule.type === "webhook" ? active.schedule.bot : undefined;
         const handler = target ? yield* Ref.get(botHooks) : null;
-        const result = target
-          ? yield* Effect.exit(
-              handler?.enabled(target.id) && webhook
-                ? handler.launch({
-                    task: active,
-                    messageId,
-                    target,
-                    prompt,
-                    deliveryId: webhook.deliveryId,
-                    startedAt: startedAtIso,
-                  })
-                : Effect.fail(taskError("Bot webhook is unavailable.")),
-            )
-          : active.threadId === null
-            ? yield* Effect.exit(
+        const dispatchStandardRun = (
+          cmdId: CommandId,
+          msgId: MessageId,
+          selection: ModelSelection,
+        ) =>
+          active.threadId === null
+            ? Effect.exit(
                 threadLaunch
                   .launch({
-                    commandId,
+                    commandId: cmdId,
                     projectId: active.projectId,
                     title: active.title,
-                    modelSelection: runtimeModelSelection,
+                    modelSelection: selection,
                     runtimeMode: active.runtimeMode,
                     interactionMode: active.interactionMode,
                     workspaceStrategy: active.workspaceStrategy,
                     initialMessage: {
-                      messageId,
+                      messageId: msgId,
                       scheduledTaskId: active.id,
                       text: prompt,
                       attachments: [],
@@ -1432,20 +1543,68 @@ export const layer = Layer.effect(
                     ),
                   ),
               )
-            : yield* Effect.exit(
+            : Effect.exit(
                 // The stored selection only seeds fresh threads. A bound run
                 // follows the thread's current provider, so it passes none.
-                sendBound(ThreadId.make(active.threadId), active.projectId, 2).pipe(
-                  Effect.as(ThreadId.make(active.threadId)),
-                ),
+                sendBound(ThreadId.make(active.threadId), active.projectId, 2, {
+                  commandId: cmdId,
+                  messageId: msgId,
+                  modelSelection: selection,
+                }).pipe(Effect.as(ThreadId.make(active.threadId))),
               );
 
-        const runSucceeded = result._tag === "Success";
+        let result: Exit.Exit<ThreadId, unknown> = target
+          ? yield* Effect.exit(
+              handler?.enabled(target.id) && webhook
+                ? handler.launch({
+                    task: active,
+                    messageId,
+                    target,
+                    prompt,
+                    deliveryId: webhook.deliveryId,
+                    startedAt: startedAtIso,
+                  })
+                : Effect.fail(taskError("Bot webhook is unavailable.")),
+            )
+          : yield* dispatchStandardRun(
+              effectiveCommandId,
+              effectiveMessageId,
+              runtimeModelSelection,
+            );
+
+        if (!target && Exit.isFailure(result) && active.followSystemDefault && !usedFallback) {
+          const fallbackResolved = resolveScheduleFallbackRetrySelection({
+            settings: currentSettings,
+            providers: currentProviders,
+            projectId: active.projectId,
+            nowMs,
+            excludedInstanceIds: new Set([runtimeModelSelection.instanceId]),
+          });
+          if (fallbackResolved) {
+            usedFallback = true;
+            runtimeModelSelection = fallbackResolved.selection;
+            effectiveCommandId = CommandId.make(`${String(commandId)}:fallback`);
+            effectiveMessageId = MessageId.make(`${String(messageId)}:fallback`);
+            yield* Effect.logInfo("Scheduled task dispatch failed; retrying with fallback model", {
+              category: "schedule",
+              taskId: active.id,
+              toInstanceId: fallbackResolved.selection.instanceId,
+              toModel: fallbackResolved.selection.model,
+            });
+            result = yield* dispatchStandardRun(
+              effectiveCommandId,
+              effectiveMessageId,
+              runtimeModelSelection,
+            );
+          }
+        }
+
+        const runSucceeded = Exit.isSuccess(result);
         if (webhook !== undefined && runSucceeded) yield* Ref.set(webhook.dispatched, true);
         const completedAt = yield* localNow;
         const lastRunStatus = runSucceeded ? ("succeeded" as const) : ("failed" as const);
-        const lastRunError = runSucceeded ? null : dispatchErrorMessage(result.cause);
-        const threadId = runSucceeded ? result.value : null;
+        const lastRunError = Exit.isSuccess(result) ? null : dispatchErrorMessage(result.cause);
+        const threadId = Exit.isSuccess(result) ? result.value : null;
         yield* (runSucceeded ? Effect.logInfo : Effect.logWarning)(
           runSucceeded ? "Scheduled task run dispatched" : "Scheduled task run failed",
           {
@@ -1533,7 +1692,14 @@ export const layer = Layer.effect(
           );
         if (written) yield* notifyChanged;
         if (written && threadId !== null) {
-          yield* recordRunOutcome(active.id, startedAtIso, threadId, messageId).pipe(
+          yield* recordRunOutcome(active.id, startedAtIso, threadId, effectiveMessageId, {
+            followSystemDefault: Boolean(active.followSystemDefault) && !target,
+            usedFallback,
+            prompt,
+            createdBy: active.createdBy,
+            creationSource: active.creationSource,
+            baseCommandId: commandId,
+          }).pipe(
             Effect.catchCause((cause) =>
               Effect.logWarning("Could not record scheduled run outcome", {
                 taskId: active.id,

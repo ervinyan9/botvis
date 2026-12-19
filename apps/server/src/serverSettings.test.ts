@@ -39,6 +39,7 @@ import { sourceControlHostSecretName } from "./sourceControl/sourceControlHostSe
 import * as ServerConfig from "./config.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ServerSettingsModule from "./serverSettings.ts";
 import { SECRET_REDACTED } from "./settingsSecrets.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
@@ -720,6 +721,96 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         assert.isTrue(Object.hasOwn(created.providerInstances, prototypeNamedId));
       }
     }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect(
+    "auto-allocates isolated CLI home directories when creating non-default Codex and Claude instances",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const pathService = yield* Path.Path;
+        const fakeHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-isolated-cli-home-" });
+        // Pre-create ~/.codex-2 on disk so allocation must skip it and pick ~/.codex-3.
+        yield* fs.makeDirectory(pathService.join(fakeHome, ".codex-2"), { recursive: true });
+
+        const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+        const codexDriver = ProviderDriverKind.make("codex");
+        const claudeDriver = ProviderDriverKind.make("claudeAgent");
+
+        // 1. Default instance stays on the default ~/.codex home.
+        const withDefaultCodex = yield* serverSettings.updateProviderInstance({
+          operation: "create",
+          instanceId: ProviderInstanceId.make("codex"),
+          instance: { driver: codexDriver, enabled: true, config: { setupMode: "existing" } },
+        });
+        assert.deepEqual(
+          withDefaultCodex.providerInstances[ProviderInstanceId.make("codex")]?.config,
+          {
+            setupMode: "existing",
+          },
+        );
+
+        // 2. Non-default Codex instance gets an unused isolated home path avoiding existing dirs.
+        const withCodex2 = yield* serverSettings
+          .updateProviderInstance({
+            operation: "create",
+            instanceId: ProviderInstanceId.make("codex_2"),
+            instance: { driver: codexDriver, enabled: true, config: { setupMode: "existing" } },
+          })
+          .pipe(Effect.provideService(HostProcess.HomeDirectory, fakeHome));
+        assert.deepEqual(withCodex2.providerInstances[ProviderInstanceId.make("codex_2")]?.config, {
+          setupMode: "existing",
+          homePath: "~/.codex-3",
+        });
+
+        // 3. Subsequent Codex instance avoids the already-configured ~/.codex-3 path.
+        const withCodex3 = yield* serverSettings
+          .updateProviderInstance({
+            operation: "create",
+            instanceId: ProviderInstanceId.make("codex_3"),
+            instance: { driver: codexDriver, enabled: true, config: { setupMode: "existing" } },
+          })
+          .pipe(Effect.provideService(HostProcess.HomeDirectory, fakeHome));
+        assert.deepEqual(withCodex3.providerInstances[ProviderInstanceId.make("codex_3")]?.config, {
+          setupMode: "existing",
+          homePath: "~/.codex-4",
+        });
+
+        // 4. Explicit homePath / shadowHomePath / env CODEX_HOME are preserved untouched.
+        const withExplicitShadow = yield* serverSettings
+          .updateProviderInstance({
+            operation: "create",
+            instanceId: ProviderInstanceId.make("codex_shadow"),
+            instance: {
+              driver: codexDriver,
+              enabled: true,
+              config: { setupMode: "existing", shadowHomePath: "~/.codex-custom-shadow" },
+            },
+          })
+          .pipe(Effect.provideService(HostProcess.HomeDirectory, fakeHome));
+        assert.deepEqual(
+          withExplicitShadow.providerInstances[ProviderInstanceId.make("codex_shadow")]?.config,
+          {
+            setupMode: "existing",
+            shadowHomePath: "~/.codex-custom-shadow",
+          },
+        );
+
+        // 5. Non-default Claude instance also gets an isolated ~/.claude-* directory.
+        const withClaude2 = yield* serverSettings
+          .updateProviderInstance({
+            operation: "create",
+            instanceId: ProviderInstanceId.make("claudeAgent_2"),
+            instance: { driver: claudeDriver, enabled: true },
+          })
+          .pipe(Effect.provideService(HostProcess.HomeDirectory, fakeHome));
+        assert.deepEqual(
+          withClaude2.providerInstances[ProviderInstanceId.make("claudeAgent_2")]?.config,
+          {
+            homePath: "~/.claude-2",
+          },
+        );
+      }).pipe(Effect.provide(layerServerSettings())),
   );
 
   it.effect("pauses provider-instance mutations while a settings snapshot is in use", () =>

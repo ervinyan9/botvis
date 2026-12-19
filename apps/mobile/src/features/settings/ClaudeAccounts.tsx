@@ -22,6 +22,8 @@ import { ListActionRow } from "../../components/ui/ListActionRow";
 import { Menu } from "../../components/ui/Menu";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { AccountQuotaBadges } from "../usage/AccountQuotaBadges";
+import { hasVisibleAccountQuota, summarizeMobileAccountQuota } from "../usage/accountQuotaSummary";
 import {
   claudeConfigDir,
   DEFAULT_CLAUDE_INSTANCE_ID,
@@ -67,9 +69,11 @@ function useProviderInstanceMutation(environment: SettingsTarget) {
 export function ClaudeAccount({
   environment,
   provider,
+  now,
 }: {
   readonly environment: SettingsTarget;
   readonly provider: ServerProvider;
+  readonly now: number;
 }) {
   const gt = useGT();
   const [editing, setEditing] = useState(false);
@@ -77,6 +81,11 @@ export function ClaudeAccount({
   const instance = environment.serverConfig.settings.providerInstances[provider.instanceId];
   const configDir = claudeConfigDir(instance);
   const name = provider.displayName ?? "Claude";
+  const quota =
+    provider.enabled && provider.auth.status === "authenticated"
+      ? summarizeMobileAccountQuota(provider, now)
+      : null;
+  const showQuota = quota !== null && hasVisibleAccountQuota(quota);
   const status = !provider.enabled
     ? gt("Turned off")
     : provider.auth.status === "authenticated"
@@ -134,6 +143,7 @@ export function ClaudeAccount({
           <Text textRole="footnote" className="text-foreground-muted" numberOfLines={2}>
             {[status, configDir || gt("Default config folder")].filter(Boolean).join(" · ")}
           </Text>
+          {showQuota ? <AccountQuotaBadges quota={quota} className="mt-1" /> : null}
         </View>
         {editing ? null : (
           <Menu

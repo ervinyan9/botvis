@@ -627,4 +627,39 @@ describe("buildAllBotSessionsModel", () => {
     expect(model.unreadItems).toEqual([]);
     expect(model.processingItems).toEqual([]);
   });
+
+  it("surfaces conversations with pending confirmations as attention/needsConfirmation instead of unread", () => {
+    const bot = makeBot("bot-confirm", "项目助手", {
+      pendingConfirmations: 1,
+      pendingConfirmationConversationIds: ["conv-confirm"],
+      lastCompletedAt: "2026-12-17T09:00:00.000Z",
+      hasUnreadCompletion: false,
+    });
+    const conv = makeConversation("conv-confirm", "bot-confirm", "多项目改造", {
+      updatedAt: "2026-12-17T09:00:00.000Z",
+    });
+    const thread = makeThread("conv-confirm", {
+      title: "多项目改造",
+      latestRun: {
+        id: "run-confirm",
+        status: "completed",
+        completedAt: "2026-12-17T09:00:00.000Z",
+      } as never,
+      lastVisitedAt: "2026-12-17T08:00:00.000Z",
+      updatedAt: "2026-12-17T09:00:00.000Z",
+    });
+
+    const model = buildAllBotSessionsModel({
+      bots: [bot],
+      conversations: [conv],
+      threads: [thread],
+      projects: [],
+      nowMs: NOW_MS,
+    });
+
+    expect(model.attentionCount).toBe(1);
+    expect(model.unreadOnlyCount).toBe(0);
+    expect(model.unreadItems[0]?.status).toBe("attention");
+    expect(model.unreadItems[0]?.needsConfirmation).toBe(true);
+  });
 });

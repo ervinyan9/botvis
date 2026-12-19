@@ -5,12 +5,16 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it, vi } from "@effect/vitest";
 import {
   CommandId,
+  MessageId,
+  type ModelSelection,
   ProjectId,
   ProviderInstanceId,
+  RunId,
   ScheduledTaskError,
   ScheduledTaskId,
   type ScheduledTaskUpsertInput,
   SecretRef,
+  type ServerProvider,
   ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -1407,6 +1411,191 @@ it.effect(
         assert.deepEqual(boundSelections, [
           { instanceId: "claudeAgent", model: "claude-sonnet-4-6" },
         ]);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "followSystemDefault retries once with fallbackModelSelection when the primary run fails",
+  () =>
+    Effect.gen(function* () {
+      const codexId = ProviderInstanceId.make("codex");
+      const claudeId = ProviderInstanceId.make("claudeAgent");
+      const threadId = ThreadId.make("thread:fallback-retry");
+      const sentSelections: Array<ModelSelection> = [];
+      const fallbackCompleted = yield* Deferred.make<void>();
+      const runsByMessageId = new Map<
+        string,
+        {
+          readonly id: RunId;
+          readonly status: "failed" | "completed";
+          readonly instanceId: ProviderInstanceId;
+        }
+      >();
+
+      const providersLayer = Layer.mock(ProviderRegistry.ProviderRegistry)({
+        getProviders: Effect.succeed([
+          {
+            instanceId: codexId,
+            driver: "codex",
+            displayName: "Codex",
+            enabled: true,
+            installed: true,
+            status: "ready",
+            auth: { status: "authenticated" },
+            checkedAt: "2026-01-01T00:00:00.000Z",
+            models: [
+              {
+                slug: "gpt-5.4",
+                name: "GPT-5.4",
+                isCustom: false,
+                isDefault: true,
+                capabilities: null,
+              },
+            ],
+            slashCommands: [],
+            skills: [],
+          },
+          {
+            instanceId: claudeId,
+            driver: "claudeAgent",
+            displayName: "Claude",
+            enabled: true,
+            installed: true,
+            status: "ready",
+            auth: { status: "authenticated" },
+            checkedAt: "2026-01-01T00:00:00.000Z",
+            models: [
+              {
+                slug: "claude-opus-4-6",
+                name: "Claude Opus 4.6",
+                isCustom: false,
+                isDefault: true,
+                capabilities: null,
+              },
+            ],
+            slashCommands: [],
+            skills: [],
+          },
+        ] as unknown as ReadonlyArray<ServerProvider>),
+      });
+
+      const settingsLayer = ServerSettings.ServerSettingsService.layerTest({
+        defaultModelSelection: { instanceId: codexId, model: "gpt-5.4" },
+        defaultModelAccountMode: "auto",
+        fallbackModelSelection: { instanceId: claudeId, model: "claude-opus-4-6" },
+        fallbackModelAccountMode: "auto",
+      });
+
+      const threadLaunchLayer = Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+        launch: (input) => {
+          sentSelections.push(input.modelSelection);
+          if (input.initialMessage) {
+            runsByMessageId.set(String(input.initialMessage.messageId), {
+              id: RunId.make("run:primary-failed"),
+              status: "failed",
+              instanceId: input.modelSelection.instanceId,
+            });
+          }
+          return Effect.succeed({ threadId, sequence: 1 } as never);
+        },
+      });
+
+      const threadMgmtLayer = Layer.mock(ThreadManagementService.ThreadManagementService)({
+        getThreadShell: () =>
+          Effect.succeed({
+            id: threadId,
+            projectId: ProjectId.make("project:test"),
+            modelSelection: { instanceId: codexId, model: "gpt-5.4" },
+          } as never),
+        sendToThread: (input) => {
+          if (input.modelSelection) sentSelections.push(input.modelSelection);
+          runsByMessageId.set(String(input.messageId), {
+            id: RunId.make("run:fallback-succeeded"),
+            status: "completed",
+            instanceId: input.modelSelection?.instanceId ?? claudeId,
+          });
+          return Effect.succeed({ run: { id: RunId.make("run:fallback-succeeded") } } as never);
+        },
+        getProjectThreadRecords: () =>
+          Effect.succeed({
+            runs: Array.from(runsByMessageId.entries()).map(([msgId, info]) => ({
+              id: info.id,
+              userMessageId: MessageId.make(msgId),
+              providerInstanceId: info.instanceId,
+              status: info.status,
+              rootNodeId: null,
+            })),
+            turnItems: [],
+            messages: [],
+          } as never),
+        waitForThread: (input) => {
+          const found = Array.from(runsByMessageId.values()).find((r) => r.id === input.runId);
+          return Effect.gen(function* () {
+            if (found?.id === RunId.make("run:fallback-succeeded")) {
+              yield* Deferred.succeed(fallbackCompleted, undefined).pipe(Effect.ignore);
+            }
+            return {
+              threadId,
+              run: found
+                ? ({
+                    id: found.id,
+                    status: found.status,
+                    providerInstanceId: found.instanceId,
+                    rootNodeId: null,
+                  } as never)
+                : null,
+              timedOut: false,
+            };
+          });
+        },
+      });
+
+      const baseDeps = Layer.mergeAll(
+        threadLaunchLayer,
+        threadMgmtLayer,
+        providersLayer,
+        settingsLayer,
+        ManagedPolicy.layerTest(),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+          namedProjectsRoot: "/projects",
+          isScratchProject: () => Effect.succeed(false),
+        }),
+        NodeCrypto.layer,
+        Layer.succeed(Scheduler.Scheduler, { register: () => Effect.void }),
+      );
+      const layer = Layer.mergeAll(
+        baseDeps,
+        ScheduledTaskService.layer.pipe(Layer.provide(baseDeps)),
+      );
+
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const { task } = yield* service.upsert({
+          id: ScheduledTaskId.make("task:fallback-retry-test"),
+          title: "Fallback retry check",
+          prompt: "Check production",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60_000 },
+          projectId: ProjectId.make("project:test"),
+          threadMode: "new_thread",
+          workspaceStrategy: { type: "root" },
+          modelSelection: { instanceId: codexId, model: "gpt-5.4" },
+          followSystemDefault: true,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+
+        yield* service.runNow({ id: task.id });
+        yield* Deferred.await(fallbackCompleted);
+        assert.deepEqual(sentSelections, [
+          { instanceId: codexId, model: "gpt-5.4" },
+          { instanceId: claudeId, model: "claude-opus-4-6" },
+        ]);
+        const { tasks } = yield* service.list();
+        const after = tasks.find((entry) => entry.id === task.id);
+        assert.equal(after?.lastRunStatus, "succeeded");
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 
-import { ProviderInstanceId, type ProviderOptionSelection } from "@t3tools/contracts";
+import {
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ProviderOptionSelection,
+  type ServerConfig,
+  type ServerProvider,
+} from "@t3tools/contracts";
 import { getProviderOptionDescriptors } from "@t3tools/shared/model";
 
 import type { ModelOption } from "../../lib/modelOptions";
@@ -326,5 +332,162 @@ describe("thread settings sheet state", () => {
         currentAccount: exhaustedCodexAgent.accounts[1]!,
       })?.providerKey,
     ).toBe("codex-gettoken");
+  });
+
+  it("exposes both 5h and 7d remaining quotas, exhausted reset countdowns, and cooldown state per account", () => {
+    const nowIso = "2026-12-18T12:00:00.000Z";
+    const now = Date.parse(nowIso);
+    const makeProvider = (
+      overrides: Partial<ServerProvider> & Pick<ServerProvider, "instanceId" | "displayName">,
+    ): ServerProvider => ({
+      driver: ProviderDriverKind.make("antigravity"),
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated", label: "Google account" },
+      checkedAt: nowIso,
+      models: [{ slug: "gemini-3", name: "Gemini 3", isCustom: false, capabilities: {} }],
+      slashCommands: [],
+      skills: [],
+      ...overrides,
+    });
+
+    const providers: ReadonlyArray<ServerProvider> = [
+      makeProvider({
+        instanceId: ProviderInstanceId.make("antigravity_weekly_hit"),
+        displayName: "Antigravity - weekly@example.com",
+        auth: { status: "authenticated", email: "weekly@example.com", label: "Google account" },
+        usageLimits: {
+          checkedAt: nowIso,
+          windows: [
+            {
+              id: "gemini-5h",
+              kind: "session",
+              label: "Gemini · 5-hour",
+              usedPercent: 0,
+              windowDurationMins: 300,
+              resetsAt: "2026-12-18T17:00:00.000Z",
+            },
+            {
+              id: "gemini-weekly",
+              kind: "weekly",
+              label: "Gemini · Weekly",
+              usedPercent: 100,
+              windowDurationMins: 10080,
+              resetsAt: "2026-12-21T16:00:00.000Z",
+            },
+          ],
+        },
+      }),
+      makeProvider({
+        instanceId: ProviderInstanceId.make("antigravity_low_weekly"),
+        displayName: "Antigravity - low@example.com",
+        auth: { status: "authenticated", email: "low@example.com", label: "Google account" },
+        usageLimits: {
+          checkedAt: nowIso,
+          windows: [
+            {
+              id: "gemini-5h",
+              kind: "session",
+              label: "Gemini · 5-hour",
+              usedPercent: 21,
+              windowDurationMins: 300,
+              resetsAt: "2026-12-18T15:00:00.000Z",
+            },
+            {
+              id: "gemini-weekly",
+              kind: "weekly",
+              label: "Gemini · Weekly",
+              usedPercent: 97,
+              windowDurationMins: 10080,
+              resetsAt: "2026-12-23T12:00:00.000Z",
+            },
+          ],
+        },
+      }),
+      makeProvider({
+        instanceId: ProviderInstanceId.make("antigravity_cooldown"),
+        displayName: "Antigravity - cooldown@example.com",
+        auth: { status: "authenticated", email: "cooldown@example.com", label: "Google account" },
+        rateLimitedUntil: "2026-12-18T12:25:00.000Z",
+        usageLimits: {
+          checkedAt: nowIso,
+          windows: [
+            {
+              id: "gemini-5h",
+              kind: "session",
+              label: "Gemini · 5-hour",
+              usedPercent: 10,
+              windowDurationMins: 300,
+            },
+            {
+              id: "gemini-weekly",
+              kind: "weekly",
+              label: "Gemini · Weekly",
+              usedPercent: 30,
+              windowDurationMins: 10080,
+            },
+          ],
+        },
+      }),
+    ];
+
+    const groups = providers.map((provider) => ({
+      providerKey: String(provider.instanceId),
+      providerLabel: provider.displayName ?? String(provider.instanceId),
+      models: [
+        {
+          ...modelOption("gemini-3"),
+          key: `${provider.instanceId}:gemini-3`,
+          providerKey: String(provider.instanceId),
+          providerLabel: provider.displayName ?? String(provider.instanceId),
+          providerDriver: "antigravity",
+          selection: { instanceId: provider.instanceId, model: "gemini-3" },
+        },
+      ],
+    }));
+
+    const agents = groupProviderGroupsByAgent(
+      groups,
+      { providers } as unknown as ServerConfig,
+      now,
+    );
+    expect(agents).toHaveLength(1);
+    const [weeklyHit, lowWeekly, cooldown] = agents[0]!.accounts;
+
+    expect(weeklyHit?.quotaExhausted).toBe(true);
+    expect(
+      weeklyHit?.quota.windows.map((w) => ({
+        tag: w.tag,
+        remainingPercent: w.remainingPercent,
+        exhausted: w.exhausted,
+        low: w.low,
+        compactReset: w.compactReset,
+      })),
+    ).toEqual([
+      { tag: "5h", remainingPercent: 100, exhausted: false, low: false, compactReset: null },
+      { tag: "7d", remainingPercent: 0, exhausted: true, low: true, compactReset: "↻ 3d 4h" },
+    ]);
+
+    expect(lowWeekly?.quotaExhausted).toBe(false);
+    expect(
+      lowWeekly?.quota.windows.map((w) => ({
+        tag: w.tag,
+        remainingPercent: w.remainingPercent,
+        low: w.low,
+      })),
+    ).toEqual([
+      { tag: "5h", remainingPercent: 79, low: false },
+      { tag: "7d", remainingPercent: 3, low: true },
+    ]);
+
+    expect(cooldown?.quotaExhausted).toBe(true);
+    expect(cooldown?.quota.rateLimited).toBe(true);
+    expect(cooldown?.quota.rateLimitedCompactReset).toBe("↻ 25m");
+    expect(cooldown?.quota.windows.map((w) => `${w.tag} ${w.remainingPercent}%`)).toEqual([
+      "5h 90%",
+      "7d 70%",
+    ]);
   });
 });

@@ -183,7 +183,6 @@ const signInStep = () => document.querySelector('[aria-label="Sign-in step"]');
 async function prepareCodexInstance() {
   await using stack = new AsyncDisposableStack();
   const screen = stack.use(await render(dialog()));
-  await click("Configure manually");
   stack.move();
   return screen;
 }
@@ -217,7 +216,7 @@ function setup() {
 }
 
 describe("AddProviderInstanceDialog environment routing", () => {
-  it("offers Continue to sign-in for Codex without managed ChatGPT sign-in", async () => {
+  it("offers Continue to sign-in for Codex without managed ChatGPT sign-in or manual config", async () => {
     setup();
     await using _screen = await render(dialog());
     expect(
@@ -225,7 +224,12 @@ describe("AddProviderInstanceDialog environment routing", () => {
         (element) => element.textContent?.trim() === "Continue with ChatGPT",
       ),
     ).toBeUndefined();
-    expect(button("Configure manually")).toBeDefined();
+    expect(
+      [...document.querySelectorAll("button")].find(
+        (element) => element.textContent?.trim() === "Configure manually",
+      ),
+    ).toBeUndefined();
+    expect(document.body.textContent).not.toContain("We do not recommend managing multiple");
     await click("Continue to sign-in");
 
     expect(settingsHooks.mutate).toHaveBeenCalledWith({
@@ -248,8 +252,7 @@ describe("AddProviderInstanceDialog environment routing", () => {
       providerInstances: { codex_2: { driver: "codex", enabled: false } },
     });
     await using _screen = await render(dialog());
-    await click("Configure manually");
-    await click("Add instance");
+    await click("Continue to sign-in");
     expect(settingsHooks.mutate).toHaveBeenCalledWith({
       operation: "create",
       instanceId: "codex_3",
@@ -260,6 +263,7 @@ describe("AddProviderInstanceDialog environment routing", () => {
         config: { setupMode: "existing" },
       },
     });
+    expect(signInStep()?.textContent).toContain("remote-device/codex_3");
   });
 
   it("keeps fx and the ACP Registry under Show more", async () => {
@@ -383,7 +387,7 @@ describe("AddProviderInstanceDialog environment routing", () => {
   it("rejects a queued save after the provider grant is revoked", async () => {
     setup();
     await using screen = await prepareCodexInstance();
-    const save = button("Add instance");
+    const save = button("Continue to sign-in");
     actions.canManageProviders = false;
     // Click before React renders the revoked grant.
     await act(async () => save.click());
@@ -392,7 +396,7 @@ describe("AddProviderInstanceDialog environment routing", () => {
     expect(actions.toast).not.toHaveBeenCalled();
     expect(actions.onOpenChange).not.toHaveBeenCalled();
     await screen.rerender(dialog());
-    expect(button("Add instance").disabled).toBe(true);
+    expect(button("Continue to sign-in").disabled).toBe(true);
   });
 
   it("separates local account import from new setup with a single primary footer action", async () => {
@@ -446,10 +450,15 @@ describe("AddProviderInstanceDialog environment routing", () => {
     // Stepper is hidden during direct local import.
     expect(document.querySelector('[aria-label="Setup progress"]')).toBeNull();
 
-    // Switching to Set up new restores the wizard steps and manual/ChatGPT actions.
+    // Switching to Set up new restores the wizard steps and direct CLI sign-in CTA.
     await click("Set up new");
     expect(document.querySelector('[aria-label="Setup progress"]')).not.toBeNull();
-    expect(button("Configure manually")).toBeDefined();
+    expect(button("Continue to sign-in")).toBeDefined();
+    expect(
+      [...document.querySelectorAll("button")].some(
+        (element) => element.textContent?.trim() === "Configure manually",
+      ),
+    ).toBe(false);
 
     // Switching back to Import local lets the user check one account and import it via the single footer CTA.
     const importTab = [...document.querySelectorAll("button")].find((element) =>

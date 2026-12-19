@@ -549,9 +549,61 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         assert.equal(yield* homeFor("~someone/t3-dev"), path.resolve("~someone/t3-dev"));
         assert.equal(yield* homeFor("relative/t3-dev"), path.resolve("relative/t3-dev"));
         assert.equal(yield* homeFor("/tmp/t3-dev"), path.resolve("/tmp/t3-dev"));
-        // An explicit ~/.t3 would put state in the live userdata; leaving it implicit selects ~/.t3/dev.
+        // An explicit ~/.t3 or ~/.botvis would put state in the live userdata; leaving it implicit selects dev.
         assert.equal(yield* homeFor("~/.t3"), undefined);
         assert.equal(yield* homeFor("/home/dev/.t3/"), undefined);
+        assert.equal(yield* homeFor("~/.botvis"), undefined);
+        assert.equal(yield* homeFor("/home/dev/.botvis/"), undefined);
+      }),
+    );
+
+    it.effect("isolates BOTVIS_DATA_DIR and BOTVIS_HOME from live ~/.botvis in dev", () =>
+      Effect.gen(function* () {
+        const demoEnv = yield* createDevRunnerEnv({
+          mode: "dev",
+          baseEnv: {
+            BOTVIS_DATA_DIR: "~/.botvis",
+            BOTVIS_HOME: "/home/dev/.botvis",
+            BOTVIS_HOME_DIR: "/home/dev/.botvis",
+            UPCOMPUTER_HOME: "/home/dev/.botvis",
+          },
+          serverOffset: 0,
+          webOffset: 0,
+          t3Home: "/home/dev/.botvis-demo",
+          browser: undefined,
+          autoBootstrapProjectFromCwd: undefined,
+          logWebSocketEvents: undefined,
+          host: undefined,
+          port: undefined,
+          devUrl: undefined,
+        }).pipe(Effect.provideService(HostProcess.HomeDirectory, "/home/dev"));
+
+        assert.equal(demoEnv.T3CODE_HOME, "/home/dev/.botvis-demo");
+        assert.equal(demoEnv.BOTVIS_HOME, "/home/dev/.botvis-demo");
+        assert.equal(demoEnv.BOTVIS_DATA_DIR, "/home/dev/.botvis-demo");
+        assert.equal(demoEnv.BOTVIS_HOME_DIR, undefined);
+        assert.equal(demoEnv.UPCOMPUTER_HOME, undefined);
+
+        const implicitEnv = yield* createDevRunnerEnv({
+          mode: "dev",
+          baseEnv: {
+            BOTVIS_DATA_DIR: "~/.botvis",
+            BOTVIS_HOME: "/home/dev/.botvis",
+          },
+          serverOffset: 0,
+          webOffset: 0,
+          t3Home: undefined,
+          browser: undefined,
+          autoBootstrapProjectFromCwd: undefined,
+          logWebSocketEvents: undefined,
+          host: undefined,
+          port: undefined,
+          devUrl: undefined,
+        }).pipe(Effect.provideService(HostProcess.HomeDirectory, "/home/dev"));
+
+        assert.equal(implicitEnv.T3CODE_HOME, undefined);
+        assert.equal(implicitEnv.BOTVIS_HOME, undefined);
+        assert.equal(implicitEnv.BOTVIS_DATA_DIR, undefined);
       }),
     );
 
@@ -830,11 +882,11 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
             cwd: root,
             ambientHome: "/home/user/.t3",
           });
-          assert.equal(home, path.join(path.resolve(root), ".upcomputer"));
+          assert.equal(home, path.join(path.resolve(root), ".botvis"));
         }).pipe(Effect.scoped),
       );
 
-      it.effect("prefers the worktree .upcomputer over an ambient T3CODE_HOME", () =>
+      it.effect("prefers the worktree .botvis over an ambient T3CODE_HOME", () =>
         Effect.gen(function* () {
           const path = yield* Path.Path;
           const root = yield* makeWorktree;
@@ -843,7 +895,7 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
             cwd: root,
             ambientHome: "/home/user/.t3",
           });
-          assert.equal(home, path.join(path.resolve(root), ".upcomputer"));
+          assert.equal(home, path.join(path.resolve(root), ".botvis"));
         }).pipe(Effect.scoped),
       );
 
@@ -881,14 +933,11 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
 
           assert.deepStrictEqual(yield* spawnedArgs(false), []);
           const [seedArgs] = yield* spawnedArgs(undefined);
-          assert.includeMembers(
-            [...(seedArgs ?? [])],
-            ["--base-dir", path.join(root, ".upcomputer")],
-          );
+          assert.includeMembers([...(seedArgs ?? [])], ["--base-dir", path.join(root, ".botvis")]);
 
           // Either database means the worktree already has data.
           for (const name of ["state.sqlite", "statev2.sqlite"]) {
-            const file = path.join(root, ".upcomputer", "userdata", name);
+            const file = path.join(root, ".botvis", "userdata", name);
             NodeFS.mkdirSync(path.dirname(file), { recursive: true });
             NodeFS.writeFileSync(file, "");
             assert.deepStrictEqual(yield* spawnedArgs(undefined), []);

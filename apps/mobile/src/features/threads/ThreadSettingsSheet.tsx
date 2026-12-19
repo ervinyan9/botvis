@@ -7,6 +7,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { createV5StackNavigator as createNativeStackNavigator } from "../../native/createV5StackNavigator";
 import { useSheetStackOptions } from "../layout/nested-stacks";
 import {
+  AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
   DEFAULT_SERVER_SETTINGS,
   ProviderInstanceId,
@@ -85,6 +86,8 @@ import {
   withRememberedModelOptions,
 } from "../../state/use-model-option-memory";
 import { ChatGptSharingStatus } from "./ChatGptSharingStatus";
+import { AccountQuotaBadges } from "../usage/AccountQuotaBadges";
+import { hasVisibleAccountQuota } from "../usage/accountQuotaSummary";
 import { environmentCatalog } from "../../connection/catalog";
 import { useEnvironmentQuery } from "../../state/query";
 import { scopedThreadKey } from "../../lib/scopedEntities";
@@ -976,24 +979,21 @@ function AccountSwitcherCard(props: {
   readonly agent: AgentGroup;
   readonly account: AgentAccountEntry;
   readonly autoSelected: boolean;
+  readonly canSwitch: boolean;
   readonly onPress: () => void;
 }) {
   const gt = useGT();
-  const quotaText = props.account.quotaExhausted ? gt("Limit reached") : props.account.quotaTag;
+  const hasQuota = hasVisibleAccountQuota(props.account.quota);
+  const quotaAccessibilityText =
+    props.account.quota.summaryText ?? (props.account.quotaExhausted ? gt("Limit reached") : null);
   const autoLabel = gt("Auto", { $context: "short label for automatic account switching" });
-  const accessibilityValue = props.autoSelected
-    ? `${autoLabel}, ${props.account.shortLabel}`
-    : props.account.shortLabel;
-
-  return (
-    <View className="mx-4 mb-3 overflow-hidden rounded-2xl bg-grouped-card">
-      <Pressable
-        accessibilityLabel={`${gt("Account")}: ${accessibilityValue}`}
-        accessibilityRole="button"
-        onPress={props.onPress}
-        className="flex-row items-center gap-2 px-4 py-2.5 active:bg-subtle"
-        style={{ minHeight: ROW_MIN_HEIGHT.item }}
-      >
+  const accessibilityParts = [
+    props.autoSelected ? `${autoLabel}, ${props.account.shortLabel}` : props.account.shortLabel,
+    quotaAccessibilityText,
+  ].filter(Boolean);
+  const inner = (
+    <>
+      <View className="flex-row items-center gap-2">
         <Text className="text-sm font-t3-medium text-foreground">{gt("Account")}</Text>
         <View className="flex-1" />
         {props.autoSelected ? (
@@ -1009,34 +1009,55 @@ function AccountSwitcherCard(props: {
             </Text>
           </View>
         ) : null}
-        <View className={cn("h-2 w-2 rounded-full", accountStatusDotClass(props.account))} />
+        <View
+          className={cn("h-2 w-2 shrink-0 rounded-full", accountStatusDotClass(props.account))}
+        />
         <Text
           className={cn(
-            "max-w-[45%] text-sm font-t3-medium",
+            "max-w-[55%] text-sm font-t3-medium",
             props.autoSelected ? "text-foreground-muted" : "text-foreground",
           )}
           numberOfLines={1}
         >
           {props.account.shortLabel}
         </Text>
-        {quotaText ? (
-          <Text
-            className={cn(
-              "text-xs",
-              props.account.quotaExhausted ? "text-amber-500" : "text-foreground-muted",
-            )}
-            numberOfLines={1}
-          >
-            {quotaText}
-          </Text>
+        {props.canSwitch ? (
+          <SymbolView
+            name="chevron.right"
+            size={12}
+            tintColorClassName="accent-icon-subtle"
+            type="monochrome"
+          />
         ) : null}
-        <SymbolView
-          name="chevron.right"
-          size={12}
-          tintColorClassName="accent-icon-subtle"
-          type="monochrome"
-        />
-      </Pressable>
+      </View>
+      {hasQuota ? (
+        <AccountQuotaBadges quota={props.account.quota} className="mt-1.5 justify-end" />
+      ) : null}
+    </>
+  );
+
+  return (
+    <View className="mx-4 mb-3 overflow-hidden rounded-2xl bg-grouped-card">
+      {props.canSwitch ? (
+        <Pressable
+          accessibilityLabel={`${gt("Account")}: ${accessibilityParts.join(", ")}`}
+          accessibilityRole="button"
+          onPress={props.onPress}
+          className="px-4 py-2.5 active:bg-subtle"
+          style={{ minHeight: ROW_MIN_HEIGHT.item }}
+        >
+          {inner}
+        </Pressable>
+      ) : (
+        <View
+          accessible
+          accessibilityLabel={`${gt("Account")}: ${accessibilityParts.join(", ")}`}
+          className="px-4 py-2.5"
+          style={{ minHeight: ROW_MIN_HEIGHT.item }}
+        >
+          {inner}
+        </View>
+      )}
     </View>
   );
 }
@@ -1299,7 +1320,7 @@ function buildThreadSettingsCatalogItems(
     return [...headerItems, { kind: "empty", key: "empty" }];
   }
 
-  if (activeAgent.accounts.length > 1) {
+  if (activeAgent.accounts.length > 1 || hasVisibleAccountQuota(activeAccount.quota)) {
     headerItems.push({
       kind: "accountSwitcher",
       key: `account-switcher:${activeAgent.key}`,
@@ -1496,6 +1517,7 @@ function ThreadSettingsMainContent(props: {
           agent={item.agent}
           account={item.account}
           autoSelected={session.activeAgentAutoSelected}
+          canSwitch={item.agent.accounts.length > 1}
           onPress={() => props.onOpenSubmenu({ kind: "account", agentKey: item.agent.key })}
         />
       );
@@ -1585,6 +1607,14 @@ function ThreadSettingsChoiceContent(props: {
   const gt = useGT();
   const m = useMessages();
   const session = useThreadSettingsSession();
+  const canRefreshQuota =
+    useEnvironmentScope(session.environmentId, AuthOrchestrationReadScope) &&
+    session.environmentId !== null;
+  const refreshProvidersCommand = useAtomCommand(serverEnvironment.refreshProviders, {
+    reportFailure: false,
+  });
+  const [isRefreshingQuota, setIsRefreshingQuota] = useState(false);
+  const refreshingQuotaRef = useRef(false);
   const descriptorId = props.submenu.kind === "descriptor" ? props.submenu.id : null;
 
   const activeDescriptor =
@@ -1604,7 +1634,40 @@ function ThreadSettingsChoiceContent(props: {
     session.environmentId !== null && agentSupportsAutoSwitch(accountAgent ?? null);
   const accountAutoSelected = accountSupportsAutoSwitch && session.autoSwitchEnabled;
 
-  const submenuContent =
+  const handleRefreshAccountQuotas = () => {
+    const environmentId = session.environmentId;
+    if (!environmentId || !canRefreshQuota || !accountAgent || refreshingQuotaRef.current) return;
+    if (accountAgent.accounts.length === 0) return;
+
+    refreshingQuotaRef.current = true;
+    setIsRefreshingQuota(true);
+    void Promise.allSettled(
+      accountAgent.accounts.map((account) =>
+        refreshProvidersCommand({
+          environmentId,
+          input: { instanceId: ProviderInstanceId.make(account.providerKey) },
+        }),
+      ),
+    ).finally(() => {
+      refreshingQuotaRef.current = false;
+      setIsRefreshingQuota(false);
+    });
+  };
+
+  type ChoiceRowItem = {
+    readonly id: string;
+    readonly label: string;
+    readonly description?: string | undefined;
+    readonly accessibilityLabel?: string | undefined;
+    readonly labelLeading?: ReactNode;
+    readonly labelTrailing?: ReactNode;
+    readonly footer?: ReactNode;
+    readonly disabled: boolean;
+    readonly selected: boolean;
+    readonly onPress: () => void;
+  };
+
+  const submenuContent: { readonly rows: ReadonlyArray<ChoiceRowItem> } | null =
     props.submenu.kind === "account" && accountAgent
       ? {
           rows: [
@@ -1625,24 +1688,44 @@ function ThreadSettingsChoiceContent(props: {
                 ]
               : []),
             ...accountAgent.accounts.map((account) => {
-              const quotaText = account.quotaExhausted ? gt("Limit reached") : account.quotaTag;
               const isActiveUnderAuto =
                 accountAutoSelected && session.activeAccount?.providerKey === account.providerKey;
-              const description = [
-                isActiveUnderAuto
-                  ? gt("Active", {
-                      $context: "label for the account currently active under automatic switching",
-                    })
-                  : null,
+              const activeLabel = isActiveUnderAuto
+                ? gt("Active", {
+                    $context: "label for the account currently active under automatic switching",
+                  })
+                : null;
+              const quotaAccessibilityText =
+                account.quota.summaryText ?? (account.quotaExhausted ? gt("Limit reached") : null);
+              const accessibilityParts = [
+                activeLabel,
                 account.secondaryLabel,
-                quotaText,
-              ]
-                .filter(Boolean)
-                .join(" · ");
+                quotaAccessibilityText,
+              ].filter(Boolean);
+              const hasQuota = hasVisibleAccountQuota(account.quota);
               return {
                 id: account.providerKey,
                 label: account.shortLabel,
-                description: description || undefined,
+                description: account.secondaryLabel ?? undefined,
+                accessibilityLabel:
+                  accessibilityParts.length > 0
+                    ? `${account.shortLabel}. ${accessibilityParts.join(", ")}`
+                    : account.shortLabel,
+                labelLeading: (
+                  <View
+                    className={cn("h-2 w-2 shrink-0 rounded-full", accountStatusDotClass(account))}
+                  />
+                ),
+                labelTrailing: activeLabel ? (
+                  <View className="shrink-0 rounded-md bg-subtle-strong px-1.5 py-0.5">
+                    <Text className="text-3xs font-t3-bold text-foreground-muted">
+                      {activeLabel}
+                    </Text>
+                  </View>
+                ) : undefined,
+                footer: hasQuota ? (
+                  <AccountQuotaBadges quota={account.quota} className="mt-1.5" />
+                ) : undefined,
                 disabled: false,
                 selected:
                   !accountAutoSelected &&
@@ -1723,15 +1806,24 @@ function ThreadSettingsChoiceContent(props: {
         paddingTop: 16,
       }}
       contentInsetAdjustmentBehavior="automatic"
+      refreshControl={
+        props.submenu.kind === "account" && canRefreshQuota && accountAgent ? (
+          <RefreshControl refreshing={isRefreshingQuota} onRefresh={handleRefreshAccountQuotas} />
+        ) : undefined
+      }
       showsVerticalScrollIndicator={false}
     >
       <View className="overflow-hidden rounded-2xl bg-grouped-card">
         {submenuContent.rows.map((row, index) => (
           <ChoiceRow
             key={row.id}
+            accessibilityLabel={row.accessibilityLabel}
             description={row.description}
+            footer={row.footer}
             isLast={index === submenuContent.rows.length - 1}
             label={row.label}
+            labelLeading={row.labelLeading}
+            labelTrailing={row.labelTrailing}
             selected={row.selected}
             disabled={row.disabled}
             onPress={row.onPress}

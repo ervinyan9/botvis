@@ -1216,6 +1216,16 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "secondary-default-agent",
+    title: msg("Secondary default agent"),
+    to: "/settings/providers",
+    searchTerms: [
+      msg(
+        "secondary fallback backup default agent scheduled tasks retry usage limit quota auto switch account",
+      ),
+    ],
+  },
+  {
     id: "providers",
     title: msg("Providers"),
     to: "/settings/providers",

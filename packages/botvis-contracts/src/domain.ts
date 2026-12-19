@@ -307,6 +307,7 @@ export interface BotProjectActionProposal {
   selectionMode: BotChoiceSelectionMode;
   executionMode?: BotProjectExecutionMode | undefined;
   suggestedProjectIds: string[];
+  executorSpec?: DynamicExecutorSpec | undefined;
   status?: "pending" | "confirmed" | "cancelled" | undefined;
   confirmedProjectIds?: string[] | undefined;
   createdTaskId?: string | undefined;

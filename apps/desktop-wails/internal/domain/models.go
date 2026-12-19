@@ -240,17 +240,19 @@ type BotTemplate struct {
 // BotRosterItem extends BotProfile with live inbox/run/approval counts and read watermarks for the UI roster.
 type BotRosterItem struct {
 	BotProfile
-	Unread              int     `json:"unread"`
-	NeedsAction         int     `json:"needsAction"`
-	Approvals           int     `json:"approvals"`
-	Running             int     `json:"running"`
-	Waiting             int     `json:"waiting"`
-	LastRunStatus       *string `json:"lastRunStatus"`
-	LastMessagePreview  *string `json:"lastMessagePreview"`
-	LastMessageAt       *string `json:"lastMessageAt"`
-	LastCompletedAt     *string `json:"lastCompletedAt"`
-	LastReadAt          *string `json:"lastReadAt"`
-	HasUnreadCompletion bool    `json:"hasUnreadCompletion"`
+	Unread                             int      `json:"unread"`
+	NeedsAction                        int      `json:"needsAction"`
+	Approvals                          int      `json:"approvals"`
+	PendingConfirmations               int      `json:"pendingConfirmations"`
+	PendingConfirmationConversationIDs []string `json:"pendingConfirmationConversationIds,omitempty"`
+	Running                            int      `json:"running"`
+	Waiting                            int      `json:"waiting"`
+	LastRunStatus                      *string  `json:"lastRunStatus"`
+	LastMessagePreview                 *string  `json:"lastMessagePreview"`
+	LastMessageAt                      *string  `json:"lastMessageAt"`
+	LastCompletedAt                    *string  `json:"lastCompletedAt"`
+	LastReadAt                         *string  `json:"lastReadAt"`
+	HasUnreadCompletion                bool     `json:"hasUnreadCompletion"`
 }
 
 // MarkBotReadInput requests updating a bot's completion read watermark.

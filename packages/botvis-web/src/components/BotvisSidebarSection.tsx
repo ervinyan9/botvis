@@ -438,6 +438,9 @@ function BotvisBotsSidebarSection() {
       ? (currentConvId ??
         pickConversationForBot(conversations, botId, null, { botName: clickedBot?.name }))
       : null;
+    const pendingConfirmConvIds = clickedBot?.pendingConfirmationConversationIds?.length
+      ? new Set(clickedBot.pendingConfirmationConversationIds)
+      : undefined;
     const targetConvId = resolveActiveConversationForBot({
       botId,
       conversations,
@@ -446,6 +449,7 @@ function BotvisBotsSidebarSection() {
       activeConversationId: activeConvIdOnScreen,
       threadLastVisitedAtById,
       silentConversationIds: getSilentScheduleConversationIds(),
+      pendingConfirmationConversationIds: pendingConfirmConvIds,
     });
     const scopedReadConvId = targetConvId ?? currentConvId;
     markReadNow(
@@ -467,6 +471,13 @@ function BotvisBotsSidebarSection() {
     selectBotvisBot(bot.id);
     if (pathname !== "/botvis") {
       void navigate({ to: "/$", params: { _splat: "botvis" } });
+    }
+    const pendingConfirmConvId = bot.pendingConfirmationConversationIds?.[0];
+    if ((bot.pendingConfirmations ?? 0) > 0 && pendingConfirmConvId) {
+      setBotvisDraftConversation(bot.id, false);
+      selectBotvisConversation(bot.id, pendingConfirmConvId);
+      setBotvisSettingsOpen(false);
+      return;
     }
     if (bot.approvals > 0) {
       const botConvIds = new Set(
@@ -542,6 +553,7 @@ function BotvisBotsSidebarSection() {
     const status = resolveBotSidebarStatus(bot, t, { isUnread });
     const canMarkUnread =
       !isUnread &&
+      status.kind !== "attention" &&
       status.kind !== "running" &&
       status.kind !== "waiting" &&
       Boolean(bot.lastCompletedAt);
@@ -1228,6 +1240,11 @@ function BotvisBotsSidebarSection() {
                 label={status.fullLabel}
                 className="absolute -top-0.5 -right-0.5 rounded-full ring-2 ring-sidebar"
               />
+            ) : status.kind === "attention" ? (
+              <span
+                aria-label={status.fullLabel ?? undefined}
+                className="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-amber-500 ring-2 ring-sidebar"
+              />
             ) : status.kind === "unread" ? (
               <span
                 aria-label={status.fullLabel ?? undefined}
@@ -1351,9 +1368,13 @@ function BotvisBotsSidebarSection() {
         ? [...directBots, ...childGroups.flatMap((child) => botsByGroupId.get(child.id) ?? [])]
         : directBots;
     const totalCount = subtreeBots.length;
-    const hasRunning = subtreeBots.some((b) => b.running > 0);
-    const hasWaiting = !hasRunning && subtreeBots.some((b) => b.waiting > 0);
+    const hasAttention = subtreeBots.some(
+      (b) => (b.pendingConfirmations ?? 0) > 0 || b.approvals > 0 || b.needsAction > 0,
+    );
+    const hasRunning = !hasAttention && subtreeBots.some((b) => b.running > 0);
+    const hasWaiting = !hasAttention && !hasRunning && subtreeBots.some((b) => b.waiting > 0);
     const hasUnread =
+      !hasAttention &&
       !hasRunning &&
       !hasWaiting &&
       subtreeBots.some((b) => isBotCompletionUnread(b, localBotReadState[b.id]));
@@ -1483,7 +1504,9 @@ function BotvisBotsSidebarSection() {
               <FolderOpenIcon className="size-3.5 shrink-0 opacity-80" />
             )}
             <span className="min-w-0 flex-1 truncate font-medium">{group.name}</span>
-            {group.collapsed && hasRunning ? (
+            {group.collapsed && hasAttention ? (
+              <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-amber-500" />
+            ) : group.collapsed && hasRunning ? (
               <span
                 aria-hidden="true"
                 className="size-1.5 shrink-0 rounded-full bg-sky-500 motion-safe:animate-pulse"

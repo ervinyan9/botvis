@@ -776,4 +776,29 @@ it.layer(layerTest)("CodexDriver", (it) => {
         expect(snapshot.setup).toEqual({ canAuthenticate: false, canInstall: true });
       }),
   );
+
+  it.effect(
+    "creates a missing isolated ~/.codex-* directory under HOME when creating a direct-mode instance",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const fakeHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-direct-home-" });
+        const isolatedHome = NodePath.join(fakeHome, ".codex-2");
+        expect(yield* fs.exists(isolatedHome)).toBe(false);
+
+        yield* CodexDriver.create({
+          instanceId: ProviderInstanceId.make("codex_2"),
+          displayName: "Codex",
+          enabled: false,
+          environment: [],
+          config: {
+            ...CodexDriver.defaultConfig(),
+            setupMode: "existing",
+            homePath: "~/.codex-2",
+          },
+        }).pipe(Effect.provideService(HostProcess.HomeDirectory, fakeHome));
+
+        expect(yield* fs.exists(isolatedHome)).toBe(true);
+      }),
+  );
 });

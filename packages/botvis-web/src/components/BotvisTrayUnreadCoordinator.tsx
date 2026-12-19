@@ -311,6 +311,10 @@ function BotvisTrayUnreadCoordinatorActive() {
             currentConversationId,
             threadLastVisitedAtById,
             silentConversationIds: silentScheduleTargets.conversationIds,
+            pendingConfirmationConversationIds: targetBot?.pendingConfirmationConversationIds
+              ?.length
+              ? new Set(targetBot.pendingConfirmationConversationIds)
+              : undefined,
           });
         if (targetBot) {
           const isUnread = isBotCompletionUnread(targetBot, localBotReadState[targetBot.id]);

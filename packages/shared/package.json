@@ -7,6 +7,10 @@
       "types": "./src/webhookTemplate.ts",
       "import": "./src/webhookTemplate.ts"
     },
+    "./fallbackModelConflict": {
+      "types": "./src/fallbackModelConflict.ts",
+      "import": "./src/fallbackModelConflict.ts"
+    },
     "./png": {
       "types": "./src/png.ts",
       "import": "./src/png.ts"

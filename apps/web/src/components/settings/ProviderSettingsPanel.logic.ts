@@ -4,6 +4,7 @@ import {
   DEFAULT_MODEL_BY_PROVIDER,
   defaultInstanceIdForDriver,
   type EnvironmentId,
+  type ModelAccountSelectionMode,
   type ModelSelection,
   type ProjectId,
   type ProjectSettingsOverrides,
@@ -15,6 +16,11 @@ import {
   type ServerSettings,
   type SessionGrantInput,
 } from "@t3tools/contracts";
+import {
+  checkPrimaryFallbackConflict,
+  type PrimaryFallbackConflictReason,
+} from "@t3tools/shared/fallbackModelConflict";
+import { isAutoSwitchableDriver } from "@t3tools/shared/providerAccountSwitch";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 
 import {
@@ -283,6 +289,156 @@ export function buildDefaultAgentModelSelectionForInstance(input: {
     DEFAULT_MODEL_BY_PROVIDER[input.driver] ??
     "";
   return { instanceId: input.instanceId, model };
+}
+
+export interface EffectiveFallbackAgentSelection {
+  readonly driver: ProviderDriverKind | null;
+  readonly selection: ModelSelection | null;
+  readonly accountMode: ModelAccountSelectionMode;
+}
+
+export function resolveEffectiveFallbackAgent(input: {
+  readonly settings: ServerSettings;
+  readonly serverProviders: ReadonlyArray<ServerProvider>;
+  readonly candidateDrivers: ReadonlyArray<ProviderDriverKind>;
+}): EffectiveFallbackAgentSelection {
+  const configured = input.settings.fallbackModelSelection;
+  if (configured === null) {
+    return {
+      driver: null,
+      selection: null,
+      accountMode: input.settings.fallbackModelAccountMode,
+    };
+  }
+  const driver = resolveDriverForInstanceId(
+    configured.instanceId,
+    input.settings,
+    input.serverProviders,
+    input.candidateDrivers,
+  );
+  return {
+    driver,
+    selection: configured,
+    accountMode:
+      driver && !isAutoSwitchableDriver(driver)
+        ? "manual"
+        : input.settings.fallbackModelAccountMode,
+  };
+}
+
+export function checkFallbackOptionConflict(input: {
+  readonly primarySelection: ModelSelection | null;
+  readonly primaryDriver: ProviderDriverKind | null;
+  readonly primaryAccountMode: ModelAccountSelectionMode;
+  readonly candidateDriver: ProviderDriverKind;
+  readonly candidateInstanceId: ProviderInstanceId;
+  readonly candidateAccountMode: ModelAccountSelectionMode;
+  readonly settings: ServerSettings;
+  readonly serverProviders: ReadonlyArray<ServerProvider>;
+}): PrimaryFallbackConflictReason | null {
+  return checkPrimaryFallbackConflict({
+    primary: {
+      selection: input.primarySelection,
+      driver: input.primaryDriver,
+      accountMode: input.primaryAccountMode,
+    },
+    fallback: {
+      selection: { instanceId: input.candidateInstanceId },
+      driver: input.candidateDriver,
+      accountMode: input.candidateAccountMode,
+    },
+    providers: input.serverProviders,
+    providerInstances: input.settings.providerInstances,
+  });
+}
+
+export function buildFallbackAgentSelectionForDriver(input: {
+  readonly driver: ProviderDriverKind;
+  readonly primarySelection: ModelSelection | null;
+  readonly primaryDriver: ProviderDriverKind | null;
+  readonly primaryAccountMode: ModelAccountSelectionMode;
+  readonly settings: ServerSettings;
+  readonly serverProviders: ReadonlyArray<ServerProvider>;
+}): {
+  readonly selection: ModelSelection;
+  readonly accountMode: ModelAccountSelectionMode;
+} | null {
+  const entries = providerInstanceEntriesFor(input.serverProviders, input.settings, null).filter(
+    (entry) => entry.driverKind === input.driver && entry.enabled,
+  );
+  if (entries.length === 0) return null;
+
+  const canAuto = isAutoSwitchableDriver(input.driver);
+  const pickBestEntry = (candidates: typeof entries) =>
+    candidates.find(isProviderInstanceHealthy) ??
+    candidates.find(isProviderInstanceRunnable) ??
+    candidates.find((entry) => entry.isAvailable) ??
+    candidates[0];
+
+  const makeModelSelection = (instanceId: ProviderInstanceId): ModelSelection => {
+    const currentFallback = input.settings.fallbackModelSelection;
+    const targetProvider = input.serverProviders.find((p) => p.instanceId === instanceId);
+    if (
+      currentFallback !== null &&
+      targetProvider?.models.some((model) => model.slug === currentFallback.model)
+    ) {
+      return {
+        instanceId,
+        model: currentFallback.model,
+        ...(currentFallback.options && currentFallback.options.length > 0
+          ? { options: currentFallback.options }
+          : {}),
+      };
+    }
+    const model =
+      getDefaultProviderInstanceModel(input.serverProviders, instanceId) ??
+      DEFAULT_MODEL_BY_PROVIDER[input.driver] ??
+      "";
+    return { instanceId, model };
+  };
+
+  if (canAuto) {
+    const best = pickBestEntry(entries);
+    if (
+      best &&
+      checkFallbackOptionConflict({
+        primarySelection: input.primarySelection,
+        primaryDriver: input.primaryDriver,
+        primaryAccountMode: input.primaryAccountMode,
+        candidateDriver: input.driver,
+        candidateInstanceId: best.instanceId,
+        candidateAccountMode: "auto",
+        settings: input.settings,
+        serverProviders: input.serverProviders,
+      }) === null
+    ) {
+      return {
+        selection: makeModelSelection(best.instanceId),
+        accountMode: "auto",
+      };
+    }
+  }
+
+  // Otherwise try manual selection on any non-conflicting enabled account of this driver.
+  const validManualEntries = entries.filter(
+    (entry) =>
+      checkFallbackOptionConflict({
+        primarySelection: input.primarySelection,
+        primaryDriver: input.primaryDriver,
+        primaryAccountMode: input.primaryAccountMode,
+        candidateDriver: input.driver,
+        candidateInstanceId: entry.instanceId,
+        candidateAccountMode: "manual",
+        settings: input.settings,
+        serverProviders: input.serverProviders,
+      }) === null,
+  );
+  const chosenManual = pickBestEntry(validManualEntries);
+  if (!chosenManual) return null;
+  return {
+    selection: makeModelSelection(chosenManual.instanceId),
+    accountMode: "manual",
+  };
 }
 
 export function buildDefaultModelSelectionOverridePatch(

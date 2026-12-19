@@ -364,67 +364,93 @@ describe("botvis MCP tools & clean prompt builders", () => {
       }),
   );
 
-  it.effect("skips confirmation only for unique project mentions in the active user turn", () =>
-    Effect.gen(function* () {
-      const { tmpDir, cp, alpha, beta } = setupControlPlaneWithProjects();
-      try {
-        const conv = cp.store.inbox.createConversation({
-          title: "Mentions",
-          scope: "bot",
-          botId: "bot-default",
-        });
-        const threadId = `botvis:conv:${conv.id}`;
-        const dispatch = (text: string, projectIds: string[]) =>
-          dispatchBotvisProjectTask(
-            cp,
-            {
-              title: "Check routes",
-              prompt: "Check @alpha-web and @beta-api",
-              projectIds,
+  it.effect(
+    "dispatches unambiguous single-project Bot tasks directly and confirms multi-project or ambiguous targets",
+    () =>
+      Effect.gen(function* () {
+        const { tmpDir, cp, alpha, beta } = setupControlPlaneWithProjects();
+        try {
+          const conv = cp.store.inbox.createConversation({
+            title: "Mentions",
+            scope: "bot",
+            botId: "bot-default",
+          });
+          const threadId = `botvis:conv:${conv.id}`;
+          const dispatch = (
+            text: string,
+            projectIds: string[],
+            extra?: {
+              readonly selectionMode?: "single" | "multiple";
+              readonly requireConfirmation?: boolean;
             },
-            threadId,
-          ).pipe(
-            Effect.provide(
-              Layer.mock(ThreadManagementService)({
-                getThreadShell: () => Effect.succeed({ activeRunId: "active" } as never),
-                getThreadRecords: () =>
-                  Effect.succeed({
-                    runs: [{ id: "active", userMessageId: "current" }],
-                    messages: [
-                      { id: "old", role: "user", createdBy: "user", text: "@beta-api" },
-                      { id: "current", role: "user", createdBy: "user", text },
-                      { id: "reply", role: "assistant", text: "@beta-api" },
-                      { id: "queued", role: "user", createdBy: "user", text: "@beta-api" },
-                    ],
-                  } as never),
-              }),
-            ),
+          ) =>
+            dispatchBotvisProjectTask(
+              cp,
+              {
+                title: "Check routes",
+                prompt: "Check @alpha-web and @beta-api",
+                projectIds,
+                ...extra,
+              },
+              threadId,
+            ).pipe(
+              Effect.provide(
+                Layer.mock(ThreadManagementService)({
+                  getThreadShell: () => Effect.succeed({ activeRunId: "active" } as never),
+                  getThreadRecords: () =>
+                    Effect.succeed({
+                      runs: [{ id: "active", userMessageId: "current" }],
+                      messages: [
+                        { id: "old", role: "user", createdBy: "user", text: "@beta-api" },
+                        { id: "current", role: "user", createdBy: "user", text },
+                        { id: "reply", role: "assistant", text: "@beta-api" },
+                        { id: "queued", role: "user", createdBy: "user", text: "@beta-api" },
+                      ],
+                    } as never),
+                }),
+              ),
+            );
+          expect((yield* dispatch("@alpha-web 修改接口", [alpha.id])).awaitingConfirmation).toBe(
+            false,
           );
-        expect((yield* dispatch("@alpha-web 修改接口", [alpha.id])).awaitingConfirmation).toBe(
-          false,
-        );
-        expect(
-          (yield* dispatch('@"alpha-web"，@beta-api 检查', [alpha.id, beta.id]))
-            .awaitingConfirmation,
-        ).toBe(false);
-        expect(
-          (yield* dispatch("@alpha-web、@beta-api 检查", [alpha.id, beta.id])).awaitingConfirmation,
-        ).toBe(false);
-        const count = cp.store.inbox.listTasks().length;
-        expect(
-          (yield* dispatch("@alpha-web 修改接口", [alpha.id, beta.id])).awaitingConfirmation,
-        ).toBe(true);
-        expect((yield* dispatch("检查 beta-api", [beta.id])).awaitingConfirmation).toBe(true);
-        cp.updateProject(beta.id, { aliases: ["alpha-web"] });
-        expect((yield* dispatch("@alpha-web 修改接口", [alpha.id])).awaitingConfirmation).toBe(
-          true,
-        );
-        expect(cp.store.inbox.listTasks()).toHaveLength(count);
-      } finally {
-        cp.close();
-        NodeFS.rmSync(tmpDir, { recursive: true, force: true });
-      }
-    }),
+          expect((yield* dispatch("认可", [beta.id])).awaitingConfirmation).toBe(false);
+          expect((yield* dispatch("检查 beta-api", [beta.id])).awaitingConfirmation).toBe(false);
+          expect(
+            (yield* dispatch('@"alpha-web"，@beta-api 检查', [alpha.id, beta.id]))
+              .awaitingConfirmation,
+          ).toBe(false);
+          expect(
+            (yield* dispatch("@alpha-web、@beta-api 检查", [alpha.id, beta.id]))
+              .awaitingConfirmation,
+          ).toBe(false);
+
+          const count = cp.store.inbox.listTasks().length;
+          expect(
+            (yield* dispatch("@alpha-web 修改接口", [alpha.id, beta.id])).awaitingConfirmation,
+          ).toBe(true);
+          expect((yield* dispatch("@alpha-web 修改接口", [beta.id])).awaitingConfirmation).toBe(
+            true,
+          );
+          expect(
+            (yield* dispatch("帮我改一下项目", [beta.id], {
+              selectionMode: "multiple",
+            })).awaitingConfirmation,
+          ).toBe(true);
+          expect(
+            (yield* dispatch("帮我改一下项目", [beta.id], {
+              requireConfirmation: true,
+            })).awaitingConfirmation,
+          ).toBe(true);
+          cp.updateProject(beta.id, { aliases: ["alpha-web"] });
+          expect((yield* dispatch("@alpha-web 修改接口", [alpha.id])).awaitingConfirmation).toBe(
+            true,
+          );
+          expect(cp.store.inbox.listTasks()).toHaveLength(count);
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
   );
 
   it("keeps Bot chat and project task prompts clean without forced wrappers or catalog dumps", () => {
@@ -2433,6 +2459,252 @@ describe("botvis MCP tools & clean prompt builders", () => {
           }
 
           expect(wakeDispatches).toHaveLength(0);
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.effect(
+    "uses system default model for bot-dispatched project and bot tasks unless an explicit model is requested",
+    () =>
+      Effect.gen(function* () {
+        const { tmpDir, cp, alpha } = setupControlPlaneWithProjects();
+        try {
+          const opsBot = cp.store.saveBot({
+            id: "bot-site-ops",
+            name: "Site Ops",
+            enabled: true,
+            defaultInstanceId: "codex-personal",
+            defaultProvider: "codex",
+            defaultModel: "gpt-6.2-sol",
+            projectScope: { mode: "all" },
+          });
+          const helperBot = cp.store.saveBot({
+            id: "bot-helper-custom",
+            name: "Custom Helper",
+            enabled: true,
+            defaultInstanceId: "codex-personal",
+            defaultProvider: "codex",
+            defaultModel: "gpt-6.2-sol",
+            projectScope: { mode: "all" },
+          });
+
+          const conv = cp.store.inbox.createConversation({
+            title: "Site Ops Main",
+            scope: "bot",
+            botId: opsBot.id,
+          });
+          const callerThreadId = ThreadId.make(`botvis:conv:${conv.id}`);
+
+          const systemDefault = {
+            instanceId: ProviderInstanceId.make("antigravity-main"),
+            model: "gemini-4-neon",
+            options: [{ id: "effort", value: "high" }],
+          };
+          const createdModelByThread = new Map<string, unknown>();
+          const sentModelByThread = new Map<string, unknown>();
+
+          const fakeProviders = Layer.mock(ProviderRegistry)({
+            getProviders: Effect.succeed([
+              {
+                instanceId: ProviderInstanceId.make("codex-personal"),
+                driver: "codex",
+                enabled: true,
+                installed: true,
+                status: "ready",
+                models: [{ slug: "gpt-6.2-sol", name: "6.2 Sol" }],
+              },
+              {
+                instanceId: ProviderInstanceId.make("antigravity-main"),
+                driver: "antigravity",
+                enabled: true,
+                installed: true,
+                status: "ready",
+                models: [{ slug: "gemini-4-neon", name: "Gemini 4 Neon" }],
+              },
+              {
+                instanceId: ProviderInstanceId.make("claudeAgent"),
+                driver: "claudeAgent",
+                enabled: true,
+                installed: true,
+                status: "ready",
+                models: [{ slug: "claude-opus-4-6", name: "Claude Opus 4.6" }],
+              },
+            ] as never),
+          });
+          const fakeProjects = Layer.mock(ProjectService)({
+            bootstrap: (input) =>
+              Effect.succeed({
+                project: {
+                  id: input.projectId,
+                  title: input.title,
+                  workspaceRoot: input.workspaceRoot,
+                },
+                created: false,
+              } as never),
+          });
+          const fakeSettings = Layer.mock(ServerSettingsService)({
+            getSettings: Effect.succeed({
+              defaultRuntimeMode: "full-access",
+              defaultModelSelection: systemDefault,
+            } as never),
+          });
+          const fakeThreads = Layer.mock(ThreadManagementService)({
+            getThreadShell: (tid) =>
+              Effect.succeed(
+                tid === callerThreadId
+                  ? ({
+                      id: callerThreadId,
+                      runtimeMode: "full-access",
+                      interactionMode: "default",
+                    } as never)
+                  : null,
+              ),
+            hasReceipt: () => Effect.succeed(false),
+            dispatch: (cmd: unknown) => {
+              const typed = cmd as {
+                type: string;
+                threadId?: string;
+                modelSelection?: unknown;
+              };
+              if (typed.type === "thread.create" && typed.threadId) {
+                createdModelByThread.set(String(typed.threadId), typed.modelSelection);
+              }
+              return Effect.succeed({ sequence: 1 } as never);
+            },
+            sendToThread: (input) => {
+              sentModelByThread.set(String(input.threadId), input.modelSelection);
+              return Effect.succeed({
+                run: { id: "run-model-check", status: "running" },
+              } as never);
+            },
+            streamDomainEvents: Stream.empty,
+            waitForThread: (input) =>
+              Effect.succeed({
+                threadId: input.threadId,
+                run: { id: "run-model-check", status: "completed" } as never,
+                timedOut: false,
+              }),
+            getThreadRecords: () =>
+              Effect.succeed({
+                messages: [
+                  {
+                    id: MessageId.make("msg-model-check"),
+                    role: "assistant",
+                    runId: "run-model-check",
+                    text: "Completed.",
+                    streaming: false,
+                  },
+                ],
+                runs: [{ id: "run-model-check", status: "completed" }],
+                turnItems: [],
+              } as never),
+          });
+          const layer = Layer.mergeAll(fakeProviders, fakeProjects, fakeSettings, fakeThreads);
+
+          const waitForTaskDone = (taskId: string) =>
+            Effect.gen(function* () {
+              const existing = cp.store.inbox.getTask(taskId);
+              if (existing && (existing.status === "done" || existing.status === "failed")) {
+                return existing;
+              }
+              const done = yield* Deferred.make<void>();
+              const unsub = cp.subscribe((ev: DomainEvent) => {
+                if (ev.type !== "task.updated") return;
+                const t = (ev.payload as { task?: { id?: string; status?: string } })?.task;
+                if (t?.id === taskId && (t.status === "done" || t.status === "failed")) {
+                  Deferred.doneUnsafe(done, Effect.void);
+                }
+              });
+              try {
+                yield* Deferred.await(done);
+              } finally {
+                unsub();
+              }
+              return cp.store.inbox.getTask(taskId)!;
+            });
+
+          // 1. Project dispatch without explicit model uses system default instead of opsBot's codex default.
+          const projDefault = yield* dispatchBotvisProjectTask(
+            cp,
+            {
+              title: "Check alpha logs",
+              prompt: "Inspect recent errors",
+              projectIds: [alpha.id],
+              requireConfirmation: false,
+            },
+            String(callerThreadId),
+          ).pipe(Effect.provide(layer));
+          expect(projDefault.awaitingConfirmation).toBe(false);
+          if (!projDefault.awaitingConfirmation) {
+            const finished = yield* waitForTaskDone(projDefault.taskId);
+            const projThreadId = `botvis:task:${projDefault.taskId}`;
+            expect(finished.metadata?.model).toBe("gemini-4-neon");
+            expect(sentModelByThread.get(projThreadId)).toEqual(systemDefault);
+          }
+
+          // 2. Project dispatch WITH explicit model honors the requested model and preserves it across confirmation.
+          const projConfirm = yield* dispatchBotvisProjectTask(
+            cp,
+            {
+              title: "Audit alpha with Opus",
+              prompt: "Deep audit",
+              projectIds: [alpha.id],
+              requireConfirmation: true,
+              model: "claude-opus-4-6",
+            },
+            String(callerThreadId),
+          ).pipe(Effect.provide(layer));
+          expect(projConfirm.awaitingConfirmation).toBe(true);
+          if (projConfirm.awaitingConfirmation && projConfirm.conversationId) {
+            const confirmed = cp.resolveProjectAction(
+              projConfirm.conversationId,
+              projConfirm.messageId,
+              { decision: "confirm", projectIds: [alpha.id] },
+            );
+            expect(confirmed.task?.metadata?.requestedExecutorSpec).toEqual({
+              model: "claude-opus-4-6",
+            });
+          }
+
+          // 3. Bot dispatch without explicit model creates thread and runs on system default instead of helperBot's codex default.
+          const botDefault = yield* dispatchBotvisBotTask(
+            cp,
+            {
+              botId: helperBot.id,
+              title: "Run helper check",
+              prompt: "Summarize metrics",
+            },
+            String(callerThreadId),
+          ).pipe(Effect.provide(layer));
+          const finishedBotDefault = yield* waitForTaskDone(botDefault.taskId);
+          expect(finishedBotDefault.status).toBe("done");
+          expect(createdModelByThread.get(botDefault.threadId)).toEqual(systemDefault);
+          expect(sentModelByThread.get(botDefault.threadId)).toEqual(systemDefault);
+
+          // 4. Bot dispatch WITH explicit model honors the requested model.
+          const botOverride = yield* dispatchBotvisBotTask(
+            cp,
+            {
+              botId: helperBot.id,
+              title: "Run helper with Opus",
+              prompt: "Deep synthesis",
+              model: "claude-opus-4-6",
+            },
+            String(callerThreadId),
+          ).pipe(Effect.provide(layer));
+          const finishedBotOverride = yield* waitForTaskDone(botOverride.taskId);
+          expect(finishedBotOverride.status).toBe("done");
+          expect(createdModelByThread.get(botOverride.threadId)).toEqual({
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            model: "claude-opus-4-6",
+          });
+          expect(sentModelByThread.get(botOverride.threadId)).toEqual({
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            model: "claude-opus-4-6",
+          });
         } finally {
           cp.close();
           NodeFS.rmSync(tmpDir, { recursive: true, force: true });

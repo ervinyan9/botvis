@@ -33,9 +33,14 @@ import {
   type OrchestrationV2TurnItem,
   type RuntimeMode,
   type ServerProvider,
+  type ServerSettings,
   type ScheduledTaskId,
   isRuntimeModeAbove,
 } from "@t3tools/contracts";
+import {
+  resolvePrimaryThenFallbackScheduleSelection,
+  resolveScheduleFallbackRetrySelection,
+} from "../../shared/src/fallbackModelConflict.ts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -451,10 +456,14 @@ function isProviderHealthy(provider: ServerProvider): boolean {
   );
 }
 
-const readSystemDefaultModelSelection = Effect.gen(function* () {
+const readServerSettings = Effect.gen(function* () {
   const settingsOpt = yield* Effect.serviceOption(ServerSettingsService);
   if (Option.isNone(settingsOpt)) return null;
-  const settings = yield* settingsOpt.value.getSettings.pipe(Effect.orElseSucceed(() => null));
+  return yield* settingsOpt.value.getSettings.pipe(Effect.orElseSucceed(() => null));
+});
+
+const readSystemDefaultModelSelection = Effect.gen(function* () {
+  const settings = yield* readServerSettings;
   return settings?.defaultModelSelection ?? null;
 });
 
@@ -550,6 +559,53 @@ function selectBestHealthyProvider(
   return best;
 }
 
+export function pickExplicitModelExecutorSpec(
+  spec:
+    | {
+        readonly instanceId?: string | null | undefined;
+        readonly provider?: string | null | undefined;
+        readonly model?: string | null | undefined;
+        readonly modelOptions?: DynamicExecutorSpec["modelOptions"];
+      }
+    | null
+    | undefined,
+): DynamicExecutorSpec | undefined {
+  if (!spec || typeof spec !== "object") return undefined;
+  const instanceId = typeof spec.instanceId === "string" ? spec.instanceId.trim() : "";
+  const provider = typeof spec.provider === "string" ? spec.provider.trim() : "";
+  const model = typeof spec.model === "string" ? spec.model.trim() : "";
+  if (!instanceId && !provider && !model) return undefined;
+  const modelOptions =
+    Array.isArray(spec.modelOptions) && spec.modelOptions.length > 0
+      ? spec.modelOptions
+          .filter(
+            (item): item is { readonly id: string; readonly value: string | boolean } =>
+              Boolean(item && typeof item === "object" && typeof item.id === "string") &&
+              (typeof item.value === "string" || typeof item.value === "boolean"),
+          )
+          .map((item) => ({ id: item.id, value: item.value }))
+      : undefined;
+  return {
+    ...(instanceId ? { instanceId } : {}),
+    ...(provider ? { provider } : {}),
+    ...(model ? { model } : {}),
+    ...(modelOptions && modelOptions.length > 0 ? { modelOptions } : {}),
+  };
+}
+
+function findProviderModelMatch(
+  provider: ServerProvider,
+  preferredModel: string,
+): ServerProvider["models"][number] | undefined {
+  const normalized = preferredModel.toLowerCase();
+  return (
+    provider.models.find((m) => m.slug === preferredModel) ??
+    provider.models.find(
+      (m) => m.slug.toLowerCase() === normalized || m.name.toLowerCase() === normalized,
+    )
+  );
+}
+
 export function resolveHostModelSelection(
   providers: ReadonlyArray<ServerProvider>,
   executorSpec: DynamicExecutorSpec,
@@ -596,6 +652,15 @@ export function resolveHostModelSelection(
         ? providers.find((p) => String(p.instanceId) === effectiveProvider)
         : undefined);
   }
+  if (!matched && preferredModel) {
+    const matchingProviders = providers.filter((p) =>
+      Boolean(findProviderModelMatch(p, preferredModel)),
+    );
+    const healthyMatching = matchingProviders.filter(isProviderHealthy);
+    matched =
+      selectBestHealthyProvider(healthyMatching, preferredModel, nowMs) ??
+      (hasExplicitRequest ? matchingProviders[0] : undefined);
+  }
 
   const lostTarget = !matched && Boolean(effectiveInstanceId || effectiveProvider);
   if (!matched && systemDefaultSelection?.instanceId) {
@@ -604,7 +669,7 @@ export function resolveHostModelSelection(
     );
   }
   matched ??=
-    providers.find(isProviderHealthy) ??
+    selectBestHealthyProvider(providers.filter(isProviderHealthy), undefined, nowMs) ??
     (systemDefaultSelection?.instanceId
       ? providers.find((p) => p.instanceId === systemDefaultSelection.instanceId)
       : undefined) ??
@@ -615,8 +680,12 @@ export function resolveHostModelSelection(
     matched.instanceId === systemDefaultSelection?.instanceId ? systemDefaultSelection : null;
   const usePreferred =
     !lostTarget && Boolean(effectiveInstanceId || effectiveProvider || preferredModel);
+  const resolvedPreferredModel =
+    usePreferred && preferredModel
+      ? (findProviderModelMatch(matched, preferredModel)?.slug ?? preferredModel)
+      : undefined;
   const matchedModel =
-    (usePreferred ? preferredModel : system?.model.trim()) || matched.models[0]?.slug;
+    (usePreferred ? resolvedPreferredModel : system?.model.trim()) || matched.models[0]?.slug;
   if (!matchedModel) return null;
 
   const rawOptions = usePreferred
@@ -3016,6 +3085,7 @@ export interface BotvisTaskSessionInput {
   readonly targetProjects: ReadonlyArray<ProjectInstance>;
   readonly targetConversationId?: string | undefined;
   readonly executorSpec?: DynamicExecutorSpec | undefined;
+  readonly modelDefaults?: "bot" | "system" | undefined;
   readonly onComplete?: BotvisChatTurnOnComplete | undefined;
 }
 
@@ -3340,6 +3410,7 @@ export const launchBotvisTaskSession = Effect.fn("BotvisChatBridge.launchTaskSes
   const providers = providersOpt.value;
 
   const executorSpec: DynamicExecutorSpec = input.executorSpec ?? {};
+  const modelDefaults = input.modelDefaults ?? "system";
 
   const availableProviders = yield* providers.getProviders.pipe(Effect.orElseSucceed(() => []));
   const systemDefaultSelection = yield* readSystemDefaultModelSelection;
@@ -3347,7 +3418,7 @@ export const launchBotvisTaskSession = Effect.fn("BotvisChatBridge.launchTaskSes
   const resolved = resolveHostModelSelection(
     availableProviders,
     executorSpec,
-    input.bot,
+    modelDefaults === "system" ? null : input.bot,
     systemDefaultSelection,
   );
   if (!resolved) {
@@ -3431,6 +3502,7 @@ export const launchBotvisTaskSession = Effect.fn("BotvisChatBridge.launchTaskSes
       bot: input.bot,
       userContent: visiblePrompt,
       executorSpec,
+      modelDefaults,
       promptOverride: buildProjectTaskPrompt(input.bot, input.task, input.targetProjects),
       onComplete: (outcome) => {
         const summary = outcome.text.trim().slice(0, 240);
@@ -3688,9 +3760,15 @@ export const retryBotvisTaskSession = Effect.fn("BotvisChatBridge.retryTaskSessi
           systemDefaultRuntimeMode: yield* readSystemDefaultRuntimeMode,
         })
       : undefined);
-  const retryExecutorSpec: DynamicExecutorSpec = retryRuntimeMode
-    ? { runtimeMode: retryRuntimeMode }
-    : {};
+  const explicitModelSpec = pickExplicitModelExecutorSpec(
+    task.metadata?.requestedExecutorSpec && typeof task.metadata.requestedExecutorSpec === "object"
+      ? (task.metadata.requestedExecutorSpec as DynamicExecutorSpec)
+      : undefined,
+  );
+  const retryExecutorSpec: DynamicExecutorSpec = {
+    ...explicitModelSpec,
+    ...(retryRuntimeMode ? { runtimeMode: retryRuntimeMode } : {}),
+  };
 
   if (targetProjects.length > 0) {
     return yield* launchBotvisTaskSession({
@@ -3700,6 +3778,7 @@ export const retryBotvisTaskSession = Effect.fn("BotvisChatBridge.retryTaskSessi
       targetProjects,
       targetConversationId: targetConversationId ?? undefined,
       executorSpec: retryExecutorSpec,
+      modelDefaults: "system",
     });
   }
 
@@ -3765,6 +3844,7 @@ export const retryBotvisTaskSession = Effect.fn("BotvisChatBridge.retryTaskSessi
     bot,
     userContent: prompt,
     executorSpec: retryExecutorSpec,
+    modelDefaults: "system",
     onComplete: (outcome) => {
       const summary = outcome.text.trim().slice(0, 240);
       if (outcome.status === "completed") {
@@ -4610,6 +4690,211 @@ export const launchBotvisScheduleOccurrence = Effect.fn(
     systemDefaultRuntimeMode,
   );
 
+  const hasExplicitScheduleModel = Boolean(pickExplicitModelExecutorSpec(executorSpec));
+  const usesSystemScheduleDefaults = !input.webhook && !hasExplicitScheduleModel;
+  const triedInstanceIds = new Set<ProviderInstanceId>();
+  let fallbackAttempted = false;
+  let initialModelOverride: DynamicExecutorSpec | undefined;
+
+  if (usesSystemScheduleDefaults) {
+    const providersOpt = yield* Effect.serviceOption(ProviderRegistry);
+    const availableProviders = Option.isSome(providersOpt)
+      ? yield* providersOpt.value.getProviders.pipe(Effect.orElseSucceed(() => []))
+      : [];
+    const currentSettings: ServerSettings | null = yield* readServerSettings;
+    const preResolved = resolvePrimaryThenFallbackScheduleSelection({
+      primarySelection: currentSettings?.defaultModelSelection ?? null,
+      primaryAccountMode: currentSettings?.defaultModelAccountMode ?? "auto",
+      settings: currentSettings,
+      providers: availableProviders,
+      projectId: null,
+      nowMs: Date.now(),
+    });
+    if (preResolved) {
+      triedInstanceIds.add(preResolved.selection.instanceId);
+      initialModelOverride = {
+        instanceId: String(preResolved.selection.instanceId),
+        model: preResolved.selection.model,
+        ...(preResolved.selection.options && preResolved.selection.options.length > 0
+          ? { modelOptions: preResolved.selection.options }
+          : {}),
+      };
+      if (preResolved.tier === "fallback") {
+        fallbackAttempted = true;
+        patchTaskMetadata(cp, rootTask.id, {
+          fallbackUsed: true,
+          fallbackReason: preResolved.fallbackReason,
+          fallbackFromInstanceId: currentSettings?.defaultModelSelection?.instanceId ?? null,
+          fallbackFromModel: currentSettings?.defaultModelSelection?.model ?? null,
+          fallbackToInstanceId: String(preResolved.selection.instanceId),
+          fallbackToModel: preResolved.selection.model,
+        });
+      }
+    }
+  }
+
+  const finalizeScheduleOutcome = (outcome: BotvisChatTurnOutcome, usedFallback: boolean) => {
+    try {
+      activeScheduleTaskIds.delete(rootTask.id);
+      const rawSummary = outcome.text.trim().slice(0, 240);
+      const replyIsSilent = isSilentScheduleReply(outcome.text);
+      const summary = replyIsSilent ? "" : rawSummary;
+      if (outcome.status === "completed") {
+        const shouldRemainSilent =
+          !input.webhook &&
+          (notifyPolicy === "on_failure" || (notifyPolicy === "on_report" && replyIsSilent));
+        if (summary || usedFallback) {
+          patchTaskMetadata(cp, rootTask.id, {
+            ...(summary ? { resultSummary: summary } : {}),
+            ...(usedFallback ? { fallbackSucceeded: true } : {}),
+          });
+        }
+        if (shouldRemainSilent) {
+          setOccurrenceSilent(true);
+          safeTransitionTaskStatus(cp, rootTask.id, "done");
+        } else {
+          if (startsSilent) {
+            setOccurrenceSilent(false);
+          }
+          postScheduleOutcomeReminder({
+            cp,
+            reportConversationId,
+            childConversationId,
+            schedule,
+            occurrence,
+            rootTask,
+            status: "completed",
+            summary,
+          });
+          safeTransitionTaskStatus(cp, rootTask.id, "done");
+        }
+      } else {
+        if (startsSilent) {
+          setOccurrenceSilent(false);
+        }
+        const errMsg =
+          outcome.error === "timeout"
+            ? "Scheduled run timed out"
+            : outcome.status === "cancelled"
+              ? "Scheduled run cancelled"
+              : `Scheduled run ${outcome.error ?? "failed"}`;
+        patchTaskMetadata(cp, rootTask.id, {
+          ...(summary ? { resultSummary: summary } : {}),
+          ...(usedFallback ? { fallbackSucceeded: false } : {}),
+          error: outcome.error ?? outcome.status,
+        });
+        postScheduleOutcomeReminder({
+          cp,
+          reportConversationId,
+          childConversationId,
+          schedule,
+          occurrence,
+          rootTask,
+          status: outcome.status === "cancelled" ? "cancelled" : "failed",
+          summary,
+          error: outcome.error ?? outcome.status,
+        });
+        safeTransitionTaskStatus(cp, rootTask.id, "failed", errMsg);
+      }
+    } finally {
+      input.webhook?.onSettled();
+    }
+  };
+
+  const launchFallbackRetry = Effect.fn("BotvisChatBridge.launchScheduleFallbackRetry")(function* (
+    failureReason: string,
+  ) {
+    if (!usesSystemScheduleDefaults || fallbackAttempted) return false;
+    const latestReply = cp.store.inbox.getConversationMessage(pendingReply.id);
+    const triedFromMeta =
+      typeof latestReply?.metadata?.instanceId === "string" &&
+      latestReply.metadata.instanceId.trim().length > 0
+        ? ProviderInstanceId.make(latestReply.metadata.instanceId.trim())
+        : null;
+    if (triedFromMeta) {
+      triedInstanceIds.add(triedFromMeta);
+    }
+    const providersOpt = yield* Effect.serviceOption(ProviderRegistry);
+    const availableProviders = Option.isSome(providersOpt)
+      ? yield* providersOpt.value.getProviders.pipe(Effect.orElseSucceed(() => []))
+      : [];
+    const currentSettings: ServerSettings | null = yield* readServerSettings;
+    const fallbackResolved = resolveScheduleFallbackRetrySelection({
+      settings: currentSettings,
+      providers: availableProviders,
+      projectId: null,
+      nowMs: Date.now(),
+      excludedInstanceIds: triedInstanceIds,
+    });
+    if (!fallbackResolved) return false;
+
+    fallbackAttempted = true;
+    triedInstanceIds.add(fallbackResolved.selection.instanceId);
+    const fromInstanceId =
+      triedFromMeta ?? currentSettings?.defaultModelSelection?.instanceId ?? null;
+    const fromModel =
+      (typeof latestReply?.metadata?.model === "string" ? latestReply.metadata.model : null) ??
+      currentSettings?.defaultModelSelection?.model ??
+      null;
+
+    patchTaskMetadata(cp, rootTask.id, {
+      fallbackUsed: true,
+      fallbackReason: failureReason,
+      fallbackFromInstanceId: fromInstanceId ? String(fromInstanceId) : null,
+      fallbackFromModel: fromModel,
+      fallbackToInstanceId: String(fallbackResolved.selection.instanceId),
+      fallbackToModel: fallbackResolved.selection.model,
+    });
+
+    const fallbackReply = cp.store.inbox.addConversationMessage({
+      conversationId: childConversationId,
+      senderType: "bot",
+      senderId: schedule.botId,
+      taskId: rootTask.id,
+      kind: "text",
+      content: "",
+      metadata: {
+        status: "pending",
+        scheduleId: schedule.id,
+        occurrenceId: occurrence.id,
+        reportConversationId,
+        fallbackAttempt: true,
+        fallbackReason: failureReason,
+        fallbackFromInstanceId: fromInstanceId ? String(fromInstanceId) : null,
+        fallbackFromModel: fromModel,
+      },
+    });
+    cp.publishDomainEvent("conversation", childConversationId, "conversation.message_created", {
+      conversationId: childConversationId,
+      messageId: fallbackReply.id,
+    });
+
+    const launchedFallback = yield* launchBotvisChatTurn({
+      cp,
+      conversationId: childConversationId,
+      replyMessageId: fallbackReply.id,
+      bot,
+      userContent: executionPrompt,
+      hintProjects,
+      attempt: 2,
+      freshContext: true,
+      modelDefaults: "system",
+      executorSpec: {
+        ...executorSpec,
+        instanceId: String(fallbackResolved.selection.instanceId),
+        model: fallbackResolved.selection.model,
+        ...(fallbackResolved.selection.options && fallbackResolved.selection.options.length > 0
+          ? { modelOptions: fallbackResolved.selection.options }
+          : {}),
+        runtimeMode: effectiveScheduleRuntimeMode,
+      },
+      onComplete: (fallbackOutcome) => {
+        finalizeScheduleOutcome(fallbackOutcome, true);
+      },
+    });
+    return launchedFallback;
+  });
+
   const launched = yield* launchBotvisChatTurn({
     cp,
     conversationId: childConversationId,
@@ -4621,74 +4906,25 @@ export const launchBotvisScheduleOccurrence = Effect.fn(
     modelDefaults: input.webhook ? "bot" : "system",
     executorSpec: {
       ...executorSpec,
+      ...initialModelOverride,
       runtimeMode: effectiveScheduleRuntimeMode,
     },
     onComplete: (outcome) => {
-      try {
-        activeScheduleTaskIds.delete(rootTask.id);
-        const rawSummary = outcome.text.trim().slice(0, 240);
-        const replyIsSilent = isSilentScheduleReply(outcome.text);
-        const summary = replyIsSilent ? "" : rawSummary;
-        if (outcome.status === "completed") {
-          const shouldRemainSilent =
-            !input.webhook &&
-            (notifyPolicy === "on_failure" || (notifyPolicy === "on_report" && replyIsSilent));
-          if (summary) {
-            patchTaskMetadata(cp, rootTask.id, { resultSummary: summary });
+      if (outcome.status === "failed" && usesSystemScheduleDefaults && !fallbackAttempted) {
+        return Effect.gen(function* () {
+          const retried = yield* launchFallbackRetry(outcome.error ?? "failed");
+          if (!retried) {
+            finalizeScheduleOutcome(outcome, false);
           }
-          if (shouldRemainSilent) {
-            setOccurrenceSilent(true);
-            safeTransitionTaskStatus(cp, rootTask.id, "done");
-          } else {
-            if (startsSilent) {
-              setOccurrenceSilent(false);
-            }
-            postScheduleOutcomeReminder({
-              cp,
-              reportConversationId,
-              childConversationId,
-              schedule,
-              occurrence,
-              rootTask,
-              status: "completed",
-              summary,
-            });
-            safeTransitionTaskStatus(cp, rootTask.id, "done");
-          }
-        } else {
-          if (startsSilent) {
-            setOccurrenceSilent(false);
-          }
-          const errMsg =
-            outcome.error === "timeout"
-              ? "Scheduled run timed out"
-              : outcome.status === "cancelled"
-                ? "Scheduled run cancelled"
-                : `Scheduled run ${outcome.error ?? "failed"}`;
-          patchTaskMetadata(cp, rootTask.id, {
-            ...(summary ? { resultSummary: summary } : {}),
-            error: outcome.error ?? outcome.status,
-          });
-          postScheduleOutcomeReminder({
-            cp,
-            reportConversationId,
-            childConversationId,
-            schedule,
-            occurrence,
-            rootTask,
-            status: outcome.status === "cancelled" ? "cancelled" : "failed",
-            summary,
-            error: outcome.error ?? outcome.status,
-          });
-          safeTransitionTaskStatus(cp, rootTask.id, "failed", errMsg);
-        }
-      } finally {
-        input.webhook?.onSettled();
+        });
       }
+      finalizeScheduleOutcome(outcome, fallbackAttempted);
     },
   });
 
   if (!launched) {
+    const retried = yield* launchFallbackRetry("launch_failed");
+    if (retried) return true;
     activeScheduleTaskIds.delete(rootTask.id);
     if (startsSilent) {
       setOccurrenceSilent(false);
@@ -5251,7 +5487,11 @@ export const ensureBotvisConversationThread = Effect.fn(
 )(function* (
   cp: BotvisControlPlane,
   conversationId: string,
-  options?: { readonly runtimeMode?: RuntimeMode | undefined },
+  options?: {
+    readonly runtimeMode?: RuntimeMode | undefined;
+    readonly modelDefaults?: "bot" | "system" | undefined;
+    readonly executorSpec?: DynamicExecutorSpec | undefined;
+  },
 ) {
   const threadsOpt = yield* Effect.serviceOption(ThreadManagementService);
   // The client can see the committed fork before the event watcher consumes thread.created.
@@ -5298,13 +5538,24 @@ export const ensureBotvisConversationThread = Effect.fn(
     : [];
   const systemDefaultSelection = yield* readSystemDefaultModelSelection;
   const systemDefaultRuntimeMode = yield* readSystemDefaultRuntimeMode;
-  const resolved = resolveHostModelSelection(availableProviders, {}, bot, systemDefaultSelection);
+  const modelDefaults = options?.modelDefaults ?? "bot";
+  const resolved = resolveHostModelSelection(
+    availableProviders,
+    options?.executorSpec ?? {},
+    modelDefaults === "system" ? null : bot,
+    systemDefaultSelection,
+  );
   const modelSelection: ModelSelection = resolved?.modelSelection ??
     systemDefaultSelection ?? {
       instanceId: ProviderInstanceId.make(
-        normalizeProviderId(bot?.defaultProvider || bot?.provider || "codex"),
+        normalizeProviderId(
+          modelDefaults === "system" ? "codex" : bot?.defaultProvider || bot?.provider || "codex",
+        ),
       ),
-      model: bot?.defaultModel?.trim() || bot?.model?.trim() || "gpt-5.4",
+      model:
+        modelDefaults === "system"
+          ? "gpt-5.4"
+          : bot?.defaultModel?.trim() || bot?.model?.trim() || "gpt-5.4",
     };
   const runtimeMode: RuntimeMode =
     options?.runtimeMode && VALID_RUNTIME_MODES.has(options.runtimeMode)

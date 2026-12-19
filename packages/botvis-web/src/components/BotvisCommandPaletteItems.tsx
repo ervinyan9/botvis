@@ -204,6 +204,9 @@ export function buildBotvisCommandPaletteItems(
           currentConversationId,
           threadLastVisitedAtById: useUiStateStore.getState().threadLastVisitedAtById,
           silentConversationIds: getSilentScheduleConversationIds(),
+          pendingConfirmationConversationIds: bot.pendingConfirmationConversationIds?.length
+            ? new Set(bot.pendingConfirmationConversationIds)
+            : undefined,
         });
         const unreadNow = isBotCompletionUnread(bot, currentStore.localBotReadState[bot.id]);
         const hasUnreadOverride = currentStore.localBotReadState[bot.id]?.mode === "unread";

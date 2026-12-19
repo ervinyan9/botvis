@@ -63,6 +63,7 @@ import {
   launchBotvisChatTurn,
   launchBotvisTaskSession,
   patchTaskMetadata,
+  pickExplicitModelExecutorSpec,
   readSystemDefaultRuntimeMode,
   readThreadRuntimeMode,
   resolveDispatchedRuntimeMode,
@@ -79,7 +80,7 @@ import {
 } from "./memoryTools.ts";
 import type { BotMemoryCategory, BotMemoryRecallMode } from "@botvis/contracts";
 import { searchThreadMemories, lookupThreadMemories } from "./turnContext.ts";
-import { explicitlyMentionedProjectIds } from "./projectMentions.ts";
+import { explicitlyMentionedProjectIds, hasAmbiguousProjectMention } from "./projectMentions.ts";
 import { isPlausibleFiveFieldCron } from "./scheduleAiRefine.ts";
 import {
   execOnSshHost,
@@ -106,6 +107,9 @@ export interface BotvisDispatchProjectTaskArgs {
   readonly executionMode?: "single_session" | "per_project" | undefined;
   readonly requireConfirmation?: boolean | undefined;
   readonly botId?: string | undefined;
+  readonly provider?: string | undefined;
+  readonly instanceId?: string | undefined;
+  readonly model?: string | undefined;
 }
 
 export interface BotvisListBotsArgs {
@@ -176,6 +180,9 @@ export interface BotvisDispatchBotTaskArgs {
   readonly onCompleteMode?: BotDispatchOnCompleteMode | undefined;
   readonly notifyCallerOnComplete?: boolean | undefined;
   readonly maxAutoWakeRounds?: number | undefined;
+  readonly provider?: string | undefined;
+  readonly instanceId?: string | undefined;
+  readonly model?: string | undefined;
 }
 
 export interface BotvisListQuickCommandsArgs {
@@ -649,6 +656,7 @@ export const dispatchBotvisProjectTask = Effect.fn("BotvisMcpTools.dispatchProje
     callerRuntimeMode,
     systemDefaultRuntimeMode,
   });
+  const explicitModelSpec = pickExplicitModelExecutorSpec(args);
   const executionMode: "single_session" | "per_project" =
     args.executionMode === "single_session" || resolvedProjects.length === 1
       ? "single_session"
@@ -657,20 +665,38 @@ export const dispatchBotvisProjectTask = Effect.fn("BotvisMcpTools.dispatchProje
     args.requireConfirmation === undefined
       ? yield* activeDispatchTurn(cp, caller).pipe(Effect.orElseSucceed(() => null))
       : null;
-  const mentioned = explicitlyMentionedProjectIds(
-    turn?.text ?? "",
-    activeProjects,
-    cp.store.listBots(),
-  );
+  const allBots = cp.store.listBots();
+  const mentioned = explicitlyMentionedProjectIds(turn?.text ?? "", activeProjects, allBots);
+  const ambiguousMention = hasAmbiguousProjectMention(turn?.text ?? "", activeProjects, allBots);
   const transferredBotTask =
     args.requireConfirmation === undefined &&
     turn === null &&
     (yield* isActiveTransferredBotTaskTurn(cp, caller).pipe(Effect.orElseSucceed(() => false)));
+  const managedProjects =
+    bot && bot.projectScope && bot.projectScope.mode !== "all"
+      ? cp.store.resolveBotManagedProjects(bot).filter((p) => p.status === "active")
+      : null;
+  const isSingleBoundBotProject =
+    resolvedProjects.length === 1 &&
+    managedProjects !== null &&
+    managedProjects.length === 1 &&
+    managedProjects[0]?.id === resolvedProjects[0]?.id;
+  const mentionedDifferentProject =
+    mentioned.size > 0 && !resolvedProjects.every((p) => mentioned.has(p.id));
+  const isUnambiguousBotSingleTarget =
+    !caller.isProjectThread &&
+    resolvedProjects.length === 1 &&
+    args.selectionMode !== "multiple" &&
+    !ambiguousMention &&
+    !mentionedDifferentProject &&
+    (turn !== null || (isSingleBoundBotProject && dispatchedRuntimeMode === "full-access"));
   const requireConfirmation =
     args.requireConfirmation ??
-    (transferredBotTask && dispatchedRuntimeMode === "full-access"
-      ? false
-      : !resolvedProjects.every((p) => mentioned.has(p.id)));
+    (transferredBotTask
+      ? dispatchedRuntimeMode !== "full-access"
+      : isUnambiguousBotSingleTarget
+        ? false
+        : !resolvedProjects.every((p) => mentioned.has(p.id)));
 
   if (requireConfirmation) {
     const selectionMode: BotChoiceSelectionMode =
@@ -687,6 +713,7 @@ export const dispatchBotvisProjectTask = Effect.fn("BotvisMcpTools.dispatchProje
       selectionMode,
       executionMode,
       suggestedProjectIds: resolvedProjects.map((p) => p.id),
+      ...(explicitModelSpec ? { executorSpec: explicitModelSpec } : {}),
       status: "pending",
     };
 
@@ -803,6 +830,7 @@ export const dispatchBotvisProjectTask = Effect.fn("BotvisMcpTools.dispatchProje
       runtimeMode: dispatchedRuntimeMode,
       targetCount: resolvedProjects.length,
       targetProjectIds: resolvedProjects.map((p) => p.id),
+      ...(explicitModelSpec ? { requestedExecutorSpec: explicitModelSpec } : {}),
       ...(caller.threadId ? { sourceThreadId: caller.threadId } : {}),
     },
   });
@@ -836,6 +864,7 @@ export const dispatchBotvisProjectTask = Effect.fn("BotvisMcpTools.dispatchProje
           dispatchedByAi: true,
           executionMode: "per_project",
           runtimeMode: dispatchedRuntimeMode,
+          ...(explicitModelSpec ? { requestedExecutorSpec: explicitModelSpec } : {}),
           ...(caller.threadId ? { sourceThreadId: caller.threadId } : {}),
         },
       });
@@ -853,7 +882,8 @@ export const dispatchBotvisProjectTask = Effect.fn("BotvisMcpTools.dispatchProje
           task: child,
           bot,
           targetProjects: [proj],
-          executorSpec: { runtimeMode: dispatchedRuntimeMode },
+          executorSpec: { ...explicitModelSpec, runtimeMode: dispatchedRuntimeMode },
+          modelDefaults: "system",
         }).pipe(Effect.orElseSucceed(() => false));
       },
       { concurrency: 2 },
@@ -865,7 +895,8 @@ export const dispatchBotvisProjectTask = Effect.fn("BotvisMcpTools.dispatchProje
       task: rootTask,
       bot,
       targetProjects: resolvedProjects,
-      executorSpec: { runtimeMode: dispatchedRuntimeMode },
+      executorSpec: { ...explicitModelSpec, runtimeMode: dispatchedRuntimeMode },
+      modelDefaults: "system",
     }).pipe(Effect.orElseSucceed(() => false));
     if (launched) launchedCount = 1;
   }
@@ -1109,6 +1140,7 @@ export const dispatchBotvisBotTask = Effect.fn("BotvisMcpTools.dispatchBotTask")
     callerRuntimeMode,
     systemDefaultRuntimeMode,
   });
+  const explicitModelSpec = pickExplicitModelExecutorSpec(args);
   const onCompleteMode = resolveBotDispatchOnCompleteMode(args);
   const maxAutoWakeRounds = resolveBotDispatchMaxAutoWakeRounds(args.maxAutoWakeRounds);
   const inheritedWakeDepth =
@@ -1140,6 +1172,8 @@ export const dispatchBotvisBotTask = Effect.fn("BotvisMcpTools.dispatchBotTask")
   const targetConversation = convRes.value;
   const ensuredThread = yield* ensureBotvisConversationThread(cp, targetConversation.id, {
     runtimeMode: dispatchedRuntimeMode,
+    modelDefaults: "system",
+    ...(explicitModelSpec ? { executorSpec: explicitModelSpec } : {}),
   }).pipe(Effect.orElseSucceed(() => null));
   const targetThreadId = ensuredThread?.threadId ?? botConversationThreadId(targetConversation.id);
 
@@ -1161,6 +1195,7 @@ export const dispatchBotvisBotTask = Effect.fn("BotvisMcpTools.dispatchBotTask")
       targetBotId: targetBot.id,
       targetConversationId: targetConversation.id,
       threadId: targetThreadId,
+      ...(explicitModelSpec ? { requestedExecutorSpec: explicitModelSpec } : {}),
       ...(caller.threadId ? { sourceThreadId: caller.threadId } : {}),
       ...(caller.botId ? { sourceBotId: caller.botId } : {}),
       ...(caller.conversationId ? { sourceConversationId: caller.conversationId } : {}),
@@ -1216,7 +1251,8 @@ export const dispatchBotvisBotTask = Effect.fn("BotvisMcpTools.dispatchBotTask")
       bot: targetBot,
       targetProjects,
       targetConversationId: targetConversation.id,
-      executorSpec: { runtimeMode: dispatchedRuntimeMode },
+      executorSpec: { ...explicitModelSpec, runtimeMode: dispatchedRuntimeMode },
+      modelDefaults: "system",
       ...(onWakeComplete ? { onComplete: onWakeComplete } : {}),
     }).pipe(Effect.orElseSucceed(() => false));
   } else {
@@ -1260,7 +1296,8 @@ export const dispatchBotvisBotTask = Effect.fn("BotvisMcpTools.dispatchBotTask")
       replyMessageId: pendingReply.id,
       bot: targetBot,
       userContent: prompt,
-      executorSpec: { runtimeMode: dispatchedRuntimeMode },
+      executorSpec: { ...explicitModelSpec, runtimeMode: dispatchedRuntimeMode },
+      modelDefaults: "system",
       onComplete: (outcome) => {
         const summary = outcome.text.trim().slice(0, 240);
         if (outcome.status === "completed") {
@@ -2035,10 +2072,30 @@ const DISPATCH_PROJECT_TASK_SCHEMA: JsonSchema.JsonSchema = {
       description:
         "Use 'single_session' for small/uniform work in one session, or 'per_project' when each project needs an independent child session.",
     },
+    requireConfirmation: {
+      type: "boolean",
+      description:
+        "Optional. Set to true when the target project is ambiguous, uncertain, or could apply to multiple projects so the user can confirm before dispatching. Omit when a single target project is clear.",
+    },
     botId: {
       type: "string",
       description:
         "Optional owning Bot ID (inferred automatically from the calling Botvis thread).",
+    },
+    provider: {
+      type: "string",
+      description:
+        "Optional provider driver or ID. Omit unless the user explicitly specifies a provider/model; dispatched tasks default to the system default model.",
+    },
+    instanceId: {
+      type: "string",
+      description:
+        "Optional provider instance ID. Omit unless the user explicitly specifies a provider instance; dispatched tasks default to the system default model.",
+    },
+    model: {
+      type: "string",
+      description:
+        "Optional model slug or name. Omit unless the user explicitly asks to run this dispatched task with a specific model; dispatched tasks default to the system default model.",
     },
   },
 };
@@ -2915,6 +2972,21 @@ const DISPATCH_BOT_TASK_SCHEMA: JsonSchema.JsonSchema = {
       maximum: BOT_DISPATCH_MAX_AUTO_WAKE_ROUNDS,
       description: `Optional maximum automatic wakeup rounds per caller thread and target Bot pair (default ${BOT_DISPATCH_DEFAULT_MAX_AUTO_WAKE_ROUNDS}, max ${BOT_DISPATCH_MAX_AUTO_WAKE_ROUNDS}) to prevent infinite loops.`,
     },
+    provider: {
+      type: "string",
+      description:
+        "Optional provider driver or ID. Omit unless the user explicitly specifies a provider/model; dispatched tasks default to the system default model.",
+    },
+    instanceId: {
+      type: "string",
+      description:
+        "Optional provider instance ID. Omit unless the user explicitly specifies a provider instance; dispatched tasks default to the system default model.",
+    },
+    model: {
+      type: "string",
+      description:
+        "Optional model slug or name. Omit unless the user explicitly asks to run this dispatched task with a specific model; dispatched tasks default to the system default model.",
+    },
   },
 };
 
@@ -3154,7 +3226,7 @@ const BotvisListProjectsTool = Tool.dynamic("botvis_list_projects", {
 
 const BotvisDispatchProjectTaskTool = Tool.dynamic("botvis_dispatch_project_task", {
   description:
-    "Propose or dispatch a project-scoped sub-task to specific Botvis projects when you determine the work needs separate project execution. Targets explicitly @mentioned in the current user message dispatch directly. If any target is inferred, the user reviews the selection in one chat card. Check awaitingConfirmation before reporting the outcome.",
+    "Propose or dispatch a project-scoped sub-task to specific Botvis projects when you determine the work needs separate project execution. In Bot conversations, a single unambiguous target project dispatches directly without asking the user to confirm; pass requireConfirmation: true only when the target is ambiguous, uncertain, or could involve multiple projects. Multi-project targets dispatch directly when every target is explicitly @mentioned in the current user message, otherwise the user reviews the selection in one chat card. Check awaitingConfirmation before reporting the outcome.",
   parameters: DISPATCH_PROJECT_TASK_SCHEMA,
   success: McpSchema.CallToolResult,
   failure: OrchestratorMcpFailure,
@@ -4244,6 +4316,9 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
                 : undefined,
             maxAutoWakeRounds:
               typeof raw.maxAutoWakeRounds === "number" ? raw.maxAutoWakeRounds : undefined,
+            provider: typeof raw.provider === "string" ? raw.provider : undefined,
+            instanceId: typeof raw.instanceId === "string" ? raw.instanceId : undefined,
+            model: typeof raw.model === "string" ? raw.model : undefined,
           };
           return yield* dispatchBotvisBotTask(cp, args, invocation.thread?.threadId).pipe(
             Effect.match({
@@ -4283,7 +4358,11 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
               raw.executionMode === "single_session" || raw.executionMode === "per_project"
                 ? raw.executionMode
                 : undefined,
+            requireConfirmation: raw.requireConfirmation === true ? true : undefined,
             botId: typeof raw.botId === "string" ? raw.botId : undefined,
+            provider: typeof raw.provider === "string" ? raw.provider : undefined,
+            instanceId: typeof raw.instanceId === "string" ? raw.instanceId : undefined,
+            model: typeof raw.model === "string" ? raw.model : undefined,
           };
           const outcome = yield* dispatchBotvisProjectTask(
             cp,

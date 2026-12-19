@@ -212,6 +212,20 @@ describe("BotvisSidebarSection.logic", () => {
     expect(combinedAttentionStatus.kind).toBe("attention");
     expect(combinedAttentionStatus.compactLabel).toBe("3 待处理");
     expect(combinedAttentionStatus.fullLabel).toBe("1 项等待我批准，2 项待处理任务");
+
+    // Pending confirmation cards display "待确认" instead of "未读" and suppress unread completion.
+    const confirmBot = { ...baseBot, pendingConfirmations: 1 };
+    expect(isBotCompletionUnread(confirmBot)).toBe(false);
+    expect(resolveBotCharacterState(confirmBot)).toBe("attention");
+    const confirmStatus = resolveBotSidebarStatus(confirmBot, zh, { isUnread: true });
+    expect(confirmStatus.kind).toBe("attention");
+    expect(confirmStatus.compactLabel).toBe("待确认");
+    expect(confirmStatus.fullLabel).toBe("有内容等待你确认");
+
+    const multiConfirmStatus = resolveBotSidebarStatus({ ...baseBot, pendingConfirmations: 2 }, zh);
+    expect(multiConfirmStatus.kind).toBe("attention");
+    expect(multiConfirmStatus.compactLabel).toBe("2 待确认");
+    expect(multiConfirmStatus.fullLabel).toBe("2 项等待你确认");
   });
 
   it("builds context menu actions for regular, pinned, unread, and default bots", () => {

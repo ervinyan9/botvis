@@ -7,11 +7,11 @@ import {
   type ModelSelection,
   type ServerConfig,
 } from "@t3tools/contracts";
+import { isAutoSwitchableDriver } from "@t3tools/shared/providerAccountSwitch";
 import {
-  isAutoSwitchableDriver,
-  summarizeProviderAccountQuota,
-  type ProviderAccountQuotaSummary,
-} from "@t3tools/shared/providerAccountSwitch";
+  summarizeMobileAccountQuota,
+  type AccountQuotaDisplay,
+} from "../usage/accountQuotaSummary";
 
 export const FAVORITES_AGENT_KEY = "@favorites";
 
@@ -23,6 +23,7 @@ export type AgentAccountEntry = {
   readonly shortLabel: string;
   readonly secondaryLabel: string | null;
   readonly isDefaultAccount: boolean;
+  readonly quota: AccountQuotaDisplay;
   readonly quotaExhausted: boolean;
   readonly quotaTag: string | null;
   readonly status: "ready" | "warning" | "error" | "disabled";
@@ -42,25 +43,6 @@ export function modelFavoriteKey(provider: ProviderInstanceId, model: string): s
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function formatQuotaWindowTag(quota: ProviderAccountQuotaSummary): string {
-  const mins = quota.windowDurationMins;
-  if (mins !== undefined && mins > 0) {
-    if (mins % 1440 === 0) return `${mins / 1440}d`;
-    if (mins % 60 === 0) return `${mins / 60}h`;
-    return `${mins}m`;
-  }
-  switch (quota.windowKind) {
-    case "session":
-      return "5h";
-    case "weekly":
-      return "7d";
-    case "monthly":
-      return "30d";
-    default:
-      return quota.windowLabel;
-  }
 }
 
 function resolveAcpRegistryAgentId(
@@ -212,7 +194,7 @@ export function groupProviderGroupsByAgent(
       const snapshot = config?.providers.find(
         (provider) => provider.instanceId === group.providerKey,
       );
-      const quota = summarizeProviderAccountQuota(snapshot, now);
+      const quota = summarizeMobileAccountQuota(snapshot, now);
       const shortLabel = formatAccountShortLabel({
         displayName: group.providerLabel,
         email: snapshot?.auth.email,
@@ -237,9 +219,9 @@ export function groupProviderGroupsByAgent(
         shortLabel,
         secondaryLabel,
         isDefaultAccount,
-        quotaExhausted: quota?.exhausted === true,
-        quotaTag:
-          quota && !quota.exhausted ? `${formatQuotaWindowTag(quota)} ${quota.usedPercent}%` : null,
+        quota,
+        quotaExhausted: quota.exhausted,
+        quotaTag: quota.summaryText,
         status: snapshot?.status ?? "ready",
       };
     });

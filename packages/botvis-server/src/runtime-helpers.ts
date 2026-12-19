@@ -23,6 +23,8 @@ export interface BotRosterItem extends BotProfile {
   readonly unread: number;
   readonly needsAction: number;
   readonly approvals: number;
+  readonly pendingConfirmations: number;
+  readonly pendingConfirmationConversationIds?: readonly string[];
   readonly running: number;
   readonly waiting: number;
   readonly lastRunStatus: string | null;
@@ -738,8 +740,11 @@ export function buildBotRoster(
     const effectiveReadAt = watermarks.byBotId[bot.id] ?? watermarks.baselineAt ?? null;
     const hasUnreadCompletion =
       streamingConvIds.size === 0 &&
+      pendingConvIds.size === 0 &&
+      awaitingInputConvIds.size === 0 &&
       lastCompletedAt !== null &&
       isTimestampAfter(lastCompletedAt, effectiveReadAt);
+    const pendingConfirmationConversationIds = Array.from(awaitingInputConvIds);
 
     return {
       ...bot,
@@ -747,9 +752,13 @@ export function buildBotRoster(
       needsAction: botTasks.filter((t) => t.needsAction).length,
       approvals: pendingApprovals.filter((a) => a.botId === bot.id || botTaskIds.has(a.taskId))
         .length,
+      pendingConfirmations: pendingConfirmationConversationIds.length,
+      ...(pendingConfirmationConversationIds.length > 0
+        ? { pendingConfirmationConversationIds }
+        : {}),
       // Sidebar status reflects active replying/waiting conversations rather than stacking task/run counts on top.
       running: streamingConvIds.size,
-      waiting: pendingConvIds.size + awaitingInputConvIds.size,
+      waiting: pendingConvIds.size,
       lastRunStatus: botRuns[0]?.status ?? null,
       lastMessagePreview,
       lastMessageAt,
