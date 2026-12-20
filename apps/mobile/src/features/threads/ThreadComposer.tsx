@@ -692,10 +692,10 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
           );
           return;
         }
+        const targetThreadId = props.isDraft
+          ? `botvis:project:${rerouteMessage.recipient.targetId}`
+          : String(props.selectedThread.id);
         try {
-          const targetThreadId = props.isDraft
-            ? `botvis:project:${rerouteMessage.recipient.targetId}`
-            : String(props.selectedThread.id);
           const result = await botvisMobileApi.dispatchThreadMention(
             props.environmentId,
             targetThreadId,
@@ -715,13 +715,13 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
               tBotvis("Cross-project task has been created.", "跨项目任务已创建。"),
             );
           }
+          inFlightThreadIdsRef.current.delete(threadKey);
         } catch (error) {
+          inFlightThreadIdsRef.current.delete(threadKey);
           Dialog.alert(
             tBotvis(`Couldn't send to ${mention}`, `发送到 ${mention} 失败`),
             error instanceof Error ? error.message : String(error),
           );
-        } finally {
-          inFlightThreadIdsRef.current.delete(threadKey);
         }
         return;
       }

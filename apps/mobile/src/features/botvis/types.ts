@@ -360,3 +360,127 @@ export interface BotResolveInboxProposalResponse {
   readonly dispatchedConversationId: string | null;
   readonly dispatchedThreadId: string | null;
 }
+
+export type BotProjectExecutionMode = "per_project" | "single_session";
+
+export interface BotProjectActionProposal {
+  readonly title: string;
+  readonly reason?: string | undefined;
+  readonly taskPrompt: string;
+  readonly selectionMode: "single" | "multiple";
+  readonly executionMode: BotProjectExecutionMode;
+  readonly suggestedProjectIds: ReadonlyArray<string>;
+  readonly status: "pending" | "confirmed" | "cancelled";
+  readonly confirmedProjectIds?: ReadonlyArray<string> | undefined;
+  readonly createdTaskId?: string | undefined;
+}
+
+export type BotChoiceSelectionMode = "single" | "multiple";
+
+export interface BotChoiceOption {
+  readonly id: string;
+  readonly label: string;
+  readonly description?: string | undefined;
+}
+
+export interface BotChoiceCard {
+  readonly question: string;
+  readonly selectionMode: BotChoiceSelectionMode;
+  readonly options: ReadonlyArray<BotChoiceOption>;
+  readonly allowCustomInput?: boolean | undefined;
+  readonly customInputPlaceholder?: string | undefined;
+  readonly submitLabel?: string | undefined;
+}
+
+export type BotMemoryProposalTargetScope = "global" | "project" | "bot" | "skill";
+export type BotMemoryProposalStatus = "pending" | "accepted" | "rejected";
+
+export interface BotMemoryProposal {
+  readonly id: string;
+  readonly botId: string | null;
+  readonly targetScope: BotMemoryProposalTargetScope;
+  readonly action: string;
+  readonly proposedSummary?: string | null | undefined;
+  readonly proposedContent: string;
+  readonly status: BotMemoryProposalStatus;
+  readonly createdAt: string;
+  readonly updatedAt?: string | undefined;
+}
+
+export type BotQuickCommandScope = "project" | "bot";
+export type BotQuickCommandProposalStatus = "pending" | "accepted" | "rejected";
+
+export interface BotQuickCommandProposalItem {
+  readonly name: string;
+  readonly command: string;
+  readonly cwd?: string | null | undefined;
+  readonly description?: string | null | undefined;
+  readonly projectId?: string | null | undefined;
+  readonly category?: string | undefined;
+  readonly confirmBeforeRun?: boolean | undefined;
+}
+
+export interface BotQuickCommandProposal {
+  readonly id: string;
+  readonly scope: BotQuickCommandScope;
+  readonly botId: string | null;
+  readonly projectId: string | null;
+  readonly title: string;
+  readonly reason?: string | null | undefined;
+  readonly items: ReadonlyArray<BotQuickCommandProposalItem>;
+  readonly status: BotQuickCommandProposalStatus;
+  readonly createdCommandIds?: ReadonlyArray<string> | undefined;
+  readonly createdAt: string;
+  readonly updatedAt?: string | undefined;
+}
+
+export interface BotConversationMessage {
+  readonly id: string;
+  readonly conversationId: string;
+  readonly senderType: string;
+  readonly runId?: string | null | undefined;
+  readonly content?: string | null | undefined;
+  readonly metadata?: Readonly<Record<string, unknown>> | undefined;
+  readonly createdAt?: string | undefined;
+}
+
+export interface BotThreadTurnEnrichment {
+  readonly threadId: string;
+  readonly messageId: string;
+  readonly botId: string | null;
+  readonly projectId: string | null;
+  readonly choiceCard?: BotChoiceCard | null | undefined;
+  readonly projectAction?: BotProjectActionProposal | null | undefined;
+  readonly quickCommandProposal?: BotQuickCommandProposal | null | undefined;
+  readonly memoryProposalIds?: ReadonlyArray<string> | undefined;
+  readonly dispatchedTaskIds?: ReadonlyArray<string> | undefined;
+  readonly quickCommandProposalIds?: ReadonlyArray<string> | undefined;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface BotThreadContextResponse {
+  readonly mode: "bot" | "project";
+  readonly bot: BotProfile | null;
+  readonly project: ProjectInstance | null;
+  readonly conversationId: string | null;
+  readonly tasks: ReadonlyArray<BotInboxTask>;
+  readonly approvals: ReadonlyArray<BotApprovalRequest>;
+  readonly memoryProposals: ReadonlyArray<BotMemoryProposal>;
+  readonly quickCommandProposals: ReadonlyArray<BotQuickCommandProposal>;
+  readonly turnEnrichments: ReadonlyArray<BotThreadTurnEnrichment>;
+  readonly legacyMessages: ReadonlyArray<BotConversationMessage>;
+}
+
+export interface ResolveThreadProjectActionInput {
+  readonly messageId: string;
+  readonly decision: "confirm" | "cancel";
+  readonly projectIds?: ReadonlyArray<string> | undefined;
+  readonly executionMode?: BotProjectExecutionMode | undefined;
+}
+
+export interface ResolveThreadProjectActionResponse {
+  readonly enrichment?: BotThreadTurnEnrichment | null | undefined;
+  readonly task: BotInboxTask | null;
+  readonly childTasks: ReadonlyArray<BotInboxTask>;
+}

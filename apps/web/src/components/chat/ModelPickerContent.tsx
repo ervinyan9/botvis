@@ -9,6 +9,7 @@ import {
   MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
 } from "@t3tools/contracts";
 import { resolveSelectableModel } from "@t3tools/shared/model";
+import { isAutoSwitchableDriver } from "@t3tools/shared/providerAccountSwitch";
 import { useAtomValue } from "@effect/atom-react";
 import { formatProviderUpdateRequiredNotice } from "@t3tools/client-runtime/providerUpdateRequiredModels";
 import { groupModelsBySubProvider } from "@t3tools/client-runtime/providerSubProviders";
@@ -32,6 +33,7 @@ import {
   groupModelPickerInstances,
   isModelPickerGroupSelectable,
   modelPickerGroupKey,
+  resolveAutoSwitchAccountInstance,
   resolveGroupSelectedInstance,
   type ModelPickerAccountSelectionMode,
   type ModelPickerProviderGroup,
@@ -64,6 +66,7 @@ import {
   shortcutLabelForCommand,
 } from "../../keybindings";
 import {
+  useEnvironmentAutoSwitchAccounts,
   useEnvironmentModelPreferences,
   useToggleEnvironmentModelFavorite,
 } from "~/hooks/useSettings";
@@ -414,6 +417,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   useLayoutEffect(() => registerModelPickerContent(), []);
   const highlightedModelKeyRef = useRef<string | null>(null);
   const { favorites } = useEnvironmentModelPreferences(props.environmentId);
+  const environmentAutoSwitch = useEnvironmentAutoSwitchAccounts(props.environmentId);
   const activeEntry = props.instanceEntries.find(
     (entry) => entry.instanceId === props.activeInstanceId,
   );
@@ -545,37 +549,6 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       if (!next.delete(key)) next.add(key);
       return next;
     });
-  };
-
-  const handleModelSelect = (
-    modelSlug: string,
-    instanceId: ProviderInstanceId,
-    additive = false,
-  ): string | null => {
-    if (getModelDisabledReason?.(instanceId, modelSlug)) {
-      return null;
-    }
-    const options = modelOptionsByInstance.get(instanceId);
-    if (!options) {
-      return null;
-    }
-    const entry = instanceEntries.find((candidate) => candidate.instanceId === instanceId);
-    if (!entry) {
-      return null;
-    }
-    const resolvedModel = resolveSelectableModel(entry.driverKind, modelSlug, options);
-    if (!resolvedModel) return null;
-    if (additive && onToggleModel) {
-      onToggleModel(instanceId, resolvedModel);
-    } else {
-      const targetGroupKey = modelPickerGroupKey(entry);
-      const resolvedAccountMode =
-        props.accountSelectionMode !== undefined
-          ? (pendingAccountModeByGroup.get(targetGroupKey) ?? props.accountSelectionMode)
-          : undefined;
-      onInstanceModelChange(instanceId, resolvedModel, resolvedAccountMode);
-    }
-    return resolvedModel;
   };
 
   const modelJumpShortcutContext = {
@@ -740,6 +713,13 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   const showSidebar = !isSearching && sidebarGroups.length > 0;
   const instanceOrder = instanceEntries.map((entry) => entry.instanceId);
 
+  const quotaModelForGroup = (group: ModelPickerProviderGroup) => {
+    if (group.driverKind !== "antigravity") return undefined;
+    if (activeEntry?.driverKind === group.driverKind && activeModelSlug) return activeModelSlug;
+    const models = group.representative.models;
+    return models.find((model) => model.isDefault)?.slug ?? models[0]?.slug;
+  };
+
   const handleSelectGroup = (groupKey: string | "favorites") => {
     if (groupKey === "favorites") {
       handleSelectInstance("favorites");
@@ -748,6 +728,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     const group = sidebarGroups.find((candidate) => candidate.key === groupKey);
     if (!group) return;
     const nextInstanceId = resolveGroupSelectedInstance(group, {
+      model: quotaModelForGroup(group),
       preferredInstanceId: selectedInstanceByGroupRef.current.get(group.key),
       activeInstanceId: props.activeInstanceId,
       disabledInstanceIds: lockedDisabledInstanceIds,
@@ -823,6 +804,68 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     props.accountSelectionMode !== undefined && selectedGroup !== null
       ? (pendingAccountModeByGroup.get(selectedGroup.key) ?? props.accountSelectionMode)
       : undefined;
+
+  const handleModelSelect = (
+    modelSlug: string,
+    instanceId: ProviderInstanceId,
+    additive = false,
+  ): string | null => {
+    if (getModelDisabledReason?.(instanceId, modelSlug)) {
+      return null;
+    }
+    const options = modelOptionsByInstance.get(instanceId);
+    if (!options) {
+      return null;
+    }
+    const entry = instanceEntries.find((candidate) => candidate.instanceId === instanceId);
+    if (!entry) {
+      return null;
+    }
+    const resolvedModel = resolveSelectableModel(entry.driverKind, modelSlug, options);
+    if (!resolvedModel) return null;
+    if (additive && onToggleModel) {
+      onToggleModel(instanceId, resolvedModel);
+    } else {
+      const targetGroupKey = modelPickerGroupKey(entry);
+      const resolvedAccountMode =
+        props.accountSelectionMode !== undefined
+          ? (pendingAccountModeByGroup.get(targetGroupKey) ?? props.accountSelectionMode)
+          : undefined;
+      let targetInstanceId = instanceId;
+      let targetModel = resolvedModel;
+      const isAutoActive =
+        props.accountSelectionMode !== undefined
+          ? resolvedAccountMode === "auto"
+          : environmentAutoSwitch && props.environmentId !== null;
+      if (isAutoActive && isAutoSwitchableDriver(entry.driverKind)) {
+        const targetGroup = sidebarGroups.find((group) => group.key === targetGroupKey);
+        if (targetGroup && targetGroup.entries.length > 1) {
+          const autoInstanceId = resolveAutoSwitchAccountInstance(targetGroup, {
+            currentInstanceId: instanceId,
+            model: resolvedModel,
+            disabledInstanceIds: lockedDisabledInstanceIds,
+            selectableUnavailableInstanceIds,
+          });
+          if (autoInstanceId !== instanceId) {
+            const autoOptions = modelOptionsByInstance.get(autoInstanceId);
+            const autoModel = autoOptions
+              ? resolveSelectableModel(entry.driverKind, resolvedModel, autoOptions)
+              : null;
+            if (autoModel && !getModelDisabledReason?.(autoInstanceId, autoModel)) {
+              targetInstanceId = autoInstanceId;
+              targetModel = autoModel;
+              selectedInstanceByGroupRef.current.set(targetGroup.key, autoInstanceId);
+              if (selectedInstanceId !== "favorites") {
+                setSelectedInstanceId(autoInstanceId);
+              }
+            }
+          }
+        }
+      }
+      onInstanceModelChange(targetInstanceId, targetModel, resolvedAccountMode);
+    }
+    return resolvedModel;
+  };
 
   const filteredModels = (() => {
     let result = flatModels;
@@ -1179,6 +1222,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
               <ModelPickerAccountSwitcher
                 environmentId={props.environmentId}
                 group={selectedGroup}
+                model={quotaModelForGroup(selectedGroup)}
                 selectedInstanceId={selectedInstanceId}
                 {...(effectiveSwitcherAccountMode !== undefined
                   ? {

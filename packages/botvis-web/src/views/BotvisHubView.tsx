@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useGT } from "gt-react";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -39,15 +48,49 @@ import { useUiStateStore } from "~/uiStateStore";
 
 import { sortBotsByCreatedAt } from "../sorting.ts";
 import type { BotRosterItem } from "../api.ts";
-import { BotConversationHistoryDialog } from "../components/BotConversationHistoryDialog.tsx";
 import { BotConversationTabBar } from "../components/BotConversationTabBar.tsx";
 import { BotvisBotChatView } from "../components/BotvisBotChatView.tsx";
-import { BotEditorDialog, BotEditorForm } from "../components/BotEditorDialog.tsx";
-import { BotMemoriesTab } from "../components/BotMemoriesTab.tsx";
-import { BotProjectsTab } from "../components/BotProjectsTab.tsx";
-import { BotSchedulesTab } from "../components/BotSchedulesTab.tsx";
-import { BotSkillsTab } from "../components/BotSkillsTab.tsx";
-import { BotTasksTab } from "../components/BotTasksTab.tsx";
+
+const BotConversationHistoryDialog = lazy(() =>
+  import("../components/BotConversationHistoryDialog.tsx").then((module) => ({
+    default: module.BotConversationHistoryDialog,
+  })),
+);
+const BotEditorDialog = lazy(() =>
+  import("../components/BotEditorDialog.tsx").then((module) => ({
+    default: module.BotEditorDialog,
+  })),
+);
+const BotEditorForm = lazy(() =>
+  import("../components/BotEditorDialog.tsx").then((module) => ({
+    default: module.BotEditorForm,
+  })),
+);
+const BotMemoriesTab = lazy(() =>
+  import("../components/BotMemoriesTab.tsx").then((module) => ({
+    default: module.BotMemoriesTab,
+  })),
+);
+const BotProjectsTab = lazy(() =>
+  import("../components/BotProjectsTab.tsx").then((module) => ({
+    default: module.BotProjectsTab,
+  })),
+);
+const BotSchedulesTab = lazy(() =>
+  import("../components/BotSchedulesTab.tsx").then((module) => ({
+    default: module.BotSchedulesTab,
+  })),
+);
+const BotSkillsTab = lazy(() =>
+  import("../components/BotSkillsTab.tsx").then((module) => ({
+    default: module.BotSkillsTab,
+  })),
+);
+const BotTasksTab = lazy(() =>
+  import("../components/BotTasksTab.tsx").then((module) => ({
+    default: module.BotTasksTab,
+  })),
+);
 import { BotvisBotAvatar } from "../components/BotvisBotAvatar.tsx";
 import { BotvisBrandMark } from "../components/BotvisBrandMark.tsx";
 import { BotvisShell } from "../components/BotvisShell.tsx";
@@ -77,6 +120,8 @@ import {
   bumpBotvisEventVersion,
   closeBotvisCreateDialog,
   consumeBotvisChatReturnTarget,
+  loadBotvisWorkspaceLists,
+  readWorkspaceProjects,
   markBotvisBotReadOptimistic,
   openBotvisAttentionDrawer,
   openBotvisCreateDialog,
@@ -252,15 +297,17 @@ function BotvisHubViewContent() {
     setLoading(true);
     setError(null);
     try {
-      const [botList, templateList, projectList, rootGroupList, convRes, inboxList] =
-        await Promise.all([
-          api.listBots().catch(() => null),
-          api.listBotTemplates().catch(() => null),
-          api.searchProjects().catch(() => null),
-          api.listRootGroups().catch(() => null),
-          api.listConversationsWithMeta().catch(() => null),
-          api.listInboxTasks().catch(() => null),
-        ]);
+      const [lists, templateList, projectList] = await Promise.all([
+        loadBotvisWorkspaceLists(api, activeEnvironmentId),
+        api.listBotTemplates().catch(() => null),
+        readWorkspaceProjects(api, activeEnvironmentId).catch(() => null),
+      ]);
+      const {
+        bots: botList,
+        rootGroups: rootGroupList,
+        conversations: convRes,
+        inbox: inboxList,
+      } = lists;
 
       if (botList !== null) {
         const sortedBots = sortBots(botList);
@@ -307,7 +354,7 @@ function BotvisHubViewContent() {
     } finally {
       setLoading(false);
     }
-  }, [api, t, workspaceSyncCandidates]);
+  }, [activeEnvironmentId, api, t, workspaceSyncCandidates]);
 
   useBotvisRefreshEffect(loadHub);
 
@@ -1385,68 +1432,73 @@ function BotvisHubViewContent() {
 
             <div className="overflow-hidden rounded-xl border border-border bg-background">
               <SessionErrorBoundary resetKeys={[activeBot.id, settingsSection]}>
-                {settingsSection === "tasks" ? (
-                  <BotTasksTab
-                    bot={activeBot}
-                    tasks={tasks}
-                    conversations={conversations}
-                    projects={projects}
-                    onOpenConversation={(convId, targetBotId) => {
-                      const nextBotId = targetBotId ?? activeBot.id;
-                      reopenConversationTab(convId);
-                      if (nextBotId !== activeBot.id) {
-                        selectBotvisBot(nextBotId);
-                      }
-                      setBotvisDraftConversation(nextBotId, false);
-                      selectBotvisConversation(nextBotId, convId);
-                      setBotvisSettingsOpen(false);
-                    }}
-                  />
-                ) : null}
+                <Suspense fallback={null}>
+                  {settingsSection === "tasks" ? (
+                    <BotTasksTab
+                      bot={activeBot}
+                      tasks={tasks}
+                      conversations={conversations}
+                      projects={projects}
+                      onOpenConversation={(convId, targetBotId) => {
+                        const nextBotId = targetBotId ?? activeBot.id;
+                        reopenConversationTab(convId);
+                        if (nextBotId !== activeBot.id) {
+                          selectBotvisBot(nextBotId);
+                        }
+                        setBotvisDraftConversation(nextBotId, false);
+                        selectBotvisConversation(nextBotId, convId);
+                        setBotvisSettingsOpen(false);
+                      }}
+                    />
+                  ) : null}
 
-                {settingsSection === "projects" ? (
-                  <BotProjectsTab
-                    bot={activeBot}
-                    onEditScope={() => setBotvisSettingsSection("defaults")}
-                    onChatAboutProject={handleChatAboutProject}
-                  />
-                ) : null}
+                  {settingsSection === "projects" ? (
+                    <BotProjectsTab
+                      bot={activeBot}
+                      onEditScope={() => setBotvisSettingsSection("defaults")}
+                      onChatAboutProject={handleChatAboutProject}
+                    />
+                  ) : null}
 
-                {settingsSection === "memories" ? (
-                  <BotMemoriesTab botId={activeBot.id} bots={bots} projects={projects} />
-                ) : null}
+                  {settingsSection === "memories" ? (
+                    <BotMemoriesTab botId={activeBot.id} bots={bots} projects={projects} />
+                  ) : null}
 
-                {settingsSection === "skills" ? <BotSkillsTab botId={activeBot.id} /> : null}
+                  {settingsSection === "skills" ? <BotSkillsTab botId={activeBot.id} /> : null}
 
-                {settingsSection === "schedules" ? (
-                  <BotSchedulesTab
-                    botId={activeBot.id}
-                    botName={activeBot.name}
-                    projects={projects}
-                    defaultConversationId={selectedConversationId}
-                  />
-                ) : null}
+                  {settingsSection === "schedules" ? (
+                    <BotSchedulesTab
+                      botId={activeBot.id}
+                      botName={activeBot.name}
+                      projects={projects}
+                      defaultConversationId={selectedConversationId}
+                    />
+                  ) : null}
 
-                {settingsSection === "defaults" ? (
-                  <div className="p-5">
-                    {(() => {
-                      const editorSyncKey = buildBotEditorSyncKey(activeBot, settingsRefreshNonce);
-                      return (
-                        <BotEditorForm
-                          key={editorSyncKey}
-                          inline
-                          initialSavedNotice={lastInlineSavedKey === editorSyncKey}
-                          bot={activeBot}
-                          templates={templates}
-                          projects={projects}
-                          rootGroups={rootGroups}
-                          onSaved={(saved) => handleBotSaved(saved, true)}
-                          onDeleted={handleBotDeleted}
-                        />
-                      );
-                    })()}
-                  </div>
-                ) : null}
+                  {settingsSection === "defaults" ? (
+                    <div className="p-5">
+                      {(() => {
+                        const editorSyncKey = buildBotEditorSyncKey(
+                          activeBot,
+                          settingsRefreshNonce,
+                        );
+                        return (
+                          <BotEditorForm
+                            key={editorSyncKey}
+                            inline
+                            initialSavedNotice={lastInlineSavedKey === editorSyncKey}
+                            bot={activeBot}
+                            templates={templates}
+                            projects={projects}
+                            rootGroups={rootGroups}
+                            onSaved={(saved) => handleBotSaved(saved, true)}
+                            onDeleted={handleBotDeleted}
+                          />
+                        );
+                      })()}
+                    </div>
+                  ) : null}
+                </Suspense>
               </SessionErrorBoundary>
             </div>
           </div>
@@ -1475,31 +1527,37 @@ function BotvisHubViewContent() {
         </SessionErrorBoundary>
       )}
 
-      {activeBot ? (
-        <BotConversationHistoryDialog
-          open={historyDialogOpen}
-          onOpenChange={setHistoryDialogOpen}
-          botId={activeBot.id}
-          botName={activeBot.name}
-          conversationStatusById={conversationStatusById}
-          onOpenConversation={handleOpenHistoryConversation}
-          onArchiveConversation={handleArchiveConversation}
-          onUnarchiveConversation={handleUnarchiveConversation}
-          onClearReadConversations={handleClearReadConversations}
-        />
+      {activeBot && historyDialogOpen ? (
+        <Suspense fallback={null}>
+          <BotConversationHistoryDialog
+            open={historyDialogOpen}
+            onOpenChange={setHistoryDialogOpen}
+            botId={activeBot.id}
+            botName={activeBot.name}
+            conversationStatusById={conversationStatusById}
+            onOpenConversation={handleOpenHistoryConversation}
+            onArchiveConversation={handleArchiveConversation}
+            onUnarchiveConversation={handleUnarchiveConversation}
+            onClearReadConversations={handleClearReadConversations}
+          />
+        </Suspense>
       ) : null}
 
-      <BotEditorDialog
-        open={editorOpen}
-        bot={editingBot}
-        initialTemplate={starterTemplate}
-        templates={templates}
-        projects={projects}
-        rootGroups={rootGroups}
-        onClose={closeEditorModal}
-        onSaved={handleBotSaved}
-        onDeleted={handleBotDeleted}
-      />
+      {editorOpen ? (
+        <Suspense fallback={null}>
+          <BotEditorDialog
+            open={editorOpen}
+            bot={editingBot}
+            initialTemplate={starterTemplate}
+            templates={templates}
+            projects={projects}
+            rootGroups={rootGroups}
+            onClose={closeEditorModal}
+            onSaved={handleBotSaved}
+            onDeleted={handleBotDeleted}
+          />
+        </Suspense>
+      ) : null}
     </BotvisShell>
   );
 }

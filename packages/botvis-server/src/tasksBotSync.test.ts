@@ -65,6 +65,11 @@ describe("tasksBotSync", () => {
       const ytBot = cp.store.getBot("youtube-ops");
       expect(ytBot?.name).toBe("YouTube与内容推广运营");
       expect(ytBot?.customRoleLabel).toBe("Content Ops");
+      expect(ytBot?.defaultInstanceId ?? null).toBeNull();
+      expect(ytBot?.defaultProvider).toBeUndefined();
+      expect(ytBot?.defaultModel).toBeUndefined();
+      expect(ytBot?.provider).toBeUndefined();
+      expect(ytBot?.model).toBeUndefined();
       expect(ytBot?.tags).toContain(TASKS_BOT_SOURCE_TAG);
       expect(ytBot?.tags).toContain(`${HOST_THREAD_TAG_PREFIX}bot-chat:youtube-ops`);
 
@@ -82,7 +87,44 @@ describe("tasksBotSync", () => {
       ]);
       expect(second).toEqual({ created: 0, updated: 0, deleted: 0, unchanged: 2 });
 
-      // Updating one and removing another updates only the changed bot and removes only the deleted synced bot
+      // Preserves both "follow system default" and explicit Botvis model overrides across syncs
+      cp.updateBot("youtube-ops", {
+        defaultInstanceId: "codex",
+        defaultProvider: "codex",
+        defaultModel: "gpt-5.4",
+        provider: "codex",
+        model: "gpt-5.4",
+      });
+      const preserveCustom = syncExternalBotsToBotvis(cp, [
+        makeExternalBot({
+          id: "youtube-ops",
+          name: "YouTube与内容推广运营",
+          role: "Content Ops",
+          provider: "antigravity_gemini",
+          model: "gemini-4-neon",
+        }),
+        makeExternalBot({
+          id: "game-dev",
+          name: "游戏开发",
+          role: "Game Dev",
+          provider: "antigravity_gemini",
+          model: "gemini-4-neon",
+        }),
+      ]);
+      expect(preserveCustom).toEqual({ created: 0, updated: 0, deleted: 0, unchanged: 2 });
+      expect(cp.store.getBot("youtube-ops")?.defaultProvider).toBe("codex");
+      expect(cp.store.getBot("youtube-ops")?.defaultModel).toBe("gpt-5.4");
+      expect(cp.store.getBot("game-dev")?.defaultProvider).toBeUndefined();
+      expect(cp.store.getBot("game-dev")?.defaultModel).toBeUndefined();
+
+      // Updating one and removing another updates only the changed bot while keeping Botvis model settings
+      cp.updateBot("youtube-ops", {
+        defaultInstanceId: "",
+        defaultProvider: "",
+        defaultModel: "",
+        provider: "",
+        model: "",
+      });
       const third = syncExternalBotsToBotvis(cp, [
         makeExternalBot({ id: "botvis-default", name: "Botvis", isDefault: true }),
         makeExternalBot({
@@ -90,11 +132,15 @@ describe("tasksBotSync", () => {
           name: "YouTube 运营升级版",
           role: "Growth",
           instructions: "Updated instructions",
+          provider: "antigravity_gemini",
+          model: "gemini-4-neon",
         }),
       ]);
       expect(third).toEqual({ created: 0, updated: 1, deleted: 1, unchanged: 0 });
 
       expect(cp.store.getBot("youtube-ops")?.name).toBe("YouTube 运营升级版");
+      expect(cp.store.getBot("youtube-ops")?.defaultProvider).toBeUndefined();
+      expect(cp.store.getBot("youtube-ops")?.defaultModel).toBeUndefined();
       expect(cp.store.getBot("game-dev")).toBeNull();
       // Manual bot and default bot remain untouched
       expect(cp.store.getBot(manualBot.id)?.name).toBe("Manual Bot");
@@ -127,32 +173,32 @@ describe("tasksBotSync", () => {
     }
   });
 
-  it.effect("replays the latest published snapshot when a listener registers later and unsubscribes on scope exit", () =>
-    Effect.gen(function* () {
-      const received: Array<number> = [];
-      publishExternalBotsSnapshot([
-        makeExternalBot({ id: "ob-my-domains", name: "我的域名" }),
-      ]);
+  it.effect(
+    "replays the latest published snapshot when a listener registers later and unsubscribes on scope exit",
+    () =>
+      Effect.gen(function* () {
+        const received: Array<number> = [];
+        publishExternalBotsSnapshot([makeExternalBot({ id: "ob-my-domains", name: "我的域名" })]);
 
-      yield* Effect.scoped(
-        Effect.gen(function* () {
-          yield* registerExternalBotSyncListener((bots) => {
-            received.push(bots.length);
-          });
-          // Replayed immediately on registration
-          expect(received).toEqual([1]);
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* registerExternalBotSyncListener((bots) => {
+              received.push(bots.length);
+            });
+            // Replayed immediately on registration
+            expect(received).toEqual([1]);
 
-          publishExternalBotsSnapshot([
-            makeExternalBot({ id: "ob-my-domains", name: "我的域名" }),
-            makeExternalBot({ id: "ob-adsense-manager", name: "Google Adsense管理" }),
-          ]);
-          expect(received).toEqual([1, 2]);
-        }),
-      );
+            publishExternalBotsSnapshot([
+              makeExternalBot({ id: "ob-my-domains", name: "我的域名" }),
+              makeExternalBot({ id: "ob-adsense-manager", name: "Google Adsense管理" }),
+            ]);
+            expect(received).toEqual([1, 2]);
+          }),
+        );
 
-      // After scope exit, listener is removed and receives no further updates
-      publishExternalBotsSnapshot([]);
-      expect(received).toEqual([1, 2]);
-    }),
+        // After scope exit, listener is removed and receives no further updates
+        publishExternalBotsSnapshot([]);
+        expect(received).toEqual([1, 2]);
+      }),
   );
 });

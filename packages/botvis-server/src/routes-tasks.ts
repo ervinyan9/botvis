@@ -20,6 +20,7 @@ import {
   type Task,
   type TaskStatus,
   type ThreadBotvisContextResponse,
+  type ThreadBotvisCardContextResponse,
 } from "@botvis/contracts";
 import { ChatAttachment } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -1891,12 +1892,7 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           b.createdAt.localeCompare(a.createdAt),
         );
 
-        const legacyMessages =
-          mode === "bot" && conversationId
-            ? cp.store.inbox.listRecentConversationMessages(conversationId, 500)
-            : [];
-
-        const payload: ThreadBotvisContextResponse = {
+        const context = {
           mode,
           bot,
           project,
@@ -1905,8 +1901,36 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           approvals,
           memoryProposals,
           quickCommandProposals,
+        } satisfies Omit<ThreadBotvisContextResponse, "turnEnrichments" | "legacyMessages">;
+        if (query.get("view") === "cards") {
+          const cards: ThreadBotvisCardContextResponse = {
+            ...context,
+            turnEnrichments: turnEnrichments.map((entry) => ({
+              threadId: entry.threadId,
+              messageId: entry.messageId,
+              botId: entry.botId,
+              projectId: entry.projectId,
+              createdAt: entry.createdAt,
+              updatedAt: entry.updatedAt,
+              choiceCard: entry.choiceCard,
+              projectAction: entry.projectAction,
+              quickCommandProposal: entry.quickCommandProposal,
+              quickCommandProposalIds: entry.quickCommandProposalIds,
+              memoryProposalIds: entry.memoryProposalIds,
+              dispatchedTaskIds: entry.dispatchedTaskIds,
+            })),
+            legacyMessages: conversationId
+              ? cp.store.inbox.listRecentConversationMessageCards(conversationId, 500)
+              : [],
+          };
+          return jsonResponse(cards, 200);
+        }
+        const payload: ThreadBotvisContextResponse = {
+          ...context,
           turnEnrichments,
-          legacyMessages,
+          legacyMessages: conversationId
+            ? cp.store.inbox.listRecentConversationMessages(conversationId, 500)
+            : [],
         };
         return jsonResponse(payload, 200);
       }).pipe(

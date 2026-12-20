@@ -16,7 +16,12 @@ import { applyServerSettingsPatch } from "./serverSettings.ts";
 function makeProvider(
   instanceId: string,
   driver: string,
-  models: ReadonlyArray<{ slug: string; name: string }>,
+  models: ReadonlyArray<{
+    slug: string;
+    name: string;
+    isDefault?: boolean;
+    aliases?: ReadonlyArray<string>;
+  }>,
   overrides?: Partial<ServerProvider>,
 ): ServerProvider {
   return {
@@ -31,7 +36,8 @@ function makeProvider(
       slug: m.slug,
       name: m.name,
       isCustom: false,
-      isDefault: false,
+      isDefault: m.isDefault ?? false,
+      ...(m.aliases ? { aliases: m.aliases } : {}),
       capabilities: null,
     })),
     ...overrides,
@@ -162,6 +168,37 @@ describe("fallbackModelConflict", () => {
     expect(manualDistinct.fallbackModelAccountMode).toBe("manual");
   });
 
+  it.each([
+    ["gemini-4-neon", "claude-opus-5-5"],
+    ["claude-opus-5-5", "orchestrator-neon"],
+  ])("allows %s to fall back to %s on the same Antigravity account", (model, other) => {
+    const instanceId = ProviderInstanceId.make("antigravity_work");
+    const primary = { instanceId, model };
+    const fallback = { instanceId, model: other };
+    const settings = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      providerInstances: { [instanceId]: { driver: ProviderDriverKind.make("antigravity") } },
+      defaultModelSelection: primary,
+      defaultModelAccountMode: "auto",
+      fallbackModelSelection: fallback,
+      fallbackModelAccountMode: "auto",
+    });
+    expect(settings.fallbackModelSelection).toEqual(fallback);
+    expect(
+      applyServerSettingsPatch(settings, { fallbackModelAccountMode: "manual" })
+        .fallbackModelSelection,
+    ).toEqual(fallback);
+    const samePool = model.startsWith("claude") ? "gpt-5" : "gemini-4-carbon";
+    expect(
+      applyServerSettingsPatch(settings, {
+        fallbackModelSelection: { instanceId, model: samePool },
+      }).fallbackModelSelection,
+    ).toEqual(fallback);
+    expect(
+      applyServerSettingsPatch(settings, { defaultModelSelection: fallback })
+        .fallbackModelSelection,
+    ).toBeNull();
+  });
+
   it("resolves primary with account mode and falls back pre-dispatch and on retry", () => {
     const nowMs = Date.parse("2026-12-19T02:00:00.000Z");
     const providerInstances = {
@@ -239,6 +276,57 @@ describe("fallbackModelConflict", () => {
     });
     expect(autoFallback?.tier).toBe("fallback");
     expect(autoFallback?.selection.instanceId).toBe(claude.instanceId);
+
+    const agy = makeProvider("antigravity", "antigravity", [
+      { slug: "gemini-4-neon", name: "Gemini", isDefault: true, aliases: ["antigravity-default"] },
+      { slug: "claude-opus-5-5", name: "Claude" },
+    ]);
+    expect(
+      checkPrimaryFallbackConflict({
+        primary: {
+          selection: { instanceId: agy.instanceId, model: "antigravity-default" },
+          accountMode: "auto",
+        },
+        fallback: {
+          selection: { instanceId: agy.instanceId, model: "claude-opus-5-5" },
+          accountMode: "auto",
+        },
+        providers: [agy],
+      }),
+    ).toBeNull();
+    const primary = { instanceId: agy.instanceId, model: "gemini-4-neon" };
+    const fallback = { instanceId: agy.instanceId, model: "claude-opus-5-5" };
+    const retryInput = {
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        defaultModelSelection: primary,
+        fallbackModelSelection: fallback,
+      },
+      providers: [agy],
+      nowMs,
+      excludedInstanceIds: new Set([agy.instanceId]),
+    };
+    expect(
+      resolveScheduleFallbackRetrySelection({ ...retryInput, failedModel: primary.model })
+        ?.selection,
+    ).toEqual(fallback);
+    expect(
+      resolvePrimaryThenFallbackScheduleSelection({
+        ...retryInput,
+        primarySelection: primary,
+        primaryAccountMode: "auto",
+      }),
+    ).toMatchObject({ tier: "fallback", selection: fallback });
+    expect(
+      resolveScheduleFallbackRetrySelection({ ...retryInput, failedModel: fallback.model }),
+    ).toBeNull();
+    expect(
+      resolveScheduleFallbackRetrySelection({
+        ...retryInput,
+        providers: [{ ...agy, models: agy.models.slice(0, 1) }],
+        failedModel: primary.model,
+      }),
+    ).toBeNull();
 
     // Retry resolution skips already-tried instanceIds.
     const retry = resolveScheduleFallbackRetrySelection({

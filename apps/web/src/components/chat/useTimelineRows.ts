@@ -65,11 +65,12 @@ export function useIncrementalTimelineRows(
   // Keyed on the locale: without a GTProvider, useMessages() returns a new function every render.
   const locale = useLocale();
   const resolve = useMessages();
+  const scope = `${locale}\0${identity}`;
   const [state, setState] = useState(() => ({
     identity,
     input,
     locale,
-    projection: deriveMessagesTimelineRowsWithState(input, null, resolve),
+    projection: deriveMessagesTimelineRowsWithState(input, null, resolve, scope),
   }));
   const reusable = state.identity === identity && state.locale === locale;
   if (reusable && sameRowsInput(state.input, input)) {
@@ -79,6 +80,7 @@ export function useIncrementalTimelineRows(
     input,
     reusable ? state.projection : null,
     resolve,
+    scope,
   );
   setState({ identity, input, locale, projection });
   return projection.rows;

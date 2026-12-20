@@ -1,5 +1,8 @@
 import { useMemo, useSyncExternalStore } from "react";
-import { isProviderRateLimited } from "@t3tools/shared/providerAccountSwitch";
+import {
+  isProviderRateLimited,
+  summarizeProviderAccountQuota,
+} from "@t3tools/shared/providerAccountSwitch";
 
 import { useEnvironmentSettings } from "~/hooks/useSettings";
 import {
@@ -137,6 +140,10 @@ function getModelQuotaStatus(
   modelSlug: string,
   now: number,
 ): QuotaStatus {
+  if (entry.driverKind === "antigravity") {
+    const quota = summarizeProviderAccountQuota(entry.snapshot, now, modelSlug);
+    return !quota ? "unknown" : quota.exhausted ? "exhausted" : "available";
+  }
   if (isProviderRateLimited(entry.snapshot, now)) {
     return "exhausted";
   }
@@ -173,19 +180,6 @@ function getModelQuotaStatus(
       const api = exhausted.some((window) => window.id === "apiPercentUsed");
       const auto = exhausted.some((window) => window.id === "autoPercentUsed");
       const blocked = /^(auto|default|grok|composer)/.test(modelSlug) ? auto && api : api;
-      return blocked ? "exhausted" : "available";
-    }
-    case "antigravity": {
-      const family = modelSlug.match(/^(gemini|claude|gpt)-/)?.[1];
-      const blocked = exhausted.some((window) => {
-        const pool = window.id?.match(/^(gemini|claude|gpt|3p)-/)?.[1];
-        return (
-          pool === undefined ||
-          family === undefined ||
-          pool === family ||
-          (pool === "3p" && (family === "claude" || family === "gpt"))
-        );
-      });
       return blocked ? "exhausted" : "available";
     }
     case "codex": {

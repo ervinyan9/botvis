@@ -21,12 +21,16 @@ import {
   FAVORITES_AGENT_KEY,
   agentSupportsAutoSwitch,
   canCommitPendingModel,
+  filterAgentAccounts,
   findMatchingModelInAccount,
   groupProviderGroupsByAgent,
   pendingModelAfterPress,
   resolveActiveAccountForAgent,
   resolveActiveAgentKey,
   resolveAutoSwitchAccountForAgent,
+  resolveImmediateModelSelection,
+  resolveTargetModelForAccountSwitch,
+  splitFooterOptionDescriptors,
 } from "./thread-settings-sheet-state";
 
 function modelOption(
@@ -457,6 +461,7 @@ describe("thread settings sheet state", () => {
     const [weeklyHit, lowWeekly, cooldown] = agents[0]!.accounts;
 
     expect(weeklyHit?.quotaExhausted).toBe(true);
+    expect(weeklyHit?.secondaryLabel).toBeNull();
     expect(
       weeklyHit?.quota.windows.map((w) => ({
         tag: w.tag,
@@ -488,6 +493,201 @@ describe("thread settings sheet state", () => {
     expect(cooldown?.quota.windows.map((w) => `${w.tag} ${w.remainingPercent}%`)).toEqual([
       "5h 90%",
       "7d 70%",
+    ]);
+  });
+
+  it("immediately resolves selectable models with remembered options and rejects hidden or unavailable ones", () => {
+    const remembered = [{ id: "effort", value: "high" }];
+    rememberModelOptions("codex", "gpt-5.4", remembered);
+    const active = modelOption("gpt-5.4");
+    const hidden = { ...modelOption("gpt-hidden"), isHidden: true };
+    const unavailable = { ...modelOption("gpt-down"), isUnavailable: true };
+    const groups = [
+      { providerKey: "codex", providerLabel: "Codex", models: [active, hidden, unavailable] },
+    ];
+
+    expect(
+      resolveImmediateModelSelection({
+        pressed: active,
+        groups,
+        restoreSelection: withRememberedModelOptions,
+      })?.selection.options,
+    ).toEqual(remembered);
+
+    expect(
+      resolveImmediateModelSelection({
+        pressed: active,
+        groups,
+      })?.selection.options,
+    ).toEqual([]);
+
+    expect(resolveImmediateModelSelection({ pressed: hidden, groups })).toBeNull();
+    expect(resolveImmediateModelSelection({ pressed: unavailable, groups })).toBeNull();
+  });
+
+  it("filters many accounts by label, email, or key and falls back to default model on account switch", () => {
+    const defaultModel = { ...modelOption("gpt-5.4"), isDefault: true };
+    const altModel = {
+      ...modelOption("gpt-mini"),
+      key: "codex-work:gpt-mini",
+      providerKey: "codex-work",
+      providerLabel: "Work",
+      isDefault: true,
+      selection: { instanceId: ProviderInstanceId.make("codex-work"), model: "gpt-mini" },
+    };
+    const agents = groupProviderGroupsByAgent([
+      { providerKey: "codex", providerLabel: "Codex", models: [defaultModel] },
+      { providerKey: "codex-work", providerLabel: "Work", models: [altModel] },
+    ]);
+    const accounts = agents[0]!.accounts;
+
+    expect(filterAgentAccounts(accounts, "")).toHaveLength(2);
+    expect(filterAgentAccounts(accounts, "work").map((a) => a.providerKey)).toEqual(["codex-work"]);
+    expect(filterAgentAccounts(accounts, "nonexistent")).toHaveLength(0);
+
+    // When target account lacks the current model slug, falls back to its default selectable model.
+    expect(resolveTargetModelForAccountSwitch(accounts[1]!, defaultModel.selection)?.key).toBe(
+      "codex-work:gpt-mini",
+    );
+  });
+
+  it("splits reasoning select, boolean toggles, and secondary selects for the compact footer bar", () => {
+    const split = splitFooterOptionDescriptors([
+      {
+        id: "effort",
+        label: "Reasoning",
+        type: "select",
+        options: [
+          { id: "low", label: "Low" },
+          { id: "high", label: "High" },
+        ],
+        currentValue: "high",
+      },
+      {
+        id: "fastMode",
+        label: "Fast",
+        type: "boolean",
+        currentValue: true,
+      },
+      {
+        id: "serviceTier",
+        label: "Service Tier",
+        type: "select",
+        options: [
+          { id: "default", label: "Standard" },
+          { id: "priority", label: "Priority" },
+        ],
+        currentValue: "default",
+      },
+    ]);
+
+    expect(split.reasoningSelect?.id).toBe("effort");
+    expect(split.booleanToggles.map((d) => d.id)).toEqual(["fastMode"]);
+    expect(split.secondarySelects.map((d) => d.id)).toEqual(["serviceTier"]);
+  });
+
+  it("exposes both Gemini and Claude / GPT quota pools for Antigravity and evaluates active pool exhaustion per model", () => {
+    const nowIso = "2026-12-20T04:00:00.000Z";
+    const now = Date.parse(nowIso);
+    const provider: ServerProvider = {
+      driver: ProviderDriverKind.make("antigravity"),
+      instanceId: ProviderInstanceId.make("antigravity_dual"),
+      displayName: "Antigravity - dual@example.com",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated", email: "dual@example.com", label: "Google account" },
+      checkedAt: nowIso,
+      models: [
+        { slug: "gemini-4-neon", name: "Gemini Neon", isCustom: false, capabilities: {} },
+        { slug: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", isCustom: false, capabilities: {} },
+      ],
+      slashCommands: [],
+      skills: [],
+      usageLimits: {
+        checkedAt: nowIso,
+        windows: [
+          {
+            id: "gemini-5h",
+            kind: "session",
+            label: "Gemini · 5-hour",
+            usedPercent: 0,
+            windowDurationMins: 300,
+          },
+          {
+            id: "gemini-weekly",
+            kind: "weekly",
+            label: "Gemini · Weekly",
+            usedPercent: 100,
+            windowDurationMins: 10080,
+            resetsAt: "2026-12-21T04:00:00.000Z",
+          },
+          {
+            id: "claude-5h",
+            kind: "session",
+            label: "Claude / GPT · 5-hour",
+            usedPercent: 20,
+            windowDurationMins: 300,
+          },
+          {
+            id: "claude-weekly",
+            kind: "weekly",
+            label: "Claude / GPT · Weekly",
+            usedPercent: 40,
+            windowDurationMins: 10080,
+          },
+        ],
+      },
+    };
+
+    const groups = [
+      {
+        providerKey: String(provider.instanceId),
+        providerLabel: provider.displayName ?? String(provider.instanceId),
+        models: provider.models.map((m) => ({
+          ...modelOption(m.slug),
+          key: `${provider.instanceId}:${m.slug}`,
+          label: m.name,
+          providerKey: String(provider.instanceId),
+          providerLabel: provider.displayName ?? String(provider.instanceId),
+          providerDriver: "antigravity",
+          selection: { instanceId: provider.instanceId, model: m.slug },
+        })),
+      },
+    ];
+
+    const geminiActive = groupProviderGroupsByAgent(
+      groups,
+      { providers: [provider] } as unknown as ServerConfig,
+      now,
+      { instanceId: provider.instanceId, model: "gemini-4-neon" },
+    )[0]!.accounts[0]!;
+
+    expect(geminiActive.quotaExhausted).toBe(true);
+    expect(
+      geminiActive.quota.pools.map((p) => ({
+        pool: p.pool,
+        label: p.label,
+        active: p.active,
+        windows: p.windows.map((w) => `${w.tag} ${w.remainingPercent}%`),
+      })),
+    ).toEqual([
+      { pool: "gemini", label: "Gemini", active: true, windows: ["5h 100%", "7d 0%"] },
+      { pool: "3p", label: "Claude / GPT", active: false, windows: ["5h 80%", "7d 60%"] },
+    ]);
+
+    const claudeActive = groupProviderGroupsByAgent(
+      groups,
+      { providers: [provider] } as unknown as ServerConfig,
+      now,
+      { instanceId: provider.instanceId, model: "claude-sonnet-4-6" },
+    )[0]!.accounts[0]!;
+
+    expect(claudeActive.quotaExhausted).toBe(false);
+    expect(claudeActive.quota.pools.map((p) => ({ pool: p.pool, active: p.active }))).toEqual([
+      { pool: "gemini", active: false },
+      { pool: "3p", active: true },
     ]);
   });
 });

@@ -66,10 +66,10 @@ export function syncExternalBotsToBotvis(
     const existing = cp.store.getBot(botId);
     const nextTags = buildSyncedTags(existing?.tags, entry.threadId);
     const nextRoleLabel = entry.role.trim() || null;
-    const nextProvider = entry.provider.trim() || existing?.defaultProvider || "claude";
-    const nextModel = entry.model.trim() || existing?.defaultModel || "claude-sonnet-4-5";
 
     if (!existing) {
+      // Leave default model fields unset so synced Bots follow system defaults
+      // unless explicitly overridden in Botvis settings.
       cp.createBot({
         id: botId,
         name: botName,
@@ -77,10 +77,6 @@ export function syncExternalBotsToBotvis(
         description: nextRoleLabel ?? "",
         instructions: entry.instructions,
         customRoleLabel: nextRoleLabel,
-        defaultProvider: nextProvider,
-        defaultModel: nextModel,
-        provider: nextProvider,
-        model: nextModel,
         tags: nextTags,
         autoOnboard: false,
       });
@@ -109,8 +105,6 @@ export function syncExternalBotsToBotvis(
       existing.enabled !== entry.enabled ||
       (existing.instructions ?? "") !== entry.instructions ||
       (existing.customRoleLabel ?? null) !== nextRoleLabel ||
-      (existing.defaultProvider ?? existing.provider) !== nextProvider ||
-      (existing.defaultModel ?? existing.model) !== nextModel ||
       !sameStringArray(existing.tags, nextTags);
 
     if (!needsUpdate) {
@@ -123,10 +117,6 @@ export function syncExternalBotsToBotvis(
       enabled: entry.enabled,
       instructions: entry.instructions,
       customRoleLabel: nextRoleLabel,
-      defaultProvider: nextProvider,
-      defaultModel: nextModel,
-      provider: nextProvider,
-      model: nextModel,
       tags: nextTags,
     });
     updated += 1;
@@ -137,8 +127,7 @@ export function syncExternalBotsToBotvis(
     .filter((bot) => bot.id !== DEFAULT_BOT_ID && bot.tags?.includes(TASKS_BOT_SOURCE_TAG));
   // Guard against mass-deleting all previously synced bots when a fresh/mismatched
   // tasks-server database emits a default-only snapshot against a shared botvis.db.
-  const shouldPruneMissingSyncedBots =
-    activeExternalIds.size > 0 || existingSyncedBots.length <= 1;
+  const shouldPruneMissingSyncedBots = activeExternalIds.size > 0 || existingSyncedBots.length <= 1;
 
   if (shouldPruneMissingSyncedBots) {
     for (const bot of existingSyncedBots) {

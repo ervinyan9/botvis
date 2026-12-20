@@ -7,7 +7,11 @@ import { SidebarInset } from "~/components/ui/sidebar";
 import { WorkspacePageHeader } from "~/components/WorkspacePageHeader";
 import { isElectron } from "~/env";
 
-import { openBotvisAttentionDrawer, useBotvisLiveSync } from "../context/BotvisContext.tsx";
+import {
+  openBotvisAttentionDrawer,
+  useBotvisLiveSync,
+  useBotvisStore,
+} from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
 import { BotvisAttentionDrawer } from "./BotvisAttentionDrawer.tsx";
 import { BotvisBrandMark } from "./BotvisBrandMark.tsx";
@@ -44,7 +48,8 @@ export function BotvisShell({
   readonly children: ReactNode;
 }) {
   const navigate = useNavigate();
-  const { sseStatus, badges } = useBotvisLiveSync();
+  useBotvisLiveSync();
+  const { sseStatus, badges } = useBotvisStore();
   const t = useBotvisText();
   const isRunning = running ?? badges.runningTasks > 0;
   const attentionCount = badges.pendingApprovals + badges.needsActionTasks;

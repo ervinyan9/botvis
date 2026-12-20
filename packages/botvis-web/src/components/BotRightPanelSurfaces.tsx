@@ -35,6 +35,11 @@ export function BotTasksRightPanelSurface(props: ExperimentalWebRightPanelSurfac
         botTasks={state.botTasks}
         projectsById={state.projectsById}
         pendingProposalCount={state.pendingProposalCount}
+        pendingProjectActions={state.pendingProjectActions}
+        onLocatePendingProjectAction={state.onLocatePendingProjectAction}
+        onReviewPendingProjectAction={state.onReviewPendingProjectAction}
+        onCancelPendingProjectAction={state.onCancelPendingProjectAction}
+        cancellingProjectActionId={state.cancellingProjectActionId}
         currentConversationId={state.currentConversationId}
         onOpenSession={state.onOpenSession}
         onOpenTaskDetail={state.onOpenTaskDetail}

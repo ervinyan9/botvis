@@ -294,7 +294,32 @@ describe("default agent settings helpers", () => {
   });
 
   it("picks non-conflicting secondary default agent selections across drivers and accounts", () => {
-    // Same driver as primary when primary uses auto-switch -> blocked.
+    const agent = makeServerProvider({ instanceId: antigravityId, driver: antigravityDriver });
+    const gemini = { ...agent.models[0]!, slug: "gemini-4-neon" };
+    const claude = { ...gemini, slug: "claude-opus-5-5", isDefault: false };
+    for (const [primary, secondary] of [
+      [gemini, claude],
+      [claude, gemini],
+    ] as const) {
+      expect(
+        buildFallbackAgentSelectionForDriver({
+          driver: antigravityDriver,
+          primarySelection: { instanceId: antigravityId, model: primary.slug },
+          primaryDriver: antigravityDriver,
+          primaryAccountMode: "auto",
+          settings: baseSettings,
+          serverProviders: [
+            { ...agent, models: [primary] },
+            { ...agent, instanceId: antigravitySecondaryId, models: [gemini, claude] },
+          ],
+        }),
+      ).toEqual({
+        selection: { instanceId: antigravitySecondaryId, model: secondary.slug },
+        accountMode: "auto",
+      });
+    }
+
+    // Unknown models cannot be assumed to use different quota pools.
     expect(
       buildFallbackAgentSelectionForDriver({
         driver: antigravityDriver,

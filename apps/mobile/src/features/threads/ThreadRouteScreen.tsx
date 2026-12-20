@@ -23,10 +23,13 @@ import {
   use,
   useEffect,
   useEffectEvent,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
 } from "react";
+import * as Haptics from "expo-haptics";
+import { View } from "react-native";
 import { useGT, useMessages } from "gt-react-native";
 import * as Option from "effect/Option";
 import {
@@ -102,7 +105,11 @@ import { useSelectedThreadWorktree } from "../../state/use-selected-thread-workt
 import { useThreadComposerState } from "../../state/use-thread-composer-state";
 import { resolveMergeBackTargetThreadId } from "@t3tools/client-runtime/state/thread-relationships";
 import { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
-import { steadyNavigationThreadShellsAtom, threadEnvironment } from "../../state/threads";
+import {
+  startOpeningEnvironmentThread,
+  steadyNavigationThreadShellsAtom,
+  threadEnvironment,
+} from "../../state/threads";
 import {
   EMPTY_ENVIRONMENT_THREAD_STATE,
   threadErrorText,
@@ -129,16 +136,44 @@ import { ThreadHeader } from "./ThreadHeader";
 import { botvisMobileApi } from "../botvis/api";
 import { BotConversationsDrawer } from "../botvis/BotConversationsDrawer";
 import { BotPendingActionsBanner } from "../botvis/BotPendingActionsBanner";
+import {
+  BotPendingTaskDetailSheet,
+  type BotPendingDetailTarget,
+} from "../botvis/BotPendingTaskDetailSheet";
 import type { BotPendingTaskSessionTarget } from "../botvis/botPendingActions.logic";
+import { BotProjectActionSheet } from "../botvis/BotProjectActionSheet";
+import {
+  BotChoiceCardMobile,
+  BotProjectActionInlineCardMobile,
+  BotQuickCommandProposalCardMobile,
+} from "../botvis/BotThreadMessageCards";
+import { BotThreadPendingBanner } from "../botvis/BotThreadPendingBanner";
+import { useBotvisMobileText } from "../botvis/i18n";
 import { ProjectSessionsDrawer } from "../botvis/ProjectSessionsDrawer";
+import {
+  resolveMessageInteractiveCards,
+  summarizeThreadPendingActions,
+  type PendingThreadProjectAction,
+} from "../botvis/threadContext.logic";
+import type {
+  BotMemoryProposal,
+  BotProjectActionProposal,
+  BotProjectExecutionMode,
+  BotQuickCommandProposal,
+} from "../botvis/types";
 import { useAfterModalDismiss } from "../botvis/useAfterModalDismiss";
+import { useBotvisThreadContext } from "../botvis/useBotvisThreadContext";
 import {
   extractBotConversationIdFromThread,
   extractBotConversationIdFromThreadId,
   isBotConversationThread,
   isLegacyBotForkId,
 } from "../botvis/projectIdentity";
-import { useBotvisWorkspaceSnapshot, useOpenBotConversation } from "../botvis/state";
+import {
+  bumpBotvisMobileRefresh,
+  useBotvisWorkspaceSnapshot,
+  useOpenBotConversation,
+} from "../botvis/state";
 import { resumeThread } from "./resume-thread";
 import {
   useAndroidWorkspaceBack,
@@ -435,6 +470,7 @@ function ThreadRouteContent(
         )
       : [];
   const handleSwitchProjectThread = (thread: EnvironmentThreadShell) => {
+    startOpeningEnvironmentThread(thread.environmentId, thread.id);
     const replaceThread = () => {
       navigation.dispatch(
         StackActions.replace("Thread", {
@@ -563,6 +599,234 @@ function ThreadRouteContent(
   const gitState = useSelectedThreadGitState();
   const gitActions = useSelectedThreadGitActions();
   const requests = useSelectedThreadRequests();
+  const tBotvis = useBotvisMobileText();
+  const [activeProjectActionSheet, setActiveProjectActionSheet] = useState<{
+    readonly threadId: string;
+    readonly messageId: string;
+    readonly proposal: BotProjectActionProposal;
+  } | null>(null);
+  const [threadContextBusyKey, setThreadContextBusyKey] = useState<string | null>(null);
+  const [inlineTaskDetailState, setInlineTaskDetailState] = useState<{
+    readonly threadId: string;
+    readonly target: BotPendingDetailTarget;
+  } | null>(null);
+  const activeThreadIdString = selectedThread ? String(selectedThread.id) : null;
+  const visibleProjectActionSheet =
+    activeProjectActionSheet !== null &&
+    activeThreadIdString !== null &&
+    activeProjectActionSheet.threadId === activeThreadIdString
+      ? activeProjectActionSheet
+      : null;
+  const visibleInlineTaskDetailTarget =
+    inlineTaskDetailState !== null &&
+    activeThreadIdString !== null &&
+    inlineTaskDetailState.threadId === activeThreadIdString
+      ? inlineTaskDetailState.target
+      : null;
+
+  const latestRun = selectedThread?.latestRun;
+  // Paging older rows and streaming tool output do not change the current turn's cards.
+  const threadContextSyncSignal = `${latestRun?.runId ?? ""}:${latestRun?.status ?? ""}:${selectedThreadDetail?.messages.at(-1)?.id ?? ""}`;
+  const botvisThreadContext = useBotvisThreadContext({
+    enabled: selectedThreadDetail !== null || Option.isSome(selectedThreadDetailState.error),
+    environmentId: selectedThread?.environmentId ?? null,
+    threadId: selectedThread ? String(selectedThread.id) : null,
+    projectId: selectedThreadProject?.id ? String(selectedThreadProject.id) : null,
+    isWorking: composer.activeWorkStartedAt !== null,
+    syncSignal: threadContextSyncSignal,
+  });
+
+  const effectiveBotvisProjects = useMemo(() => {
+    const contextProject = botvisThreadContext.context?.project;
+    if (
+      contextProject &&
+      !botWorkspace.projects.some((project) => project.id === contextProject.id)
+    ) {
+      return [contextProject, ...botWorkspace.projects];
+    }
+    return botWorkspace.projects;
+  }, [botWorkspace.projects, botvisThreadContext.context?.project]);
+
+  const botvisProjectsById = useMemo(
+    () => new Map(effectiveBotvisProjects.map((project) => [project.id, project] as const)),
+    [effectiveBotvisProjects],
+  );
+
+  const threadPendingSummary = useMemo(
+    () =>
+      summarizeThreadPendingActions(botvisThreadContext.context, selectedThreadDetail?.messages),
+    [botvisThreadContext.context, selectedThreadDetail?.messages],
+  );
+
+  const projectActionActorName = isBotThread
+    ? (botvisThreadContext.context?.bot?.name ?? activeBot?.name ?? "Bot")
+    : (botvisThreadContext.context?.project?.name ?? selectedThreadProject?.title ?? "Botvis");
+
+  const handleResolveProjectAction = async (
+    messageId: string,
+    decision: "confirm" | "cancel",
+    projectIds?: ReadonlyArray<string>,
+    executionMode?: BotProjectExecutionMode,
+  ) => {
+    if (!selectedThread || !canOperateThread || threadContextBusyKey !== null) return;
+    const busyKey = `project-action:${messageId}`;
+    const requestPayload = {
+      messageId,
+      decision,
+      ...(projectIds ? { projectIds } : {}),
+      ...(executionMode ? { executionMode } : {}),
+    };
+    const fallbackError = tBotvis("Request failed", "请求失败");
+    setThreadContextBusyKey(busyKey);
+    try {
+      await botvisMobileApi.resolveThreadProjectAction(
+        selectedThread.environmentId,
+        String(selectedThread.id),
+        requestPayload,
+      );
+      setActiveProjectActionSheet(null);
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      bumpBotvisMobileRefresh();
+      await Promise.all([botvisThreadContext.refresh(), botWorkspace.silentRefresh()]);
+    } catch (error) {
+      Dialog.alert(
+        tBotvis("Action failed", "操作失败"),
+        error instanceof Error ? error.message : fallbackError,
+      );
+    }
+    setThreadContextBusyKey(null);
+  };
+
+  const handleResolveMemoryProposal = async (
+    proposal: BotMemoryProposal,
+    decision: "accept" | "reject",
+  ) => {
+    if (!selectedThread || !canOperateThread || threadContextBusyKey !== null) return;
+    const fallbackError = tBotvis("Request failed", "请求失败");
+    setThreadContextBusyKey(`memory:${proposal.id}`);
+    try {
+      await botvisMobileApi.resolveMemoryProposal(selectedThread.environmentId, proposal, decision);
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      bumpBotvisMobileRefresh();
+      await botvisThreadContext.refresh();
+    } catch (error) {
+      Dialog.alert(
+        tBotvis("Action failed", "操作失败"),
+        error instanceof Error ? error.message : fallbackError,
+      );
+    }
+    setThreadContextBusyKey(null);
+  };
+
+  const handleResolveQuickCommandProposal = async (
+    proposal: BotQuickCommandProposal,
+    decision: "accept" | "reject",
+  ) => {
+    if (!selectedThread || !canOperateThread || threadContextBusyKey !== null) return;
+    const requestPayload = {
+      decision,
+      ...(decision === "accept" ? { items: proposal.items } : {}),
+    };
+    const fallbackError = tBotvis("Request failed", "请求失败");
+    setThreadContextBusyKey(`qc:${proposal.id}`);
+    try {
+      await botvisMobileApi.resolveQuickCommandProposal(
+        selectedThread.environmentId,
+        proposal.id,
+        requestPayload,
+      );
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      bumpBotvisMobileRefresh();
+      await botvisThreadContext.refresh();
+    } catch (error) {
+      Dialog.alert(
+        tBotvis("Action failed", "操作失败"),
+        error instanceof Error ? error.message : fallbackError,
+      );
+    }
+    setThreadContextBusyKey(null);
+  };
+
+  const handleOpenCreatedTask = (taskId: string) => {
+    if (!activeThreadIdString) return;
+    const matched = botvisThreadContext.context?.tasks.find((task) => task.id === taskId);
+    setInlineTaskDetailState({
+      threadId: activeThreadIdString,
+      target: {
+        kind: "task",
+        task: matched ?? {
+          id: taskId,
+          title: tBotvis("Task details", "任务详情"),
+          status: "in_progress",
+          needsAction: false,
+          assignedBotId: isBotThread ? (activeBot?.id ?? null) : null,
+          primaryProjectId: botvisThreadContext.context?.project?.id ?? null,
+          updatedAt: new Date().toISOString(),
+        },
+      },
+    });
+  };
+
+  const renderAssistantMessageFooter = (msg: {
+    readonly id: MessageId;
+    readonly runId?: string | null;
+    readonly isTerminalForRun: boolean;
+  }) => {
+    const cards = resolveMessageInteractiveCards({
+      context: botvisThreadContext.context,
+      messageId: String(msg.id),
+      runId: msg.runId ? String(msg.runId) : null,
+      runs: selectedThreadDetail?.runs,
+      allowRunCorrelation: msg.isTerminalForRun,
+    });
+    if (!cards) return null;
+
+    return (
+      <View className="gap-1">
+        {cards.choiceCard ? (
+          <BotChoiceCardMobile
+            card={cards.choiceCard}
+            disabled={!canOperateThread}
+            onSubmit={(reply) => {
+              void composer.onSendCommand(reply);
+            }}
+          />
+        ) : null}
+        {cards.quickCommandProposal ? (
+          <BotQuickCommandProposalCardMobile
+            proposal={cards.quickCommandProposal}
+            busy={threadContextBusyKey === `qc:${cards.quickCommandProposal.id}`}
+            canOperateThread={canOperateThread}
+            onResolve={(decision) => {
+              void handleResolveQuickCommandProposal(cards.quickCommandProposal!, decision);
+            }}
+          />
+        ) : null}
+        {cards.projectAction ? (
+          <BotProjectActionInlineCardMobile
+            proposal={cards.projectAction}
+            projectsById={botvisProjectsById}
+            busy={threadContextBusyKey === `project-action:${cards.targetActionMessageId}`}
+            canOperateThread={canOperateThread}
+            onOpenSheet={() => {
+              if (!activeThreadIdString) return;
+              setActiveProjectActionSheet({
+                threadId: activeThreadIdString,
+                messageId: cards.targetActionMessageId,
+                proposal: cards.projectAction!,
+              });
+            }}
+            onCancel={() => {
+              void handleResolveProjectAction(cards.targetActionMessageId, "cancel");
+            }}
+            onOpenTask={handleOpenCreatedTask}
+          />
+        ) : null}
+      </View>
+    );
+  };
+
+  const assistantMessageFooterVersion = `${botvisThreadContext.contextVersion}:${threadContextBusyKey ?? ""}:${effectiveBotvisProjects.length}`;
   useThreadStatusAnnouncements({
     threadKey:
       selectedThread === null || isProviderNativeSubagentThread(selectedThread.source)
@@ -1321,24 +1585,50 @@ function ThreadRouteContent(
           offersSideChat={composer.sideChatUnavailableReason === null}
           botPreselectProjects={firstRouteParam(props.route.params?.preselectProjects) ?? undefined}
           botMentionPicker={firstRouteParam(props.route.params?.mentionPicker) ?? undefined}
+          renderAssistantMessageFooter={renderAssistantMessageFooter}
+          assistantMessageFooterVersion={assistantMessageFooterVersion}
           botPendingActions={
-            isBotThread && activeBot && (activeBot.needsAction > 0 || activeBot.approvals > 0) ? (
-              <BotPendingActionsBanner
-                key={activeBot.id}
-                environmentId={selectedThread.environmentId}
-                botId={activeBot.id}
-                currentConversationId={botConversationId}
-                expectedNeedsActionCount={activeBot.needsAction}
-                expectedApprovalsCount={activeBot.approvals}
+            <>
+              <BotThreadPendingBanner
+                pendingProjectActions={threadPendingSummary.pendingProjectActions}
+                pendingMemoryProposals={threadPendingSummary.pendingMemoryProposals}
+                busyKey={threadContextBusyKey}
                 canOperateThread={canOperateThread}
-                onOpenSession={(target) => {
-                  void handleOpenPendingTaskSession(target);
+                onOpenProjectAction={(item: PendingThreadProjectAction) => {
+                  if (!activeThreadIdString) return;
+                  setActiveProjectActionSheet({
+                    threadId: activeThreadIdString,
+                    messageId: item.messageId,
+                    proposal: item.proposal,
+                  });
                 }}
-                onMutated={() => {
-                  void botWorkspace.silentRefresh();
+                onCancelProjectAction={(item: PendingThreadProjectAction) => {
+                  void handleResolveProjectAction(item.messageId, "cancel");
+                }}
+                onResolveMemoryProposal={(proposal, decision) => {
+                  void handleResolveMemoryProposal(proposal, decision);
                 }}
               />
-            ) : null
+              {isBotThread &&
+              activeBot &&
+              (activeBot.needsAction > 0 || activeBot.approvals > 0) ? (
+                <BotPendingActionsBanner
+                  key={activeBot.id}
+                  environmentId={selectedThread.environmentId}
+                  botId={activeBot.id}
+                  currentConversationId={botConversationId}
+                  expectedNeedsActionCount={activeBot.needsAction}
+                  expectedApprovalsCount={activeBot.approvals}
+                  canOperateThread={canOperateThread}
+                  onOpenSession={(target) => {
+                    void handleOpenPendingTaskSession(target);
+                  }}
+                  onMutated={() => {
+                    void botWorkspace.silentRefresh();
+                  }}
+                />
+              ) : null}
+            </>
           }
           onSendCommand={composer.onSendCommand}
           onReconnectEnvironment={handleReconnectEnvironment}
@@ -1407,6 +1697,52 @@ function ThreadRouteContent(
           onSelectThread={handleSwitchProjectThread}
           onStartNewSession={handleStartNewProjectSession}
         />
+      ) : null}
+      {selectedThread ? (
+        <>
+          <BotProjectActionSheet
+            visible={visibleProjectActionSheet !== null}
+            actorName={projectActionActorName}
+            proposal={visibleProjectActionSheet?.proposal ?? null}
+            messageId={visibleProjectActionSheet?.messageId ?? null}
+            projects={effectiveBotvisProjects}
+            submitting={
+              visibleProjectActionSheet !== null &&
+              threadContextBusyKey === `project-action:${visibleProjectActionSheet.messageId}`
+            }
+            canOperateThread={canOperateThread}
+            onClose={() => setActiveProjectActionSheet(null)}
+            onConfirm={(projectIds, executionMode) => {
+              if (!visibleProjectActionSheet) return;
+              void handleResolveProjectAction(
+                visibleProjectActionSheet.messageId,
+                "confirm",
+                projectIds,
+                executionMode,
+              );
+            }}
+            onCancelAction={() => {
+              if (!visibleProjectActionSheet) return;
+              void handleResolveProjectAction(visibleProjectActionSheet.messageId, "cancel");
+            }}
+          />
+          <BotPendingTaskDetailSheet
+            visible={visibleInlineTaskDetailTarget !== null}
+            environmentId={selectedThread.environmentId}
+            currentConversationId={botConversationId}
+            target={visibleInlineTaskDetailTarget}
+            canOperateThread={canOperateThread}
+            onClose={() => setInlineTaskDetailState(null)}
+            onOpenSession={(target) => {
+              setInlineTaskDetailState(null);
+              void handleOpenPendingTaskSession(target);
+            }}
+            onMutated={() => {
+              bumpBotvisMobileRefresh();
+              void Promise.all([botvisThreadContext.refresh(), botWorkspace.silentRefresh()]);
+            }}
+          />
+        </>
       ) : null}
     </>
   );

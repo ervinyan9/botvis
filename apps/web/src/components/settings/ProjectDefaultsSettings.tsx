@@ -315,7 +315,7 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
                     accountMode: settings.defaultModelAccountMode,
                   },
                   fallback: {
-                    selection: { instanceId },
+                    selection: { instanceId, model },
                     accountMode: mode,
                   },
                   providers,
@@ -357,7 +357,7 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
                     accountMode: settings.defaultModelAccountMode,
                   },
                   fallback: {
-                    selection: { instanceId },
+                    selection: { instanceId, model },
                     accountMode: nextMode,
                   },
                   providers,

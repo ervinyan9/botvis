@@ -20,6 +20,7 @@ import {
 } from "./ChatView.logic";
 import {
   isThreadEnvironmentLocked,
+  mergeLeadingTimelineEntries,
   recallCheckoutIsRepo,
   rememberCheckoutIsRepo,
   threadErrorIsServerRuntime,
@@ -1836,5 +1837,66 @@ describe("threadErrorIsServerRuntime", () => {
         runtimeError: "E",
       }),
     ).toBe(false);
+  });
+});
+
+describe("mergeLeadingTimelineEntries", () => {
+  const makeEntry = (id: string, createdAt: string) => ({
+    id,
+    kind: "message" as const,
+    createdAt,
+    message: {
+      id: MessageId.make(id),
+      role: "assistant" as const,
+      text: id,
+      runId: null,
+      streaming: false,
+      createdAt,
+      updatedAt: createdAt,
+    },
+  });
+
+  it("interleaves newer unmigrated entries chronologically while keeping older entries first", () => {
+    const own = [
+      makeEntry("own-1", "2026-12-15T02:10:00.000Z"),
+      makeEntry("own-2", "2026-12-15T02:20:00.000Z"),
+      makeEntry("own-3", "2026-12-15T02:40:00.000Z"),
+    ];
+    const leading = [
+      makeEntry("legacy-old", "2026-12-15T02:00:00.000Z"),
+      makeEntry("legacy-mid", "2026-12-15T02:30:00.000Z"),
+      makeEntry("legacy-latest", "2026-12-15T03:00:00.000Z"),
+    ];
+
+    expect(mergeLeadingTimelineEntries(leading, own).map((entry) => entry.id)).toEqual([
+      "legacy-old",
+      "own-1",
+      "own-2",
+      "legacy-mid",
+      "own-3",
+      "legacy-latest",
+    ]);
+  });
+
+  it("places entries with invalid or tied timestamps before own entries without reordering own entries", () => {
+    const own = [
+      makeEntry("own-1", "2026-12-15T02:10:00.000Z"),
+      makeEntry("own-2", "2026-12-15T02:05:00.000Z"),
+    ];
+    const leading = [
+      makeEntry("legacy-after", "2026-12-15T02:50:00.000Z"),
+      makeEntry("legacy-bad-ts", "not-a-date"),
+      makeEntry("legacy-tie", "2026-12-15T02:10:00.000Z"),
+      makeEntry("legacy-after-2", "2026-12-15T02:30:00.000Z"),
+    ];
+
+    expect(mergeLeadingTimelineEntries(leading, own).map((entry) => entry.id)).toEqual([
+      "legacy-bad-ts",
+      "legacy-tie",
+      "own-1",
+      "own-2",
+      "legacy-after",
+      "legacy-after-2",
+    ]);
   });
 });

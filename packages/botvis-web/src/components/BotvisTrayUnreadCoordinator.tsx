@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
-import type { Schedule, ScheduleOccurrence } from "@botvis/contracts";
 import { minuteTick } from "@t3tools/client-runtime/clock";
 import type { DesktopTrayUnreadItem, EnvironmentId, ThreadId } from "@t3tools/contracts";
 
@@ -23,7 +22,6 @@ import {
   setBotvisDraftConversation,
   useBotvisApi,
   useBotvisEnvironmentId,
-  useBotvisRefreshEffect,
   useBotvisStore,
 } from "../context/BotvisContext.tsx";
 import { useBotvisLocale, useBotvisText } from "../i18n.ts";
@@ -42,12 +40,12 @@ import {
 } from "./BotvisTrayUnreadCoordinator.logic.ts";
 import {
   registerClearTaskRunAlertsHandler,
-  setBotvisSchedulesSnapshot,
   useBotvisSchedulesSnapshot,
   useTaskRunReadState,
 } from "./taskRunReadStateStore.ts";
 import { resolveBotTrayIconDataUrl, resolveProjectTrayIconDataUrl } from "./trayUnreadIcons.ts";
 import { useClearTaskRunAlerts } from "./useClearTaskRunAlerts.ts";
+import { useBotvisScheduleRefresh } from "./refreshBotvisSchedules.ts";
 import { useLiveBotRoster } from "./useLiveBotRoster.ts";
 
 function localDayStart(): number {
@@ -76,19 +74,7 @@ function BotvisTrayUnreadCoordinatorActive() {
       : null,
   );
 
-  useBotvisRefreshEffect(async () => {
-    const scheduleList = await api.listSchedules().catch(() => [] as Schedule[]);
-    const occList = await api
-      .listAllScheduleOccurrences({
-        limit: 400,
-        fallbackSchedules: scheduleList,
-      })
-      .catch(() => [] as ScheduleOccurrence[]);
-    setBotvisSchedulesSnapshot({
-      schedules: scheduleList,
-      occurrences: occList,
-    });
-  });
+  useBotvisScheduleRefresh(api, activeEnvironmentId);
 
   const today = useSyncExternalStore(minuteTick.subscribe, localDayStart, localDayStart);
 

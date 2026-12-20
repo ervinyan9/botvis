@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArchiveIcon, ArchiveRestoreIcon, FileArchiveIcon, SparklesIcon } from "lucide-react";
 import { botConversationThreadId } from "@botvis/contracts";
-import type { BotStarterPrompt, Conversation, ProjectInstance } from "@botvis/contracts";
+import type {
+  BotProjectExecutionMode,
+  BotStarterPrompt,
+  Conversation,
+  ProjectInstance,
+} from "@botvis/contracts";
 import {
   ProviderInstanceId,
   ThreadId,
@@ -21,12 +26,17 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { useUiStateStore } from "~/uiStateStore";
 
 import type { BotRosterItem } from "../api.ts";
-import { useBotvisApi, useBotvisEnvironmentId } from "../context/BotvisContext.tsx";
+import {
+  bumpBotvisEventVersion,
+  useBotvisApi,
+  useBotvisEnvironmentId,
+} from "../context/BotvisContext.tsx";
 import { isScheduleChildConversationId } from "../hubSelection.ts";
 import { BOTVIS_V02_LABELS, useBotvisLocale, useBotvisText } from "../i18n.ts";
 import { BotChatChangedFilesDrawer } from "./BotChatChangedFilesDrawer.tsx";
 import { aggregateThreadChangedFiles } from "./BotChatChangedFilesDrawer.logic.ts";
 import { isThreadStatusRunning } from "./botLiveStatus.logic.ts";
+import { BotProjectActionDialog } from "./BotProjectActionDialog.tsx";
 import { dismissScheduleAlertKeys } from "./BotTaskStatusBar.logic.ts";
 import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
 import { resolveBotCharacterState } from "./BotvisSidebarSection.logic.ts";
@@ -36,6 +46,7 @@ import {
   convertLegacyMessagesToTimelineEntries,
   filterUnmigratedLegacyMessages,
   summarizeThreadOverlayContext,
+  type PendingThreadProjectAction,
 } from "./BotvisThreadIntegration.logic.ts";
 import { useScheduleExecutorContext } from "./ScheduleExecutorControls.tsx";
 import { ScheduleRunContextBanner } from "./ScheduleRunContextBanner.tsx";
@@ -617,6 +628,47 @@ export function BotvisBotChatView({
     [onChangedFilesOpenChange],
   );
 
+  const [reviewingProjectAction, setReviewingProjectAction] =
+    useState<PendingThreadProjectAction | null>(null);
+  const [busyProjectActionId, setBusyProjectActionId] = useState<string | null>(null);
+
+  const handleResolvePendingProjectAction = useCallback(
+    (
+      messageId: string,
+      decision: "confirm" | "cancel",
+      projectIds?: string[],
+      executionMode?: BotProjectExecutionMode,
+    ): Promise<void> => {
+      if (isDraft) return Promise.resolve();
+      setBusyProjectActionId(messageId);
+      return api
+        .resolveThreadProjectAction(String(activeThreadId), {
+          messageId,
+          decision,
+          ...(projectIds ? { projectIds } : {}),
+          ...(executionMode ? { executionMode } : {}),
+        })
+        .then(async () => {
+          setReviewingProjectAction((current) =>
+            current?.messageId === messageId ? null : current,
+          );
+          bumpBotvisEventVersion();
+          await Promise.all([refreshThreadContext(), onRefreshHub()]);
+        })
+        .finally(() => {
+          setBusyProjectActionId((current) => (current === messageId ? null : current));
+        });
+    },
+    [activeThreadId, api, isDraft, onRefreshHub, refreshThreadContext],
+  );
+
+  const handleCancelPendingProjectAction = useCallback(
+    (messageId: string) => {
+      void handleResolvePendingProjectAction(messageId, "cancel");
+    },
+    [handleResolvePendingProjectAction],
+  );
+
   if (!primaryEnvId) {
     return (
       <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-xs text-muted-foreground">
@@ -766,6 +818,7 @@ export function BotvisBotChatView({
       </div>
 
       <BotModeSidebarStatusPanel
+        threadProjection={serverProjection}
         environmentId={primaryEnvId}
         threadId={activeThreadId}
         botId={activeBot.id}
@@ -775,11 +828,41 @@ export function BotvisBotChatView({
         projects={projects ?? []}
         projectsById={projectsById}
         pendingProposalCount={threadOverlaySummary.pendingProjectActions.length}
+        pendingProjectActions={threadOverlaySummary.pendingProjectActions}
+        onLocatePendingProjectAction={handleJumpToMessage}
+        onReviewPendingProjectAction={setReviewingProjectAction}
+        onCancelPendingProjectAction={handleCancelPendingProjectAction}
+        cancellingProjectActionId={busyProjectActionId}
         pendingApprovalCount={threadOverlaySummary.pendingApprovalsCount}
         onInsertPrompt={applyStarterPrompt}
         onOpenChangedFiles={() => onChangedFilesOpenChange(true)}
         onRefreshContext={refreshThreadContext}
       />
+
+      {reviewingProjectAction ? (
+        <BotProjectActionDialog
+          key={`${reviewingProjectAction.messageId}:${reviewingProjectAction.proposal.status ?? "pending"}`}
+          open
+          botName={activeBot.name}
+          proposal={reviewingProjectAction.proposal}
+          projects={projects ?? []}
+          submitting={busyProjectActionId === reviewingProjectAction.messageId}
+          onOpenChange={(open) => {
+            if (!open) setReviewingProjectAction(null);
+          }}
+          onConfirm={(projectIds, executionMode) =>
+            void handleResolvePendingProjectAction(
+              reviewingProjectAction.messageId,
+              "confirm",
+              projectIds,
+              executionMode,
+            )
+          }
+          onCancelAction={() =>
+            void handleResolvePendingProjectAction(reviewingProjectAction.messageId, "cancel")
+          }
+        />
+      ) : null}
 
       <BotChatChangedFilesDrawer
         open={changedFilesOpen}

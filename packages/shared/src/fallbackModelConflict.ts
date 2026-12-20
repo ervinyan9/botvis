@@ -11,7 +11,12 @@ import {
 } from "@t3tools/contracts";
 
 import { isAutoSwitchableDriver, selectAutoSwitchSiblingAccount } from "./providerAccountSwitch.ts";
-import { exhaustedUsageWindow } from "./usageLimits.ts";
+import {
+  differentAntigravityQuotaPools,
+  exhaustedUsageWindow,
+  isModelUnavailableOnProvider,
+  resolveUsageLimitModelSlug,
+} from "./usageLimits.ts";
 
 export type PrimaryFallbackConflictReason =
   | "same_driver_both_auto"
@@ -52,7 +57,10 @@ function resolveDriverForModelSelection(
 }
 
 export interface ModelSlotConfig {
-  readonly selection: Pick<ModelSelection, "instanceId"> | null | undefined;
+  readonly selection:
+    | (Pick<ModelSelection, "instanceId"> & Partial<Pick<ModelSelection, "model">>)
+    | null
+    | undefined;
   readonly accountMode?: ModelAccountSelectionMode | undefined;
   readonly driver?: ProviderDriverKind | null | undefined;
 }
@@ -64,7 +72,11 @@ export interface ModelSlotConfig {
 export function checkPrimaryFallbackConflict(input: {
   readonly primary: ModelSlotConfig;
   readonly fallback: ModelSlotConfig;
-  readonly providers?: ReadonlyArray<Pick<ServerProvider, "instanceId" | "driver">> | undefined;
+  readonly providers?:
+    | ReadonlyArray<
+        Pick<ServerProvider, "instanceId" | "driver"> & Partial<Pick<ServerProvider, "models">>
+      >
+    | undefined;
   readonly providerInstances?: ServerSettings["providerInstances"] | undefined;
 }): PrimaryFallbackConflictReason | null {
   const primarySelection = input.primary.selection;
@@ -87,6 +99,25 @@ export function checkPrimaryFallbackConflict(input: {
 
   if (!primaryDriver || !fallbackDriver) {
     return primarySelection.instanceId === fallbackSelection.instanceId ? "same_account" : null;
+  }
+
+  if (primaryDriver === "antigravity") {
+    const resolveAntigravityModel = (instanceId: ProviderInstanceId, model: string | undefined) => {
+      const provider =
+        input.providers?.find((entry) => entry.instanceId === instanceId) ??
+        input.providers?.find((entry) => entry.driver === "antigravity");
+      return provider?.models
+        ? resolveUsageLimitModelSlug({ models: provider.models }, model)
+        : model;
+    };
+    if (
+      differentAntigravityQuotaPools(
+        resolveAntigravityModel(primarySelection.instanceId, primarySelection.model),
+        resolveAntigravityModel(fallbackSelection.instanceId, fallbackSelection.model),
+      )
+    ) {
+      return null;
+    }
   }
 
   // Non-auto-switchable drivers (e.g. distinct ACP Registry agents or custom OpenAI-compatible
@@ -132,6 +163,9 @@ function isScheduleProviderUsable(
     projectId &&
     !resolveProjectProviderInstanceEnabled(settings, projectId, provider.instanceId)
   ) {
+    return false;
+  }
+  if (provider.driver === "antigravity" && isModelUnavailableOnProvider(provider, model)) {
     return false;
   }
   if (exhaustedUsageWindow(provider, nowMs, model) !== undefined) {
@@ -264,10 +298,24 @@ export function resolveScheduleFallbackRetrySelection(input: {
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly projectId?: ProjectId | null | undefined;
   readonly nowMs: number;
+  readonly failedModel?: string | null | undefined;
   readonly excludedInstanceIds?: ReadonlySet<ProviderInstanceId> | undefined;
 }): ResolvedScheduleSlot | null {
   const fallback = input.settings?.fallbackModelSelection ?? null;
   if (!fallback) return null;
+  const fallbackProvider =
+    input.providers.find((entry) => entry.instanceId === fallback.instanceId) ??
+    input.providers.find((entry) => entry.driver === "antigravity");
+  const independentPool =
+    input.failedModel &&
+    resolveDriverForModelSelection(fallback.instanceId, {
+      providers: input.providers,
+      providerInstances: input.settings?.providerInstances,
+    }) === "antigravity" &&
+    differentAntigravityQuotaPools(
+      resolveUsageLimitModelSlug(fallbackProvider, input.failedModel),
+      resolveUsageLimitModelSlug(fallbackProvider, fallback.model),
+    );
   return resolveScheduleSlotSelection({
     selection: fallback,
     accountMode: input.settings?.fallbackModelAccountMode ?? "auto",
@@ -275,7 +323,7 @@ export function resolveScheduleFallbackRetrySelection(input: {
     settings: input.settings,
     projectId: input.projectId,
     nowMs: input.nowMs,
-    excludedInstanceIds: input.excludedInstanceIds,
+    excludedInstanceIds: independentPool ? undefined : input.excludedInstanceIds,
   });
 }
 
@@ -325,6 +373,7 @@ export function resolvePrimaryThenFallbackScheduleSelection(input: {
     providers: input.providers,
     projectId: input.projectId,
     nowMs: input.nowMs,
+    failedModel: input.primarySelection?.model,
     excludedInstanceIds: input.excludedInstanceIds,
   });
   if (fallbackResolved) {

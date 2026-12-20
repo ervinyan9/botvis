@@ -293,6 +293,11 @@ export function mcpAppFromToolItem(item: {
   readonly toolName: string | null | undefined;
   readonly output?: unknown;
 }): McpAppReference | undefined {
+  // MCP tool names are always `<server>.<tool>` or Claude's `mcp__<server>__<tool>`.
+  // Reject built-in tools before traversing/parsing potentially large tool outputs.
+  if (!item.toolName || (!item.toolName.includes(".") && !item.toolName.startsWith("mcp__"))) {
+    return undefined;
+  }
   const app = compactDynamicToolOutput(item.output)?.[MCP_APP_OUTPUT_KEY];
   return app !== undefined &&
     (item.toolName === `${app.server}.${app.tool}` ||

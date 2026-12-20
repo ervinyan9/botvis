@@ -1,4 +1,8 @@
-import type { ThreadStructureRuntime } from "@t3tools/client-runtime/state/shell";
+import { isCompleteTurnItemRow } from "@t3tools/client-runtime/state/threads";
+import type {
+  ThreadStructureVisibleTurnItem,
+  ThreadStructureRuntime,
+} from "@t3tools/client-runtime/state/shell";
 import { msg } from "gt-react";
 import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
 import {
@@ -51,7 +55,7 @@ import {
   type TurnDiffSummary,
 } from "./types";
 import { isProductFeatureShown } from "./product/productFlags";
-import { m, type MessageResolver } from "./i18n/messages";
+import { m, memoizeMessageResolver, type MessageResolver } from "./i18n/messages";
 import * as DateTime from "effect/DateTime";
 import * as Equal from "effect/Equal";
 import { shallow } from "zustand/vanilla/shallow";
@@ -363,15 +367,32 @@ export function providerErrorPresentation(
   };
 }
 
+const MSG_CREATED_THREAD = msg("Created thread");
+const MSG_THINKING = msg("Thinking", { $context: "status of an agent reasoning" });
+const MSG_RAN_COMMAND = msg("Ran command");
+const MSG_COMMAND_TITLE = msg("Command", { $context: "noun, a shell command tool" });
+const MSG_FILE_CHANGE_TITLE = msg("File change", { $context: "noun, a tool title" });
+const MSG_SEARCHED_FILES = msg("Searched files");
+const MSG_FILE_SEARCH_TITLE = msg("File search", { $context: "noun, a tool title" });
+const MSG_SEARCHED_WEB = msg("Searched the web");
+const MSG_WEB_SEARCH_TITLE = msg("Web search", { $context: "noun, a tool title" });
+const MSG_CHECKPOINT_CAPTURED = msg("Checkpoint captured");
+const MSG_TOOL_CALL = msg("Tool call", { $context: "noun" });
+const MSG_TOOL_TITLE = msg("Tool", { $context: "noun, a tool title" });
+const MSG_APPROVAL_REQUESTED = msg("Approval requested");
+const MSG_ANSWERED_QUESTIONS = msg("Answered questions");
+const MSG_INPUT_REQUESTED = msg("Input requested");
+
 function projectedWorkEntry(
   row: OrchestrationV2ProjectedTurnItem,
   resolve: MessageResolver,
+  createdAt: string = projectedItemCreatedAt(row),
 ): WorkLogEntry {
   const { item } = row;
   const title = item.title?.trim() || null;
   const common = {
     id: item.id,
-    createdAt: projectedItemCreatedAt(row),
+    createdAt,
     runId: item.runId,
     tone: projectedWorkEntryTone(item),
     itemType: item.type,
@@ -385,7 +406,7 @@ function projectedWorkEntry(
     case "thread_created":
       return {
         ...common,
-        label: resolve(msg("Created thread")),
+        label: resolve(MSG_CREATED_THREAD),
       };
     case "compaction":
       return {
@@ -397,16 +418,16 @@ function projectedWorkEntry(
     case "reasoning":
       return {
         ...common,
-        label: title ?? resolve(msg("Thinking", { $context: "status of an agent reasoning" })),
+        label: title ?? resolve(MSG_THINKING),
         ...(item.text ? { detail: item.text } : {}),
       };
     case "command_execution":
       return {
         ...common,
-        label: title ?? resolve(msg("Ran command")),
+        label: title ?? resolve(MSG_RAN_COMMAND),
         command: item.input,
         rawCommand: item.input,
-        toolTitle: title ?? resolve(msg("Command", { $context: "noun, a shell command tool" })),
+        toolTitle: title ?? resolve(MSG_COMMAND_TITLE),
         toolData: item,
       };
     case "file_change": {
@@ -423,30 +444,30 @@ function projectedWorkEntry(
         changedFiles: item.changes?.length
           ? item.changes.map((change) => change.path)
           : [item.fileName],
-        toolTitle: title ?? resolve(msg("File change", { $context: "noun, a tool title" })),
+        toolTitle: title ?? resolve(MSG_FILE_CHANGE_TITLE),
         toolData: item,
       };
     }
     case "file_search":
       return {
         ...common,
-        label: title ?? formatSearchToolLabel(item, resolve) ?? resolve(msg("Searched files")),
+        label: title ?? formatSearchToolLabel(item, resolve) ?? resolve(MSG_SEARCHED_FILES),
         ...(item.pattern ? { detail: item.pattern } : {}),
-        toolTitle: title ?? resolve(msg("File search", { $context: "noun, a tool title" })),
+        toolTitle: title ?? resolve(MSG_FILE_SEARCH_TITLE),
         toolData: item,
       };
     case "web_search":
       return {
         ...common,
-        label: title ?? resolve(msg("Searched the web")),
+        label: title ?? resolve(MSG_SEARCHED_WEB),
         ...(item.patterns?.length ? { detail: item.patterns.join(", ") } : {}),
-        toolTitle: title ?? resolve(msg("Web search", { $context: "noun, a tool title" })),
+        toolTitle: title ?? resolve(MSG_WEB_SEARCH_TITLE),
         toolData: item,
       };
     case "checkpoint":
       return {
         ...common,
-        label: title ?? resolve(msg("Checkpoint captured")),
+        label: title ?? resolve(MSG_CHECKPOINT_CAPTURED),
         changedFiles: item.files.map((file) => file.path),
         toolData: item,
       };
@@ -484,10 +505,9 @@ function projectedWorkEntry(
             : classified === "search"
               ? (formatSearchToolLabel({ input: item.input }, resolve) ??
                 item.toolName ??
-                resolve(msg("Tool call", { $context: "noun" })))
-              : (item.toolName ?? resolve(msg("Tool call", { $context: "noun" })))),
-        toolTitle:
-          title ?? item.toolName ?? resolve(msg("Tool", { $context: "noun, a tool title" })),
+                resolve(MSG_TOOL_CALL))
+              : (item.toolName ?? resolve(MSG_TOOL_CALL))),
+        toolTitle: title ?? item.toolName ?? resolve(MSG_TOOL_TITLE),
         toolData: { input: item.input, output: item.output },
       };
     }
@@ -511,7 +531,7 @@ function projectedWorkEntry(
     case "approval_request":
       return {
         ...common,
-        label: title ?? resolve(msg("Approval requested")),
+        label: title ?? resolve(MSG_APPROVAL_REQUESTED),
         detail: item.prompt ?? item.requestKind,
         toolData: item,
       };
@@ -520,9 +540,7 @@ function projectedWorkEntry(
         ...common,
         label:
           title ??
-          (item.questionAnswer
-            ? resolve(msg("Answered questions"))
-            : resolve(msg("Input requested"))),
+          (item.questionAnswer ? resolve(MSG_ANSWERED_QUESTIONS) : resolve(MSG_INPUT_REQUESTED)),
         ...(item.questionAnswer ? { questionAnswer: item.questionAnswer } : {}),
         toolData: item,
       };
@@ -533,6 +551,66 @@ function projectedWorkEntry(
         toolData: item,
       };
   }
+}
+
+// The incremental hook compares arrays by identity, including on render-phase retries.
+export function createChatTimelineSelector() {
+  let previous:
+    | {
+        rows: ReadonlyArray<ThreadStructureVisibleTurnItem>;
+        anchorRunId: RunId | null;
+        hasFeedback: boolean;
+        result: ReturnType<typeof selectChatTimelineRows>;
+      }
+    | undefined;
+  return (
+    rows: ReadonlyArray<ThreadStructureVisibleTurnItem>,
+    anchorRunId: RunId | null,
+    hasFeedback: boolean,
+  ) => {
+    if (
+      previous?.rows === rows &&
+      previous.anchorRunId === anchorRunId &&
+      previous.hasFeedback === hasFeedback
+    ) {
+      return previous.result;
+    }
+    const result = selectChatTimelineRows(rows, anchorRunId, hasFeedback);
+    previous = { rows, anchorRunId, hasFeedback, result };
+    return result;
+  };
+}
+
+// The composer reads messages. Follow needs only the anchored run's work, while
+// feedback insertion depends on the timestamps of all preceding rows.
+function selectChatTimelineRows(
+  rows: ReadonlyArray<ThreadStructureVisibleTurnItem>,
+  anchorRunId: RunId | null,
+  hasFeedback: boolean,
+) {
+  const visibleTurnItems: OrchestrationV2ProjectedTurnItem[] = [];
+  let hasOtherEntries = false;
+  for (const row of rows) {
+    if (!isCompleteTurnItemRow(row)) {
+      hasOtherEntries = true;
+      continue;
+    }
+    const { item } = row;
+    if (
+      hasFeedback ||
+      item.type === "user_message" ||
+      (item.type === "user_input_request" && item.questionAnswer) ||
+      (anchorRunId !== null && item.runId === anchorRunId)
+    ) {
+      visibleTurnItems.push(row);
+    } else if (
+      item.type !== "checkpoint" &&
+      (!turnItemIsWorkspacePreparation(item) || item.deferredWork)
+    ) {
+      hasOtherEntries = true;
+    }
+  }
+  return { visibleTurnItems, hasOtherEntries };
 }
 
 /** Preserve visibleTurnItems' committed order; interleave client messages by timestamp. */
@@ -557,21 +635,31 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
 ): TimelineEntry[] {
   const committedMessageIds = new Set<string>();
   const entries: TimelineEntry[] = [];
-  const attemptByRootNodeId = new Map(
-    (input.attempts ?? []).map((attempt) => [attempt.rootNodeId, attempt] as const),
-  );
-  const nodeById = new Map((input.nodes ?? []).map((node) => [node.id, node] as const));
-  const planById = new Map((input.plans ?? []).map((plan) => [plan.id, plan] as const));
+  const resolve = memoizeMessageResolver(input.resolve ?? m);
+  const hasAttempts = (input.attempts?.length ?? 0) > 0;
+  const attemptByRootNodeId = hasAttempts
+    ? new Map((input.attempts ?? []).map((attempt) => [attempt.rootNodeId, attempt] as const))
+    : null;
+  const nodeById =
+    hasAttempts && (input.nodes?.length ?? 0) > 0
+      ? new Map((input.nodes ?? []).map((node) => [node.id, node] as const))
+      : null;
+  const planById =
+    (input.plans?.length ?? 0) > 0
+      ? new Map((input.plans ?? []).map((plan) => [plan.id, plan] as const))
+      : null;
 
   const resolveAttempt = (item: OrchestrationV2TurnItem): TimelineAttempt | undefined => {
-    if (item.nodeId === null || item.runId === null) return undefined;
+    if (attemptByRootNodeId === null || item.nodeId === null || item.runId === null) {
+      return undefined;
+    }
     let nodeId: OrchestrationV2ExecutionNode["id"] | null = item.nodeId;
     const visited = new Set<OrchestrationV2ExecutionNode["id"]>();
     while (nodeId !== null && !visited.has(nodeId)) {
       visited.add(nodeId);
       const directAttempt = attemptByRootNodeId.get(nodeId);
       if (directAttempt?.runId === item.runId) return directAttempt;
-      const node = nodeById.get(nodeId);
+      const node: OrchestrationV2ExecutionNode | undefined = nodeById?.get(nodeId);
       if (node === undefined) return undefined;
       const rootAttempt = attemptByRootNodeId.get(node.rootNodeId);
       if (rootAttempt?.runId === item.runId) return rootAttempt;
@@ -581,13 +669,13 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
   };
 
   // An answer that started a later run stays a normal message at that run's position.
-  const foldedAnswerRunIdByMessageId = new Map<string, OrchestrationV2TurnItem["runId"]>(
-    input.visibleTurnItems.flatMap(({ item }) =>
-      item.type === "user_input_request" && item.questionAnswer
-        ? [[`async-answer:${item.questionAnswer.requestId}`, item.runId] as const]
-        : [],
-    ),
-  );
+  let foldedAnswerRunIdByMessageId: Map<string, OrchestrationV2TurnItem["runId"]> | null = null;
+  for (const { item } of input.visibleTurnItems) {
+    if (item.type === "user_input_request" && item.questionAnswer) {
+      foldedAnswerRunIdByMessageId ??= new Map();
+      foldedAnswerRunIdByMessageId.set(`async-answer:${item.questionAnswer.requestId}`, item.runId);
+    }
+  }
   for (const row of input.visibleTurnItems) {
     const { item } = row;
     if (turnItemIsWorkspacePreparation(item) && !item.deferredWork) continue;
@@ -600,7 +688,7 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
       continue;
     if (
       item.type === "user_message" &&
-      foldedAnswerRunIdByMessageId.get(item.messageId) === item.runId
+      foldedAnswerRunIdByMessageId?.get(item.messageId) === item.runId
     )
       continue;
     const createdAt = projectedItemCreatedAt(row);
@@ -670,7 +758,7 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
     }
 
     if (item.type === "proposed_plan") {
-      const plan = planById.get(item.planId);
+      const plan = planById?.get(item.planId);
       const proposedPlan = {
         id: item.planId,
         runId: item.runId,
@@ -736,7 +824,7 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
       id: item.id,
       kind: "work",
       createdAt,
-      entry: projectedWorkEntry(row, input.resolve ?? m),
+      entry: projectedWorkEntry(row, resolve, createdAt),
       ...attemptMetadata,
     });
 
@@ -775,10 +863,10 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
     }
   }
 
-  const retainedMessageIds = new Set([
-    ...committedMessageIds,
-    ...foldedAnswerRunIdByMessageId.keys(),
-  ]);
+  const retainedMessageIds = new Set(committedMessageIds);
+  if (foldedAnswerRunIdByMessageId !== null) {
+    for (const id of foldedAnswerRunIdByMessageId.keys()) retainedMessageIds.add(id);
+  }
   for (const message of input.anchoredMessages ?? []) {
     if (retainedMessageIds.has(message.id)) continue;
     retainedMessageIds.add(message.id);
@@ -1089,9 +1177,52 @@ function reuseTimelineEntries(
   return entries;
 }
 
+// Keep only immutable server snapshots. The array key dies with the thread's detail.
+const entriesBySnapshot = new WeakMap<
+  TimelineEntriesInput["visibleTurnItems"],
+  Pick<TimelineEntriesInput, "attempts" | "nodes" | "plans"> & {
+    scope: string;
+    entries: TimelineEntry[];
+  }
+>();
+
 export function deriveTimelineEntriesFromVisibleTurnItemsWithState(
   input: TimelineEntriesInput,
   previous: TimelineEntriesProjection | null = null,
+  scope?: string,
+): TimelineEntriesProjection {
+  if (
+    !scope ||
+    input.visibleTurnItems.length === 0 ||
+    input.optimisticMessages.length > 0 ||
+    input.anchoredMessages?.length ||
+    input.attachmentUrlById?.size
+  )
+    return projectTimelineEntries(input, previous);
+  const { visibleTurnItems, attempts, nodes, plans } = input;
+  const cached = entriesBySnapshot.get(visibleTurnItems);
+  if (
+    cached?.scope === scope &&
+    cached.attempts === attempts &&
+    cached.nodes === nodes &&
+    cached.plans === plans
+  ) {
+    return { input, entries: cached.entries };
+  }
+  const projection = projectTimelineEntries(input, previous);
+  entriesBySnapshot.set(visibleTurnItems, {
+    scope,
+    ...(attempts && { attempts }),
+    ...(nodes && { nodes }),
+    ...(plans && { plans }),
+    entries: projection.entries,
+  });
+  return projection;
+}
+
+function projectTimelineEntries(
+  input: TimelineEntriesInput,
+  previous: TimelineEntriesProjection | null,
 ): TimelineEntriesProjection {
   const reused = previous === null ? null : reuseTimelineEntries(input, previous);
   if (reused !== null) return { input, entries: reused };

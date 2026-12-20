@@ -17,6 +17,8 @@ export type ModelRowProps = {
   readonly hiddenUpdatePending?: boolean;
   readonly isFirst: boolean;
   readonly isLast: boolean;
+  readonly leadingIcon?: ReactNode;
+  readonly compact?: boolean;
 };
 
 export type ChoiceRowProps = {
@@ -30,6 +32,7 @@ export type ChoiceRowProps = {
   readonly disabled?: boolean;
   readonly onPress: () => void;
   readonly isLast: boolean;
+  readonly compact?: boolean;
 };
 
 type RowSelectionProps = {
@@ -46,14 +49,23 @@ export function ModelRowContent(
     },
 ) {
   const gt = useGT();
+  const compact = props.compact === true;
   return (
     <View
-      style={props.minimumHeight === undefined ? undefined : { minHeight: props.minimumHeight }}
+      style={
+        compact
+          ? { minHeight: 44 }
+          : props.minimumHeight === undefined
+            ? undefined
+            : { minHeight: props.minimumHeight }
+      }
       className={cn(
-        "mx-4 min-h-11 flex-row items-center gap-2 bg-grouped-card px-4",
-        props.selectedClassName,
-        props.isFirst && "rounded-t-2xl",
-        props.isLast ? "rounded-b-2xl" : "border-b border-border-subtle",
+        compact
+          ? "mx-1.5 my-0.5 flex-row items-center gap-1 rounded-xl pl-2.5 pr-1"
+          : "mx-4 min-h-11 flex-row items-center gap-2 bg-grouped-card px-4",
+        compact ? (props.selected ? "bg-subtle" : undefined) : props.selectedClassName,
+        !compact && props.isFirst && "rounded-t-2xl",
+        !compact && (props.isLast ? "rounded-b-2xl" : "border-b border-border-subtle"),
       )}
     >
       <Pressable
@@ -63,15 +75,22 @@ export function ModelRowContent(
           checked: props.selected,
           disabled: props.option.isUnavailable === true || props.option.isHidden === true,
         }}
-        className="min-h-11 min-w-0 flex-1 flex-row items-center gap-2 active:opacity-70"
+        className={cn(
+          "min-h-11 min-w-0 flex-1 flex-row items-center gap-2 active:opacity-70",
+          compact && "py-1.5",
+        )}
         disabled={props.option.isUnavailable || props.option.isHidden}
         onPress={props.onPress}
       >
         {props.leadingSelection}
+        {props.leadingIcon}
         <View className="min-w-0 flex-1">
-          <View className="flex-row items-center gap-2">
+          <View className="flex-row items-center gap-1.5">
             <Text
-              className="min-w-0 shrink text-base font-t3-medium text-foreground"
+              className={cn(
+                "min-w-0 shrink font-t3-medium text-foreground",
+                compact ? "text-sm" : "text-base",
+              )}
               numberOfLines={props.labelNumberOfLines}
             >
               {props.option.label}
@@ -103,8 +122,8 @@ export function ModelRowContent(
           </View>
           {props.option.subtitle ? (
             <Text
-              className="text-xs text-foreground-muted"
-              numberOfLines={props.labelNumberOfLines}
+              className={cn("text-foreground-muted", compact ? "text-2xs" : "text-xs")}
+              numberOfLines={1}
             >
               {props.option.subtitle}
             </Text>
@@ -127,13 +146,13 @@ export function ModelRowContent(
           }
           accessibilityRole="button"
           accessibilityState={{ disabled: props.hiddenUpdatePending === true }}
-          className="min-h-11 min-w-11 items-center justify-center"
+          className={cn("items-center justify-center", compact ? "h-10 w-9" : "min-h-11 min-w-11")}
           disabled={props.hiddenUpdatePending}
           onPress={props.onToggleHidden}
         >
           <SymbolView
             name={props.option.isHidden ? "eye.slash" : "eye"}
-            size={18}
+            size={compact ? 16 : 18}
             tintColorClassName={props.option.isHidden ? "accent-icon-subtle" : "accent-icon"}
             type="monochrome"
           />
@@ -153,13 +172,13 @@ export function ModelRowContent(
         }
         accessibilityRole="button"
         accessibilityState={{ disabled: !props.favoritesLoaded, selected: props.isFavorite }}
-        className="min-h-11 min-w-11 items-center justify-center"
+        className={cn("items-center justify-center", compact ? "h-10 w-9" : "min-h-11 min-w-11")}
         disabled={!props.favoritesLoaded}
         onPress={props.onToggleFavorite}
       >
         <SymbolView
           name={props.isFavorite ? "star.fill" : "star"}
-          size={18}
+          size={compact ? 15 : 18}
           tintColorClassName={props.isFavorite ? "accent-icon" : "accent-icon-subtle"}
           type="monochrome"
         />
@@ -169,6 +188,7 @@ export function ModelRowContent(
 }
 
 export function ChoiceRowContent(props: ChoiceRowProps & RowSelectionProps) {
+  const compact = props.compact === true;
   return (
     <Pressable
       accessibilityLabel={
@@ -179,9 +199,18 @@ export function ChoiceRowContent(props: ChoiceRowProps & RowSelectionProps) {
       accessibilityState={{ checked: props.selected, disabled: props.disabled === true }}
       disabled={props.disabled}
       onPress={props.onPress}
-      style={props.minimumHeight === undefined ? undefined : { minHeight: props.minimumHeight }}
+      style={
+        compact
+          ? { minHeight: 44 }
+          : props.minimumHeight === undefined
+            ? undefined
+            : { minHeight: props.minimumHeight }
+      }
       className={cn(
-        "min-h-14 flex-row items-center gap-3 bg-grouped-card px-4 py-3 active:bg-subtle",
+        compact
+          ? "flex-row items-center gap-2.5 bg-sheet-solid px-3 py-2 active:bg-subtle"
+          : "min-h-14 flex-row items-center gap-3 bg-grouped-card px-4 py-3 active:bg-subtle",
+        compact && props.selected && "bg-subtle/70",
         !props.isLast && "border-b border-border-subtle",
       )}
     >
@@ -191,7 +220,10 @@ export function ChoiceRowContent(props: ChoiceRowProps & RowSelectionProps) {
           <View className="flex-row items-center gap-1.5">
             {props.labelLeading}
             <Text
-              className="min-w-0 shrink text-base font-t3-medium text-foreground"
+              className={cn(
+                "min-w-0 shrink font-t3-medium text-foreground",
+                compact ? "text-sm" : "text-base",
+              )}
               numberOfLines={1}
             >
               {props.label}
@@ -199,10 +231,23 @@ export function ChoiceRowContent(props: ChoiceRowProps & RowSelectionProps) {
             {props.labelTrailing}
           </View>
         ) : (
-          <Text className="text-base font-t3-medium text-foreground">{props.label}</Text>
+          <Text
+            className={cn("font-t3-medium text-foreground", compact ? "text-sm" : "text-base")}
+            numberOfLines={1}
+          >
+            {props.label}
+          </Text>
         )}
         {props.description ? (
-          <Text className="text-sm leading-5 text-foreground-muted">{props.description}</Text>
+          <Text
+            className={cn(
+              "text-foreground-muted",
+              compact ? "text-2xs leading-4" : "text-sm leading-5",
+            )}
+            numberOfLines={compact ? 2 : undefined}
+          >
+            {props.description}
+          </Text>
         ) : null}
         {props.footer}
       </View>

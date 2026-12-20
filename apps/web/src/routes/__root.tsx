@@ -11,7 +11,7 @@ import {
   useRouter,
 } from "@tanstack/react-router";
 import { T, useGT, Var } from "gt-react";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { APP_DISPLAY_NAME } from "../branding";
 import {
@@ -29,9 +29,19 @@ import { ConfirmDialogHost } from "../components/ConfirmDialogHost";
 import { DevReplayHost } from "../components/DevReplayHost";
 import { FirstRunGate } from "../components/onboarding/FirstRunGate";
 import { BootSplash } from "../components/BootSplash";
-import { ConnectOnboardingDialog } from "../components/cloud/ConnectOnboardingDialog";
-import { ConnectSignIn } from "../connectSignIn/ConnectSignIn";
+import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { RelayClientInstallDialog } from "../components/cloud/RelayClientInstallDialog";
+
+const ConnectOnboardingDialog = lazy(() =>
+  import("../components/cloud/ConnectOnboardingDialog").then((module) => ({
+    default: module.ConnectOnboardingDialog,
+  })),
+);
+const ConnectSignIn = lazy(() =>
+  import("../connectSignIn/ConnectSignIn").then((module) => ({
+    default: module.ConnectSignIn,
+  })),
+);
 import { SshPasswordPromptDialog } from "../components/desktop/SshPasswordPromptDialog";
 import { SnapShotCoordinator } from "../components/desktop/SnapShotCoordinator";
 import { DesktopAppActivationCoordinator } from "../components/desktop/DesktopAppActivationCoordinator";
@@ -212,11 +222,15 @@ function RootRouteBranch() {
       {isElectron ? <RunningThreadKeepAlive /> : null}
       {isElectron ? <DesktopUpdatePromptCoordinator /> : null}
       <RelayClientInstallDialog />
-      {productSurface("connectOnboarding") === "upcomputer" ? (
-        <ConnectSignIn />
-      ) : (
-        <ConnectOnboardingDialog />
-      )}
+      {hasCloudPublicConfig() ? (
+        <Suspense fallback={null}>
+          {productSurface("connectOnboarding") === "upcomputer" ? (
+            <ConnectSignIn />
+          ) : (
+            <ConnectOnboardingDialog />
+          )}
+        </Suspense>
+      ) : null}
       <SshPasswordPromptDialog />
       <SnapShotCoordinator />
       <ReopenClosedViewShortcut />

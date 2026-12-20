@@ -39,6 +39,11 @@ export function formatSearchToolLabel(
   return undefined;
 }
 
+const MSG_READ_FILE_MORE = msg("Read file +{count} more");
+const MSG_READ_FILE = msg("Read file");
+const MSG_READ_PATH_MORE = msg("Read {path} +{count} more");
+const MSG_READ_PATH = msg("Read {path}");
+
 /** @public */
 export function formatReadToolLabel(
   path: string,
@@ -48,10 +53,10 @@ export function formatReadToolLabel(
   const trimmed = path.trim();
   if (!trimmed) {
     return extraCount > 0
-      ? resolve(msg("Read file +{count} more", { count: extraCount }))
-      : resolve(msg("Read file"));
+      ? resolve(MSG_READ_FILE_MORE, { count: extraCount })
+      : resolve(MSG_READ_FILE);
   }
   return extraCount > 0
-    ? resolve(msg("Read {path} +{count} more", { path: trimmed, count: extraCount }))
-    : resolve(msg("Read {path}", { path: trimmed }));
+    ? resolve(MSG_READ_PATH_MORE, { path: trimmed, count: extraCount })
+    : resolve(MSG_READ_PATH, { path: trimmed });
 }

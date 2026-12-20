@@ -717,7 +717,10 @@ export const dispatchBotvisProjectTask = Effect.fn("BotvisMcpTools.dispatchProje
       status: "pending",
     };
 
-    if (caller.threadId && !caller.conversationId) {
+    const isTaskThread =
+      caller.parentTaskId !== null || Boolean(caller.threadId?.startsWith("botvis:task:"));
+
+    if (caller.threadId && (!caller.conversationId || isTaskThread)) {
       const targetMessageId = yield* resolveThreadContextMessageId(
         cp,
         caller.threadId,
@@ -726,7 +729,7 @@ export const dispatchBotvisProjectTask = Effect.fn("BotvisMcpTools.dispatchProje
       persistThreadEnrichmentAndPublish(cp, {
         threadId: caller.threadId,
         messageId: targetMessageId,
-        botId: null,
+        botId: isTaskThread ? botId : null,
         projectId: caller.projectId,
         patch: { projectAction: proposal },
       });
@@ -1821,18 +1824,35 @@ export const proposeBotvisQuickCommands = Effect.fn("BotvisMcpTools.proposeQuick
 
     const reason = args.reason?.trim() || null;
 
-    if (caller.isProjectThread) {
+    const isTaskThread =
+      caller.parentTaskId !== null || Boolean(caller.threadId?.startsWith("botvis:task:"));
+
+    if (caller.isProjectThread || (caller.threadId && isTaskThread)) {
       const proposalMessageId = caller.threadId
         ? yield* resolveThreadContextMessageId(cp, caller.threadId)
         : null;
+      const uniqueProjectIds = new Set(
+        preparedItems.map((i) => i.projectId).filter((v): v is string => Boolean(v)),
+      );
+      const allProjectScoped = preparedItems.every((i) => i.scope === "project");
+      const proposalScope: QuickCommandScope =
+        caller.isProjectThread || allProjectScoped ? "project" : "bot";
+      const proposalBotId = caller.isProjectThread ? null : effectiveBotId || null;
+      const proposalProjectId =
+        caller.projectId ?? (uniqueProjectIds.size === 1 ? [...uniqueProjectIds][0]! : null);
+      const proposalWorkspaceRoot =
+        caller.workspaceRoot ??
+        (proposalProjectId
+          ? (preparedItems.find((i) => i.projectId === proposalProjectId)?.workspaceRoot ?? null)
+          : null);
       const proposalRes = trySyncValue(() =>
         cp.createQuickCommandProposal({
-          scope: "project",
-          botId: null,
+          scope: proposalScope,
+          botId: proposalBotId,
           conversationId: null,
           threadId: caller.threadId,
-          projectId: caller.projectId,
-          workspaceRoot: caller.workspaceRoot,
+          projectId: proposalProjectId,
+          workspaceRoot: proposalWorkspaceRoot,
           messageId: proposalMessageId,
           reason,
           items: preparedItems,
@@ -1846,8 +1866,8 @@ export const proposeBotvisQuickCommands = Effect.fn("BotvisMcpTools.proposeQuick
         persistThreadEnrichmentAndPublish(cp, {
           threadId: caller.threadId,
           messageId: proposalMessageId,
-          botId: null,
-          projectId: caller.projectId,
+          botId: proposalBotId,
+          projectId: proposalProjectId,
           patch: {
             quickCommandProposal: proposal,
             quickCommandProposalIds: [proposal.id],

@@ -168,6 +168,14 @@ describe("useCompactPromptReachesFade", () => {
     expect(reachesFade).toBe(false);
     await act(async () => root.render(<Composer draftKey="b" text={"x".repeat(85)} />));
     expect(reachesFade).toBe(true);
+
+    const readWidth = vi.mocked(
+      Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth")!.get!,
+    );
+    readWidth.mockClear();
+    await act(async () => root.render(<Composer draftKey="c" text="" />));
+    expect(reachesFade).toBe(false);
+    expect(readWidth).not.toHaveBeenCalled();
   });
 });
 

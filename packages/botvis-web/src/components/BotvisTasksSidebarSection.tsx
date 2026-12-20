@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
-import type { Schedule, ScheduleOccurrence, ScheduleOccurrenceStatus } from "@botvis/contracts";
+import type { ScheduleOccurrenceStatus } from "@botvis/contracts";
 import { minuteTick } from "@t3tools/client-runtime/clock";
 import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
 import {
@@ -68,7 +68,6 @@ import {
   upsertBotvisConversation,
   useBotvisApi,
   useBotvisEnvironmentId,
-  useBotvisRefreshEffect,
   useBotvisStore,
 } from "../context/BotvisContext.tsx";
 import { localizeBotvisError, useBotvisLocale, useBotvisText } from "../i18n.ts";
@@ -105,13 +104,13 @@ import {
 import {
   deleteTaskRunReadOverride,
   removeBotvisScheduleOccurrence,
-  setBotvisSchedulesSnapshot,
   setTaskRunReadOverride,
   upsertBotvisScheduleOccurrence,
   useBotvisSchedulesSnapshot,
   useTaskRunReadState,
 } from "./taskRunReadStateStore.ts";
 import { useClearTaskRunAlerts } from "./useClearTaskRunAlerts.ts";
+import { useBotvisScheduleRefresh } from "./refreshBotvisSchedules.ts";
 import { useLiveBotRoster } from "./useLiveBotRoster.ts";
 
 const INITIAL_CHILD_RUNS_PER_SCHEDULE = 5;
@@ -353,7 +352,6 @@ export function BotvisTasksSidebarSection() {
   const [searchQuery, setSearchQuery] = useState("");
   const searchInputRef = useRef<HTMLInputElement>(null);
 
-  const [loading, setLoading] = useState(() => !schedulesLoaded);
   const [refreshing, setRefreshing] = useState(false);
   const [triggeringKey, setTriggeringKey] = useState<string | null>(null);
   const [openingRunKey, setOpeningRunKey] = useState<string | null>(null);
@@ -369,23 +367,7 @@ export function BotvisTasksSidebarSection() {
     writeStoredTasksListMode(next);
   };
 
-  const loadScheduleData = async () => {
-    try {
-      const scheduleList = await api.listSchedules().catch(() => [] as Schedule[]);
-      const occList = await api
-        .listAllScheduleOccurrences({
-          limit: 400,
-          fallbackSchedules: scheduleList,
-        })
-        .catch(() => [] as ScheduleOccurrence[]);
-      setBotvisSchedulesSnapshot({
-        schedules: scheduleList,
-        occurrences: occList,
-      });
-    } finally {
-      setLoading(false);
-    }
-  };
+  const loadScheduleData = useBotvisScheduleRefresh(api, activeEnvironmentId);
 
   const handleManualRefresh = async () => {
     setRefreshing(true);
@@ -395,8 +377,6 @@ export function BotvisTasksSidebarSection() {
       setRefreshing(false);
     }
   };
-
-  useBotvisRefreshEffect(loadScheduleData);
 
   const today = useSyncExternalStore(minuteTick.subscribe, localDayStart, localDayStart);
 
@@ -1582,7 +1562,7 @@ export function BotvisTasksSidebarSection() {
           className="space-y-1 px-2 pt-0.5 pb-[calc(var(--sidebar-scroll-bottom,0px)+0.5rem)]"
           data-botvis-tasks-list-scroll-content=""
         >
-          {loading && allRuns.length === 0 && scheduleGroups.length === 0 ? (
+          {!schedulesLoaded && allRuns.length === 0 && scheduleGroups.length === 0 ? (
             <div className="flex items-center justify-center gap-1.5 py-8 text-xs text-sidebar-muted-foreground">
               <Loader2Icon className="size-3.5 animate-spin" />
               <span>{t("Loading scheduled runs...", "正在加载定时任务记录...")}</span>

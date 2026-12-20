@@ -213,7 +213,7 @@ import {
   type ThreadComposerProps,
 } from "./ThreadComposer";
 import { ComposerPopoverHost } from "./ComposerPopoverHost";
-import { ThreadFeed, type ThreadFeedHistoryControls } from "./ThreadFeed";
+import { ThreadFeed, type ThreadFeedHistoryControls, type ThreadFeedProps } from "./ThreadFeed";
 import { WorkspaceMutationIdProvider } from "./WorkspaceMutationIdProvider";
 import { useThreadTurnSubagents } from "./ThreadAgentsSheet";
 import { ComposerQueuedEditBanner } from "./ComposerQueuedEdit";
@@ -313,6 +313,8 @@ export interface ThreadDetailScreenProps {
   readonly botPreselectProjects?: string | undefined;
   readonly botMentionPicker?: string | undefined;
   readonly botPendingActions?: React.ReactNode;
+  readonly renderAssistantMessageFooter?: ThreadFeedProps["renderAssistantMessageFooter"];
+  readonly assistantMessageFooterVersion?: ThreadFeedProps["assistantMessageFooterVersion"];
   readonly onSendMessage: (
     followUp?: ActiveTurnComposerAction,
     beforeDispatch?: (
@@ -1585,6 +1587,8 @@ function ThreadDetailBody(
                   skills={selectedProviderSkills}
                   onCiteAssistantText={canCiteAssistantText ? handleCiteAssistantText : undefined}
                   onUseArtifactTemplate={handleUseArtifactTemplate}
+                  renderAssistantMessageFooter={props.renderAssistantMessageFooter}
+                  assistantMessageFooterVersion={props.assistantMessageFooterVersion}
                 />
               </ColumnWidth>
             </WorkspaceMutationIdProvider>
@@ -1739,6 +1743,7 @@ function ThreadDetailBody(
                             environmentId: props.environmentId,
                             threadId: props.selectedThread.id,
                             draftKey: props.composerDraftKey ?? selectedThreadKey,
+                            initialOpenAccountSwitcher: true,
                           } satisfies ExistingThreadSettingsRouteParams),
                         );
                       }}

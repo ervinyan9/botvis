@@ -310,19 +310,15 @@ export const resolveBotvisThreadTarget = Effect.fn("BotvisTurnContext.resolveTar
     return { kind: "none" } satisfies ResolvedBotvisThreadTarget;
   }
 
-  const conversations = cp.store.inbox.listConversations();
-  const bots = cp.store.listBots();
-  const allProjects = cp.store.listProjects();
-
   if (threadId.startsWith("botvis:conv:")) {
     const rest = threadId.slice("botvis:conv:".length);
     const colonIdx = rest.indexOf(":");
     const convId = colonIdx >= 0 ? rest.slice(0, colonIdx) : rest;
-    const conversation = conversations.find((conv) => conv.id === convId) ?? null;
+    const conversation = cp.store.inbox.getConversation(convId);
     if (!conversation) return { kind: "none" } satisfies ResolvedBotvisThreadTarget;
-    const bot = conversation?.botId ? cp.store.getBot(conversation.botId) : null;
-    const boundProject = conversation?.projectId
-      ? (allProjects.find((p) => p.id === conversation.projectId) ?? null)
+    const bot = conversation.botId ? cp.store.getBot(conversation.botId) : null;
+    const boundProject = conversation.projectId
+      ? cp.store.getProject(conversation.projectId)
       : null;
     return {
       kind: "bot",
@@ -332,6 +328,9 @@ export const resolveBotvisThreadTarget = Effect.fn("BotvisTurnContext.resolveTar
     } satisfies ResolvedBotvisThreadTarget;
   }
 
+  const conversations = cp.store.inbox.listConversations();
+  const bots = cp.store.listBots();
+  const allProjects = cp.store.listProjects();
   const hostTaggedBot =
     bots.find((b) => {
       const tags = b.tags ?? [];

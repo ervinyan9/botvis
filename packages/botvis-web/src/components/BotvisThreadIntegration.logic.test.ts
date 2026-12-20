@@ -5,7 +5,7 @@ import type {
   ThreadBotvisContextResponse,
   ThreadTurnEnrichment,
 } from "@botvis/contracts";
-import type { RunId } from "@t3tools/contracts";
+import { MessageId, RunId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { BotRosterItem } from "../api.ts";
@@ -13,6 +13,7 @@ import {
   buildBotvisComposerRecipients,
   convertLegacyMessagesToTimelineEntries,
   filterUnmigratedLegacyMessages,
+  findLegacyFooterMessage,
   findTurnEnrichmentForMessage,
   hasProjectThreadOverlayContent,
   isBotModeThreadId,
@@ -159,12 +160,36 @@ describe("BotvisThreadIntegration logic", () => {
       enrichments,
       messageId: "assist-1",
       runId: "run-1",
-      runs: [{ id: "run-1" as RunId, userMessageId: "user-msg-1" as never }],
+      runs: [{ id: RunId.make("run-1"), userMessageId: MessageId.make("user-msg-1") }],
     });
 
     expect(matched).not.toBeNull();
     expect(matched?.citations).toHaveLength(1);
     expect(matched?.dispatchedTaskIds).toEqual(["task-1"]);
+
+    const updates = [
+      { ...enrichments[1]!, messageId: "assist-1:a1", dispatchedTaskIds: ["first"] },
+      { ...enrichments[0]!, dispatchedTaskIds: ["user"] },
+      { ...enrichments[1]!, messageId: "legacy", dispatchedTaskIds: ["legacy"] },
+      { ...enrichments[1]!, messageId: "botvis:msg:assist-1:a2", dispatchedTaskIds: ["last"] },
+    ];
+    const input = {
+      enrichments: updates,
+      messageId: "botvis:msg:assist-1:a2",
+      legacyMessageId: "legacy",
+      runId: "run-1",
+      runs: [{ id: RunId.make("run-1"), userMessageId: MessageId.make("user-msg-1") }],
+    };
+    expect(findTurnEnrichmentForMessage(input)?.dispatchedTaskIds).toEqual([
+      "user",
+      "first",
+      "legacy",
+      "last",
+    ]);
+    expect(findTurnEnrichmentForMessage({ ...input, messageId: "unrelated", runId: null })).toBe(
+      updates[2],
+    );
+    expect(findTurnEnrichmentForMessage({ ...input, enrichments: [updates[3]!] })).toBe(updates[3]);
   });
 
   it("resolves dispatched tasks and child tasks with bot or project target labels", () => {
@@ -425,8 +450,21 @@ describe("BotvisThreadIntegration logic", () => {
         }),
       ],
     };
+    expect(findLegacyFooterMessage(context, "assistant", null)).toBe(context.legacyMessages[0]);
+    expect(findLegacyFooterMessage(context, "m1", null)).toBe(context.legacyMessages[0]);
     expect(hasProjectThreadOverlayContent(context)).toBe(false);
-    expect(summarizeThreadOverlayContext(context).pendingProjectActions).toHaveLength(1);
+    const pendingActions = summarizeThreadOverlayContext(context).pendingProjectActions;
+    expect(pendingActions).toHaveLength(1);
+    expect(pendingActions[0]?.scrollTargetMessageId).toBe("assistant");
+    const unlinkedLegacy = summarizeThreadOverlayContext({
+      ...emptyContext,
+      legacyMessages: [
+        makeLegacyMessage({ id: "m-orphan", metadata: { projectAction: proposal } }),
+      ],
+    }).pendingProjectActions;
+    expect(unlinkedLegacy).toHaveLength(1);
+    expect(unlinkedLegacy[0]?.messageId).toBe("m-orphan");
+    expect(unlinkedLegacy[0]?.scrollTargetMessageId).toBe("m-orphan");
     for (const status of ["confirmed", "cancelled"] as const) {
       const resolved = { ...pending, projectAction: { ...proposal, status } };
       expect(
@@ -445,6 +483,17 @@ describe("BotvisThreadIntegration logic", () => {
           { id: "assistant", role: "assistant", runId: "run-1" },
         ]).pendingProjectActions,
       ).toHaveLength(0);
+      const overlapping = {
+        ...oldChat,
+        legacyMessages: [...oldChat.legacyMessages, ...context.legacyMessages],
+      };
+      expect(findLegacyFooterMessage(overlapping, "assistant", "run-1")).toBe(
+        oldChat.legacyMessages[0],
+      );
+      expect(
+        findLegacyFooterMessage({ ...overlapping, turnEnrichments: [] }, "assistant", "run-1"),
+      ).toBe(context.legacyMessages[0]);
+      expect(findLegacyFooterMessage(oldChat, "other", "run-1")).toBeNull();
       const matched = findTurnEnrichmentForMessage({
         messageId: "assistant",
         legacyMessageId: "m1",

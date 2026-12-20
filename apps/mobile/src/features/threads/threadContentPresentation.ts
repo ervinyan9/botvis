@@ -52,6 +52,53 @@ export function projectThreadContentPresentation(input: {
   };
 }
 
+export const THREAD_FEED_LOADING_SHOW_DELAY_MS = 150;
+
+export type ThreadFeedLoadingDelayState = {
+  readonly key: string;
+  readonly startedAt: number | null;
+};
+
+export function isThreadFeedWaitingForContent(input: {
+  readonly presentationKind: ThreadContentPresentation["kind"];
+  readonly presentedFeedLength: number;
+  readonly hasWorktreeSetup: boolean;
+  readonly hasActiveWork: boolean;
+  readonly settling: boolean;
+}): boolean {
+  const loadingEmptyFeed =
+    input.presentationKind === "loading" &&
+    input.presentedFeedLength === 0 &&
+    !input.hasWorktreeSetup &&
+    !input.hasActiveWork;
+  return loadingEmptyFeed || input.settling;
+}
+
+export function stepThreadFeedLoadingDelay(
+  state: ThreadFeedLoadingDelayState | null,
+  input: {
+    readonly key: string;
+    readonly waiting: boolean;
+  },
+  now: () => number,
+): ThreadFeedLoadingDelayState {
+  if (!input.waiting) {
+    if (state !== null && state.key === input.key && state.startedAt === null) return state;
+    return { key: input.key, startedAt: null };
+  }
+  if (state !== null && state.key === input.key && state.startedAt !== null) {
+    return state;
+  }
+  return { key: input.key, startedAt: now() };
+}
+
+export function threadFeedLoadingDeadline(
+  state: ThreadFeedLoadingDelayState,
+  delayMs: number = THREAD_FEED_LOADING_SHOW_DELAY_MS,
+): number | null {
+  return state.startedAt === null ? null : state.startedAt + delayMs;
+}
+
 export function threadSyncStatusLabel(
   status: EnvironmentThreadStatus,
   presentation: ThreadContentPresentation["kind"],

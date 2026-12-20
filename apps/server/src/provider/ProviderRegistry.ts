@@ -9,7 +9,11 @@ import {
   type ServerProvider,
   type ServerProviderUpdateState,
 } from "@t3tools/contracts";
-import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
+import {
+  antigravityQuotaPool,
+  exhaustedUsageWindow,
+  type AntigravityQuotaPool,
+} from "@t3tools/shared/usageLimits";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -136,6 +140,7 @@ export class ProviderRegistry extends Context.Service<
     readonly setProviderRateLimitedUntil?: (input: {
       readonly instanceId: ProviderInstanceId;
       readonly rateLimitedUntil: IsoDateTime | null;
+      readonly pool?: AntigravityQuotaPool | undefined;
     }) => Effect.Effect<ReadonlyArray<ServerProvider>>;
 
     readonly streamChanges: Stream.Stream<ReadonlyArray<ServerProvider>>;
@@ -442,23 +447,25 @@ const correlateSnapshotWithSource = (
   return Effect.succeed(snapshot);
 };
 
-function hasHealthyUsageWindows(provider: ServerProvider, nowMs: number): boolean {
-  const limits = provider.usageLimits;
-  if (!limits || limits.unavailable !== undefined || limits.windows.length === 0) {
-    return false;
-  }
-  const { rateLimitedUntil: _ignored, ...withoutRateLimit } = provider;
-  return exhaustedUsageWindow(withoutRateLimit, nowMs) === undefined;
-}
+type RateLimitScope = "account" | AntigravityQuotaPool;
+type RateLimits = Partial<Record<RateLimitScope, IsoDateTime>>;
 
-function hasExhaustedUsageWindow(provider: ServerProvider | undefined, nowMs: number): boolean {
-  if (!provider) return false;
-  const limits = provider.usageLimits;
-  if (!limits || limits.unavailable !== undefined || limits.windows.length === 0) {
-    return false;
-  }
-  const { rateLimitedUntil: _ignored, ...withoutRateLimit } = provider;
-  return exhaustedUsageWindow(withoutRateLimit, nowMs) !== undefined;
+function quotaExhausted(
+  provider: ServerProvider | undefined,
+  nowMs: number,
+  scope: RateLimitScope,
+) {
+  const limits = provider?.usageLimits;
+  if (!provider || !limits || limits.unavailable) return undefined;
+  const windows =
+    scope === "account"
+      ? limits.windows
+      : limits.windows.filter((window) => antigravityQuotaPool(window.id) === scope);
+  if (windows.length === 0) return undefined;
+  const { rateLimitedUntil: _global, rateLimitedUntilByPool: _scoped, ...base } = provider;
+  return (
+    exhaustedUsageWindow({ ...base, usageLimits: { ...limits, windows } }, nowMs) !== undefined
+  );
 }
 
 const snapshotInstanceKey = (provider: ServerProvider): ProviderInstanceId => {
@@ -585,16 +592,22 @@ export const layer = Layer.effect(
         { readonly update?: ServerProviderUpdateState; readonly targetVersion?: string | undefined }
       >
     >(new Map());
-    const bootNowMs = DateTime.toEpochMillis(yield* DateTime.now);
-    const rateLimitedUntilByInstanceRef = yield* Ref.make<ReadonlyMap<ProviderInstanceId, number>>(
+    const rateLimitedUntilByInstanceRef = yield* Ref.make<
+      ReadonlyMap<ProviderInstanceId, RateLimits>
+    >(
       new Map(
-        bootProviders.flatMap((provider) => {
-          if (!provider.rateLimitedUntil) return [];
-          const untilMs = Date.parse(provider.rateLimitedUntil);
-          return Number.isFinite(untilMs) && untilMs > bootNowMs
-            ? [[provider.instanceId, untilMs] as const]
-            : [];
-        }),
+        bootProviders
+          .filter((provider) => provider.rateLimitedUntil || provider.rateLimitedUntilByPool)
+          .map(
+            (provider) =>
+              [
+                provider.instanceId,
+                {
+                  ...(provider.rateLimitedUntil ? { account: provider.rateLimitedUntil } : {}),
+                  ...provider.rateLimitedUntilByPool,
+                },
+              ] as const,
+          ),
       ),
     );
 
@@ -634,44 +647,40 @@ export const layer = Layer.effect(
       const maintenanceActionStates = yield* Ref.get(maintenanceActionStatesRef);
       const updateState = maintenanceActionStates.get(provider.instanceId)?.update;
       const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-      const rateLimitedUntilMap = yield* Ref.get(rateLimitedUntilByInstanceRef);
-      const trackedUntilMs = rateLimitedUntilMap.get(provider.instanceId);
-      const quotaRecovered =
-        trackedUntilMs !== undefined &&
-        hasHealthyUsageWindows(provider, nowMs) &&
-        (options?.clearStaleRateLimit === true ||
-          hasExhaustedUsageWindow(options?.previousProvider, nowMs));
-      let activeRateLimitedUntil: IsoDateTime | undefined;
-      if (provider.auth.status === "unauthenticated" || quotaRecovered) {
-        if (trackedUntilMs !== undefined) {
-          yield* Ref.update(rateLimitedUntilByInstanceRef, (previous) => {
-            if (!previous.has(provider.instanceId)) return previous;
-            const next = new Map(previous);
-            next.delete(provider.instanceId);
-            return next;
-          });
+      const active = yield* Ref.modify(rateLimitedUntilByInstanceRef, (previous) => {
+        const tracked = previous.get(provider.instanceId);
+        if (!tracked) return [undefined, previous] as const;
+        const remaining = { ...tracked };
+        for (const scope of Object.keys(tracked) as RateLimitScope[]) {
+          if (
+            provider.auth.status === "unauthenticated" ||
+            !(Date.parse(tracked[scope]!) > nowMs) ||
+            (quotaExhausted(provider, nowMs, scope) === false &&
+              (options?.clearStaleRateLimit ||
+                quotaExhausted(options?.previousProvider, nowMs, scope)))
+          ) {
+            delete remaining[scope];
+          }
         }
-      } else if (trackedUntilMs !== undefined && trackedUntilMs > nowMs) {
-        activeRateLimitedUntil = DateTime.formatIso(DateTime.makeUnsafe(trackedUntilMs));
-      } else if (trackedUntilMs !== undefined) {
-        yield* Ref.update(rateLimitedUntilByInstanceRef, (previous) => {
-          if (previous.get(provider.instanceId) !== trackedUntilMs) return previous;
-          const next = new Map(previous);
-          next.delete(provider.instanceId);
-          return next;
-        });
-      }
+        if (Object.keys(remaining).length === Object.keys(tracked).length)
+          return [tracked, previous] as const;
+        const next = new Map(previous);
+        if (Object.keys(remaining).length) next.set(provider.instanceId, remaining);
+        else next.delete(provider.instanceId);
+        return [remaining, next] as const;
+      });
       const {
         updateState: _updateState,
-        rateLimitedUntil: _rateLimitedUntil,
+        rateLimitedUntil: _global,
+        rateLimitedUntilByPool: _scoped,
         ...baseProvider
       } = provider;
+      const { account, ...pools } = active ?? {};
       return {
         ...baseProvider,
         ...(updateState ? { updateState } : {}),
-        ...(activeRateLimitedUntil !== undefined
-          ? { rateLimitedUntil: activeRateLimitedUntil }
-          : {}),
+        ...(account ? { rateLimitedUntil: account } : {}),
+        ...(Object.keys(pools).length ? { rateLimitedUntilByPool: pools } : {}),
       };
     });
 
@@ -821,22 +830,23 @@ export const layer = Layer.effect(
     const setProviderRateLimitedUntil = Effect.fn("setProviderRateLimitedUntil")(function* (input: {
       readonly instanceId: ProviderInstanceId;
       readonly rateLimitedUntil: IsoDateTime | null;
+      readonly pool?: AntigravityQuotaPool | undefined;
     }) {
       const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
       yield* Ref.update(rateLimitedUntilByInstanceRef, (previous) => {
-        const next = new Map<ProviderInstanceId, number>();
-        for (const [instanceId, untilMs] of previous) {
-          if (untilMs > nowMs && instanceId !== input.instanceId) {
-            next.set(instanceId, untilMs);
+        const next = new Map(previous);
+        const limits = { ...previous.get(input.instanceId) };
+        const scope = input.pool ?? "account";
+        const existing = limits[scope];
+        if (input.rateLimitedUntil && Date.parse(input.rateLimitedUntil) > nowMs) {
+          if (!existing || Date.parse(input.rateLimitedUntil) > Date.parse(existing)) {
+            limits[scope] = input.rateLimitedUntil;
           }
+        } else {
+          delete limits[scope];
         }
-        if (input.rateLimitedUntil !== null) {
-          const parsedMs = Date.parse(input.rateLimitedUntil);
-          if (Number.isFinite(parsedMs) && parsedMs > nowMs) {
-            const existingMs = previous.get(input.instanceId) ?? 0;
-            next.set(input.instanceId, Math.max(parsedMs, existingMs));
-          }
-        }
+        if (Object.keys(limits).length) next.set(input.instanceId, limits);
+        else next.delete(input.instanceId);
         return next;
       });
 

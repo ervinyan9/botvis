@@ -4355,8 +4355,11 @@ describe("OrchestratorMcpService provider resolution", () => {
         );
         yield* mcp.scheduleTask(client, { projectId, prompt: "Check the build", schedule });
         assert.deepEqual(
-          (yield* Ref.get(inputs)).map((input) => input.modelSelection),
-          [environmentDefault],
+          (yield* Ref.get(inputs)).map((input) => ({
+            modelSelection: input.modelSelection,
+            followSystemDefault: input.followSystemDefault,
+          })),
+          [{ modelSelection: environmentDefault, followSystemDefault: true }],
         );
       }),
     );

@@ -41,6 +41,7 @@ import {
   resolvePrimaryThenFallbackScheduleSelection,
   resolveScheduleFallbackRetrySelection,
 } from "../../shared/src/fallbackModelConflict.ts";
+import { isProviderRateLimited, usageWindowAppliesToModel } from "../../shared/src/usageLimits.ts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -493,12 +494,15 @@ export const readThreadRuntimeMode = Effect.fn("BotvisChatBridge.readThreadRunti
 function remainingQuotaScore(
   provider: ServerProvider,
   nowMs: number,
+  preferredModel: string | undefined,
 ): { readonly exhausted: boolean; readonly remaining: number } {
-  if (
-    provider.rateLimitedUntil !== undefined &&
-    Number.isFinite(Date.parse(provider.rateLimitedUntil)) &&
-    Date.parse(provider.rateLimitedUntil) > nowMs
-  ) {
+  const model =
+    provider.driver === "antigravity"
+      ? (preferredModel &&
+          (findProviderModelMatch(provider, preferredModel)?.slug ?? preferredModel)) ||
+        provider.models[0]?.slug
+      : undefined;
+  if (isProviderRateLimited(provider, nowMs, model)) {
     return { exhausted: true, remaining: 0 };
   }
   const limits = provider.usageLimits;
@@ -513,7 +517,7 @@ function remainingQuotaScore(
     ) {
       return false;
     }
-    return true;
+    return !model || usageWindowAppliesToModel(provider, window, model);
   });
   if (activeWindows.length === 0) {
     return { exhausted: false, remaining: 50 };
@@ -533,7 +537,7 @@ function selectBestHealthyProvider(
   let best: ServerProvider | undefined;
   let bestScore: readonly [number, number, number] | undefined;
   for (const candidate of candidates) {
-    const quota = remainingQuotaScore(candidate, nowMs);
+    const quota = remainingQuotaScore(candidate, nowMs, preferredModel);
     const exactModelMatch =
       !preferredModel ||
       candidate.models.length === 0 ||
@@ -4819,7 +4823,14 @@ export const launchBotvisScheduleOccurrence = Effect.fn(
       ? yield* providersOpt.value.getProviders.pipe(Effect.orElseSucceed(() => []))
       : [];
     const currentSettings: ServerSettings | null = yield* readServerSettings;
+    const fromModel =
+      (typeof latestReply?.metadata?.model === "string" ? latestReply.metadata.model : null) ??
+      initialModelOverride?.model ??
+      currentSettings?.defaultModelSelection?.model ??
+      null;
+
     const fallbackResolved = resolveScheduleFallbackRetrySelection({
+      failedModel: fromModel,
       settings: currentSettings,
       providers: availableProviders,
       projectId: null,
@@ -4832,11 +4843,6 @@ export const launchBotvisScheduleOccurrence = Effect.fn(
     triedInstanceIds.add(fallbackResolved.selection.instanceId);
     const fromInstanceId =
       triedFromMeta ?? currentSettings?.defaultModelSelection?.instanceId ?? null;
-    const fromModel =
-      (typeof latestReply?.metadata?.model === "string" ? latestReply.metadata.model : null) ??
-      currentSettings?.defaultModelSelection?.model ??
-      null;
-
     patchTaskMetadata(cp, rootTask.id, {
       fallbackUsed: true,
       fallbackReason: failureReason,
@@ -5717,12 +5723,13 @@ export const syncBotReadWatermarkToHostThreads = Effect.fn(
   if (Option.isNone(threadsOpt)) return;
   const threads = threadsOpt.value;
   const targetConversationId = options.conversationId?.trim() || null;
-  const botConversations = cp.store.inbox
-    .listConversations()
-    .filter(
-      (conv) =>
-        conv.botId === botId && (targetConversationId === null || conv.id === targetConversationId),
-    );
+  const target = targetConversationId ? cp.store.inbox.getConversation(targetConversationId) : null;
+  const botConversations =
+    targetConversationId === null
+      ? cp.store.inbox.listConversations({ botId })
+      : target?.botId === botId
+        ? [target]
+        : [];
   if (botConversations.length === 0) return;
 
   const nonce = Date.now().toString(36);

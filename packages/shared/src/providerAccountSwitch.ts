@@ -12,9 +12,13 @@ import {
 } from "@t3tools/contracts";
 
 import {
+  antigravityQuotaPool,
+  differentAntigravityQuotaPools,
   exhaustedUsageWindow,
+  isModelUnavailableOnProvider,
   isProviderRateLimited,
   resolveNewThreadModelSelection,
+  resolveUsageLimitModelSlug,
   usageWindowAppliesToModel,
 } from "./usageLimits.ts";
 
@@ -51,34 +55,6 @@ export interface SelectAutoSwitchSiblingAccountInput {
    * not finished loading their catalog yet, instead of falling back to another model.
    */
   readonly requireExactModel?: boolean | undefined;
-}
-
-const GENERIC_MODEL_ALIASES = new Set(["default", "auto", "antigravity-default"]);
-
-/**
- * Whether `provider`'s loaded model catalog explicitly includes `model` by slug or alias.
- */
-function providerCatalogIncludesModel(
-  provider: Pick<ServerProvider, "models"> | undefined,
-  model: string | undefined,
-): boolean {
-  const slug = model?.trim() ?? "";
-  if (!provider || slug.length === 0 || provider.models.length === 0) return false;
-  return provider.models.some((entry) => entry.slug === slug || entry.aliases?.includes(slug));
-}
-
-/**
- * Whether `provider` is known from its loaded model catalog not to offer `model`.
- * Returns `false` when the catalog is empty or pending, or for generic aliases (`default`, `auto`).
- */
-function isModelUnavailableOnProvider(
-  provider: Pick<ServerProvider, "models" | "modelsPending"> | undefined,
-  model: string | undefined,
-): boolean {
-  const slug = model?.trim() ?? "";
-  if (!provider || slug.length === 0 || GENERIC_MODEL_ALIASES.has(slug)) return false;
-  if (provider.modelsPending === true || provider.models.length === 0) return false;
-  return !providerCatalogIncludesModel(provider, slug);
 }
 
 export interface AutoSwitchSiblingAccountMatch {
@@ -207,8 +183,31 @@ export function summarizeProviderAccountQuotaWindows(
   const activeWindows = limits.windows.filter((window) =>
     isWindowActiveForModel(provider, window, now, model),
   );
-  if (activeWindows.length === 0) return [];
+  return summarizeQuotaWindows(activeWindows);
+}
 
+export function summarizeAntigravityQuotaPools(
+  provider: ServerProvider,
+  now: number,
+  model?: string,
+) {
+  const limits = provider.usageLimits;
+  if (provider.driver !== "antigravity" || !limits || limits.unavailable) return [];
+  const activePool = antigravityQuotaPool(resolveUsageLimitModelSlug(provider, model));
+  return (["gemini", "3p"] as const).flatMap((pool) => {
+    const active = pool === activePool;
+    const windows = summarizeQuotaWindows(
+      limits.windows.filter(
+        (window) =>
+          antigravityQuotaPool(window.id) === pool &&
+          isWindowActiveForModel(provider, window, now, active ? model : undefined),
+      ),
+    );
+    return windows.length > 0 ? [{ pool, active, windows }] : [];
+  });
+}
+
+function summarizeQuotaWindows(activeWindows: readonly ServerProviderUsageWindow[]) {
   const byHorizon = new Map<string, ServerProviderUsageWindow>();
   for (const window of activeWindows) {
     const key = quotaWindowHorizonKey(window);
@@ -304,7 +303,7 @@ function resolveCandidateModel(
   if (exact) {
     return { model: exact.slug, exactModelMatch: true, catalogConfirmed: true };
   }
-  if (requireExactModel && slug.length > 0 && !GENERIC_MODEL_ALIASES.has(slug)) {
+  if (requireExactModel && isModelUnavailableOnProvider(provider, slug)) {
     return null;
   }
   const fallback =
@@ -315,7 +314,7 @@ function resolveCandidateModel(
 }
 
 function candidateRemainingScore(provider: ServerProvider, now: number, model: string): number {
-  if (isProviderRateLimited(provider, now)) return 0;
+  if (isProviderRateLimited(provider, now, model)) return 0;
   const limits = provider.usageLimits;
   if (!limits || limits.unavailable !== undefined || limits.windows.length === 0) {
     // Unknown quota (e.g. API key or not yet probed): prefer clearly healthy known accounts, beat near-empty ones.
@@ -337,7 +336,13 @@ export function selectAutoSwitchSiblingAccount(
   const current = input.providers.find((entry) => entry.instanceId === input.currentInstanceId);
   if (!current || !isAutoSwitchableDriver(current.driver)) return null;
 
-  const requireExactModel = input.requireExactModel === true;
+  const requestedModel =
+    current.driver === "antigravity"
+      ? (resolveUsageLimitModelSlug(current, input.model) ?? input.model)
+      : input.model;
+  const requireExactModel =
+    input.requireExactModel === true ||
+    (current.driver === "antigravity" && antigravityQuotaPool(requestedModel) !== undefined);
   const defaultId = defaultInstanceIdForDriver(current.driver);
   const candidates: Array<{
     readonly provider: ServerProvider;
@@ -375,7 +380,7 @@ export function selectAutoSwitchSiblingAccount(
     ) {
       continue;
     }
-    const resolved = resolveCandidateModel(candidate, input.model, requireExactModel);
+    const resolved = resolveCandidateModel(candidate, requestedModel, requireExactModel);
     if (resolved === null) continue;
     if (exhaustedUsageWindow(candidate, input.now, resolved.model) !== undefined) continue;
 
@@ -430,24 +435,45 @@ export function resolveNewThreadModelSelectionWithAutoSwitch(input: {
     const window = exhaustedUsageWindow(provider, input.now, selection.model);
     const modelUnavailable = isModelUnavailableOnProvider(provider, selection.model);
     if (provider && (window || modelUnavailable)) {
-      const sibling = selectAutoSwitchSiblingAccount({
-        currentInstanceId: selection.instanceId,
-        model: selection.model,
-        providers: input.providers,
-        now: input.now,
-        settings: input.settings,
-        projectId: input.projectId ?? null,
-        requireExactModel: modelUnavailable && !window,
-      });
-      if (sibling) {
-        return {
-          selection: {
-            ...selection,
-            instanceId: sibling.instanceId,
-            model: sibling.model,
-          },
-          fallback: { provider, resetsAt: window?.resetsAt ?? null },
-        };
+      const switchAccount = (target: ModelSelection) => {
+        const sibling = selectAutoSwitchSiblingAccount({
+          currentInstanceId: target.instanceId,
+          model: target.model,
+          providers: input.providers,
+          now: input.now,
+          settings: input.settings,
+          projectId: input.projectId ?? null,
+          requireExactModel: modelUnavailable && !window,
+        });
+        return (
+          sibling && {
+            selection: { ...target, instanceId: sibling.instanceId, model: sibling.model },
+            fallback: { provider, resetsAt: window?.resetsAt ?? null },
+          }
+        );
+      };
+      const primary = switchAccount(selection);
+      if (primary) return primary;
+
+      const secondary = input.fallbackSelection;
+      const secondaryProvider = secondary
+        ? input.providers.find(
+            (entry) => entry.instanceId === secondary.instanceId && entry.driver === "antigravity",
+          )
+        : undefined;
+      if (
+        window &&
+        provider.driver === "antigravity" &&
+        secondary &&
+        secondaryProvider &&
+        input.settings.fallbackModelAccountMode === "auto" &&
+        differentAntigravityQuotaPools(
+          resolveUsageLimitModelSlug(provider, selection.model),
+          resolveUsageLimitModelSlug(secondaryProvider, secondary.model),
+        )
+      ) {
+        const direct = resolveNewThreadModelSelection(input);
+        return direct.fallback ? direct : (switchAccount(secondary) ?? direct);
       }
     }
   }

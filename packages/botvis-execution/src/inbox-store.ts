@@ -1532,6 +1532,49 @@ export class InboxStore {
     return rows.map((r) => this.rowToConversationMessage(r)).reverse();
   }
 
+  listRecentConversationMessageCards(conversationId: string, limit: number) {
+    const rows = this.db
+      .prepare(
+        "SELECT id, run_id, metadata FROM conversation_messages WHERE conversation_id = ? ORDER BY sequence DESC LIMIT ?",
+      )
+      .all(conversationId, limit);
+    const cards: Pick<ConversationMessage, "id" | "runId" | "metadata">[] = [];
+    for (const row of rows) {
+      const meta = parseJson<Record<string, unknown> | null>(row.metadata, null);
+      if (!meta) continue;
+      const {
+        hostMessageId,
+        choiceCard,
+        projectAction,
+        quickCommandProposal,
+        kind,
+        suggestedDirections,
+        locale,
+      } = meta;
+      // Host IDs can link a card in turnEnrichments even when the message has no card of its own.
+      if (
+        !hostMessageId &&
+        !choiceCard &&
+        !projectAction &&
+        !quickCommandProposal &&
+        kind !== "bot_onboarding"
+      )
+        continue;
+      cards.push({
+        id: String(row.id),
+        runId: row.run_id ? String(row.run_id) : null,
+        metadata: {
+          hostMessageId,
+          choiceCard,
+          projectAction,
+          quickCommandProposal,
+          ...(kind === "bot_onboarding" ? { kind, suggestedDirections, locale } : {}),
+        },
+      });
+    }
+    return cards.reverse();
+  }
+
   /**
    * Fetches the latest visible message preview per conversation using the `(conversation_id, sequence)`
    * index without loading full message bodies or parsing JSON metadata.

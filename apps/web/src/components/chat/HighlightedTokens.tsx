@@ -1,15 +1,23 @@
 import { use, type CSSProperties } from "react";
 
-import {
-  withEmbeddedScripts,
-  type EmbeddedScript,
-  type SyntaxToken,
+import type {
+  EmbeddedScript,
+  SyntaxToken,
 } from "@t3tools/client-runtime/work-log/embedded-scripts";
 
 import { resolveDiffThemeName } from "../../lib/diffRendering";
 import { getSyntaxHighlighterPromise } from "../../lib/syntaxHighlighting";
 
 const NO_EMBEDDED_SCRIPTS: ReadonlyArray<EmbeddedScript> = [];
+
+let embeddedScriptsModulePromise: Promise<
+  typeof import("@t3tools/client-runtime/work-log/embedded-scripts")
+> | null = null;
+
+function getEmbeddedScriptsModulePromise() {
+  embeddedScriptsModulePromise ??= import("@t3tools/client-runtime/work-log/embedded-scripts");
+  return embeddedScriptsModulePromise;
+}
 
 function syntaxTokenStyle(token: SyntaxToken): CSSProperties {
   const fontStyle = token.fontStyle ?? 0;
@@ -37,12 +45,16 @@ export function HighlightedTokens({
 }) {
   const highlighter = use(getSyntaxHighlighterPromise(language));
   for (const script of embedded) use(getSyntaxHighlighterPromise(script.language));
+  const embeddedScriptsModule = embedded.length > 0 ? use(getEmbeddedScriptsModulePromise()) : null;
   const themeName = resolveDiffThemeName(theme);
   const tokenize = (text: string, lang: string) =>
     highlighter.codeToTokens(text, { lang, theme: themeName }).tokens;
+  const baseTokens = tokenize(code, language);
   const lines = keyedLines(
     code,
-    withEmbeddedScripts(code, tokenize(code, language), embedded, tokenize),
+    embeddedScriptsModule !== null
+      ? embeddedScriptsModule.withEmbeddedScripts(code, baseTokens, embedded, tokenize)
+      : baseTokens,
   );
 
   // The compiler requires JSX to recognize this component; `use` alone does not suffice.

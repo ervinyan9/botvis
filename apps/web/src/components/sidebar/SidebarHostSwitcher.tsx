@@ -21,7 +21,7 @@ import {
   SmartphoneIcon,
   Trash2Icon,
 } from "lucide-react";
-import { memo, useState } from "react";
+import { lazy, memo, Suspense, useState } from "react";
 
 import { useSidebarCompact } from "~/adaptiveSidebar/adaptiveSidebar";
 import { isDesktopLocalConnectionTarget } from "~/connection/desktopLocal";
@@ -44,8 +44,13 @@ import {
   connectionPhasePingClassName,
 } from "../ConnectionStatusDot";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
-import { AddEnvironmentDialog } from "../settings/AddEnvironmentDialog";
 import { resolveRelayApiUrl } from "../settings/RemoteRelayCard.logic";
+
+const AddEnvironmentDialog = lazy(() =>
+  import("../settings/AddEnvironmentDialog").then((module) => ({
+    default: module.AddEnvironmentDialog,
+  })),
+);
 import {
   AlertDialog,
   AlertDialogClose,
@@ -241,15 +246,25 @@ export const SidebarHostSwitcher = memo(function SidebarHostSwitcher() {
           },
         );
         if (!response.ok) {
-          throw new Error(`HTTP ${response.status}`);
+          setRevokingDeviceId(null);
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: gt("移除设备连接失败"),
+              description: `HTTP ${response.status}`,
+            }),
+          );
+          return;
         }
         await fetchGatewayDevices();
       }
+      setRevokingDeviceId(null);
       toastManager.add({
         type: "success",
         title: gt("已移除设备连接：{label}", { label: device.label }),
       });
     } catch (error) {
+      setRevokingDeviceId(null);
       toastManager.add(
         stackedThreadToast({
           type: "error",
@@ -257,8 +272,6 @@ export const SidebarHostSwitcher = memo(function SidebarHostSwitcher() {
           description: error instanceof Error ? error.message : gt("请稍后重试"),
         }),
       );
-    } finally {
-      setRevokingDeviceId(null);
     }
   };
 
@@ -609,16 +622,20 @@ export const SidebarHostSwitcher = memo(function SidebarHostSwitcher() {
         </AlertDialogPopup>
       </AlertDialog>
 
-      <AddEnvironmentDialog
-        open={addDialogOpen}
-        routeTarget={null}
-        error={addDialogError}
-        savedEnvironments={savedEnvironments}
-        onOpenChange={setAddDialogOpen}
-        onErrorChange={setAddDialogError}
-        onOpenRelaySettings={handleOpenRelaySettings}
-        showTrigger={false}
-      />
+      {addDialogOpen ? (
+        <Suspense fallback={null}>
+          <AddEnvironmentDialog
+            open={addDialogOpen}
+            routeTarget={null}
+            error={addDialogError}
+            savedEnvironments={savedEnvironments}
+            onOpenChange={setAddDialogOpen}
+            onErrorChange={setAddDialogError}
+            onOpenRelaySettings={handleOpenRelaySettings}
+            showTrigger={false}
+          />
+        </Suspense>
+      ) : null}
     </div>
   );
 });

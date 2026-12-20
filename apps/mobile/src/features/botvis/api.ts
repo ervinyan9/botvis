@@ -27,15 +27,24 @@ import {
   updateDemoBotSidebarPreferences,
   updateDemoSchedule,
 } from "./demoWorkspace";
+import {
+  normalizeChoiceCard,
+  normalizeProjectActionProposal,
+  normalizeQuickCommandProposal,
+} from "./threadContext.logic";
 import type {
   BotApprovalRequest,
   BotBatchTaskAction,
+  BotConversationMessage,
   BotInboxProposalDecision,
   BotInboxTask,
   BotMemoryPolicy,
+  BotMemoryProposal,
   BotProfile,
   BotProjectsResponse,
   BotProjectScope,
+  BotQuickCommandProposal,
+  BotQuickCommandProposalItem,
   BotResolveInboxProposalResponse,
   BotRosterItem,
   BotSidebarLayout,
@@ -45,9 +54,13 @@ import type {
   BotTaskLinkedProject,
   BotTaskRun,
   BotTaskTimelineEntry,
+  BotThreadContextResponse,
+  BotThreadTurnEnrichment,
   Conversation,
   EnsureConversationThreadResponse,
   ProjectInstance,
+  ResolveThreadProjectActionInput,
+  ResolveThreadProjectActionResponse,
   Schedule,
   ScheduleOccurrence,
   TaskStatus,
@@ -488,7 +501,11 @@ export const botvisMobileApi = {
   async markBotRead(
     environmentId: EnvironmentId,
     botId: string,
-    opts?: { readonly readAt?: string | undefined; readonly unread?: boolean | undefined },
+    opts?: {
+      readonly readAt?: string | undefined;
+      readonly unread?: boolean | undefined;
+      readonly conversationId?: string | undefined;
+    },
   ): Promise<{
     readonly botId: string;
     readonly lastReadAt: string | null;
@@ -507,6 +524,9 @@ export const botvisMobileApi = {
     }
     if (opts?.unread) {
       body.unread = true;
+    }
+    if (opts?.conversationId) {
+      body.conversationId = opts.conversationId;
     }
     const raw = asRecord(
       await requestEnvironmentJson<unknown>(environmentId, {
@@ -1065,6 +1085,228 @@ export const botvisMobileApi = {
       body: {
         decision,
         ...(note ? { note } : {}),
+      },
+    });
+  },
+
+  async getThreadContext(
+    environmentId: EnvironmentId,
+    threadId: string,
+    projectId?: string | null,
+  ): Promise<BotThreadContextResponse> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      return {
+        mode: threadId.startsWith("botvis:") ? "bot" : "project",
+        bot: null,
+        project: null,
+        conversationId: null,
+        tasks: [],
+        approvals: [],
+        memoryProposals: [],
+        quickCommandProposals: [],
+        turnEnrichments: [],
+        legacyMessages: [],
+      };
+    }
+    const raw = asRecord(
+      await requestEnvironmentJson<unknown>(environmentId, {
+        path: withQuery(
+          `${BOTVIS_HTTP_BASE_PATH}/threads/${encodeURIComponent(threadId)}/context`,
+          { projectId: projectId?.trim() || undefined, view: "cards" },
+        ),
+        method: "GET",
+      }),
+    );
+
+    const tasks = unwrapArray<Record<string, unknown>>(raw.tasks ?? [], "tasks").map((item) =>
+      normalizeInboxTask(item),
+    );
+    const approvals = unwrapArray<Record<string, unknown>>(raw.approvals ?? [], "approvals").map(
+      (item) => normalizeApprovalRequest(item),
+    );
+    const memoryProposals: BotMemoryProposal[] = unwrapArray<Record<string, unknown>>(
+      raw.memoryProposals ?? [],
+      "memoryProposals",
+    )
+      .map((item): BotMemoryProposal | null => {
+        const id = typeof item.id === "string" ? item.id.trim() : "";
+        if (!id) return null;
+        const targetScope =
+          item.targetScope === "global" ||
+          item.targetScope === "project" ||
+          item.targetScope === "bot" ||
+          item.targetScope === "skill"
+            ? item.targetScope
+            : "project";
+        const status =
+          item.status === "accepted" || item.status === "rejected" ? item.status : "pending";
+        return {
+          id,
+          botId: typeof item.botId === "string" && item.botId.trim() ? item.botId.trim() : null,
+          targetScope,
+          action: typeof item.action === "string" ? item.action : "create",
+          proposedSummary: typeof item.proposedSummary === "string" ? item.proposedSummary : null,
+          proposedContent: typeof item.proposedContent === "string" ? item.proposedContent : "",
+          status,
+          createdAt: typeof item.createdAt === "string" ? item.createdAt : new Date().toISOString(),
+          updatedAt: typeof item.updatedAt === "string" ? item.updatedAt : undefined,
+        };
+      })
+      .filter((item): item is BotMemoryProposal => item !== null);
+
+    const quickCommandProposals: BotQuickCommandProposal[] = unwrapArray<Record<string, unknown>>(
+      raw.quickCommandProposals ?? [],
+      "quickCommandProposals",
+    )
+      .map((item) => normalizeQuickCommandProposal(item))
+      .filter((item): item is BotQuickCommandProposal => item !== null);
+
+    const turnEnrichments: BotThreadTurnEnrichment[] = unwrapArray<Record<string, unknown>>(
+      raw.turnEnrichments ?? [],
+      "turnEnrichments",
+    )
+      .map((item): BotThreadTurnEnrichment | null => {
+        const messageId = typeof item.messageId === "string" ? item.messageId.trim() : "";
+        if (!messageId) return null;
+        const choiceCard = normalizeChoiceCard(item.choiceCard);
+        const projectAction = normalizeProjectActionProposal(item.projectAction);
+        const quickCommandProposal = normalizeQuickCommandProposal(item.quickCommandProposal);
+        return {
+          threadId: typeof item.threadId === "string" ? item.threadId : threadId,
+          messageId,
+          botId: typeof item.botId === "string" && item.botId.trim() ? item.botId.trim() : null,
+          projectId:
+            typeof item.projectId === "string" && item.projectId.trim()
+              ? item.projectId.trim()
+              : null,
+          ...(choiceCard ? { choiceCard } : {}),
+          ...(projectAction ? { projectAction } : {}),
+          ...(quickCommandProposal ? { quickCommandProposal } : {}),
+          memoryProposalIds: Array.isArray(item.memoryProposalIds)
+            ? item.memoryProposalIds.filter((id): id is string => typeof id === "string")
+            : undefined,
+          dispatchedTaskIds: Array.isArray(item.dispatchedTaskIds)
+            ? item.dispatchedTaskIds.filter((id): id is string => typeof id === "string")
+            : undefined,
+          quickCommandProposalIds: Array.isArray(item.quickCommandProposalIds)
+            ? item.quickCommandProposalIds.filter((id): id is string => typeof id === "string")
+            : undefined,
+          createdAt: typeof item.createdAt === "string" ? item.createdAt : new Date().toISOString(),
+          updatedAt: typeof item.updatedAt === "string" ? item.updatedAt : new Date().toISOString(),
+        };
+      })
+      .filter((item): item is BotThreadTurnEnrichment => item !== null);
+
+    const legacyMessages: BotConversationMessage[] = unwrapArray<Record<string, unknown>>(
+      raw.legacyMessages ?? [],
+      "legacyMessages",
+    )
+      .map((item): BotConversationMessage | null => {
+        const id = typeof item.id === "string" ? item.id.trim() : "";
+        if (!id) return null;
+        return {
+          id,
+          conversationId: typeof item.conversationId === "string" ? item.conversationId : "",
+          senderType: typeof item.senderType === "string" ? item.senderType : "bot",
+          runId: typeof item.runId === "string" ? item.runId : null,
+          metadata:
+            item.metadata && typeof item.metadata === "object" && !Array.isArray(item.metadata)
+              ? (item.metadata as Record<string, unknown>)
+              : undefined,
+          createdAt: typeof item.createdAt === "string" ? item.createdAt : undefined,
+        };
+      })
+      .filter((item): item is BotConversationMessage => item !== null);
+
+    return {
+      mode: raw.mode === "bot" ? "bot" : "project",
+      bot:
+        raw.bot && typeof raw.bot === "object" && !Array.isArray(raw.bot)
+          ? (raw.bot as BotProfile)
+          : null,
+      project:
+        raw.project && typeof raw.project === "object" && !Array.isArray(raw.project)
+          ? (raw.project as ProjectInstance)
+          : null,
+      conversationId: typeof raw.conversationId === "string" ? raw.conversationId : null,
+      tasks,
+      approvals,
+      memoryProposals,
+      quickCommandProposals,
+      turnEnrichments,
+      legacyMessages,
+    };
+  },
+
+  async resolveThreadProjectAction(
+    environmentId: EnvironmentId,
+    threadId: string,
+    input: ResolveThreadProjectActionInput,
+  ): Promise<ResolveThreadProjectActionResponse> {
+    const raw = asRecord(
+      await requestEnvironmentJson<unknown>(environmentId, {
+        path: `${BOTVIS_HTTP_BASE_PATH}/threads/${encodeURIComponent(threadId)}/project-action`,
+        method: "POST",
+        body: {
+          messageId: input.messageId,
+          decision: input.decision,
+          ...(input.projectIds !== undefined ? { projectIds: [...input.projectIds] } : {}),
+          ...(input.executionMode !== undefined ? { executionMode: input.executionMode } : {}),
+        },
+      }),
+    );
+    const taskRaw =
+      raw.task && typeof raw.task === "object" && !Array.isArray(raw.task)
+        ? (raw.task as Record<string, unknown>)
+        : null;
+    const childTasks = unwrapArray<Record<string, unknown>>(raw.childTasks ?? [], "childTasks").map(
+      (item) => normalizeInboxTask(item),
+    );
+    return {
+      enrichment:
+        raw.enrichment && typeof raw.enrichment === "object" && !Array.isArray(raw.enrichment)
+          ? (raw.enrichment as BotThreadTurnEnrichment)
+          : null,
+      task: taskRaw ? normalizeInboxTask(taskRaw) : null,
+      childTasks,
+    };
+  },
+
+  async resolveMemoryProposal(
+    environmentId: EnvironmentId,
+    proposal: Pick<BotMemoryProposal, "id" | "botId">,
+    decision: "accept" | "reject",
+  ): Promise<void> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      return;
+    }
+    const path = proposal.botId
+      ? `${BOTVIS_HTTP_BASE_PATH}/bots/${encodeURIComponent(proposal.botId)}/memory-proposals/${encodeURIComponent(proposal.id)}/resolve`
+      : `${BOTVIS_HTTP_BASE_PATH}/memory-proposals/${encodeURIComponent(proposal.id)}/resolve`;
+    await requestEnvironmentJson<unknown>(environmentId, {
+      path,
+      method: "POST",
+      body: { decision },
+    });
+  },
+
+  async resolveQuickCommandProposal(
+    environmentId: EnvironmentId,
+    proposalId: string,
+    input: {
+      readonly decision: "accept" | "reject";
+      readonly items?: ReadonlyArray<BotQuickCommandProposalItem> | undefined;
+    },
+  ): Promise<void> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      return;
+    }
+    await requestEnvironmentJson<unknown>(environmentId, {
+      path: `${BOTVIS_HTTP_BASE_PATH}/quick-command-proposals/${encodeURIComponent(proposalId)}/resolve`,
+      method: "POST",
+      body: {
+        decision: input.decision,
+        ...(input.items ? { items: [...input.items] } : {}),
       },
     });
   },

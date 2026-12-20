@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type { ApprovalRequest, Conversation, DomainEvent, InboxTask } from "@botvis/contracts";
 import type { EnvironmentId } from "@t3tools/contracts";
 
@@ -229,8 +229,20 @@ function emitChange() {
   }
 }
 
+// Include remote events too, even when their thread has no mounted refresh listener.
+let refreshVersion = 0;
+let globalRefreshVersion = 0;
+const environmentVersions = new Map<string, number>();
+export function getBotvisRefreshVersion(environmentId?: EnvironmentId | null) {
+  return environmentId
+    ? (environmentVersions.get(environmentId) ?? globalRefreshVersion)
+    : refreshVersion;
+}
+
 function emitRefresh(environmentKey?: string | null) {
+  refreshVersion += 1;
   if (environmentKey) {
+    environmentVersions.set(environmentKey, refreshVersion);
     const scoped = environmentRefreshListeners.get(environmentKey);
     if (scoped) {
       for (const listener of scoped) {
@@ -238,6 +250,8 @@ function emitRefresh(environmentKey?: string | null) {
       }
     }
   } else {
+    globalRefreshVersion = refreshVersion;
+    environmentVersions.clear();
     for (const scoped of environmentRefreshListeners.values()) {
       for (const listener of scoped) {
         listener();
@@ -897,7 +911,8 @@ export function useBotvisStore(): BotvisUiStoreState {
  * When `environmentId` is supplied, subscribes to that specific environment's SSE stream.
  */
 export function useBotvisRefreshEffect(
-  loader: () => Promise<void>,
+  /** `mount` runs once per (re)subscription, so a loader may reuse data it fetched a moment ago. */
+  loader: (reason: "mount" | "event") => Promise<void>,
   environmentId?: EnvironmentId | null,
 ) {
   const scopedBaseUrl = useEnvironmentHttpBaseUrl(environmentId ?? null);
@@ -905,16 +920,16 @@ export function useBotvisRefreshEffect(
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to external Botvis SSE refresh events while mounted
   useEffect(() => {
     let active = true;
-    const run = () => {
+    const run = (reason: "mount" | "event") => () => {
       if (!active) return;
-      void loader();
+      void loader(reason);
     };
-    queueMicrotask(run);
+    queueMicrotask(run("mount"));
     const releaseStream =
       environmentId && scopedBaseUrl !== null
         ? retainEventStream(environmentId, scopedBaseUrl)
         : null;
-    const unsubscribe = subscribeBotvisRefresh(run, environmentId);
+    const unsubscribe = subscribeBotvisRefresh(run("event"), environmentId);
     return () => {
       active = false;
       unsubscribe();
@@ -923,40 +938,71 @@ export function useBotvisRefreshEffect(
   }, [environmentId, loader, scopedBaseUrl]);
 }
 
-/**
- * Connects to `/api/extensions/botvis.core/events/stream` while mounted and
- * refreshes shared sidebar badge counts on mount and SSE events.
- */
-export function useBotvisLiveSync() {
-  const activeEnvironmentId = useBotvisEnvironmentId();
-  const baseUrl = useBotvisBaseUrl(activeEnvironmentId);
-  const api = useBotvisApi(activeEnvironmentId);
-  const state = useBotvisStore();
-  const syncGenerationRef = useRef(0);
+// Share only reads started by the same mount or event. A later refresh never waits for stale data.
+export function batchBotvisReads<
+  Api extends Pick<BotvisApiClient, "baseUrl">,
+  Args extends string[],
+  Result,
+>(read: (api: Api, environmentId: EnvironmentId | null, ...args: Args) => Promise<Result>) {
+  const pending = new Map<string, Promise<Result>>();
+  return (api: Api, environmentId: EnvironmentId | null, ...args: Args) => {
+    const key = JSON.stringify([
+      environmentId,
+      api.baseUrl,
+      getBotvisRefreshVersion(environmentId),
+      ...args,
+    ]);
+    const existing = pending.get(key);
+    if (existing) return existing;
+    const request = read(api, environmentId, ...args);
+    pending.set(key, request);
+    queueMicrotask(() => pending.delete(key));
+    return request;
+  };
+}
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resets environment-scoped state and retains SSE stream for the active host
-  useEffect(() => {
-    syncGenerationRef.current += 1;
-    resetBotvisForEnvironmentSwitch(activeEnvironmentId);
-    const release = retainEventStream(activeEnvironmentId, baseUrl, { trackGlobalStatus: true });
-    return () => {
-      release();
-    };
-  }, [activeEnvironmentId, baseUrl]);
+type ReadApi<K extends keyof BotvisApiClient> = Pick<BotvisApiClient, "baseUrl" | K>;
 
-  const refreshBadges = useCallback(async () => {
-    const generation = syncGenerationRef.current;
+export const readWorkspaceBots = batchBotvisReads((api: ReadApi<"listBots">) => api.listBots());
+export const readWorkspaceProjects = batchBotvisReads((api: ReadApi<"searchProjects">) =>
+  api.searchProjects(),
+);
+export const readWorkspaceSchedules = batchBotvisReads((api: ReadApi<"listSchedules">) =>
+  api.listSchedules(),
+);
+export const readBotProjects = batchBotvisReads(
+  (api: ReadApi<"getBotProjects">, _env, botId: string) => api.getBotProjects(botId),
+);
+export const readBotSchedules = batchBotvisReads(
+  (api: ReadApi<"listBotSchedules">, _env, botId: string) => api.listBotSchedules(botId),
+);
+
+type WorkspaceApi = ReadApi<
+  "listInboxTasks" | "listRootGroups" | "listBots" | "listConversationsWithMeta"
+>;
+
+export const loadBotvisWorkspaceLists = batchBotvisReads(
+  async (api: WorkspaceApi, environmentId) => {
+    const [inbox, rootGroups, bots, conversations] = await Promise.all([
+      api.listInboxTasks().catch(() => null),
+      api.listRootGroups().catch(() => null),
+      readWorkspaceBots(api, environmentId).catch(() => null),
+      api.listConversationsWithMeta().catch(() => null),
+    ]);
+    return { inbox, rootGroups, bots, conversations };
+  },
+);
+
+function startBadgeSync(api: BotvisApiClient, environmentId: EnvironmentId | null) {
+  let generation = 0;
+  const refreshBadges = async () => {
+    const current = ++generation;
     try {
-      const [inbox, approvals, rootGroups, bots, conversations] = await Promise.all([
-        api.listInboxTasks().catch(() => null),
+      const [{ inbox, rootGroups, bots, conversations }, approvals] = await Promise.all([
+        loadBotvisWorkspaceLists(api, environmentId),
         api.listApprovals("pending").catch(() => null),
-        api.listRootGroups().catch(() => null),
-        api.listBots().catch(() => null),
-        api.listConversations().catch(() => null),
       ]);
-      if (syncGenerationRef.current !== generation) {
-        return;
-      }
+      if (current !== generation) return;
       let pendingCandidates = 0;
       if (rootGroups && rootGroups.length > 0) {
         const candidateLists = await Promise.all(
@@ -964,7 +1010,7 @@ export function useBotvisLiveSync() {
             .slice(0, 6)
             .map((group) => api.listRootGroupCandidates(group.id, "pending").catch(() => [])),
         );
-        if (syncGenerationRef.current !== generation) {
+        if (current !== generation) {
           return;
         }
         for (const list of candidateLists) {
@@ -980,7 +1026,7 @@ export function useBotvisLiveSync() {
         syncBotvisBots(bots);
       }
       if (conversations !== null) {
-        syncBotvisConversations(conversations);
+        syncBotvisConversations(conversations.conversations);
       }
       if (inbox !== null || approvals !== null) {
         syncBotvisInboxSnapshot({
@@ -1012,9 +1058,56 @@ export function useBotvisLiveSync() {
     } catch {
       // Control plane may still be booting.
     }
-  }, [api]);
+  };
+  const unsubscribe = subscribeBotvisRefresh(() => void refreshBadges());
+  queueMicrotask(() => {
+    if (generation === 0) void refreshBadges();
+  });
+  return () => {
+    generation++;
+    unsubscribe();
+  };
+}
 
-  useBotvisRefreshEffect(refreshBadges);
+// Hosted shells can mount without the root coordinator. Keep one badge sync until the last consumer leaves.
+let badgeSync: {
+  readonly environmentId: EnvironmentId | null;
+  readonly baseUrl: string;
+  readonly stop: () => void;
+  users: number;
+} | null = null;
 
-  return { ...state, refreshBadges };
+export function useBotvisLiveSync() {
+  const environmentId = useBotvisEnvironmentId();
+  const api = useBotvisApi(environmentId);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retain the host event stream and refresh badge data while a shell is mounted
+  useEffect(() => {
+    resetBotvisForEnvironmentSwitch(environmentId);
+    if (
+      !badgeSync ||
+      badgeSync.environmentId !== environmentId ||
+      badgeSync.baseUrl !== api.baseUrl
+    ) {
+      badgeSync?.stop();
+      const release = retainEventStream(environmentId, api.baseUrl, { trackGlobalStatus: true });
+      const unsubscribe = startBadgeSync(api, environmentId);
+      badgeSync = {
+        environmentId,
+        baseUrl: api.baseUrl,
+        users: 0,
+        stop: () => {
+          unsubscribe();
+          release();
+        },
+      };
+    }
+    const sync = badgeSync;
+    sync.users++;
+    return () => {
+      if (--sync.users === 0 && badgeSync === sync) {
+        sync.stop();
+        badgeSync = null;
+      }
+    };
+  }, [api, environmentId]);
 }

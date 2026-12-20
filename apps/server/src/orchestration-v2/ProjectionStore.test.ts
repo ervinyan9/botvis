@@ -5362,6 +5362,26 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       });
       assert.isTrue(runlessPage.hasMoreHistory);
       assert.isNotNull(runlessPage.historyCursor);
+      const mobilePolicy = { ...THREAD_HISTORY_PAGE_POLICY, maxTurnItems: 80, maxUserTurns: 3 };
+      const mobileWindow = yield* projectionStore.getThreadSnapshotWindow(threadId, {
+        rowLimit: sqlPageLimit,
+        userTurnLimit: mobilePolicy.maxUserTurns,
+        turnItemLimit: mobilePolicy.maxTurnItems,
+        deferWork: true,
+      });
+      assert.lengthOf(mobileWindow.projection.turnItems, mobilePolicy.maxTurnItems + 2);
+      const mobilePage = buildBoundedThreadProjection({ ...mobileWindow, policy: mobilePolicy });
+      const referencePage = buildBoundedThreadProjection({
+        ...runlessWindow,
+        policy: mobilePolicy,
+      });
+      assert.deepEqual(
+        mobilePage.projection.visibleTurnItems.map((row) => row.sourceItemId),
+        referencePage.projection.visibleTurnItems.map((row) => row.sourceItemId),
+      );
+      assert.isNotNull(mobilePage.historyCursor);
+      const preceding = yield* historyPage(threadId, mobilePage.historyCursor!);
+      assert.strictEqual(preceding.items.at(-1)?.item.ordinal, 920);
       // Limits SQLite reads differently from `tailRows` skip the tail bound and match main.
       const windowOrdinalCount = (rowLimit: number) =>
         projectionStore

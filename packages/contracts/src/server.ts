@@ -315,6 +315,12 @@ export const ServerProvider = Schema.Struct({
   usageLimits: Schema.optional(ServerProviderUsageLimits),
   /** Runtime rate-limit cooldown observed by the server after a usage-limit or capacity failure. */
   rateLimitedUntil: Schema.optionalKey(IsoDateTime),
+  rateLimitedUntilByPool: Schema.optionalKey(
+    Schema.Struct({
+      gemini: Schema.optionalKey(IsoDateTime),
+      "3p": Schema.optionalKey(IsoDateTime),
+    }),
+  ),
   versionAdvisory: Schema.optionalKey(ServerProviderVersionAdvisory),
   compatibilityAdvisory: Schema.optionalKey(ServerProviderCompatibilityAdvisory),
   updateState: Schema.optionalKey(ServerProviderUpdateState),

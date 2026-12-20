@@ -2,10 +2,8 @@ import {
   getPromptControlledTraits,
   getTraitSelectChange,
 } from "@t3tools/client-runtime/model-traits";
-import { T, useGT, useLocale, useMessages } from "gt-react-native";
+import { useGT, useLocale, useMessages } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
-import { createV5StackNavigator as createNativeStackNavigator } from "../../native/createV5StackNavigator";
-import { useSheetStackOptions } from "../layout/nested-stacks";
 import {
   AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
@@ -33,12 +31,7 @@ import {
   getProviderOptionCurrentLabel,
   getProviderOptionCurrentValue,
 } from "@t3tools/shared/model";
-import {
-  useNavigation,
-  useRoute,
-  type RouteProp,
-  type StaticScreenProps,
-} from "@react-navigation/native";
+import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { type NativeStackNavigationProp } from "@react-navigation/native-stack";
 import * as Haptics from "expo-haptics";
 import { AsyncResult } from "effect/reactivity";
@@ -51,8 +44,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Pressable, ScrollView, View } from "react-native";
-import { READABLE_WIDTH_STYLE, ROW_MIN_HEIGHT } from "../../components/ui/listMetrics";
+import { Platform, Pressable, ScrollView, TextInput, View } from "react-native";
+import { ROW_MIN_HEIGHT } from "../../components/ui/listMetrics";
 import { RefreshControl } from "../../components/ui/RefreshControl";
 import Animated, {
   FadeIn,
@@ -64,9 +57,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
-import { AppBar } from "../../components/ui/AppBar";
 import { ProviderIcon } from "../../components/ProviderIcon";
-import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
 import { cn } from "../../lib/cn";
 import { useNowMinuteMs } from "../../lib/clock";
 import { useReduceMotionEnabled } from "../../lib/appState";
@@ -79,8 +70,10 @@ import {
   withStoredThreadModelOptions,
 } from "../../lib/modelOptions";
 import { groupModelsBySubProvider } from "@t3tools/client-runtime/providerSubProviders";
-import { applyProviderOptionSelection } from "../../lib/providerOptions";
-import { resolveProviderOptionDescriptors } from "../../lib/providerOptions";
+import {
+  applyProviderOptionSelection,
+  resolveProviderOptionDescriptors,
+} from "../../lib/providerOptions";
 import {
   rememberModelOptions,
   withRememberedModelOptions,
@@ -110,13 +103,10 @@ import { useEnvironmentScope } from "../../state/session";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useNewTaskFlow } from "./new-task-flow-provider";
-import { ScreenContent } from "../../components/ui/ScreenContent";
 import {
   createProviderCatalogRefreshRunner,
   providerCatalogRefreshError,
 } from "./provider-catalog-refresh";
-import { useSearchToolbarInset } from "../../components/ui/useBarInset";
-import type { AppBarSearch } from "../../components/ui/AppBar";
 import { ModelRow, ChoiceRow } from "./ThreadSettingsRows";
 import {
   compatibleRuntimeModeForChoices,
@@ -128,177 +118,54 @@ import {
 import {
   FAVORITES_AGENT_KEY,
   agentSupportsAutoSwitch,
-  canCommitPendingModel,
   favoritesFirst,
-  findMatchingModelInAccount,
+  filterAgentAccounts,
   groupProviderGroupsByAgent,
   modelFavoriteKey,
   modelMatchesCatalogQuery,
-  pendingModelAfterPress,
   providerSectionIsCollapsed,
   resolveActiveAccountForAgent,
   resolveActiveAgentKey,
   resolveAutoSwitchAccountForAgent,
+  resolveImmediateModelSelection,
+  resolveTargetModelForAccountSwitch,
+  splitFooterOptionDescriptors,
   type AgentAccountEntry,
   type AgentGroup,
 } from "./thread-settings-sheet-state";
 import { formatProviderUpdateRequiredNotice } from "@t3tools/client-runtime/providerUpdateRequiredModels";
 import type { MessageResolver } from "../../i18n/messages";
 
-/** Keep measured size changes stable; let catalog mutations return underflowing filtered lists to the top. */
 const THREAD_SETTINGS_MAINTAIN_VISIBLE_CONTENT_POSITION = {
   data: false,
   size: true,
 } as const;
-const THREAD_SETTINGS_CATALOG_LAYOUT_TRANSITION = LinearTransition.duration(180);
-const THREAD_SETTINGS_CATALOG_ENTER_TRANSITION = FadeIn.duration(140);
-const THREAD_SETTINGS_CATALOG_EXIT_TRANSITION = FadeOut.duration(120);
-const THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION = LinearTransition.duration(180);
-const THREAD_SETTINGS_OPTION_ENTER_TRANSITION = FadeIn.duration(140);
-const THREAD_SETTINGS_OPTION_EXIT_TRANSITION = FadeOut.duration(100);
+const THREAD_SETTINGS_CATALOG_LAYOUT_TRANSITION = LinearTransition.duration(160);
+const THREAD_SETTINGS_CATALOG_ENTER_TRANSITION = FadeIn.duration(120);
+const THREAD_SETTINGS_CATALOG_EXIT_TRANSITION = FadeOut.duration(100);
+const ACCOUNT_FILTER_THRESHOLD = 6;
 const EMPTY_MODEL_FAVORITES: ReadonlyArray<{
   readonly provider: ProviderInstanceId;
   readonly model: string;
 }> = [];
 // Servers that predate `migrateModelPreferences` drop it and keep reporting null favorites.
 const attemptedMigrationGenerations = new Map<EnvironmentId, number>();
-function ProviderHeader(props: {
-  readonly driver: string | undefined;
-  readonly iconUrl: string | undefined;
-  readonly label: string;
-  /** A backend inside a provider's section, such as one of fx's: no icon. */
-  readonly nested?: boolean;
-  /** Why the section has no usable models, such as a signed-out backend. */
-  readonly detail?: string | undefined;
-  readonly collapsible: boolean;
-  readonly collapsed: boolean;
-  readonly modelCount: number;
-  readonly onToggle: () => void;
-}) {
-  const gt = useGT();
-  const content = (
-    <>
-      {props.nested ? null : (
-        <ProviderIcon iconUrl={props.iconUrl} provider={props.driver} size={15} />
-      )}
-      {props.detail ? (
-        <View className="min-w-0 flex-1 py-1">
-          <Text className="text-sm font-t3-medium text-foreground-muted">{props.label}</Text>
-          <Text className="text-xs text-foreground-muted">{props.detail}</Text>
-        </View>
-      ) : (
-        <Text className="text-sm font-t3-medium text-foreground-muted">{props.label}</Text>
-      )}
-      {props.collapsible ? (
-        <>
-          <View className="flex-1" />
-          {props.collapsed ? (
-            <Text className="text-2xs font-t3-medium text-foreground-muted">
-              {props.modelCount}
-            </Text>
-          ) : null}
-          <SymbolView
-            name={props.collapsed ? "chevron.down" : "chevron.up"}
-            size={12}
-            tintColorClassName="accent-icon-subtle"
-            type="monochrome"
-          />
-        </>
-      ) : null}
-    </>
-  );
 
-  if (props.collapsible) {
-    return (
-      <Pressable
-        accessibilityLabel={gt(
-          "{provider}, {count, plural, one {{count} model} other {{count} models}}",
-          {
-            provider: props.label,
-            count: props.modelCount,
-          },
-        )}
-        accessibilityRole="button"
-        accessibilityState={{ expanded: !props.collapsed }}
-        className="mx-4 mt-1 flex-row items-center gap-2 rounded-xl px-1 pt-2 active:opacity-60"
-        style={{ minHeight: ROW_MIN_HEIGHT.control }}
-        onPress={props.onToggle}
-      >
-        {content}
-      </Pressable>
-    );
-  }
+const POPOVER_ELEVATION_STYLE = Platform.select({
+  ios: {
+    shadowColor: "#000000",
+    shadowOpacity: 0.16,
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: 6 },
+  },
+  android: { elevation: 8 },
+  default: {},
+});
 
-  return (
-    <View
-      accessibilityRole="header"
-      className={cn("mx-4 min-h-9 flex-row items-center gap-2 px-1 pt-1", props.nested && "mt-1")}
-    >
-      {content}
-    </View>
-  );
-}
-
-function DisclosureRow(props: {
-  readonly label: string;
-  readonly value: string | undefined;
-  readonly onPress: () => void;
-  readonly isLast?: boolean;
-}) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      onPress={props.onPress}
-      className={cn(
-        "flex-row items-center gap-2 bg-grouped-card px-4 py-2 active:bg-subtle",
-        !props.isLast && "border-b border-border-subtle",
-      )}
-      style={{ minHeight: ROW_MIN_HEIGHT.item }}
-    >
-      <Text className="text-sm font-t3-medium text-foreground">{props.label}</Text>
-      <View className="flex-1" />
-      {props.value ? (
-        <Text className="text-sm text-foreground-muted" numberOfLines={1}>
-          {props.value}
-        </Text>
-      ) : null}
-      <SymbolView
-        name="chevron.right"
-        size={12}
-        tintColorClassName="accent-icon-subtle"
-        type="monochrome"
-      />
-    </Pressable>
-  );
-}
-
-function SwitchRow(props: {
-  readonly label: string;
-  readonly value: boolean;
-  readonly onValueChange: (value: boolean) => void;
-  readonly isLast?: boolean;
-}) {
-  return (
-    <View
-      className={cn(
-        "min-h-11 flex-row items-center justify-between bg-grouped-card px-4 py-1",
-        !props.isLast && "border-b border-border-subtle",
-      )}
-    >
-      <Text className="text-sm font-t3-medium text-foreground">{props.label}</Text>
-      <ThemedSwitch
-        accessibilityLabel={props.label}
-        onValueChange={props.onValueChange}
-        value={props.value}
-      />
-    </View>
-  );
-}
-
-type ThreadSettingsSubmenuPage =
-  | { readonly kind: "descriptor"; readonly id: string }
+type FooterPopoverState =
   | { readonly kind: "runtime" }
-  | { readonly kind: "account"; readonly agentKey: string };
+  | { readonly kind: "descriptor"; readonly id: string }
+  | null;
 
 type ThreadSettingsSessionProps = {
   readonly environmentId: EnvironmentId | null;
@@ -317,6 +184,8 @@ type ThreadSettingsSessionProps = {
   readonly onUpdateOptionSelections: (selections: ReadonlyArray<ProviderOptionSelection>) => void;
   readonly runtimeMode: RuntimeMode;
   readonly onUpdateRuntimeMode: (mode: RuntimeMode) => void;
+  readonly initialOpenAccountSwitcher?: boolean;
+  readonly onClose: () => void;
 };
 
 /** The composer draft the sheet edits: the thread's own, or a queued message being edited. */
@@ -324,6 +193,7 @@ export type ExistingThreadSettingsRouteParams = {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly draftKey: string;
+  readonly initialOpenAccountSwitcher?: boolean;
 };
 
 type ThreadSettingsSessionValue = {
@@ -336,7 +206,14 @@ type ThreadSettingsSessionValue = {
   readonly activeAccount: AgentAccountEntry | null;
   readonly autoSwitchEnabled: boolean;
   readonly canWriteSettings: boolean;
+  readonly canRefreshQuota: boolean;
   readonly activeAgentAutoSelected: boolean;
+  readonly accountDropdownOpen: boolean;
+  readonly setAccountDropdownOpen: (open: boolean) => void;
+  readonly accountFilterQuery: string;
+  readonly setAccountFilterQuery: (query: string) => void;
+  readonly footerPopover: FooterPopoverState;
+  readonly setFooterPopover: (next: FooterPopoverState) => void;
   readonly selectAgent: (agentKey: string) => void;
   readonly selectAccount: (agentKey: string, providerKey: string) => void;
   readonly selectAutoAccount: (agentKey: string) => void;
@@ -355,18 +232,15 @@ type ThreadSettingsSessionValue = {
   readonly displayedModelSelection: ModelSelection | null;
   readonly reportedModelSelection: ModelSelection | null;
   readonly providerExpansionOverrides: ReadonlySet<string>;
-  readonly hasLegacyModels: boolean;
-  readonly pendingModel: ModelOption | null;
   readonly searchQuery: string;
   readonly showLegacy: boolean;
   readonly applyOptionChange: (id: string, value: string | boolean) => void;
-  readonly commitPendingModel: () => boolean;
   readonly isApplied: (option: ModelOption) => boolean;
-  readonly isDisplayed: (option: ModelOption) => boolean;
-  readonly pressModel: (option: ModelOption) => void;
+  readonly selectModel: (option: ModelOption) => void;
   readonly setSearchQuery: (query: string) => void;
   readonly setShowLegacy: (showLegacy: boolean) => void;
   readonly toggleProvider: (providerKey: string) => void;
+  readonly onClose: () => void;
   /** The provider whose catalog for this folder the picker keeps fresh. */
   readonly workspaceScan: { readonly instanceId: ProviderInstanceId; readonly cwd: string } | null;
 };
@@ -385,6 +259,9 @@ function ThreadSettingsSessionProvider(
   const settings = config?.settings;
   const autoSwitchEnabled = (settings ?? DEFAULT_SERVER_SETTINGS).autoSwitchProviderAccounts;
   const canWriteSettings = useEnvironmentScope(props.environmentId, AuthSettingsWriteScope);
+  const canRefreshQuota =
+    useEnvironmentScope(props.environmentId, AuthOrchestrationReadScope) &&
+    props.environmentId !== null;
   const connection = useEnvironmentQuery(
     props.environmentId ? environmentCatalog.stateAtom(props.environmentId) : null,
   ).data;
@@ -537,15 +414,40 @@ function ThreadSettingsSessionProvider(
     () => new Map(),
   );
   const [searchQuery, setSearchQuery] = useState("");
+  const [accountDropdownOpen, setAccountDropdownOpenState] = useState(
+    () => props.initialOpenAccountSwitcher === true,
+  );
+  const [accountFilterQuery, setAccountFilterQuery] = useState("");
+  const [footerPopover, setFooterPopoverState] = useState<FooterPopoverState>(null);
   const [providerExpansionOverrides, setProviderExpansionOverrides] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  const [pendingModel, setPendingModel] = useState<ModelOption | null>(null);
-  const [pendingPrompt, setPendingPrompt] = useState<string | null>(null);
-  const displayedPrompt = pendingModel ? (pendingPrompt ?? props.prompt) : props.prompt;
-  const displayedModelSelection = pendingModel?.selection ?? props.selectedModel;
 
-  const agentGroups = groupProviderGroupsByAgent(providerGroups, config, now);
+  const displayedModelSelection = props.selectedModel;
+
+  const setAccountDropdownOpen = (open: boolean) => {
+    setAccountDropdownOpenState(open);
+    if (open) {
+      setFooterPopoverState(null);
+    } else {
+      setAccountFilterQuery("");
+    }
+  };
+
+  const setFooterPopover = (next: FooterPopoverState) => {
+    setFooterPopoverState(next);
+    if (next !== null) {
+      setAccountDropdownOpenState(false);
+      setAccountFilterQuery("");
+    }
+  };
+
+  const agentGroups = groupProviderGroupsByAgent(
+    providerGroups,
+    config,
+    now,
+    displayedModelSelection,
+  );
   const activeAgentKey = resolveActiveAgentKey({
     agentGroups,
     selectedAgentKey,
@@ -569,18 +471,10 @@ function ThreadSettingsSessionProvider(
   const isApplied = (option: ModelOption) =>
     option.selection.instanceId === props.selectedModel?.instanceId &&
     option.selection.model === props.selectedModel.model;
-  const isDisplayed = (option: ModelOption) =>
-    pendingModel ? option.key === pendingModel.key : isApplied(option);
 
-  const displayedDescriptors = pendingModel
-    ? resolveProviderOptionDescriptors({
-        capabilities: pendingModel.capabilities,
-        selections: pendingModel.selection.options,
-      })
-    : props.optionDescriptors;
-  const promptTraits = getPromptControlledTraits(displayedDescriptors, displayedPrompt);
+  const displayedDescriptors = props.optionDescriptors;
+  const promptTraits = getPromptControlledTraits(displayedDescriptors, props.prompt);
   const displayedModel =
-    pendingModel ??
     props.providerGroups.flatMap((group) => group.models).find((option) => isApplied(option)) ??
     null;
   const runtimeModeChoices = withManagedRuntimeModeLimits(
@@ -593,27 +487,6 @@ function ThreadSettingsSessionProvider(
     runtimeModeChoices,
   );
 
-  const hasLegacyModels = props.providerGroups.some((group) =>
-    group.models.some((model) => model.isLegacy),
-  );
-  const commitPendingModel = () => {
-    if (pendingModel) {
-      if (!canCommitPendingModel(pendingModel, props.providerGroups)) {
-        Dialog.alert(
-          gt("Model unavailable"),
-          gt("Set up this provider on web or desktop, or select another model."),
-        );
-        return false;
-      }
-      void Haptics.selectionAsync();
-      props.onSelectModel(pendingModel);
-      if (pendingPrompt !== null && pendingPrompt !== props.prompt) {
-        props.onPromptChange(pendingPrompt);
-      }
-    }
-    return true;
-  };
-
   const applyOptionChange = (id: string, value: string | boolean) => {
     const descriptor = displayedDescriptors.find((entry) => entry.id === id);
     const change =
@@ -621,18 +494,14 @@ function ThreadSettingsSessionProvider(
         ? getTraitSelectChange(
             { ...promptTraits, descriptors: displayedDescriptors },
             descriptor,
-            displayedPrompt,
+            props.prompt,
             value,
           )
         : null;
     if (descriptor?.type === "select") {
       if (!change) return;
-      if (change.prompt !== displayedPrompt) {
-        if (pendingModel) {
-          setPendingPrompt(change.prompt);
-        } else {
-          props.onPromptChange(change.prompt);
-        }
+      if (change.prompt !== props.prompt) {
+        props.onPromptChange(change.prompt);
       }
     }
     const next = change
@@ -641,15 +510,8 @@ function ThreadSettingsSessionProvider(
     if (!next) {
       return;
     }
-    if (pendingModel) {
-      rememberModelOptions(pendingModel.selection.instanceId, pendingModel.selection.model, next);
-      setPendingModel({
-        ...pendingModel,
-        selection: { ...pendingModel.selection, options: next },
-      });
-    } else {
-      props.onUpdateOptionSelections(next);
-    }
+    void Haptics.selectionAsync();
+    props.onUpdateOptionSelections(next);
   };
 
   const toggleProvider = (providerKey: string) => {
@@ -662,23 +524,34 @@ function ThreadSettingsSessionProvider(
     });
   };
 
-  const pressModel = (option: ModelOption) => {
-    void Haptics.selectionAsync();
-    if (isApplied(option) || option.key !== pendingModel?.key) {
-      setPendingPrompt(null);
+  const selectModel = (option: ModelOption) => {
+    if (isApplied(option)) {
+      void Haptics.selectionAsync();
+      props.onClose();
+      return;
     }
-    setPendingModel((current) =>
-      pendingModelAfterPress({
-        current,
-        pressed: option,
-        pressedIsApplied: isApplied(option),
-        restoreSelection: props.restoreSelection,
-      }),
-    );
+    const resolved = resolveImmediateModelSelection({
+      pressed: option,
+      groups: props.providerGroups,
+      restoreSelection: props.restoreSelection,
+    });
+    if (!resolved) {
+      Dialog.alert(
+        gt("Model unavailable"),
+        gt("Set up this provider on web or desktop, or select another model."),
+      );
+      return;
+    }
+    void Haptics.selectionAsync();
+    props.onSelectModel(resolved);
+    props.onClose();
   };
 
   const selectAgent = (agentKey: string) => {
     void Haptics.selectionAsync();
+    setSearchQuery("");
+    setAccountDropdownOpen(false);
+    setFooterPopover(null);
     setSelectedAgentKey(agentKey);
   };
 
@@ -689,6 +562,7 @@ function ThreadSettingsSessionProvider(
       next.set(agentKey, providerKey);
       return next;
     });
+    setAccountDropdownOpen(false);
     const agent = agentGroups.find((candidate) => candidate.key === agentKey);
     const nextAccount = agent?.accounts.find((account) => account.providerKey === providerKey);
     if (!agent || !nextAccount || !displayedModelSelection) {
@@ -698,19 +572,28 @@ function ThreadSettingsSessionProvider(
       (account) => account.providerKey === displayedModelSelection.instanceId,
     );
     if (displayedBelongsToAgent && displayedModelSelection.instanceId !== nextAccount.providerKey) {
-      const matching = findMatchingModelInAccount(nextAccount, displayedModelSelection);
-      if (matching) {
-        pressModel(matching);
+      const target = resolveTargetModelForAccountSwitch(nextAccount, displayedModelSelection);
+      if (target) {
+        const resolved = resolveImmediateModelSelection({
+          pressed: target,
+          groups: props.providerGroups,
+          restoreSelection: props.restoreSelection,
+        });
+        if (resolved) {
+          props.onSelectModel(resolved);
+        }
       }
     }
   };
 
   const selectAccount = (agentKey: string, providerKey: string) => {
+    void Haptics.selectionAsync();
     switchAccountSelection(agentKey, providerKey);
   };
 
   const selectAutoAccount = (agentKey: string) => {
     if (!props.environmentId || !canWriteSettings) return;
+    void Haptics.selectionAsync();
     if (!autoSwitchEnabled) {
       void saveSettings({
         environmentId: props.environmentId,
@@ -718,7 +601,10 @@ function ThreadSettingsSessionProvider(
       });
     }
     const agent = agentGroups.find((candidate) => candidate.key === agentKey);
-    if (!agent) return;
+    if (!agent) {
+      setAccountDropdownOpen(false);
+      return;
+    }
     const currentAccount = resolveActiveAccountForAgent({
       agent,
       preferredProviderKey: selectedAccountByAgent.get(agent.key),
@@ -730,6 +616,8 @@ function ThreadSettingsSessionProvider(
     });
     if (bestAccount && bestAccount.providerKey !== currentAccount?.providerKey) {
       switchAccountSelection(agentKey, bestAccount.providerKey);
+    } else {
+      setAccountDropdownOpen(false);
     }
   };
 
@@ -751,7 +639,14 @@ function ThreadSettingsSessionProvider(
     activeAccount,
     autoSwitchEnabled,
     canWriteSettings,
+    canRefreshQuota,
     activeAgentAutoSelected,
+    accountDropdownOpen,
+    setAccountDropdownOpen,
+    accountFilterQuery,
+    setAccountFilterQuery,
+    footerPopover,
+    setFooterPopover,
     selectAgent,
     selectAccount,
     selectAutoAccount,
@@ -765,23 +660,20 @@ function ThreadSettingsSessionProvider(
     displayedDescriptors,
     promptTraits,
     displayedModelSelection,
-    reportedModelSelection: pendingModel ? null : (props.reportedModelSelection ?? null),
+    reportedModelSelection: props.reportedModelSelection ?? null,
     favoriteKeys,
     favoritesLoaded,
     providerExpansionOverrides,
-    hasLegacyModels,
-    pendingModel,
     searchQuery,
     showLegacy: showLegacyToggle,
     applyOptionChange,
-    commitPendingModel,
     isApplied,
-    isDisplayed,
-    pressModel,
+    selectModel,
     setSearchQuery,
     setShowLegacy: setShowLegacyToggle,
     toggleProvider,
     toggleFavorite,
+    onClose: props.onClose,
     workspaceScan,
   } satisfies ThreadSettingsSessionValue;
 
@@ -818,33 +710,7 @@ function useThreadSettingsSession() {
   return value;
 }
 
-type ThreadSettingsProviderCatalog = {
-  readonly key: string;
-  readonly driver: string | undefined;
-  readonly iconUrl: string | undefined;
-  readonly label: string;
-  readonly collapsible: boolean;
-  readonly collapsed: boolean;
-  readonly modelCount: number;
-  readonly models: ReadonlyArray<ModelOption>;
-};
-
 type ThreadSettingsCatalogItem =
-  | {
-      readonly kind: "agentSelector";
-      readonly key: "agent-selector";
-    }
-  | {
-      readonly kind: "accountSwitcher";
-      readonly key: string;
-      readonly agent: AgentGroup;
-      readonly account: AgentAccountEntry;
-    }
-  | {
-      readonly kind: "provider";
-      readonly key: string;
-      readonly provider: ThreadSettingsProviderCatalog;
-    }
   | {
       readonly kind: "subProvider";
       readonly key: string;
@@ -858,8 +724,15 @@ type ThreadSettingsCatalogItem =
       readonly kind: "model";
       readonly key: string;
       readonly option: ModelOption;
+      readonly showProviderIcon: boolean;
       readonly isFirst: boolean;
       readonly isLast: boolean;
+    }
+  | {
+      readonly kind: "legacyToggle";
+      readonly key: string;
+      readonly expanded: boolean;
+      readonly hiddenLegacyCount: number;
     }
   | {
       readonly kind: "notice";
@@ -867,12 +740,12 @@ type ThreadSettingsCatalogItem =
       readonly text: string;
     }
   | {
-      readonly kind: "empty";
-      readonly key: "empty";
+      readonly kind: "sharing";
+      readonly key: "sharing";
     }
   | {
-      readonly kind: "options";
-      readonly key: "options";
+      readonly kind: "empty";
+      readonly key: "empty";
     };
 
 function accountStatusDotClass(account: AgentAccountEntry): string {
@@ -881,269 +754,537 @@ function accountStatusDotClass(account: AgentAccountEntry): string {
   return "bg-emerald-500";
 }
 
-function AgentSelectorBar() {
+function ProviderIconRail() {
   const gt = useGT();
   const session = useThreadSettingsSession();
-  const showFavoritesPill =
-    session.favoriteKeys.size > 0 || session.activeAgentKey === FAVORITES_AGENT_KEY;
   const displayedInstanceId = session.displayedModelSelection?.instanceId ?? null;
+  const isSearching = session.searchQuery.trim().length > 0;
 
   return (
-    <ScrollView
-      horizontal
-      keyboardShouldPersistTaps="handled"
-      showsHorizontalScrollIndicator={false}
-      contentContainerStyle={{
-        alignItems: "center",
-        gap: 8,
-        paddingHorizontal: 16,
-        paddingTop: 6,
-        paddingBottom: 12,
-      }}
-    >
-      {showFavoritesPill ? (
-        <Pressable
-          accessibilityLabel={gt("Favorites")}
-          accessibilityRole="tab"
-          accessibilityState={{ selected: session.activeAgentKey === FAVORITES_AGENT_KEY }}
-          onPress={() => session.selectAgent(FAVORITES_AGENT_KEY)}
-          className={cn(
-            "min-h-9 flex-row items-center gap-1.5 rounded-full border px-3.5 py-1.5 active:opacity-75",
-            session.activeAgentKey === FAVORITES_AGENT_KEY
-              ? "border-foreground/30 bg-grouped-card"
-              : "border-border-subtle bg-subtle/60",
-          )}
-        >
-          <SymbolView
-            name={session.activeAgentKey === FAVORITES_AGENT_KEY ? "star.fill" : "star"}
-            size={14}
-            tintColorClassName={
-              session.activeAgentKey === FAVORITES_AGENT_KEY ? "accent-icon" : "accent-icon-subtle"
-            }
-            type="monochrome"
-          />
-          <Text
-            className={cn(
-              "text-sm",
-              session.activeAgentKey === FAVORITES_AGENT_KEY
-                ? "font-t3-semibold text-foreground"
-                : "font-t3-medium text-foreground-muted",
-            )}
-          >
-            {gt("Favorites")}
-          </Text>
-        </Pressable>
-      ) : null}
-      {session.agentGroups.map((agent) => {
-        const selected = session.activeAgentKey === agent.key;
-        const containsDisplayedModel =
-          displayedInstanceId !== null &&
-          agent.accounts.some((account) => account.providerKey === displayedInstanceId);
-        return (
+    <View className="w-[52px] shrink-0 border-r border-border-subtle bg-subtle/45">
+      <ScrollView
+        className="flex-1"
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={{ alignItems: "center", paddingTop: 6, paddingBottom: 8, gap: 4 }}
+      >
+        <View className="relative w-full items-center">
+          {!isSearching && session.activeAgentKey === FAVORITES_AGENT_KEY ? (
+            <View className="absolute left-0 top-2.5 h-6 w-[3px] rounded-r-full bg-primary" />
+          ) : null}
           <Pressable
-            key={agent.key}
-            accessibilityLabel={agent.label}
+            accessibilityLabel={gt("Favorites")}
             accessibilityRole="tab"
-            accessibilityState={{ selected }}
-            onPress={() => session.selectAgent(agent.key)}
+            accessibilityState={{
+              selected: !isSearching && session.activeAgentKey === FAVORITES_AGENT_KEY,
+            }}
+            onPress={() => session.selectAgent(FAVORITES_AGENT_KEY)}
             className={cn(
-              "min-h-9 flex-row items-center gap-2 rounded-full border px-3.5 py-1.5 active:opacity-75",
-              selected
-                ? "border-foreground/30 bg-grouped-card"
-                : "border-border-subtle bg-subtle/60",
+              "h-11 w-11 items-center justify-center rounded-xl active:opacity-70",
+              !isSearching &&
+                session.activeAgentKey === FAVORITES_AGENT_KEY &&
+                "border border-border-subtle bg-card",
             )}
           >
-            <ProviderIcon iconUrl={agent.iconUrl} provider={agent.driver} size={15} />
-            <Text
-              className={cn(
-                "text-sm",
-                selected
-                  ? "font-t3-semibold text-foreground"
-                  : "font-t3-medium text-foreground-muted",
-              )}
-              numberOfLines={1}
-            >
-              {agent.label}
-            </Text>
-            {containsDisplayedModel && !selected ? (
-              <View className="h-1.5 w-1.5 rounded-full bg-foreground-muted" />
-            ) : null}
-          </Pressable>
-        );
-      })}
-    </ScrollView>
-  );
-}
-
-function AccountSwitcherCard(props: {
-  readonly agent: AgentGroup;
-  readonly account: AgentAccountEntry;
-  readonly autoSelected: boolean;
-  readonly canSwitch: boolean;
-  readonly onPress: () => void;
-}) {
-  const gt = useGT();
-  const hasQuota = hasVisibleAccountQuota(props.account.quota);
-  const quotaAccessibilityText =
-    props.account.quota.summaryText ?? (props.account.quotaExhausted ? gt("Limit reached") : null);
-  const autoLabel = gt("Auto", { $context: "short label for automatic account switching" });
-  const accessibilityParts = [
-    props.autoSelected ? `${autoLabel}, ${props.account.shortLabel}` : props.account.shortLabel,
-    quotaAccessibilityText,
-  ].filter(Boolean);
-  const inner = (
-    <>
-      <View className="flex-row items-center gap-2">
-        <Text className="text-sm font-t3-medium text-foreground">{gt("Account")}</Text>
-        <View className="flex-1" />
-        {props.autoSelected ? (
-          <View className="flex-row items-center gap-1 rounded-md bg-subtle-strong px-1.5 py-0.5">
             <SymbolView
-              name="arrow.clockwise"
-              size={11}
-              tintColorClassName="accent-foreground"
+              name={
+                !isSearching && session.activeAgentKey === FAVORITES_AGENT_KEY
+                  ? "star.fill"
+                  : "star"
+              }
+              size={18}
+              tintColorClassName={
+                !isSearching && session.activeAgentKey === FAVORITES_AGENT_KEY
+                  ? "accent-icon"
+                  : "accent-icon-subtle"
+              }
               type="monochrome"
             />
-            <Text className="text-xs font-t3-semibold text-foreground" numberOfLines={1}>
-              {autoLabel}
-            </Text>
-          </View>
-        ) : null}
-        <View
-          className={cn("h-2 w-2 shrink-0 rounded-full", accountStatusDotClass(props.account))}
-        />
-        <Text
+          </Pressable>
+        </View>
+
+        <View className="my-1 h-px w-7 bg-border-subtle" />
+
+        {session.agentGroups.map((agent) => {
+          const selected = !isSearching && session.activeAgentKey === agent.key;
+          const containsActiveModel =
+            displayedInstanceId !== null &&
+            agent.accounts.some((account) => account.providerKey === displayedInstanceId);
+          return (
+            <View key={agent.key} className="relative w-full items-center">
+              {selected ? (
+                <View className="absolute left-0 top-2.5 h-6 w-[3px] rounded-r-full bg-primary" />
+              ) : null}
+              <Pressable
+                accessibilityLabel={
+                  agent.accounts.length > 1
+                    ? `${agent.label}, ${agent.accounts.length}`
+                    : agent.label
+                }
+                accessibilityRole="tab"
+                accessibilityState={{ selected }}
+                onPress={() => session.selectAgent(agent.key)}
+                className={cn(
+                  "h-11 w-11 items-center justify-center rounded-xl active:opacity-70",
+                  selected && "border border-border-subtle bg-card",
+                )}
+              >
+                <ProviderIcon iconUrl={agent.iconUrl} provider={agent.driver} size={20} />
+                {containsActiveModel && !selected ? (
+                  <View className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-primary" />
+                ) : null}
+                {agent.accounts.length > 1 ? (
+                  <View className="absolute bottom-1 right-1 min-w-[14px] items-center justify-center rounded-full bg-grouped-card px-1">
+                    <Text
+                      className="font-t3-bold text-foreground-muted tabular-nums"
+                      style={{ fontSize: 9, lineHeight: 12 }}
+                    >
+                      {agent.accounts.length}
+                    </Text>
+                  </View>
+                ) : null}
+              </Pressable>
+            </View>
+          );
+        })}
+      </ScrollView>
+
+      <View className="items-center border-t border-border-subtle py-1.5">
+        <Pressable
+          accessibilityLabel={gt("Manage hidden models")}
+          accessibilityRole="switch"
+          accessibilityState={{ checked: session.manageHidden }}
+          onPress={() => {
+            void Haptics.selectionAsync();
+            session.setManageHidden(!session.manageHidden);
+          }}
           className={cn(
-            "max-w-[55%] text-sm font-t3-medium",
-            props.autoSelected ? "text-foreground-muted" : "text-foreground",
+            "h-10 w-10 items-center justify-center rounded-xl active:opacity-70",
+            session.manageHidden && "border border-border-subtle bg-card",
           )}
-          numberOfLines={1}
         >
-          {props.account.shortLabel}
-        </Text>
-        {props.canSwitch ? (
           <SymbolView
-            name="chevron.right"
-            size={12}
-            tintColorClassName="accent-icon-subtle"
+            name={session.manageHidden ? "eye" : "eye.slash"}
+            size={16}
+            tintColorClassName={session.manageHidden ? "accent-icon" : "accent-icon-subtle"}
             type="monochrome"
           />
-        ) : null}
-      </View>
-      {hasQuota ? (
-        <AccountQuotaBadges quota={props.account.quota} className="mt-1.5 justify-end" />
-      ) : null}
-    </>
-  );
-
-  return (
-    <View className="mx-4 mb-3 overflow-hidden rounded-2xl bg-grouped-card">
-      {props.canSwitch ? (
-        <Pressable
-          accessibilityLabel={`${gt("Account")}: ${accessibilityParts.join(", ")}`}
-          accessibilityRole="button"
-          onPress={props.onPress}
-          className="px-4 py-2.5 active:bg-subtle"
-          style={{ minHeight: ROW_MIN_HEIGHT.item }}
-        >
-          {inner}
         </Pressable>
-      ) : (
-        <View
-          accessible
-          accessibilityLabel={`${gt("Account")}: ${accessibilityParts.join(", ")}`}
-          className="px-4 py-2.5"
-          style={{ minHeight: ROW_MIN_HEIGHT.item }}
-        >
-          {inner}
-        </View>
-      )}
+      </View>
     </View>
   );
 }
 
-function ThreadSettingsModelListRow(props: {
-  readonly option: ModelOption;
-  readonly isFirst: boolean;
-  readonly isLast: boolean;
-}) {
+function RightPaneHeader() {
+  const gt = useGT();
   const session = useThreadSettingsSession();
-  const onPress = () => session.pressModel(props.option);
+  const refreshProvidersCommand = useAtomCommand(serverEnvironment.refreshProviders, {
+    reportFailure: false,
+  });
+  const [isRefreshingQuota, setIsRefreshingQuota] = useState(false);
+  const refreshingQuotaRef = useRef(false);
+
+  const isSearching = session.searchQuery.trim().length > 0;
+  if (isSearching) {
+    return null;
+  }
+
+  if (session.activeAgentKey === FAVORITES_AGENT_KEY) {
+    return (
+      <View className="min-h-11 flex-row items-center gap-2 border-b border-border-subtle px-3 py-2">
+        <SymbolView name="star.fill" size={14} tintColorClassName="accent-icon" type="monochrome" />
+        <Text className="text-sm font-t3-semibold text-foreground">{gt("Favorites")}</Text>
+      </View>
+    );
+  }
+
+  const agent = session.activeAgent;
+  const account = session.activeAccount;
+  if (!agent || !account) {
+    return null;
+  }
+
+  const isMultiAccount = agent.accounts.length > 1;
+  const hasQuota = hasVisibleAccountQuota(account.quota);
+  const autoLabel = gt("Auto", { $context: "short label for automatic account switching" });
+  const activeIndex = agent.accounts.findIndex((item) => item.providerKey === account.providerKey);
+
+  const handleRefreshAccountQuotas = () => {
+    const environmentId = session.environmentId;
+    if (!environmentId || !session.canRefreshQuota || refreshingQuotaRef.current) return;
+    if (agent.accounts.length === 0) return;
+
+    refreshingQuotaRef.current = true;
+    setIsRefreshingQuota(true);
+    void Haptics.selectionAsync();
+    void Promise.allSettled(
+      agent.accounts.map((entry) =>
+        refreshProvidersCommand({
+          environmentId,
+          input: { instanceId: ProviderInstanceId.make(entry.providerKey) },
+        }),
+      ),
+    ).finally(() => {
+      refreshingQuotaRef.current = false;
+      setIsRefreshingQuota(false);
+    });
+  };
+
+  const titleContent = (
+    <View className="min-w-0 flex-1">
+      <View className="flex-row items-center gap-1.5">
+        {isMultiAccount && session.activeAgentAutoSelected ? (
+          <View className="flex-row items-center gap-1 rounded-md bg-subtle-strong px-1.5 py-0.5">
+            <SymbolView
+              name="arrow.clockwise"
+              size={10}
+              tintColorClassName="accent-foreground"
+              type="monochrome"
+            />
+            <Text className="text-3xs font-t3-bold text-foreground">{autoLabel}</Text>
+          </View>
+        ) : null}
+        <View className={cn("h-2 w-2 shrink-0 rounded-full", accountStatusDotClass(account))} />
+        <Text
+          className={cn(
+            "min-w-0 flex-1 text-sm font-t3-semibold",
+            isMultiAccount && session.activeAgentAutoSelected
+              ? "text-foreground-muted"
+              : "text-foreground",
+          )}
+          numberOfLines={1}
+        >
+          {isMultiAccount ? account.shortLabel : agent.label}
+        </Text>
+        {isMultiAccount ? (
+          <View className="flex-row items-center gap-1">
+            {activeIndex >= 0 ? (
+              <Text className="text-3xs font-t3-medium text-foreground-muted tabular-nums">
+                {`${activeIndex + 1}/${agent.accounts.length}`}
+              </Text>
+            ) : null}
+            <SymbolView
+              name={session.accountDropdownOpen ? "chevron.up" : "chevron.down"}
+              size={11}
+              tintColorClassName="accent-icon-subtle"
+              type="monochrome"
+            />
+          </View>
+        ) : null}
+      </View>
+      {hasQuota ? <AccountQuotaBadges quota={account.quota} className="mt-1" /> : null}
+    </View>
+  );
 
   return (
-    <ModelRow
-      isFirst={props.isFirst}
-      isLast={props.isLast}
-      onPress={onPress}
-      isFavorite={session.favoriteKeys.has(props.option.key)}
-      favoritesLoaded={session.favoritesLoaded}
-      onToggleFavorite={() => session.toggleFavorite(props.option)}
-      onToggleHidden={
-        session.manageHidden && props.option.canHide
-          ? () => session.toggleHidden(props.option)
-          : undefined
-      }
-      hiddenUpdatePending={session.pendingHiddenKeys.has(props.option.key)}
-      option={props.option}
-      selected={session.isDisplayed(props.option)}
-    />
+    <View className="flex-row items-center border-b border-border-subtle">
+      {isMultiAccount ? (
+        <Pressable
+          accessibilityLabel={`${gt("Account")}: ${account.shortLabel}`}
+          accessibilityRole="button"
+          accessibilityState={{ expanded: session.accountDropdownOpen }}
+          onPress={() => {
+            void Haptics.selectionAsync();
+            session.setAccountDropdownOpen(!session.accountDropdownOpen);
+          }}
+          className="min-h-11 min-w-0 flex-1 flex-row items-center px-3 py-2 active:bg-subtle/70"
+        >
+          {titleContent}
+        </Pressable>
+      ) : (
+        <View className="min-h-11 min-w-0 flex-1 flex-row items-center px-3 py-2">
+          {titleContent}
+        </View>
+      )}
+      {session.canRefreshQuota ? (
+        <Pressable
+          accessibilityLabel={gt("Refresh")}
+          accessibilityRole="button"
+          accessibilityState={{ busy: isRefreshingQuota, disabled: isRefreshingQuota }}
+          disabled={isRefreshingQuota}
+          onPress={handleRefreshAccountQuotas}
+          className={cn(
+            "mr-1.5 h-9 w-9 shrink-0 items-center justify-center rounded-lg active:bg-subtle",
+            isRefreshingQuota && "opacity-45",
+          )}
+        >
+          <SymbolView
+            name="arrow.clockwise"
+            size={13}
+            tintColorClassName="accent-icon-subtle"
+            type="monochrome"
+          />
+        </Pressable>
+      ) : null}
+    </View>
   );
 }
 
-function ThreadSettingsProviderListHeader(props: {
-  readonly provider: ThreadSettingsProviderCatalog;
-}) {
+function InlineAccountDropdown() {
+  const gt = useGT();
   const session = useThreadSettingsSession();
-  const onToggle = () => session.toggleProvider(props.provider.key);
+  const agent = session.activeAgent;
+
+  if (!session.accountDropdownOpen || !agent || agent.accounts.length <= 1) {
+    return null;
+  }
+
+  const supportsAutoSwitch = session.environmentId !== null && agentSupportsAutoSwitch(agent);
+  const autoSelected = supportsAutoSwitch && session.autoSwitchEnabled;
+  const showFilter = agent.accounts.length >= ACCOUNT_FILTER_THRESHOLD;
+  const filteredAccounts = filterAgentAccounts(agent.accounts, session.accountFilterQuery);
+  const hasFilterQuery = session.accountFilterQuery.trim().length > 0;
 
   return (
-    <ProviderHeader
-      collapsible={props.provider.collapsible}
-      collapsed={props.provider.collapsed}
-      driver={props.provider.driver}
-      iconUrl={props.provider.iconUrl}
-      label={props.provider.label}
-      modelCount={props.provider.modelCount}
-      onToggle={onToggle}
-    />
+    <View className="absolute inset-0 z-30">
+      <Pressable
+        accessibilityLabel={gt("Close")}
+        accessibilityRole="button"
+        onPress={() => session.setAccountDropdownOpen(false)}
+        className="absolute inset-0 bg-foreground/15"
+      />
+      <View
+        className="mx-2 mt-1.5 overflow-hidden rounded-2xl border border-border bg-sheet-solid"
+        style={[POPOVER_ELEVATION_STYLE, { maxHeight: 264 }]}
+      >
+        {showFilter ? (
+          <View className="border-b border-border-subtle px-2.5 py-2">
+            <View className="h-8 flex-row items-center gap-1.5 rounded-lg bg-input px-2">
+              <SymbolView
+                name="magnifyingglass"
+                size={12}
+                tintColorClassName="accent-icon-subtle"
+                type="monochrome"
+              />
+              <TextInput
+                value={session.accountFilterQuery}
+                onChangeText={session.setAccountFilterQuery}
+                placeholder={gt("Filter accounts")}
+                placeholderTextColorClassName="accent-placeholder"
+                autoCapitalize="none"
+                autoCorrect={false}
+                returnKeyType="search"
+                className="flex-1 py-0 text-xs text-foreground"
+              />
+              {hasFilterQuery ? (
+                <Pressable
+                  accessibilityLabel={gt("Clear")}
+                  accessibilityRole="button"
+                  onPress={() => session.setAccountFilterQuery("")}
+                  className="h-6 w-6 items-center justify-center"
+                >
+                  <SymbolView
+                    name="xmark.circle.fill"
+                    size={13}
+                    tintColorClassName="accent-icon-subtle"
+                    type="monochrome"
+                  />
+                </Pressable>
+              ) : null}
+            </View>
+          </View>
+        ) : null}
+
+        <ScrollView
+          nestedScrollEnabled
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator
+        >
+          {supportsAutoSwitch && !hasFilterQuery ? (
+            <ChoiceRow
+              compact
+              label={gt("Auto-switch account")}
+              description={gt("Switch to another account when limited")}
+              disabled={!session.canWriteSettings}
+              selected={autoSelected}
+              isLast={filteredAccounts.length === 0}
+              labelLeading={
+                <SymbolView
+                  name="arrow.clockwise"
+                  size={12}
+                  tintColorClassName="accent-icon-subtle"
+                  type="monochrome"
+                />
+              }
+              onPress={() => session.selectAutoAccount(agent.key)}
+            />
+          ) : null}
+
+          {filteredAccounts.length === 0 ? (
+            <View className="items-center px-4 py-5">
+              <Text className="text-xs text-foreground-muted">{gt("No matching accounts")}</Text>
+            </View>
+          ) : (
+            filteredAccounts.map((account, index) => {
+              const isCurrentAccount = session.activeAccount?.providerKey === account.providerKey;
+              const isActiveUnderAuto = autoSelected && isCurrentAccount;
+              const activeLabel = isActiveUnderAuto
+                ? gt("Active", {
+                    $context: "label for the account currently active under automatic switching",
+                  })
+                : null;
+              const hasQuota = hasVisibleAccountQuota(account.quota);
+              return (
+                <ChoiceRow
+                  key={account.providerKey}
+                  compact
+                  label={account.shortLabel}
+                  description={account.secondaryLabel ?? undefined}
+                  labelLeading={
+                    <View
+                      className={cn(
+                        "h-2 w-2 shrink-0 rounded-full",
+                        accountStatusDotClass(account),
+                      )}
+                    />
+                  }
+                  labelTrailing={
+                    activeLabel ? (
+                      <View className="shrink-0 rounded-md bg-subtle-strong px-1.5 py-0.5">
+                        <Text className="text-3xs font-t3-bold text-foreground-muted">
+                          {activeLabel}
+                        </Text>
+                      </View>
+                    ) : undefined
+                  }
+                  footer={
+                    hasQuota ? (
+                      <AccountQuotaBadges quota={account.quota} className="mt-1" />
+                    ) : undefined
+                  }
+                  selected={!autoSelected && isCurrentAccount}
+                  isLast={index === filteredAccounts.length - 1}
+                  onPress={() => session.selectAccount(agent.key, account.providerKey)}
+                />
+              );
+            })
+          )}
+        </ScrollView>
+      </View>
+    </View>
   );
 }
 
-function ThreadSettingsSubProviderListHeader(props: {
+function InlineSearchInput() {
+  const gt = useGT();
+  const session = useThreadSettingsSession();
+  const hasQuery = session.searchQuery.length > 0;
+
+  return (
+    <View className="border-b border-border-subtle px-2.5 py-1.5">
+      <View className="h-9 flex-row items-center gap-2 rounded-xl bg-input px-2.5">
+        <SymbolView
+          name="magnifyingglass"
+          size={13}
+          tintColorClassName="accent-icon-subtle"
+          type="monochrome"
+        />
+        <TextInput
+          value={session.searchQuery}
+          onChangeText={(text) => {
+            if (session.accountDropdownOpen) {
+              session.setAccountDropdownOpen(false);
+            }
+            session.setSearchQuery(text);
+          }}
+          placeholder={gt("Find a model")}
+          placeholderTextColorClassName="accent-placeholder"
+          autoCapitalize="none"
+          autoCorrect={false}
+          returnKeyType="search"
+          accessibilityLabel={gt("Find a model")}
+          className="flex-1 py-0 text-sm text-foreground"
+        />
+        {hasQuery ? (
+          <Pressable
+            accessibilityLabel={gt("Clear model search")}
+            accessibilityRole="button"
+            onPress={() => session.setSearchQuery("")}
+            className="h-7 w-7 items-center justify-center"
+          >
+            <SymbolView
+              name="xmark.circle.fill"
+              size={14}
+              tintColorClassName="accent-icon-subtle"
+              type="monochrome"
+            />
+          </Pressable>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+function SubProviderSectionHeader(props: {
   readonly item: Extract<ThreadSettingsCatalogItem, { kind: "subProvider" }>;
 }) {
+  const gt = useGT();
   const session = useThreadSettingsSession();
-  const onToggle = () => session.toggleProvider(props.item.expansionKey);
+  const collapsible = props.item.detail === undefined;
+
+  if (!collapsible) {
+    return (
+      <View className="mx-3 mt-2 pb-1">
+        <Text className="text-xs font-t3-medium text-foreground-muted">{props.item.label}</Text>
+        {props.item.detail ? (
+          <Text className="text-2xs text-foreground-muted">{props.item.detail}</Text>
+        ) : null}
+      </View>
+    );
+  }
 
   return (
-    <ProviderHeader
-      nested
-      collapsible={props.item.detail === undefined}
-      collapsed={props.item.collapsed}
-      detail={props.item.detail}
-      driver={undefined}
-      iconUrl={undefined}
-      label={props.item.label}
-      modelCount={props.item.modelCount}
-      onToggle={onToggle}
-    />
+    <Pressable
+      accessibilityLabel={gt(
+        "{provider}, {count, plural, one {{count} model} other {{count} models}}",
+        {
+          provider: props.item.label,
+          count: props.item.modelCount,
+        },
+      )}
+      accessibilityRole="button"
+      accessibilityState={{ expanded: !props.item.collapsed }}
+      onPress={() => session.toggleProvider(props.item.expansionKey)}
+      className="mx-2 mt-1 min-h-9 flex-row items-center gap-1.5 rounded-lg px-2 active:bg-subtle/70"
+    >
+      <Text className="flex-1 text-xs font-t3-medium text-foreground-muted" numberOfLines={1}>
+        {props.item.label}
+      </Text>
+      {props.item.collapsed ? (
+        <Text className="text-3xs font-t3-medium text-foreground-muted tabular-nums">
+          {props.item.modelCount}
+        </Text>
+      ) : null}
+      <SymbolView
+        name={props.item.collapsed ? "chevron.down" : "chevron.up"}
+        size={11}
+        tintColorClassName="accent-icon-subtle"
+        type="monochrome"
+      />
+    </Pressable>
   );
 }
 
-const modelItems = (models: ReadonlyArray<ModelOption>) =>
-  models.map((option, index) => ({
-    kind: "model" as const,
-    key: `model:${option.key}`,
-    option,
-    isFirst: index === 0,
-    isLast: index === models.length - 1,
-  }));
+function modelItems(
+  models: ReadonlyArray<ModelOption>,
+  options: { readonly showProviderIcon: boolean; readonly showProviderSubtitle: boolean },
+): ReadonlyArray<ThreadSettingsCatalogItem> {
+  return models.map((option, index) => {
+    const decorated =
+      options.showProviderSubtitle && !option.subtitle
+        ? { ...option, subtitle: option.providerLabel }
+        : option;
+    return {
+      kind: "model" as const,
+      key: `model:${option.key}`,
+      option: decorated,
+      showProviderIcon: options.showProviderIcon,
+      isFirst: index === 0,
+      isLast: index === models.length - 1,
+    };
+  });
+}
 
-/**
- * A provider whose models run on several backends, such as fx, lists each
- * backend under its own collapsible heading; the thread's backend opens.
- * Search and Favorites stay flat.
- */
 function subProviderCatalogItems(
   session: ThreadSettingsSessionValue,
   group: ProviderGroup,
@@ -1162,7 +1303,7 @@ function subProviderCatalogItems(
     (option) => option.subtitle,
   );
   return [
-    ...modelItems(ungrouped),
+    ...modelItems(ungrouped, { showProviderIcon: false, showProviderSubtitle: false }),
     ...groups.flatMap(({ subProvider, models: backendModels }) => {
       const expansionKey = `${group.providerKey}:sub-provider:${subProvider.name}`;
       const collapsed =
@@ -1182,77 +1323,108 @@ function subProviderCatalogItems(
           collapsed,
           modelCount: backendModels.length,
         },
-        // The heading names the backend, so rows drop it.
         ...(collapsed
           ? []
-          : modelItems(backendModels.map((option) => ({ ...option, subtitle: "" })))),
+          : modelItems(
+              backendModels.map((option) => ({ ...option, subtitle: "" })),
+              { showProviderIcon: false, showProviderSubtitle: false },
+            )),
       ];
     }),
   ];
 }
 
-function buildGroupCatalogItems(input: {
-  readonly session: ThreadSettingsSessionValue;
-  readonly group: ProviderGroup;
-  readonly resolve: MessageResolver;
-  readonly locale: string;
-  readonly favoritesOnly: boolean;
-  readonly showProviderHeader: boolean;
-}): ReadonlyArray<ThreadSettingsCatalogItem> {
-  const { session, group } = input;
-  const driver = group.models[0]?.providerDriver ?? group.providerKey;
-  const catalogModels =
-    session.manageHidden || session.showLegacy || input.favoritesOnly
-      ? group.models
-      : group.models.filter(
-          (model) =>
-            !model.isLegacy || session.isDisplayed(model) || session.favoriteKeys.has(model.key),
-        );
-  const visibleModels = favoritesFirst(
-    catalogModels.filter(
-      (model) =>
-        (!input.favoritesOnly || session.favoriteKeys.has(model.key)) &&
-        modelMatchesCatalogQuery({
-          model,
-          providerLabel: group.providerLabel,
-          query: session.searchQuery,
-        }),
-    ),
-    session.favoriteKeys,
-  );
-  const updateRequiredNotice =
-    group.updateRequired && !input.favoritesOnly
-      ? formatProviderUpdateRequiredNotice(
-          group.updateRequired,
-          session.searchQuery,
-          input.resolve,
-          input.locale,
-        )
-      : null;
-  if (visibleModels.length === 0 && !updateRequiredNotice) {
-    return [];
+function buildCompactCatalogItems(
+  session: ThreadSettingsSessionValue,
+  resolve: MessageResolver,
+  locale: string,
+): ReadonlyArray<ThreadSettingsCatalogItem> {
+  const isSearching = session.searchQuery.trim().length > 0;
+
+  if (isSearching) {
+    const matchingModels = favoritesFirst(
+      session.providerGroups.flatMap((group) =>
+        group.models.filter((model) =>
+          modelMatchesCatalogQuery({
+            model,
+            providerLabel: group.providerLabel,
+            query: session.searchQuery,
+          }),
+        ),
+      ),
+      session.favoriteKeys,
+    );
+    const notices = session.providerGroups.flatMap((group) => {
+      const notice = group.updateRequired
+        ? formatProviderUpdateRequiredNotice(
+            group.updateRequired,
+            session.searchQuery,
+            resolve,
+            locale,
+          )
+        : null;
+      return notice
+        ? [{ kind: "notice" as const, key: `notice:${group.providerKey}`, text: notice }]
+        : [];
+    });
+    if (matchingModels.length === 0 && notices.length === 0) {
+      return [{ kind: "empty", key: "empty" }];
+    }
+    return [
+      ...modelItems(matchingModels, { showProviderIcon: true, showProviderSubtitle: true }),
+      ...notices,
+    ];
   }
-  const provider: ThreadSettingsProviderCatalog = {
-    key: group.providerKey,
-    driver,
-    iconUrl: group.models[0]?.providerIconUrl,
-    label: group.providerLabel,
-    collapsible: false,
-    collapsed: false,
-    modelCount: visibleModels.length,
-    models: visibleModels,
-  };
-  return [
-    ...(input.showProviderHeader
+
+  if (session.activeAgentKey === FAVORITES_AGENT_KEY) {
+    const favoriteModels = session.providerGroups.flatMap((group) =>
+      group.models.filter((model) => session.favoriteKeys.has(model.key)),
+    );
+    if (favoriteModels.length === 0) {
+      return [{ kind: "empty", key: "empty" }];
+    }
+    return modelItems(favoriteModels, { showProviderIcon: true, showProviderSubtitle: true });
+  }
+
+  const activeAccount = session.activeAccount;
+  if (!activeAccount) {
+    return [{ kind: "empty", key: "empty" }];
+  }
+
+  const group = activeAccount.group;
+  const legacyCount = group.models.filter(
+    (model) => model.isLegacy && !session.isApplied(model) && !session.favoriteKeys.has(model.key),
+  ).length;
+  const includeLegacy = session.manageHidden || session.showLegacy;
+  const filteredModels = includeLegacy
+    ? group.models
+    : group.models.filter(
+        (model) =>
+          !model.isLegacy || session.isApplied(model) || session.favoriteKeys.has(model.key),
+      );
+  const orderedModels = favoritesFirst(filteredModels, session.favoriteKeys);
+  const updateRequiredNotice = group.updateRequired
+    ? formatProviderUpdateRequiredNotice(group.updateRequired, "", resolve, locale)
+    : null;
+
+  const listBody =
+    orderedModels.length > 0
+      ? (subProviderCatalogItems(session, group, orderedModels) ??
+        modelItems(orderedModels, { showProviderIcon: false, showProviderSubtitle: false }))
+      : [];
+
+  const items: ThreadSettingsCatalogItem[] = [
+    ...listBody,
+    ...(!session.manageHidden && legacyCount > 0
       ? [
           {
-            kind: "provider" as const,
-            key: `provider:${group.providerKey}`,
-            provider,
+            kind: "legacyToggle" as const,
+            key: `legacy:${group.providerKey}`,
+            expanded: session.showLegacy,
+            hiddenLegacyCount: legacyCount,
           },
         ]
       : []),
-    ...(subProviderCatalogItems(session, group, provider.models) ?? modelItems(provider.models)),
     ...(updateRequiredNotice
       ? [
           {
@@ -1262,197 +1434,33 @@ function buildGroupCatalogItems(input: {
           },
         ]
       : []),
+    { kind: "sharing" as const, key: "sharing" },
   ];
+
+  return listBody.length === 0 && !updateRequiredNotice && legacyCount === 0
+    ? [
+        { kind: "empty", key: "empty" },
+        { kind: "sharing", key: "sharing" },
+      ]
+    : items;
 }
 
-function buildThreadSettingsCatalogItems(
-  session: ThreadSettingsSessionValue,
-  resolve: MessageResolver,
-  locale: string,
-): ReadonlyArray<ThreadSettingsCatalogItem> {
-  const isSearching = session.searchQuery.trim().length > 0;
-  if (isSearching) {
-    const searchItems = session.providerGroups.flatMap((group) =>
-      buildGroupCatalogItems({
-        session,
-        group,
-        resolve,
-        locale,
-        favoritesOnly: false,
-        showProviderHeader: true,
-      }),
-    );
-    return searchItems.length === 0 ? [{ kind: "empty", key: "empty" }] : searchItems;
-  }
-
-  const showAgentSelector =
-    session.agentGroups.length > 1 ||
-    session.favoriteKeys.size > 0 ||
-    session.activeAgentKey === FAVORITES_AGENT_KEY;
-
-  const headerItems: ThreadSettingsCatalogItem[] = [];
-  if (showAgentSelector) {
-    headerItems.push({ kind: "agentSelector", key: "agent-selector" });
-  }
-
-  if (session.activeAgentKey === FAVORITES_AGENT_KEY) {
-    const favoriteItems = session.providerGroups.flatMap((group) =>
-      buildGroupCatalogItems({
-        session,
-        group,
-        resolve,
-        locale,
-        favoritesOnly: true,
-        showProviderHeader: true,
-      }),
-    );
-    return [
-      ...headerItems,
-      ...(favoriteItems.length === 0
-        ? ([{ kind: "empty", key: "empty" }] as const)
-        : favoriteItems),
-    ];
-  }
-
-  const activeAgent = session.activeAgent;
-  const activeAccount = session.activeAccount;
-  if (!activeAgent || !activeAccount) {
-    return [...headerItems, { kind: "empty", key: "empty" }];
-  }
-
-  if (activeAgent.accounts.length > 1 || hasVisibleAccountQuota(activeAccount.quota)) {
-    headerItems.push({
-      kind: "accountSwitcher",
-      key: `account-switcher:${activeAgent.key}`,
-      agent: activeAgent,
-      account: activeAccount,
-    });
-  }
-
-  const modelSectionItems = buildGroupCatalogItems({
-    session,
-    group: activeAccount.group,
-    resolve,
-    locale,
-    favoritesOnly: false,
-    showProviderHeader: !showAgentSelector,
-  });
-
-  return [
-    ...headerItems,
-    ...(modelSectionItems.length === 0
-      ? ([{ kind: "empty", key: "empty" }] as const)
-      : modelSectionItems),
-  ];
-}
-
-function ThreadSettingsOptionsItem(props: {
-  readonly animationsReady: boolean;
-  readonly bottomInset: number;
-  readonly onOpenSubmenu: (submenu: ThreadSettingsSubmenuPage) => void;
-}) {
-  const insets = useSafeAreaInsets();
+function ModelListPane() {
   const gt = useGT();
   const m = useMessages();
+  const locale = useLocale();
   const session = useThreadSettingsSession();
   const configs = useAtomValue(environmentServerConfigsAtom);
   const selectedProvider = session.environmentId
     ? (configs
         .get(session.environmentId)
-        ?.providers.find((provider) => provider.instanceId === session.providerInstanceId) ?? null)
+        ?.providers.find(
+          (provider) =>
+            provider.instanceId ===
+            (session.activeAccount?.providerKey ?? session.providerInstanceId),
+        ) ?? null)
     : null;
 
-  return (
-    <View style={{ paddingBottom: insets.bottom + props.bottomInset + 12 }}>
-      <ChatGptSharingStatus provider={selectedProvider} />
-      <Text className="px-5 pb-2 pt-2 text-sm font-t3-medium text-foreground-muted">
-        <T>Options</T>
-      </Text>
-      <Animated.View
-        className="mx-4 overflow-hidden rounded-2xl bg-grouped-card"
-        layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}
-      >
-        {session.displayedDescriptors.map((descriptor) => {
-          if (descriptor.type === "select") {
-            return (
-              <Animated.View
-                key={descriptor.id}
-                entering={
-                  props.animationsReady ? THREAD_SETTINGS_OPTION_ENTER_TRANSITION : undefined
-                }
-                exiting={props.animationsReady ? THREAD_SETTINGS_OPTION_EXIT_TRANSITION : undefined}
-                layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}
-              >
-                <DisclosureRow
-                  label={descriptor.label}
-                  value={
-                    session.promptTraits.ultrathinkPromptControlled &&
-                    descriptor.id === session.promptTraits.primarySelectDescriptor?.id
-                      ? "Ultrathink"
-                      : getProviderOptionCurrentLabel(
-                          descriptor,
-                          session.displayedModelSelection,
-                          session.reportedModelSelection,
-                        )
-                  }
-                  onPress={() => props.onOpenSubmenu({ kind: "descriptor", id: descriptor.id })}
-                />
-              </Animated.View>
-            );
-          }
-          return (
-            <Animated.View
-              key={descriptor.id}
-              entering={props.animationsReady ? THREAD_SETTINGS_OPTION_ENTER_TRANSITION : undefined}
-              exiting={props.animationsReady ? THREAD_SETTINGS_OPTION_EXIT_TRANSITION : undefined}
-              layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}
-            >
-              <SwitchRow
-                label={descriptor.label}
-                value={descriptor.currentValue ?? false}
-                onValueChange={(value) => session.applyOptionChange(descriptor.id, value)}
-              />
-            </Animated.View>
-          );
-        })}
-        <Animated.View layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}>
-          <DisclosureRow
-            isLast
-            label={gt("Runtime", { $context: "agent permission mode setting" })}
-            value={(() => {
-              const label = session.runtimeModeChoices.find(
-                (choice) => choice.mode === session.runtimeMode,
-              )?.label;
-              return label === undefined ? undefined : m(label);
-            })()}
-            onPress={() => props.onOpenSubmenu({ kind: "runtime" })}
-          />
-        </Animated.View>
-      </Animated.View>
-
-      <Text className="px-5 pb-2 pt-7 text-sm font-t3-medium text-foreground-muted">
-        {gt("Catalog", { $context: "section heading for the model catalog" })}
-      </Text>
-      <View className="mx-4 overflow-hidden rounded-2xl bg-grouped-card">
-        <SwitchRow
-          label={gt("Manage hidden models")}
-          value={session.manageHidden}
-          onValueChange={session.setManageHidden}
-          isLast
-        />
-      </View>
-    </View>
-  );
-}
-
-function ThreadSettingsMainContent(props: {
-  readonly bottomInset: number;
-  readonly onOpenSubmenu: (submenu: ThreadSettingsSubmenuPage) => void;
-}) {
-  const gt = useGT();
-  const m = useMessages();
-  const locale = useLocale();
-  const session = useThreadSettingsSession();
   const refreshProvidersCommand = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
   });
@@ -1461,15 +1469,15 @@ function ThreadSettingsMainContent(props: {
   const refreshModelCatalog = useEffectEvent(() => {
     const environmentId = session.environmentId;
     if (!environmentId) return;
-    // An older server drops the field and probes every provider.
     const config = registry.get(environmentServerConfigsAtom).get(environmentId);
     if (config?.environment.capabilities.modelCatalogRefresh !== true) return;
     void refreshProvidersCommand({ environmentId, input: { modelCatalogOnly: true } });
   });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- asks the server for newly released models when the model list opens
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- asks the server for newly released models when the picker opens
   useEffect(() => {
     refreshModelCatalog();
   }, []);
+
   const [isRefreshingProviders, setIsRefreshingProviders] = useState(false);
   const refreshProviders = () => {
     if (!session.environmentId || isRefreshingProviders) return;
@@ -1478,8 +1486,6 @@ function ThreadSettingsMainContent(props: {
     const workspaceScan = session.workspaceScan;
     void refreshProviderCatalog(environmentId)
       .then(async (result) => {
-        // A project's own models are read per folder, so the machine refresh alone keeps them stale.
-        // A failed folder read keeps its previous models and retries, so only the machine result alerts.
         if (result._tag === "Success" && workspaceScan) {
           await refreshProvidersCommand({
             environmentId,
@@ -1494,50 +1500,80 @@ function ThreadSettingsMainContent(props: {
         if (error) Dialog.alert(gt("Could not refresh models"), error);
       });
   };
+
   const [listLoaded, setListLoaded] = useState(false);
-  // Android can drop the first frame of a reduced-motion fade, leaving rows invisible.
   const reducedMotion = useReducedMotion();
   const reduceMotionEnabled = useReduceMotionEnabled();
   const animationsReady = listLoaded && !reducedMotion && !reduceMotionEnabled;
-  const catalogItems = buildThreadSettingsCatalogItems(session, m, locale);
   const hasActiveSearch = session.searchQuery.trim().length > 0;
-  const listItems = [
-    ...catalogItems,
-    { kind: "options", key: "options" },
-  ] satisfies ReadonlyArray<ThreadSettingsCatalogItem>;
-  const renderCatalogItem = (itemProps: LegendListRenderItemProps<ThreadSettingsCatalogItem>) => {
+  const listItems = buildCompactCatalogItems(session, m, locale);
+
+  const renderItem = (itemProps: LegendListRenderItemProps<ThreadSettingsCatalogItem>) => {
     const item = itemProps.item;
     let content: ReactNode;
 
-    if (item.kind === "agentSelector") {
-      content = <AgentSelectorBar />;
-    } else if (item.kind === "accountSwitcher") {
-      content = (
-        <AccountSwitcherCard
-          agent={item.agent}
-          account={item.account}
-          autoSelected={session.activeAgentAutoSelected}
-          canSwitch={item.agent.accounts.length > 1}
-          onPress={() => props.onOpenSubmenu({ kind: "account", agentKey: item.agent.key })}
-        />
-      );
-    } else if (item.kind === "provider") {
-      content = <ThreadSettingsProviderListHeader provider={item.provider} />;
-    } else if (item.kind === "subProvider") {
-      content = <ThreadSettingsSubProviderListHeader item={item} />;
+    if (item.kind === "subProvider") {
+      content = <SubProviderSectionHeader item={item} />;
     } else if (item.kind === "model") {
       content = (
-        <ThreadSettingsModelListRow
+        <ModelRow
+          compact
           isFirst={item.isFirst}
           isLast={item.isLast}
+          onPress={() => session.selectModel(item.option)}
+          isFavorite={session.favoriteKeys.has(item.option.key)}
+          favoritesLoaded={session.favoritesLoaded}
+          onToggleFavorite={() => session.toggleFavorite(item.option)}
+          onToggleHidden={
+            session.manageHidden && item.option.canHide
+              ? () => session.toggleHidden(item.option)
+              : undefined
+          }
+          hiddenUpdatePending={session.pendingHiddenKeys.has(item.option.key)}
+          leadingIcon={
+            item.showProviderIcon ? (
+              <ProviderIcon
+                iconUrl={item.option.providerIconUrl}
+                provider={item.option.providerDriver}
+                size={15}
+              />
+            ) : undefined
+          }
           option={item.option}
+          selected={session.isApplied(item.option)}
         />
       );
-    } else if (item.kind === "notice") {
-      content = <Text className="mx-8 mt-2 text-xs text-foreground-muted">{item.text}</Text>;
-    } else if (item.kind === "empty") {
+    } else if (item.kind === "legacyToggle") {
       content = (
-        <View className="items-center px-8 py-14">
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded: item.expanded }}
+          onPress={() => {
+            void Haptics.selectionAsync();
+            session.setShowLegacy(!item.expanded);
+          }}
+          className="mx-1.5 my-0.5 min-h-10 flex-row items-center justify-between rounded-xl px-2.5 active:bg-subtle"
+        >
+          <Text className="text-xs font-t3-medium text-foreground-muted">
+            {item.expanded
+              ? gt("Show less", { $context: "collapses the list of older models" })
+              : gt("Show more", { $context: "expands the list of older models" })}
+          </Text>
+          <SymbolView
+            name={item.expanded ? "chevron.up" : "chevron.down"}
+            size={11}
+            tintColorClassName="accent-icon-subtle"
+            type="monochrome"
+          />
+        </Pressable>
+      );
+    } else if (item.kind === "notice") {
+      content = <Text className="mx-3 my-2 text-2xs text-foreground-muted">{item.text}</Text>;
+    } else if (item.kind === "sharing") {
+      content = <ChatGptSharingStatus provider={selectedProvider} />;
+    } else {
+      content = (
+        <View className="items-center px-5 py-10">
           <Text className="text-center text-sm text-foreground-muted">
             {session.activeAgentKey === FAVORITES_AGENT_KEY && !hasActiveSearch
               ? gt("No favorite models")
@@ -1546,14 +1582,6 @@ function ThreadSettingsMainContent(props: {
                 : gt("No available models")}
           </Text>
         </View>
-      );
-    } else {
-      content = (
-        <ThreadSettingsOptionsItem
-          animationsReady={animationsReady}
-          bottomInset={props.bottomInset}
-          onOpenSubmenu={props.onOpenSubmenu}
-        />
       );
     }
 
@@ -1572,13 +1600,10 @@ function ThreadSettingsMainContent(props: {
     // oxlint-disable-next-line t3code/require-registered-list-scroll -- Sheet content; sheets sit outside workspace columns and keep their own header handling.
     <AnimatedLegendList
       alwaysBounceVertical
-      automaticallyAdjustsScrollIndicatorInsets
-      className="flex-1 bg-sheet"
-      style={READABLE_WIDTH_STYLE}
-      contentContainerStyle={{ paddingTop: 4 }}
-      contentInsetAdjustmentBehavior="automatic"
+      className="flex-1"
+      contentContainerStyle={{ paddingTop: 4, paddingBottom: 8 }}
       data={listItems}
-      estimatedItemSize={ROW_MIN_HEIGHT.item}
+      estimatedItemSize={ROW_MIN_HEIGHT.control}
       extraData={animationsReady}
       getItemType={(item) => item.kind}
       itemLayoutAnimation={THREAD_SETTINGS_CATALOG_LAYOUT_TRANSITION}
@@ -1593,421 +1618,374 @@ function ThreadSettingsMainContent(props: {
         ) : undefined
       }
       onLoad={() => setListLoaded(true)}
-      renderItem={renderCatalogItem}
+      renderItem={renderItem}
       showsVerticalScrollIndicator={false}
     />
   );
 }
 
-function ThreadSettingsChoiceContent(props: {
-  readonly submenu: ThreadSettingsSubmenuPage;
-  readonly onSelected: () => void;
-}) {
+function DockedOptionsFooter() {
   const insets = useSafeAreaInsets();
   const gt = useGT();
   const m = useMessages();
   const session = useThreadSettingsSession();
-  const canRefreshQuota =
-    useEnvironmentScope(session.environmentId, AuthOrchestrationReadScope) &&
-    session.environmentId !== null;
-  const refreshProvidersCommand = useAtomCommand(serverEnvironment.refreshProviders, {
-    reportFailure: false,
-  });
-  const [isRefreshingQuota, setIsRefreshingQuota] = useState(false);
-  const refreshingQuotaRef = useRef(false);
-  const descriptorId = props.submenu.kind === "descriptor" ? props.submenu.id : null;
+  const { reasoningSelect, booleanToggles, secondarySelects } = splitFooterOptionDescriptors(
+    session.displayedDescriptors,
+  );
+
+  const reasoningChoices = reasoningSelect ? selectableChoices(reasoningSelect) : [];
+  const reasoningCurrentValue = reasoningSelect
+    ? session.promptTraits.ultrathinkPromptControlled &&
+      reasoningSelect.id === session.promptTraits.primarySelectDescriptor?.id
+      ? "ultrathink"
+      : getProviderOptionCurrentValue(
+          reasoningSelect,
+          session.displayedModelSelection,
+          session.reportedModelSelection,
+        )
+    : undefined;
+
+  const runtimeLabel = (() => {
+    const label = session.runtimeModeChoices.find(
+      (choice) => choice.mode === session.runtimeMode,
+    )?.label;
+    return label === undefined
+      ? gt("Runtime", { $context: "agent permission mode setting" })
+      : m(label);
+  })();
+
+  const handleReasoningPress = (choiceId: string) => {
+    if (!reasoningSelect) return;
+    if (
+      session.promptTraits.ultrathinkInBodyText &&
+      reasoningSelect.id === session.promptTraits.primarySelectDescriptor?.id
+    ) {
+      Dialog.alert(
+        gt("Reasoning controlled by prompt"),
+        gt('Your prompt contains "ultrathink" in the text. Remove it to change this option.'),
+      );
+      return;
+    }
+    session.applyOptionChange(reasoningSelect.id, choiceId);
+  };
+
+  const hasSecondaryRow =
+    session.runtimeModeChoices.length > 0 ||
+    booleanToggles.length > 0 ||
+    secondarySelects.length > 0;
+
+  if (!reasoningSelect && !hasSecondaryRow) {
+    return <View style={{ height: Math.max(insets.bottom, 8) }} />;
+  }
+
+  return (
+    <View
+      className="border-t border-border-subtle bg-subtle/40"
+      style={{ paddingBottom: Math.max(insets.bottom, 8) }}
+    >
+      {reasoningSelect && reasoningChoices.length > 0 ? (
+        <View className="flex-row items-center gap-2 px-3 pb-1 pt-2">
+          <Text className="shrink-0 text-xs font-t3-medium text-foreground-muted">
+            {reasoningSelect.label}
+          </Text>
+          <ScrollView
+            horizontal
+            keyboardShouldPersistTaps="handled"
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ alignItems: "center", gap: 4 }}
+          >
+            {reasoningChoices.map((choice) => {
+              const selected = choice.id === reasoningCurrentValue;
+              return (
+                <Pressable
+                  key={choice.id}
+                  accessibilityLabel={`${reasoningSelect.label}: ${choice.label}`}
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked: selected }}
+                  onPress={() => handleReasoningPress(choice.id)}
+                  className={cn(
+                    "min-h-8 items-center justify-center rounded-lg px-2.5 active:opacity-75",
+                    selected ? "bg-prominent-action" : "border border-border-subtle bg-card",
+                  )}
+                >
+                  <Text
+                    className={cn(
+                      "text-xs",
+                      selected
+                        ? "font-t3-semibold text-prominent-action-foreground"
+                        : "font-t3-medium text-foreground-muted",
+                    )}
+                    numberOfLines={1}
+                  >
+                    {choice.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        </View>
+      ) : null}
+
+      {hasSecondaryRow ? (
+        <ScrollView
+          horizontal
+          keyboardShouldPersistTaps="handled"
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={{
+            alignItems: "center",
+            gap: 6,
+            paddingHorizontal: 12,
+            paddingTop: reasoningSelect ? 6 : 8,
+            paddingBottom: 4,
+          }}
+        >
+          {session.runtimeModeChoices.length > 0 ? (
+            <Pressable
+              accessibilityLabel={`${gt("Runtime", { $context: "agent permission mode setting" })}: ${runtimeLabel}`}
+              accessibilityRole="button"
+              accessibilityState={{ expanded: session.footerPopover?.kind === "runtime" }}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                session.setFooterPopover(
+                  session.footerPopover?.kind === "runtime" ? null : { kind: "runtime" },
+                );
+              }}
+              className={cn(
+                "min-h-8 flex-row items-center gap-1.5 rounded-full border px-2.5 active:opacity-75",
+                session.footerPopover?.kind === "runtime"
+                  ? "border-foreground/30 bg-card"
+                  : "border-border-subtle bg-card",
+              )}
+            >
+              <SymbolView
+                name="slider.horizontal.3"
+                size={12}
+                tintColorClassName="accent-icon-subtle"
+                type="monochrome"
+              />
+              <Text className="text-xs font-t3-medium text-foreground" numberOfLines={1}>
+                {runtimeLabel}
+              </Text>
+              <SymbolView
+                name={session.footerPopover?.kind === "runtime" ? "chevron.down" : "chevron.up"}
+                size={10}
+                tintColorClassName="accent-icon-subtle"
+                type="monochrome"
+              />
+            </Pressable>
+          ) : null}
+
+          {booleanToggles.map((descriptor) => {
+            const active = descriptor.currentValue === true;
+            const isFast = descriptor.id === "fastMode";
+            return (
+              <Pressable
+                key={descriptor.id}
+                accessibilityLabel={descriptor.label}
+                accessibilityRole="switch"
+                accessibilityState={{ checked: active }}
+                onPress={() => session.applyOptionChange(descriptor.id, !active)}
+                className={cn(
+                  "min-h-8 flex-row items-center gap-1 rounded-full border px-2.5 active:opacity-75",
+                  active
+                    ? "border-prominent-action bg-prominent-action"
+                    : "border-border-subtle bg-card",
+                )}
+              >
+                {isFast ? (
+                  <SymbolView
+                    name="bolt.circle"
+                    size={12}
+                    tintColorClassName={
+                      active ? "accent-prominent-action-foreground" : "accent-icon-subtle"
+                    }
+                    type="monochrome"
+                  />
+                ) : null}
+                <Text
+                  className={cn(
+                    "text-xs",
+                    active
+                      ? "font-t3-semibold text-prominent-action-foreground"
+                      : "font-t3-medium text-foreground-muted",
+                  )}
+                  numberOfLines={1}
+                >
+                  {descriptor.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+
+          {secondarySelects.map((descriptor) => {
+            const open =
+              session.footerPopover?.kind === "descriptor" &&
+              session.footerPopover.id === descriptor.id;
+            const currentLabel = getProviderOptionCurrentLabel(
+              descriptor,
+              session.displayedModelSelection,
+              session.reportedModelSelection,
+            );
+            return (
+              <Pressable
+                key={descriptor.id}
+                accessibilityLabel={
+                  currentLabel ? `${descriptor.label}: ${currentLabel}` : descriptor.label
+                }
+                accessibilityRole="button"
+                accessibilityState={{ expanded: open }}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  session.setFooterPopover(open ? null : { kind: "descriptor", id: descriptor.id });
+                }}
+                className={cn(
+                  "min-h-8 flex-row items-center gap-1 rounded-full border px-2.5 active:opacity-75",
+                  open ? "border-foreground/30 bg-card" : "border-border-subtle bg-card",
+                )}
+              >
+                <Text className="text-xs font-t3-medium text-foreground-muted" numberOfLines={1}>
+                  {descriptor.label}
+                </Text>
+                {currentLabel ? (
+                  <Text className="text-xs font-t3-semibold text-foreground" numberOfLines={1}>
+                    {currentLabel}
+                  </Text>
+                ) : null}
+                <SymbolView
+                  name={open ? "chevron.down" : "chevron.up"}
+                  size={10}
+                  tintColorClassName="accent-icon-subtle"
+                  type="monochrome"
+                />
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      ) : null}
+    </View>
+  );
+}
+
+function FooterOptionPopover() {
+  const gt = useGT();
+  const m = useMessages();
+  const session = useThreadSettingsSession();
+  const popover = session.footerPopover;
+
+  if (!popover) return null;
 
   const activeDescriptor =
-    descriptorId !== null
+    popover.kind === "descriptor"
       ? session.displayedDescriptors.find(
-          (descriptor) => descriptor.type === "select" && descriptor.id === descriptorId,
+          (descriptor) => descriptor.type === "select" && descriptor.id === popover.id,
         )
       : undefined;
 
-  const accountAgentKey = props.submenu.kind === "account" ? props.submenu.agentKey : null;
-  const accountAgent =
-    accountAgentKey !== null
-      ? session.agentGroups.find((agent) => agent.key === accountAgentKey)
-      : undefined;
+  const title =
+    popover.kind === "runtime"
+      ? gt("Runtime", { $context: "agent permission mode setting" })
+      : (activeDescriptor?.label ?? gt("Option"));
 
-  const accountSupportsAutoSwitch =
-    session.environmentId !== null && agentSupportsAutoSwitch(accountAgent ?? null);
-  const accountAutoSelected = accountSupportsAutoSwitch && session.autoSwitchEnabled;
-
-  const handleRefreshAccountQuotas = () => {
-    const environmentId = session.environmentId;
-    if (!environmentId || !canRefreshQuota || !accountAgent || refreshingQuotaRef.current) return;
-    if (accountAgent.accounts.length === 0) return;
-
-    refreshingQuotaRef.current = true;
-    setIsRefreshingQuota(true);
-    void Promise.allSettled(
-      accountAgent.accounts.map((account) =>
-        refreshProvidersCommand({
-          environmentId,
-          input: { instanceId: ProviderInstanceId.make(account.providerKey) },
-        }),
-      ),
-    ).finally(() => {
-      refreshingQuotaRef.current = false;
-      setIsRefreshingQuota(false);
-    });
-  };
-
-  type ChoiceRowItem = {
-    readonly id: string;
-    readonly label: string;
-    readonly description?: string | undefined;
-    readonly accessibilityLabel?: string | undefined;
-    readonly labelLeading?: ReactNode;
-    readonly labelTrailing?: ReactNode;
-    readonly footer?: ReactNode;
-    readonly disabled: boolean;
-    readonly selected: boolean;
-    readonly onPress: () => void;
-  };
-
-  const submenuContent: { readonly rows: ReadonlyArray<ChoiceRowItem> } | null =
-    props.submenu.kind === "account" && accountAgent
-      ? {
-          rows: [
-            ...(accountSupportsAutoSwitch
-              ? [
-                  {
-                    id: "__auto_switch__",
-                    label: gt("Auto-switch account"),
-                    description: gt("Switch to another account when limited"),
-                    disabled: !session.canWriteSettings,
-                    selected: accountAutoSelected,
-                    onPress: () => {
-                      void Haptics.selectionAsync();
-                      session.selectAutoAccount(accountAgent.key);
-                      props.onSelected();
-                    },
-                  },
-                ]
-              : []),
-            ...accountAgent.accounts.map((account) => {
-              const isActiveUnderAuto =
-                accountAutoSelected && session.activeAccount?.providerKey === account.providerKey;
-              const activeLabel = isActiveUnderAuto
-                ? gt("Active", {
-                    $context: "label for the account currently active under automatic switching",
-                  })
-                : null;
-              const quotaAccessibilityText =
-                account.quota.summaryText ?? (account.quotaExhausted ? gt("Limit reached") : null);
-              const accessibilityParts = [
-                activeLabel,
-                account.secondaryLabel,
-                quotaAccessibilityText,
-              ].filter(Boolean);
-              const hasQuota = hasVisibleAccountQuota(account.quota);
-              return {
-                id: account.providerKey,
-                label: account.shortLabel,
-                description: account.secondaryLabel ?? undefined,
-                accessibilityLabel:
-                  accessibilityParts.length > 0
-                    ? `${account.shortLabel}. ${accessibilityParts.join(", ")}`
-                    : account.shortLabel,
-                labelLeading: (
-                  <View
-                    className={cn("h-2 w-2 shrink-0 rounded-full", accountStatusDotClass(account))}
-                  />
-                ),
-                labelTrailing: activeLabel ? (
-                  <View className="shrink-0 rounded-md bg-subtle-strong px-1.5 py-0.5">
-                    <Text className="text-3xs font-t3-bold text-foreground-muted">
-                      {activeLabel}
-                    </Text>
-                  </View>
-                ) : undefined,
-                footer: hasQuota ? (
-                  <AccountQuotaBadges quota={account.quota} className="mt-1.5" />
-                ) : undefined,
-                disabled: false,
-                selected:
-                  !accountAutoSelected &&
-                  session.activeAccount?.providerKey === account.providerKey,
-                onPress: () => {
-                  void Haptics.selectionAsync();
-                  session.selectAccount(accountAgent.key, account.providerKey);
-                  props.onSelected();
-                },
-              };
-            }),
-          ],
-        }
-      : props.submenu.kind === "runtime"
-        ? {
-            rows: session.runtimeModeChoices.map((choice) => ({
-              id: choice.mode,
-              label: m(choice.label),
-              description: choice.disabledReason ?? m(choice.description),
-              disabled: choice.disabledReason !== undefined,
-              selected: choice.mode === session.runtimeMode,
-              onPress: () => {
-                void Haptics.selectionAsync();
-                session.onUpdateRuntimeMode(choice.mode);
-                props.onSelected();
-              },
-            })),
-          }
-        : activeDescriptor?.type === "select"
-          ? {
-              rows: selectableChoices(activeDescriptor).map((choice) => ({
-                id: choice.id,
-                label: choice.label,
-                description: choice.description,
-                disabled: false,
-                selected:
-                  choice.id ===
-                  (session.promptTraits.ultrathinkPromptControlled &&
-                  activeDescriptor.id === session.promptTraits.primarySelectDescriptor?.id
-                    ? "ultrathink"
-                    : getProviderOptionCurrentValue(
-                        activeDescriptor,
-                        session.displayedModelSelection,
-                        session.reportedModelSelection,
-                      )),
-                onPress: () => {
-                  void Haptics.selectionAsync();
-                  if (
-                    session.promptTraits.ultrathinkInBodyText &&
-                    activeDescriptor.id === session.promptTraits.primarySelectDescriptor?.id
-                  ) {
-                    Dialog.alert(
-                      gt("Reasoning controlled by prompt"),
-                      gt(
-                        'Your prompt contains "ultrathink" in the text. Remove it to change this option.',
-                      ),
-                    );
-                    return;
-                  }
-                  session.applyOptionChange(activeDescriptor.id, choice.id);
-                  props.onSelected();
-                },
-              })),
-            }
-          : null;
-
-  if (!submenuContent) {
-    return <View className="flex-1 bg-sheet" />;
-  }
-
-  return (
-    <ScrollView
-      className="flex-1 bg-sheet"
-      style={READABLE_WIDTH_STYLE}
-      contentContainerStyle={{
-        paddingBottom: insets.bottom + 12,
-        paddingHorizontal: 16,
-        paddingTop: 16,
-      }}
-      contentInsetAdjustmentBehavior="automatic"
-      refreshControl={
-        props.submenu.kind === "account" && canRefreshQuota && accountAgent ? (
-          <RefreshControl refreshing={isRefreshingQuota} onRefresh={handleRefreshAccountQuotas} />
-        ) : undefined
-      }
-      showsVerticalScrollIndicator={false}
-    >
-      <View className="overflow-hidden rounded-2xl bg-grouped-card">
-        {submenuContent.rows.map((row, index) => (
-          <ChoiceRow
-            key={row.id}
-            accessibilityLabel={row.accessibilityLabel}
-            description={row.description}
-            footer={row.footer}
-            isLast={index === submenuContent.rows.length - 1}
-            label={row.label}
-            labelLeading={row.labelLeading}
-            labelTrailing={row.labelTrailing}
-            selected={row.selected}
-            disabled={row.disabled}
-            onPress={row.onPress}
-          />
-        ))}
-      </View>
-    </ScrollView>
-  );
-}
-
-type ThreadSettingsPickerStackParams = {
-  ThreadSettingsModels: undefined;
-  ThreadSettingsChoice: ThreadSettingsSubmenuPage & { readonly title: string };
-};
-
-type ThreadSettingsPickerPresentation = {
-  readonly onClose: () => void;
-};
-
-const ThreadSettingsPickerStack = createNativeStackNavigator<ThreadSettingsPickerStackParams>();
-const ThreadSettingsPickerPresentationContext =
-  createContext<ThreadSettingsPickerPresentation | null>(null);
-
-function useThreadSettingsPickerPresentation() {
-  const value = use(ThreadSettingsPickerPresentationContext);
-  if (!value) {
-    throw new Error(
-      "useThreadSettingsPickerPresentation must be used inside ThreadSettingsPickerNavigator.",
-    );
-  }
-  return value;
-}
-
-function ThreadSettingsModelsScreen() {
-  const gt = useGT();
-  const session = useThreadSettingsSession();
-  const presentation = useThreadSettingsPickerPresentation();
-  const navigation = useNavigation<NativeStackNavigationProp<ThreadSettingsPickerStackParams>>();
-  const hasCustomCatalogFilter =
-    session.activeAgentKey === FAVORITES_AGENT_KEY || session.showLegacy;
-  const commitAndClose = useEffectEvent(() => {
-    if (!session.commitPendingModel()) return;
-    presentation.onClose();
-  });
-  const search: AppBarSearch = {
-    value: session.searchQuery,
-    onChangeText: session.setSearchQuery,
-    placeholder: gt("Find a model"),
-    clearAccessibilityLabel: gt("Clear model search"),
-    mode: "inline",
-    compactToolbar: true,
-  };
-  const searchToolbarInset = useSearchToolbarInset(search);
-  const agentFilters = [
-    { id: "favorites", title: gt("Favorites"), value: FAVORITES_AGENT_KEY },
-    ...session.agentGroups.map((agent) => ({
-      id: `agent:${agent.key}`,
-      title: agent.label,
-      value: agent.key,
-    })),
-  ];
-
-  return (
-    <>
-      <AppBar
-        title={gt("Thread settings")}
-        onClose={presentation.onClose}
-        closeAccessibilityLabel={gt("Cancel thread settings")}
-        search={search}
-        menus={[
-          {
-            title: gt("Model filters"),
-            icon: hasCustomCatalogFilter
-              ? "line.3.horizontal.decrease.circle.fill"
-              : "line.3.horizontal.decrease",
-            items: [
-              {
-                id: "provider",
-                title: gt("Provider"),
-                items: agentFilters.map((filter) => ({
-                  id: filter.id,
-                  title: filter.title,
-                  selected: session.activeAgentKey === filter.value,
-                  onPress: () => session.selectAgent(filter.value),
-                })),
-              },
-              ...(session.hasLegacyModels
-                ? [
-                    {
-                      id: "show-legacy",
-                      title: gt("Show legacy models"),
-                      selected: session.showLegacy,
-                      onPress: () => session.setShowLegacy(!session.showLegacy),
-                    },
-                  ]
-                : []),
-            ],
+  const rows =
+    popover.kind === "runtime"
+      ? session.runtimeModeChoices.map((choice) => ({
+          id: choice.mode,
+          label: m(choice.label),
+          description: choice.disabledReason ?? m(choice.description),
+          disabled: choice.disabledReason !== undefined,
+          selected: choice.mode === session.runtimeMode,
+          onPress: () => {
+            void Haptics.selectionAsync();
+            session.onUpdateRuntimeMode(choice.mode);
+            session.setFooterPopover(null);
           },
-        ]}
-        optionsVersion={[
-          session.activeAgentKey,
-          session.agentGroups.map((agent) => agent.key),
-          session.showLegacy,
-          session.hasLegacyModels,
-        ]}
-        confirm={{
-          label: session.pendingModel
-            ? gt("Save", { $context: "verb, button" })
-            : gt("Done", { $context: "button that closes the sheet" }),
-          onPress: commitAndClose,
-        }}
-        hideBottomBorder
+        }))
+      : activeDescriptor?.type === "select"
+        ? selectableChoices(activeDescriptor).map((choice) => ({
+            id: choice.id,
+            label: choice.label,
+            description: choice.description,
+            disabled: false,
+            selected:
+              choice.id ===
+              getProviderOptionCurrentValue(
+                activeDescriptor,
+                session.displayedModelSelection,
+                session.reportedModelSelection,
+              ),
+            onPress: () => {
+              session.applyOptionChange(activeDescriptor.id, choice.id);
+              session.setFooterPopover(null);
+            },
+          }))
+        : [];
+
+  if (rows.length === 0) return null;
+
+  return (
+    <View className="absolute inset-0 z-40 justify-end">
+      <Pressable
+        accessibilityLabel={gt("Close")}
+        accessibilityRole="button"
+        onPress={() => session.setFooterPopover(null)}
+        className="absolute inset-0 bg-foreground/15"
       />
-      <ScreenContent>
-        <ThreadSettingsMainContent
-          bottomInset={searchToolbarInset}
-          onOpenSubmenu={(submenu) => {
-            const title =
-              submenu.kind === "account"
-                ? gt("Account")
-                : submenu.kind === "runtime"
-                  ? gt("Runtime", { $context: "agent permission mode setting" })
-                  : (session.displayedDescriptors.find(
-                      (descriptor) => descriptor.type === "select" && descriptor.id === submenu.id,
-                    )?.label ?? gt("Option"));
-            navigation.navigate("ThreadSettingsChoice", { ...submenu, title });
-          }}
-        />
-      </ScreenContent>
-    </>
-  );
-}
-
-function ThreadSettingsChoiceScreen() {
-  const navigation = useNavigation<NativeStackNavigationProp<ThreadSettingsPickerStackParams>>();
-  const route = useRoute<RouteProp<ThreadSettingsPickerStackParams, "ThreadSettingsChoice">>();
-
-  return (
-    <>
-      <AppBar title={route.params.title} onBack={() => navigation.goBack()} hideBottomBorder />
-      <ScreenContent>
-        <ThreadSettingsChoiceContent
-          submenu={route.params}
-          onSelected={() => navigation.goBack()}
-        />
-      </ScreenContent>
-    </>
-  );
-}
-
-function ThreadSettingsPickerNavigator(props: ThreadSettingsPickerPresentation) {
-  const screenOptions = useSheetStackOptions();
-  const gt = useGT();
-  const presentation = {
-    onClose: props.onClose,
-  };
-
-  return (
-    <ThreadSettingsPickerPresentationContext.Provider value={presentation}>
-      <ThreadSettingsPickerStack.Navigator
-        initialRouteName="ThreadSettingsModels"
-        screenOptions={screenOptions}
+      <View
+        className="mx-3 mb-2 overflow-hidden rounded-2xl border border-border bg-sheet-solid"
+        style={[POPOVER_ELEVATION_STYLE, { maxHeight: 248 }]}
       >
-        <ThreadSettingsPickerStack.Screen
-          name="ThreadSettingsModels"
-          component={ThreadSettingsModelsScreen}
-          options={{ headerBackVisible: false, title: gt("Thread settings") }}
-        />
-        <ThreadSettingsPickerStack.Screen
-          name="ThreadSettingsChoice"
-          component={ThreadSettingsChoiceScreen}
-          options={({ route }) => ({ title: route.params.title })}
-        />
-      </ThreadSettingsPickerStack.Navigator>
-    </ThreadSettingsPickerPresentationContext.Provider>
+        <View className="border-b border-border-subtle px-3.5 py-2">
+          <Text className="text-xs font-t3-semibold text-foreground-muted">{title}</Text>
+        </View>
+        <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled">
+          {rows.map((row, index) => (
+            <ChoiceRow
+              key={row.id}
+              compact
+              label={row.label}
+              description={row.description}
+              disabled={row.disabled}
+              selected={row.selected}
+              isLast={index === rows.length - 1}
+              onPress={row.onPress}
+            />
+          ))}
+        </ScrollView>
+      </View>
+    </View>
   );
 }
 
-export function ThreadSettingsPickerScreen(
-  props: ThreadSettingsSessionProps & { readonly onClose: () => void },
-) {
+function ThreadSettingsCompactSheet() {
+  const session = useThreadSettingsSession();
+  const showRail =
+    session.agentGroups.length > 1 ||
+    session.favoriteKeys.size > 0 ||
+    session.activeAgentKey === FAVORITES_AGENT_KEY;
+
+  return (
+    <View className="flex-1 bg-sheet pt-5">
+      <View className="relative flex-1 flex-row overflow-hidden">
+        {showRail ? <ProviderIconRail /> : null}
+        <View className="min-w-0 flex-1 bg-sheet">
+          <RightPaneHeader />
+          <View className="relative flex-1 overflow-hidden">
+            <InlineSearchInput />
+            <ModelListPane />
+            <InlineAccountDropdown />
+          </View>
+        </View>
+        <FooterOptionPopover />
+      </View>
+      <DockedOptionsFooter />
+    </View>
+  );
+}
+
+export function ThreadSettingsPickerScreen(props: ThreadSettingsSessionProps) {
   return (
     <ThreadSettingsSessionProvider {...props}>
-      <ThreadSettingsPickerNavigator onClose={props.onClose} />
+      <ThreadSettingsCompactSheet />
     </ThreadSettingsSessionProvider>
   );
 }
@@ -2091,12 +2069,13 @@ export function ExistingThreadSettingsRouteScreen({
       }}
       runtimeMode={draftSettings.runtimeMode ?? selectedThread.runtimeMode}
       onUpdateRuntimeMode={(runtimeMode) => updateComposerDraftSettings(threadKey, { runtimeMode })}
+      {...(route.params.initialOpenAccountSwitcher ? { initialOpenAccountSwitcher: true } : {})}
       onClose={() => navigation.goBack()}
     />
   );
 }
 
-/** RNS owns nested sheet dismissal; Reasoning and Runtime remain ordinary pushes. */
+/** Compact bottom sheet for selecting agent, account, model, and options on a new task draft. */
 export function NewTaskThreadSettingsRouteScreen() {
   const flow = useNewTaskFlow();
   const navigation = useNavigation<NativeStackNavigationProp<Record<string, object | undefined>>>();

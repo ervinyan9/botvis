@@ -1,6 +1,6 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import * as Haptics from "expo-haptics";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   KeyboardAvoidingView,
   Modal,
@@ -47,17 +47,20 @@ export function CreateBotSheet(props: CreateBotSheetProps) {
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!props.visible) return;
-    setName("");
-    setRoleLabel("");
-    setDescription("");
-    setInstructions("");
-    setScopeMode("all");
-    setSelectedProjectIds([]);
-    setSubmitting(false);
-    setErrorMessage(null);
-  }, [props.visible]);
+  const [wasVisible, setWasVisible] = useState(props.visible);
+  if (props.visible !== wasVisible) {
+    setWasVisible(props.visible);
+    if (props.visible) {
+      setName("");
+      setRoleLabel("");
+      setDescription("");
+      setInstructions("");
+      setScopeMode("all");
+      setSelectedProjectIds([]);
+      setSubmitting(false);
+      setErrorMessage(null);
+    }
+  }
 
   const trimmedName = name.trim();
   const canSubmit =
@@ -82,25 +85,28 @@ export function CreateBotSheet(props: CreateBotSheetProps) {
 
     setSubmitting(true);
     setErrorMessage(null);
+    const projectScope: BotProjectScope =
+      scopeMode === "explicit"
+        ? { mode: "explicit", projectIds: [...selectedProjectIds] }
+        : { mode: "all" };
+    const customRoleLabel = roleLabel.trim() || undefined;
+    const trimmedDescription = description.trim() || undefined;
+    const trimmedInstructions = instructions.trim() || undefined;
     try {
-      const projectScope: BotProjectScope =
-        scopeMode === "explicit"
-          ? { mode: "explicit", projectIds: [...selectedProjectIds] }
-          : { mode: "all" };
       const created = await botvisMobileApi.createBot(props.environmentId, {
         name: trimmedName,
-        customRoleLabel: roleLabel.trim() || undefined,
-        description: description.trim() || undefined,
-        instructions: instructions.trim() || undefined,
+        customRoleLabel,
+        description: trimmedDescription,
+        instructions: trimmedInstructions,
         projectScope,
         autoOnboard: true,
         locale,
       });
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       await props.onCreated(created);
+      setSubmitting(false);
     } catch (error) {
       setErrorMessage(resolveErrorMessage(error, t("Failed to create Bot", "创建 Bot 失败")));
-    } finally {
       setSubmitting(false);
     }
   };
@@ -120,227 +126,232 @@ export function CreateBotSheet(props: CreateBotSheetProps) {
             edges={Platform.OS === "ios" ? ["bottom"] : ["top", "bottom"]}
             style={{ flex: 1 }}
           >
-          <SheetHeader
-            title={t("New Bot", "创建 Bot")}
-            subtitle={t(
-              "Define a Bot for cross-project or domain collaboration",
-              "创建一个负责跨项目或特定领域的专属 Bot",
-            )}
-            onClose={() => {
-              if (!submitting) props.onClose();
-            }}
-          />
+            <SheetHeader
+              title={t("New Bot", "创建 Bot")}
+              subtitle={t(
+                "Define a Bot for cross-project or domain collaboration",
+                "创建一个负责跨项目或特定领域的专属 Bot",
+              )}
+              onClose={() => {
+                if (!submitting) props.onClose();
+              }}
+            />
 
-          <KeyboardAvoidingView
-            behavior={Platform.OS === "ios" ? "padding" : undefined}
-            className="flex-1"
-          >
-            <ScrollView
-              keyboardShouldPersistTaps="handled"
-              showsVerticalScrollIndicator={false}
+            <KeyboardAvoidingView
+              behavior={Platform.OS === "ios" ? "padding" : undefined}
               className="flex-1"
-              contentContainerClassName="gap-4 px-5 pt-4 pb-8"
             >
-              <View className="gap-1.5">
-                <Text textRole="caption" className="px-1 font-t3-medium text-foreground-muted">
-                  {t("Name *", "名称 *")}
-                </Text>
-                <TextInput
-                  value={name}
-                  onChangeText={(value) => {
-                    setName(value);
-                    if (errorMessage) setErrorMessage(null);
-                  }}
-                  placeholder={t("e.g. Growth Ops, Code Reviewer", "例如：前端审查助手、增长运营")}
-                  placeholderTextColor="#8e8e93"
-                  editable={!submitting}
-                  autoFocus
-                  returnKeyType="next"
-                  className="rounded-2xl border border-border-subtle bg-grouped-card px-4 py-3 text-base text-foreground"
-                />
-              </View>
+              <ScrollView
+                keyboardShouldPersistTaps="handled"
+                showsVerticalScrollIndicator={false}
+                className="flex-1"
+                contentContainerClassName="gap-4 px-5 pt-4 pb-8"
+              >
+                <View className="gap-1.5">
+                  <Text textRole="caption" className="px-1 font-t3-medium text-foreground-muted">
+                    {t("Name *", "名称 *")}
+                  </Text>
+                  <TextInput
+                    value={name}
+                    onChangeText={(value) => {
+                      setName(value);
+                      if (errorMessage) setErrorMessage(null);
+                    }}
+                    placeholder={t(
+                      "e.g. Growth Ops, Code Reviewer",
+                      "例如：前端审查助手、增长运营",
+                    )}
+                    placeholderTextColor="#8e8e93"
+                    editable={!submitting}
+                    autoFocus
+                    returnKeyType="next"
+                    className="rounded-2xl border border-border-subtle bg-grouped-card px-4 py-3 text-base text-foreground"
+                  />
+                </View>
 
-              <View className="gap-1.5">
-                <Text textRole="caption" className="px-1 font-t3-medium text-foreground-muted">
-                  {t("Role label (optional)", "角色标签（可选）")}
-                </Text>
-                <TextInput
-                  value={roleLabel}
-                  onChangeText={setRoleLabel}
-                  placeholder={t("e.g. Release Lead, SEO Analyst", "例如：发布负责人、数据分析")}
-                  placeholderTextColor="#8e8e93"
-                  editable={!submitting}
-                  returnKeyType="next"
-                  className="rounded-2xl border border-border-subtle bg-grouped-card px-4 py-3 text-base text-foreground"
-                />
-              </View>
+                <View className="gap-1.5">
+                  <Text textRole="caption" className="px-1 font-t3-medium text-foreground-muted">
+                    {t("Role label (optional)", "角色标签（可选）")}
+                  </Text>
+                  <TextInput
+                    value={roleLabel}
+                    onChangeText={setRoleLabel}
+                    placeholder={t("e.g. Release Lead, SEO Analyst", "例如：发布负责人、数据分析")}
+                    placeholderTextColor="#8e8e93"
+                    editable={!submitting}
+                    returnKeyType="next"
+                    className="rounded-2xl border border-border-subtle bg-grouped-card px-4 py-3 text-base text-foreground"
+                  />
+                </View>
 
-              <View className="gap-1.5">
-                <Text textRole="caption" className="px-1 font-t3-medium text-foreground-muted">
-                  {t("Description (optional)", "简介（可选）")}
-                </Text>
-                <TextInput
-                  value={description}
-                  onChangeText={setDescription}
-                  placeholder={t(
-                    "What does this Bot focus on?",
-                    "一句话描述这个 Bot 擅长处理的事务",
-                  )}
-                  placeholderTextColor="#8e8e93"
-                  editable={!submitting}
-                  multiline
-                  numberOfLines={2}
-                  textAlignVertical="top"
-                  className="min-h-[72px] rounded-2xl border border-border-subtle bg-grouped-card px-4 py-3 text-base text-foreground"
-                />
-              </View>
+                <View className="gap-1.5">
+                  <Text textRole="caption" className="px-1 font-t3-medium text-foreground-muted">
+                    {t("Description (optional)", "简介（可选）")}
+                  </Text>
+                  <TextInput
+                    value={description}
+                    onChangeText={setDescription}
+                    placeholder={t(
+                      "What does this Bot focus on?",
+                      "一句话描述这个 Bot 擅长处理的事务",
+                    )}
+                    placeholderTextColor="#8e8e93"
+                    editable={!submitting}
+                    multiline
+                    numberOfLines={2}
+                    textAlignVertical="top"
+                    className="min-h-[72px] rounded-2xl border border-border-subtle bg-grouped-card px-4 py-3 text-base text-foreground"
+                  />
+                </View>
 
-              <View className="gap-1.5">
-                <Text textRole="caption" className="px-1 font-t3-medium text-foreground-muted">
-                  {t("Instructions (optional)", "工作指令（可选）")}
-                </Text>
-                <TextInput
-                  value={instructions}
-                  onChangeText={setInstructions}
-                  placeholder={t(
-                    "Standing rules, tone, or workflow preferences...",
-                    "常驻规则、输出风格或默认工作流要求...",
-                  )}
-                  placeholderTextColor="#8e8e93"
-                  editable={!submitting}
-                  multiline
-                  numberOfLines={3}
-                  textAlignVertical="top"
-                  className="min-h-[96px] rounded-2xl border border-border-subtle bg-grouped-card px-4 py-3 text-base text-foreground"
-                />
-              </View>
+                <View className="gap-1.5">
+                  <Text textRole="caption" className="px-1 font-t3-medium text-foreground-muted">
+                    {t("Instructions (optional)", "工作指令（可选）")}
+                  </Text>
+                  <TextInput
+                    value={instructions}
+                    onChangeText={setInstructions}
+                    placeholder={t(
+                      "Standing rules, tone, or workflow preferences...",
+                      "常驻规则、输出风格或默认工作流要求...",
+                    )}
+                    placeholderTextColor="#8e8e93"
+                    editable={!submitting}
+                    multiline
+                    numberOfLines={3}
+                    textAlignVertical="top"
+                    className="min-h-[96px] rounded-2xl border border-border-subtle bg-grouped-card px-4 py-3 text-base text-foreground"
+                  />
+                </View>
 
-              <View className="gap-2">
-                <Text textRole="caption" className="px-1 font-t3-medium text-foreground-muted">
-                  {t("Project scope", "作用项目范围")}
-                </Text>
-                <View className="flex-row gap-2">
-                  {(
-                    [
-                      {
-                        mode: "all",
-                        label: t("All projects", "全部项目"),
-                        icon: "globe",
-                      },
-                      {
-                        mode: "explicit",
-                        label: t("Selected projects", "指定项目"),
-                        icon: "folder",
-                      },
-                    ] as const
-                  ).map((option) => {
-                    const selected = scopeMode === option.mode;
-                    return (
-                      <Pressable
-                        key={option.mode}
-                        accessibilityRole="button"
-                        accessibilityState={{ selected }}
-                        disabled={submitting}
-                        onPress={() => {
-                          void Haptics.selectionAsync();
-                          setScopeMode(option.mode);
-                          if (errorMessage) setErrorMessage(null);
-                        }}
-                        className={cn(
-                          "flex-1 flex-row items-center justify-center gap-1.5 rounded-2xl border px-3 py-2.5 active:opacity-80",
-                          selected
-                            ? "border-primary bg-primary/10"
-                            : "border-border-subtle bg-grouped-card",
-                        )}
-                      >
-                        <SymbolView
-                          name={option.icon}
-                          size={14}
-                          tintColorClassName={selected ? "accent-primary-text" : "accent-icon-muted"}
-                        />
-                        <Text
-                          textRole="footnote"
+                <View className="gap-2">
+                  <Text textRole="caption" className="px-1 font-t3-medium text-foreground-muted">
+                    {t("Project scope", "作用项目范围")}
+                  </Text>
+                  <View className="flex-row gap-2">
+                    {(
+                      [
+                        {
+                          mode: "all",
+                          label: t("All projects", "全部项目"),
+                          icon: "globe",
+                        },
+                        {
+                          mode: "explicit",
+                          label: t("Selected projects", "指定项目"),
+                          icon: "folder",
+                        },
+                      ] as const
+                    ).map((option) => {
+                      const selected = scopeMode === option.mode;
+                      return (
+                        <Pressable
+                          key={option.mode}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected }}
+                          disabled={submitting}
+                          onPress={() => {
+                            void Haptics.selectionAsync();
+                            setScopeMode(option.mode);
+                            if (errorMessage) setErrorMessage(null);
+                          }}
                           className={cn(
-                            "font-t3-medium",
-                            selected ? "text-primary-text" : "text-foreground",
+                            "flex-1 flex-row items-center justify-center gap-1.5 rounded-2xl border px-3 py-2.5 active:opacity-80",
+                            selected
+                              ? "border-primary bg-primary/10"
+                              : "border-border-subtle bg-grouped-card",
                           )}
                         >
-                          {option.label}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-
-                {scopeMode === "explicit" ? (
-                  props.projects.length === 0 ? (
-                    <Text textRole="caption" className="px-1 text-foreground-muted">
-                      {t(
-                        "No projects available yet. Switch to All projects to continue.",
-                        "当前环境暂无可选项目，请切回“全部项目”。",
-                      )}
-                    </Text>
-                  ) : (
-                    <View className="flex-row flex-wrap gap-2 pt-1">
-                      {props.projects.map((project) => {
-                        const isPicked = selectedProjectIds.includes(project.id);
-                        return (
-                          <Pressable
-                            key={project.id}
-                            accessibilityRole="button"
-                            accessibilityState={{ selected: isPicked }}
-                            disabled={submitting}
-                            onPress={() => toggleProjectId(project.id)}
+                          <SymbolView
+                            name={option.icon}
+                            size={14}
+                            tintColorClassName={
+                              selected ? "accent-primary-text" : "accent-icon-muted"
+                            }
+                          />
+                          <Text
+                            textRole="footnote"
                             className={cn(
-                              "flex-row items-center gap-1.5 rounded-full border px-3 py-1.5 active:opacity-80",
-                              isPicked
-                                ? "border-primary bg-primary/10"
-                                : "border-border-subtle bg-grouped-card",
+                              "font-t3-medium",
+                              selected ? "text-primary-text" : "text-foreground",
                             )}
                           >
-                            <SymbolView
-                              name={isPicked ? "checkmark.circle.fill" : "folder"}
-                              size={13}
-                              tintColorClassName={
-                                isPicked ? "accent-primary-text" : "accent-icon-muted"
-                              }
-                            />
-                            <Text
-                              textRole="caption"
-                              numberOfLines={1}
+                            {option.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+
+                  {scopeMode === "explicit" ? (
+                    props.projects.length === 0 ? (
+                      <Text textRole="caption" className="px-1 text-foreground-muted">
+                        {t(
+                          "No projects available yet. Switch to All projects to continue.",
+                          "当前环境暂无可选项目，请切回“全部项目”。",
+                        )}
+                      </Text>
+                    ) : (
+                      <View className="flex-row flex-wrap gap-2 pt-1">
+                        {props.projects.map((project) => {
+                          const isPicked = selectedProjectIds.includes(project.id);
+                          return (
+                            <Pressable
+                              key={project.id}
+                              accessibilityRole="button"
+                              accessibilityState={{ selected: isPicked }}
+                              disabled={submitting}
+                              onPress={() => toggleProjectId(project.id)}
                               className={cn(
-                                "max-w-[180px] font-t3-medium",
-                                isPicked ? "text-primary-text" : "text-foreground",
+                                "flex-row items-center gap-1.5 rounded-full border px-3 py-1.5 active:opacity-80",
+                                isPicked
+                                  ? "border-primary bg-primary/10"
+                                  : "border-border-subtle bg-grouped-card",
                               )}
                             >
-                              {project.name}
-                            </Text>
-                          </Pressable>
-                        );
-                      })}
-                    </View>
-                  )
-                ) : null}
-              </View>
-
-              {errorMessage ? (
-                <View className="rounded-2xl border border-danger/30 bg-danger/10 px-3.5 py-2.5">
-                  <Text textRole="footnote" className="text-danger">
-                    {errorMessage}
-                  </Text>
+                              <SymbolView
+                                name={isPicked ? "checkmark.circle.fill" : "folder"}
+                                size={13}
+                                tintColorClassName={
+                                  isPicked ? "accent-primary-text" : "accent-icon-muted"
+                                }
+                              />
+                              <Text
+                                textRole="caption"
+                                numberOfLines={1}
+                                className={cn(
+                                  "max-w-[180px] font-t3-medium",
+                                  isPicked ? "text-primary-text" : "text-foreground",
+                                )}
+                              >
+                                {project.name}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    )
+                  ) : null}
                 </View>
-              ) : null}
-            </ScrollView>
 
-            <View className="border-t border-border-subtle px-5 py-3.5">
-              <Button
-                tone="primary"
-                label={submitting ? t("Creating...", "创建中...") : t("Create Bot", "创建 Bot")}
-                disabled={!canSubmit}
-                onPress={() => void handleSubmit()}
-              />
-            </View>
-          </KeyboardAvoidingView>
+                {errorMessage ? (
+                  <View className="rounded-2xl border border-danger/30 bg-danger/10 px-3.5 py-2.5">
+                    <Text textRole="footnote" className="text-danger">
+                      {errorMessage}
+                    </Text>
+                  </View>
+                ) : null}
+              </ScrollView>
+
+              <View className="border-t border-border-subtle px-5 py-3.5">
+                <Button
+                  tone="primary"
+                  label={submitting ? t("Creating...", "创建中...") : t("Create Bot", "创建 Bot")}
+                  disabled={!canSubmit}
+                  onPress={() => void handleSubmit()}
+                />
+              </View>
+            </KeyboardAvoidingView>
           </SafeAreaView>
         </View>
       </SafeAreaProvider>

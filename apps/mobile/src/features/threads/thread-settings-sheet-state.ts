@@ -1,10 +1,12 @@
 import type { ModelOption, ProviderGroup } from "../../lib/modelOptions";
+import { isReasoningControl } from "@t3tools/client-runtime/model-traits";
 import {
   PROVIDER_DISPLAY_NAMES,
   ProviderInstanceId,
   defaultInstanceIdForDriver,
   isProviderDriverKind,
   type ModelSelection,
+  type ProviderOptionDescriptor,
   type ServerConfig,
 } from "@t3tools/contracts";
 import { isAutoSwitchableDriver } from "@t3tools/shared/providerAccountSwitch";
@@ -112,7 +114,6 @@ function formatAccountShortLabel(input: {
 function formatAccountSecondaryLabel(input: {
   readonly primaryLabel: string;
   readonly email?: string | undefined;
-  readonly authLabel?: string | undefined;
   readonly authType?: string | undefined;
   readonly endpoint?: string | undefined;
 }): string | null {
@@ -122,10 +123,7 @@ function formatAccountSecondaryLabel(input: {
   if (email && !normalizedPrimary.includes(email.toLowerCase())) {
     parts.push(email);
   }
-  const authLabel = input.authLabel?.trim();
-  if (authLabel && !normalizedPrimary.includes(authLabel.toLowerCase())) {
-    parts.push(authLabel);
-  } else if (input.authType === "apiKey") {
+  if (input.authType === "apiKey") {
     parts.push("API key");
   }
   const endpoint = input.endpoint?.trim();
@@ -146,6 +144,7 @@ export function groupProviderGroupsByAgent(
   providerGroups: ReadonlyArray<ProviderGroup>,
   config?: ServerConfig | null,
   now = Date.now(),
+  activeModelSelection?: ModelSelection | null,
 ): ReadonlyArray<AgentGroup> {
   const buckets = new Map<
     string,
@@ -190,11 +189,24 @@ export function groupProviderGroupsByAgent(
     const firstGroup = bucket.groups[0]!;
     const label = bucket.groups.length > 1 && driverLabel ? driverLabel : firstGroup.providerLabel;
 
+    const activeSelectionInBucket =
+      activeModelSelection !== null &&
+      activeModelSelection !== undefined &&
+      bucket.groups.some((group) => group.providerKey === activeModelSelection.instanceId)
+        ? activeModelSelection.model
+        : undefined;
+    const quotaModel =
+      bucket.driver === "antigravity"
+        ? (activeSelectionInBucket ??
+          firstGroup.models.find((model) => model.isDefault)?.selection.model ??
+          firstGroup.models[0]?.selection.model)
+        : undefined;
+
     const accounts: AgentAccountEntry[] = bucket.groups.map((group) => {
       const snapshot = config?.providers.find(
         (provider) => provider.instanceId === group.providerKey,
       );
-      const quota = summarizeMobileAccountQuota(snapshot, now);
+      const quota = summarizeMobileAccountQuota(snapshot, now, quotaModel);
       const shortLabel = formatAccountShortLabel({
         displayName: group.providerLabel,
         email: snapshot?.auth.email,
@@ -204,7 +216,6 @@ export function groupProviderGroupsByAgent(
       const secondaryLabel = formatAccountSecondaryLabel({
         primaryLabel: shortLabel,
         email: snapshot?.auth.email,
-        authLabel: snapshot?.auth.label,
         authType: snapshot?.auth.type,
         endpoint: snapshot?.auth.endpoint,
       });
@@ -336,6 +347,85 @@ export function findMatchingModelInAccount(
         !option.isHidden,
     ) ?? null
   );
+}
+
+/**
+ * Picks the best immediate target model when switching accounts within the active agent:
+ * matches the current model slug first, then falls back to the account's default selectable model.
+ */
+export function resolveTargetModelForAccountSwitch(
+  account: AgentAccountEntry,
+  currentSelection: ModelSelection | null,
+): ModelOption | null {
+  return (
+    findMatchingModelInAccount(account, currentSelection) ??
+    account.group.models.find(
+      (option) => option.isDefault && !option.isUnavailable && !option.isHidden,
+    ) ??
+    account.group.models.find((option) => !option.isUnavailable && !option.isHidden) ??
+    null
+  );
+}
+
+export function filterAgentAccounts(
+  accounts: ReadonlyArray<AgentAccountEntry>,
+  query: string,
+): ReadonlyArray<AgentAccountEntry> {
+  const needle = query.trim().toLocaleLowerCase();
+  if (needle.length === 0) return accounts;
+  return accounts.filter((account) =>
+    [
+      account.shortLabel,
+      account.secondaryLabel ?? "",
+      account.displayName,
+      account.providerKey,
+    ].some((value) => value.toLocaleLowerCase().includes(needle)),
+  );
+}
+
+export type FooterOptionDescriptors = {
+  readonly reasoningSelect: Extract<ProviderOptionDescriptor, { type: "select" }> | null;
+  readonly booleanToggles: ReadonlyArray<Extract<ProviderOptionDescriptor, { type: "boolean" }>>;
+  readonly secondarySelects: ReadonlyArray<Extract<ProviderOptionDescriptor, { type: "select" }>>;
+};
+
+export function splitFooterOptionDescriptors(
+  descriptors: ReadonlyArray<ProviderOptionDescriptor>,
+): FooterOptionDescriptors {
+  let reasoningSelect: Extract<ProviderOptionDescriptor, { type: "select" }> | null = null;
+  const booleanToggles: Array<Extract<ProviderOptionDescriptor, { type: "boolean" }>> = [];
+  const secondarySelects: Array<Extract<ProviderOptionDescriptor, { type: "select" }>> = [];
+
+  for (const descriptor of descriptors) {
+    if (descriptor.type === "select") {
+      if (reasoningSelect === null && isReasoningControl(descriptor)) {
+        reasoningSelect = descriptor;
+      } else {
+        secondarySelects.push(descriptor);
+      }
+    } else {
+      booleanToggles.push(descriptor);
+    }
+  }
+
+  return { reasoningSelect, booleanToggles, secondarySelects };
+}
+
+/**
+ * Resolves a tapped model option for immediate application (no Save/Confirm staging step).
+ * Returns null when the model is hidden, unavailable, or missing from the current catalog.
+ */
+export function resolveImmediateModelSelection(input: {
+  readonly pressed: ModelOption;
+  readonly groups: ReadonlyArray<ProviderGroup>;
+  readonly restoreSelection?: (selection: ModelSelection) => ModelSelection;
+}): ModelOption | null {
+  if (!canCommitPendingModel(input.pressed, input.groups)) {
+    return null;
+  }
+  return input.restoreSelection
+    ? { ...input.pressed, selection: input.restoreSelection(input.pressed.selection) }
+    : input.pressed;
 }
 
 export function favoritesFirst(

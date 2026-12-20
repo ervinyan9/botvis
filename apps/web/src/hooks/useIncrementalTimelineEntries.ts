@@ -26,10 +26,11 @@ export function useIncrementalTimelineEntries(
   const locale = useLocale();
   const resolve = useMessages();
   const input = { ...timelineInput, resolve: timelineInput.resolve ?? resolve };
+  const scope = threadKey && !timelineInput.resolve ? `${locale}\0${threadKey}` : undefined;
   const [state, setState] = useState(() => ({
     threadKey,
     locale,
-    projection: deriveTimelineEntriesFromVisibleTurnItemsWithState(input),
+    projection: deriveTimelineEntriesFromVisibleTurnItemsWithState(input, null, scope),
   }));
   const reusable = state.threadKey === threadKey && state.locale === locale;
   if (reusable && sameInput(state.projection.input, input)) {
@@ -38,6 +39,7 @@ export function useIncrementalTimelineEntries(
   const projection = deriveTimelineEntriesFromVisibleTurnItemsWithState(
     input,
     reusable ? state.projection : null,
+    scope,
   );
   setState({ threadKey, locale, projection });
   return projection.entries;

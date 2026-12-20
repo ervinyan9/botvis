@@ -326,16 +326,21 @@ export function resolveEffectiveFallbackAgent(input: {
   };
 }
 
-export function checkFallbackOptionConflict(input: {
+interface FallbackSelectionContext {
   readonly primarySelection: ModelSelection | null;
   readonly primaryDriver: ProviderDriverKind | null;
   readonly primaryAccountMode: ModelAccountSelectionMode;
-  readonly candidateDriver: ProviderDriverKind;
-  readonly candidateInstanceId: ProviderInstanceId;
-  readonly candidateAccountMode: ModelAccountSelectionMode;
   readonly settings: ServerSettings;
   readonly serverProviders: ReadonlyArray<ServerProvider>;
-}): PrimaryFallbackConflictReason | null {
+}
+
+export function checkFallbackOptionConflict(
+  input: FallbackSelectionContext & {
+    readonly candidateDriver: ProviderDriverKind | null;
+    readonly candidateSelection: ModelSelection;
+    readonly candidateAccountMode: ModelAccountSelectionMode;
+  },
+): PrimaryFallbackConflictReason | null {
   return checkPrimaryFallbackConflict({
     primary: {
       selection: input.primarySelection,
@@ -343,7 +348,7 @@ export function checkFallbackOptionConflict(input: {
       accountMode: input.primaryAccountMode,
     },
     fallback: {
-      selection: { instanceId: input.candidateInstanceId },
+      selection: input.candidateSelection,
       driver: input.candidateDriver,
       accountMode: input.candidateAccountMode,
     },
@@ -352,93 +357,67 @@ export function checkFallbackOptionConflict(input: {
   });
 }
 
-export function buildFallbackAgentSelectionForDriver(input: {
-  readonly driver: ProviderDriverKind;
-  readonly primarySelection: ModelSelection | null;
-  readonly primaryDriver: ProviderDriverKind | null;
-  readonly primaryAccountMode: ModelAccountSelectionMode;
-  readonly settings: ServerSettings;
-  readonly serverProviders: ReadonlyArray<ServerProvider>;
-}): {
+export function buildFallbackAgentSelectionForDriver(
+  input: FallbackSelectionContext & {
+    readonly driver: ProviderDriverKind;
+    readonly pinnedInstanceId?: ProviderInstanceId;
+  },
+): {
   readonly selection: ModelSelection;
   readonly accountMode: ModelAccountSelectionMode;
 } | null {
   const entries = providerInstanceEntriesFor(input.serverProviders, input.settings, null).filter(
-    (entry) => entry.driverKind === input.driver && entry.enabled,
-  );
-  if (entries.length === 0) return null;
-
-  const canAuto = isAutoSwitchableDriver(input.driver);
-  const pickBestEntry = (candidates: typeof entries) =>
-    candidates.find(isProviderInstanceHealthy) ??
-    candidates.find(isProviderInstanceRunnable) ??
-    candidates.find((entry) => entry.isAvailable) ??
-    candidates[0];
-
-  const makeModelSelection = (instanceId: ProviderInstanceId): ModelSelection => {
-    const currentFallback = input.settings.fallbackModelSelection;
-    const targetProvider = input.serverProviders.find((p) => p.instanceId === instanceId);
-    if (
-      currentFallback !== null &&
-      targetProvider?.models.some((model) => model.slug === currentFallback.model)
-    ) {
-      return {
-        instanceId,
-        model: currentFallback.model,
-        ...(currentFallback.options && currentFallback.options.length > 0
-          ? { options: currentFallback.options }
-          : {}),
-      };
-    }
-    const model =
-      getDefaultProviderInstanceModel(input.serverProviders, instanceId) ??
-      DEFAULT_MODEL_BY_PROVIDER[input.driver] ??
-      "";
-    return { instanceId, model };
-  };
-
-  if (canAuto) {
-    const best = pickBestEntry(entries);
-    if (
-      best &&
-      checkFallbackOptionConflict({
-        primarySelection: input.primarySelection,
-        primaryDriver: input.primaryDriver,
-        primaryAccountMode: input.primaryAccountMode,
-        candidateDriver: input.driver,
-        candidateInstanceId: best.instanceId,
-        candidateAccountMode: "auto",
-        settings: input.settings,
-        serverProviders: input.serverProviders,
-      }) === null
-    ) {
-      return {
-        selection: makeModelSelection(best.instanceId),
-        accountMode: "auto",
-      };
-    }
-  }
-
-  // Otherwise try manual selection on any non-conflicting enabled account of this driver.
-  const validManualEntries = entries.filter(
     (entry) =>
-      checkFallbackOptionConflict({
-        primarySelection: input.primarySelection,
-        primaryDriver: input.primaryDriver,
-        primaryAccountMode: input.primaryAccountMode,
-        candidateDriver: input.driver,
-        candidateInstanceId: entry.instanceId,
-        candidateAccountMode: "manual",
-        settings: input.settings,
-        serverProviders: input.serverProviders,
-      }) === null,
+      entry.driverKind === input.driver &&
+      entry.enabled &&
+      (!input.pinnedInstanceId || entry.instanceId === input.pinnedInstanceId),
   );
-  const chosenManual = pickBestEntry(validManualEntries);
-  if (!chosenManual) return null;
-  return {
-    selection: makeModelSelection(chosenManual.instanceId),
-    accountMode: "manual",
-  };
+  const modes: ModelAccountSelectionMode[] =
+    !input.pinnedInstanceId && isAutoSwitchableDriver(input.driver)
+      ? ["auto", "manual"]
+      : ["manual"];
+  const preferred = input.settings.fallbackModelSelection;
+  for (const accountMode of modes) {
+    const candidates = entries.flatMap((entry) => {
+      const { instanceId, models } = entry;
+      const allowed = (model: string) =>
+        checkFallbackOptionConflict({
+          ...input,
+          candidateDriver: input.driver,
+          candidateSelection: { instanceId, model },
+          candidateAccountMode: accountMode,
+        }) === null;
+      if (
+        preferred &&
+        models.some((model) => model.slug === preferred.model) &&
+        allowed(preferred.model)
+      ) {
+        return [{ entry, selection: { ...preferred, instanceId } }];
+      }
+      const defaultModel =
+        getDefaultProviderInstanceModel(input.serverProviders, instanceId) ??
+        DEFAULT_MODEL_BY_PROVIDER[input.driver] ??
+        "";
+      const model = allowed(defaultModel)
+        ? defaultModel
+        : input.driver === "antigravity"
+          ? (
+              models.find(
+                (candidate) =>
+                  !candidate.isLegacy && !candidate.isCustom && allowed(candidate.slug),
+              ) ?? models.find((candidate) => allowed(candidate.slug))
+            )?.slug
+          : undefined;
+      return model === undefined ? [] : [{ entry, selection: { instanceId, model } }];
+    });
+    const chosen =
+      candidates.find(({ entry }) => isProviderInstanceHealthy(entry)) ??
+      candidates.find(({ entry }) => isProviderInstanceRunnable(entry)) ??
+      candidates.find(({ entry }) => entry.isAvailable) ??
+      candidates[0];
+    if (chosen) return { selection: chosen.selection, accountMode };
+  }
+  return null;
 }
 
 export function buildDefaultModelSelectionOverridePatch(

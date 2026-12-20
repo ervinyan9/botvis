@@ -9,11 +9,19 @@ import type {
 import { useAtomValue } from "@effect/atom-react";
 import { T, Var } from "gt-react";
 import { Atom } from "effect/reactivity";
+import { lazy, Suspense } from "react";
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useRightPanelStore } from "~/rightPanelStore";
-import { DeviceSetup } from "../device/DeviceSetup";
-import { PullRequestThreadDialog } from "../PullRequestThreadDialog";
+
+const DeviceSetup = lazy(() =>
+  import("../device/DeviceSetup").then((module) => ({ default: module.DeviceSetup })),
+);
+const PullRequestThreadDialog = lazy(() =>
+  import("../PullRequestThreadDialog").then((module) => ({
+    default: module.PullRequestThreadDialog,
+  })),
+);
 import {
   AlertDialog,
   AlertDialogClose,
@@ -84,18 +92,20 @@ export function PullRequestThreadDialogHost(props: {
   const state = useThreadOverlay(pullRequestThreadDialogAtom, props.threadKey);
   if (state === null) return null;
   return (
-    <PullRequestThreadDialog
-      key={state.key}
-      open
-      environmentId={props.environmentId}
-      threadId={props.threadId}
-      cwd={props.cwd}
-      initialReference={state.initialReference}
-      onOpenChange={(open) => {
-        if (!open) closeThreadOverlay(pullRequestThreadDialogAtom);
-      }}
-      onPrepared={props.onPrepared}
-    />
+    <Suspense fallback={null}>
+      <PullRequestThreadDialog
+        key={state.key}
+        open
+        environmentId={props.environmentId}
+        threadId={props.threadId}
+        cwd={props.cwd}
+        initialReference={state.initialReference}
+        onOpenChange={(open) => {
+          if (!open) closeThreadOverlay(pullRequestThreadDialogAtom);
+        }}
+        onPrepared={props.onPrepared}
+      />
+    </Suspense>
   );
 }
 
@@ -112,15 +122,16 @@ export function DeviceSetupDialogHost(props: {
 }) {
   const open = useThreadOverlay(deviceSetupDialogAtom, props.threadKey) !== null;
   const { threadRef } = props;
+  if (!open || !threadRef) return null;
   return (
     <Dialog
-      open={open}
+      open
       onOpenChange={(nextOpen) => {
         if (!nextOpen) closeThreadOverlay(deviceSetupDialogAtom);
       }}
     >
       <WizardPopup>
-        {threadRef ? (
+        <Suspense fallback={null}>
           <DeviceSetup
             environmentId={threadRef.environmentId}
             state={props.state}
@@ -129,7 +140,7 @@ export function DeviceSetupDialogHost(props: {
               closeThreadOverlay(deviceSetupDialogAtom);
             }}
           />
-        ) : null}
+        </Suspense>
       </WizardPopup>
     </Dialog>
   );

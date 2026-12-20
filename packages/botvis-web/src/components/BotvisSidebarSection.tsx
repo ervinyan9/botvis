@@ -1,6 +1,8 @@
 import {
   type DragEvent as ReactDragEvent,
+  lazy,
   type MouseEvent as ReactMouseEvent,
+  Suspense,
   useEffect,
   useMemo,
   useRef,
@@ -63,7 +65,12 @@ import { useUiStateStore } from "~/uiStateStore";
 import type { BotRosterItem } from "../api.ts";
 import { pickConversationForBot } from "../hubSelection.ts";
 import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
-import { BotvisTasksSidebarSection } from "./BotvisTasksSidebarSection.tsx";
+
+const LazyBotvisTasksSidebarSection = lazy(() =>
+  import("./BotvisTasksSidebarSection.tsx").then((module) => ({
+    default: module.BotvisTasksSidebarSection,
+  })),
+);
 import {
   type BotSidebarGroup,
   type BotSidebarLayout,
@@ -206,7 +213,11 @@ function BotActivityDot({
 export function BotvisSidebarSection() {
   const [sidebarViewMode] = useSidebarViewMode();
   if (sidebarViewMode === "tasks") {
-    return <BotvisTasksSidebarSection />;
+    return (
+      <Suspense fallback={null}>
+        <LazyBotvisTasksSidebarSection />
+      </Suspense>
+    );
   }
   return <BotvisBotsSidebarSection />;
 }

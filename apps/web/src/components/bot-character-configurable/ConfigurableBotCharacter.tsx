@@ -158,7 +158,7 @@ export function ConfigurableBotCharacter({
             <FaceAccessories accessory={appearance.accessory} />
           </g>
         </g>
-        <BotStatusProps hand={color} />
+        {state !== "idle" || changed ? <BotStatusProps hand={color} /> : null}
       </g>
     </svg>
   );

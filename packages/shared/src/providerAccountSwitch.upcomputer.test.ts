@@ -584,6 +584,18 @@ describe("summarizeProviderAccountQuotaWindows", () => {
       ],
     });
 
+    const scoped = { ...healthy, rateLimitedUntilByPool: { gemini: "2026-12-04T16:08:24.000Z" } };
+    expect(summarizeProviderAccountQuota(scoped, NOW, "gemini-4-neon")?.rateLimited).toBe(true);
+    expect(summarizeProviderAccountQuota(scoped, NOW, "claude-opus-5-5")).toBeNull();
+    expect(
+      selectAutoSwitchSiblingAccount({
+        currentInstanceId: rateLimited.instanceId,
+        model: "claude-opus-5-5",
+        providers: [rateLimited, healthy],
+        now: NOW,
+      }),
+    ).toBeNull();
+
     expect(summarizeProviderAccountQuota(rateLimited, NOW, "gemini-4-neon")).toMatchObject({
       exhausted: true,
       rateLimited: true,
@@ -623,6 +635,69 @@ describe("summarizeProviderAccountQuotaWindows", () => {
         "gemini-4-neon",
       ),
     ).toBeNull();
+  });
+
+  it("tries the secondary Antigravity model on another account only in auto mode", () => {
+    const driver = ProviderDriverKind.make("antigravity");
+    const models = ["gemini-4-neon", "claude-opus-5-5"].map((slug) => ({
+      slug,
+      name: slug,
+      isCustom: false,
+      capabilities: {},
+    }));
+    const until = "2026-12-04T16:00:00.000Z";
+    const first = makeProvider({
+      instanceId: "antigravity",
+      driver,
+      models,
+      rateLimitedUntilByPool: { gemini: until, "3p": until },
+    });
+    const second = makeProvider({
+      instanceId: "antigravity_b",
+      driver,
+      models,
+      rateLimitedUntilByPool: { gemini: until },
+    });
+    const input = {
+      defaultSelection: { instanceId: first.instanceId, model: "gemini-4-neon" },
+      fallbackSelection: { instanceId: first.instanceId, model: "claude-opus-5-5" },
+      providers: [first, second],
+      now: NOW,
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        providerInstances: {
+          [first.instanceId]: { driver, enabled: true },
+          [second.instanceId]: { driver, enabled: true },
+        },
+      },
+    };
+    expect(resolveNewThreadModelSelectionWithAutoSwitch(input).selection).toEqual({
+      instanceId: second.instanceId,
+      model: "claude-opus-5-5",
+    });
+    const geminiOnly = {
+      ...first,
+      models: models.slice(0, 1),
+      rateLimitedUntilByPool: { gemini: until },
+    };
+    expect(
+      resolveNewThreadModelSelectionWithAutoSwitch({
+        ...input,
+        providers: [geminiOnly, second],
+      }).selection,
+    ).toEqual({ instanceId: second.instanceId, model: "claude-opus-5-5" });
+    expect(
+      resolveNewThreadModelSelectionWithAutoSwitch({
+        ...input,
+        settings: { ...input.settings, fallbackModelAccountMode: "manual" },
+      }).fallback,
+    ).toBeNull();
+    expect(
+      resolveNewThreadModelSelectionWithAutoSwitch({
+        ...input,
+        providers: [{ ...first, rateLimitedUntilByPool: { gemini: until } }, second],
+      }).selection,
+    ).toEqual(input.fallbackSelection);
   });
 
   it("detects when another enabled same-driver account exists even if it is currently rate-limited", () => {

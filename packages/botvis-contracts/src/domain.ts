@@ -1727,6 +1727,13 @@ export interface ThreadBotvisContextResponse {
   legacyMessages: ConversationMessage[];
 }
 
+export interface ThreadBotvisCardContextResponse extends Omit<
+  ThreadBotvisContextResponse,
+  "legacyMessages"
+> {
+  legacyMessages: Pick<ConversationMessage, "id" | "runId" | "metadata">[];
+}
+
 export interface BotvisSshHost {
   id: string;
   label: string;

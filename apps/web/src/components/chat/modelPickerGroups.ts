@@ -8,6 +8,7 @@ import {
   summarizeProviderAccountQuota,
   type ProviderAccountQuotaSummary,
 } from "@t3tools/shared/providerAccountSwitch";
+import { isModelUnavailableOnProvider } from "@t3tools/shared/usageLimits";
 
 import { isProviderInstancePickerReady, type ProviderInstanceEntry } from "../../providerInstances";
 
@@ -95,6 +96,10 @@ export function isModelPickerGroupSelectable(
   );
 }
 
+function canRunSelectedModel(entry: ProviderInstanceEntry, model: string | undefined) {
+  return entry.driverKind !== "antigravity" || !isModelUnavailableOnProvider(entry.snapshot, model);
+}
+
 export function resolveGroupSelectedInstance(
   group: ModelPickerProviderGroup,
   input: {
@@ -103,6 +108,7 @@ export function resolveGroupSelectedInstance(
     readonly disabledInstanceIds?: ReadonlySet<ProviderInstanceId> | undefined;
     readonly selectableUnavailableInstanceIds?: ReadonlySet<ProviderInstanceId> | undefined;
     readonly now?: number | undefined;
+    readonly model?: string | undefined;
   } = {},
 ): ProviderInstanceId {
   const canPick = (entry: ProviderInstanceEntry) =>
@@ -127,9 +133,15 @@ export function resolveGroupSelectedInstance(
   }
 
   const now = input.now ?? Date.now();
-  const readyNonExhausted = group.entries
+  const ready = group.entries.filter(
+    (entry) =>
+      canPick(entry) &&
+      isProviderInstancePickerReady(entry) &&
+      canRunSelectedModel(entry, input.model),
+  );
+  const readyNonExhausted = ready
     .map((entry, order) => {
-      const quota = summarizeProviderAccountQuota(entry.snapshot, now);
+      const quota = summarizeProviderAccountQuota(entry.snapshot, now, input.model);
       return {
         entry,
         order,
@@ -137,12 +149,7 @@ export function resolveGroupSelectedInstance(
         remainingScore: quota ? quota.remainingPercent : 50,
       };
     })
-    .filter(
-      (candidate) =>
-        canPick(candidate.entry) &&
-        isProviderInstancePickerReady(candidate.entry) &&
-        !candidate.exhausted,
-    )
+    .filter((candidate) => !candidate.exhausted)
     .toSorted(
       (left, right) =>
         right.remainingScore - left.remainingScore ||
@@ -151,10 +158,7 @@ export function resolveGroupSelectedInstance(
     );
   if (readyNonExhausted[0]) return readyNonExhausted[0].entry.instanceId;
 
-  const anyReady = group.entries.find(
-    (entry) => canPick(entry) && isProviderInstancePickerReady(entry),
-  );
-  if (anyReady) return anyReady.instanceId;
+  if (ready[0]) return ready[0].instanceId;
 
   const anySelectable = group.entries.find(canPick);
   if (anySelectable) return anySelectable.instanceId;
@@ -169,6 +173,7 @@ export function resolveAutoSwitchAccountInstance(
     readonly disabledInstanceIds?: ReadonlySet<ProviderInstanceId> | undefined;
     readonly selectableUnavailableInstanceIds?: ReadonlySet<ProviderInstanceId> | undefined;
     readonly now?: number | undefined;
+    readonly model?: string | undefined;
   },
 ): ProviderInstanceId {
   const now = input.now ?? Date.now();
@@ -183,11 +188,13 @@ export function resolveAutoSwitchAccountInstance(
     current &&
     canPick(current) &&
     isProviderInstancePickerReady(current) &&
-    summarizeProviderAccountQuota(current.snapshot, now)?.exhausted !== true
+    canRunSelectedModel(current, input.model) &&
+    summarizeProviderAccountQuota(current.snapshot, now, input.model)?.exhausted !== true
   ) {
     return current.instanceId;
   }
   return resolveGroupSelectedInstance(group, {
+    model: input.model,
     disabledInstanceIds: input.disabledInstanceIds,
     selectableUnavailableInstanceIds: input.selectableUnavailableInstanceIds,
     now,

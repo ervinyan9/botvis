@@ -560,3 +560,101 @@ it("explicitly distinguishes auto-switch account from a pinned account on the pi
     expect(autoBadge?.textContent).toBe("Auto-switch account");
   });
 });
+
+it("auto-switches Antigravity account by the selected model pool when picking Claude from a Claude-exhausted account", async () => {
+  const geminiHealthyId = ProviderInstanceId.make("antigravity_gemini");
+  const claudeHealthyId = ProviderInstanceId.make("antigravity_claude");
+  const models = [
+    {
+      slug: "gemini-4-neon",
+      name: "Gemini 4 Neon",
+      isDefault: true,
+      isCustom: false,
+      capabilities: {},
+    },
+    { slug: "claude-opus-5-5", name: "Claude Opus 5.5", isCustom: false, capabilities: {} },
+  ];
+  const entries = deriveProviderInstanceEntries([
+    {
+      instanceId: geminiHealthyId,
+      driver: ProviderDriverKind.make("antigravity"),
+      displayName: "Antigravity - gemini@example.com",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated", email: "gemini@example.com" },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      models,
+      slashCommands: [],
+      skills: [],
+      usageLimits: {
+        checkedAt: "2026-01-01T00:00:00.000Z",
+        windows: [
+          { id: "gemini-weekly", kind: "weekly", label: "Gemini · Weekly", usedPercent: 10 },
+          { id: "3p-5h", kind: "session", label: "Claude & GPT · 5-hour", usedPercent: 100 },
+        ],
+      },
+    },
+    {
+      instanceId: claudeHealthyId,
+      driver: ProviderDriverKind.make("antigravity"),
+      displayName: "Antigravity - claude@example.com",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated", email: "claude@example.com" },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      models,
+      slashCommands: [],
+      skills: [],
+      usageLimits: {
+        checkedAt: "2026-01-01T00:00:00.000Z",
+        windows: [
+          { id: "gemini-weekly", kind: "weekly", label: "Gemini · Weekly", usedPercent: 100 },
+          { id: "3p-5h", kind: "session", label: "Claude & GPT · 5-hour", usedPercent: 0 },
+        ],
+      },
+    },
+  ]);
+  const options = new Map(entries.map((entry) => [entry.instanceId, entry.models]));
+  const onInstanceModelChange = vi.fn();
+
+  function AutoAntigravityPicker() {
+    const [selection, setSelection] = useState({
+      instanceId: geminiHealthyId,
+      model: "gemini-4-neon",
+    });
+    return (
+      <ProviderModelPicker
+        environmentId={null}
+        activeInstanceId={selection.instanceId}
+        model={selection.model}
+        accountSelectionMode="auto"
+        lockedProvider={null}
+        instanceEntries={entries}
+        modelOptionsByInstance={options}
+        effortColumn={<div />}
+        onAccountSelectionModeChange={(_mode, instanceId, model) =>
+          setSelection({ instanceId, model })
+        }
+        onInstanceModelChange={(instanceId, model, mode) => {
+          onInstanceModelChange(instanceId, model, mode);
+          setSelection({ instanceId, model });
+        }}
+      />
+    );
+  }
+
+  await using screen = await render(<AutoAntigravityPicker />);
+  await userEvent.click(
+    screen.container.querySelector<HTMLButtonElement>("[data-chat-provider-model-picker]")!,
+  );
+  const accountButton = page.getByRole("button", { name: "Switch account for Antigravity" });
+  await expect.element(accountButton.getByText("gemini@example.com")).toBeVisible();
+
+  await page.getByRole("option", { name: /Claude Opus 5\.5/ }).click();
+  expect(onInstanceModelChange).toHaveBeenCalledWith(claudeHealthyId, "claude-opus-5-5", "auto");
+  await expect.element(accountButton.getByText("claude@example.com")).toBeVisible();
+});

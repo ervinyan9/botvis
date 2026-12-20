@@ -784,8 +784,10 @@ export function timelineHasEphemeralPreviewUrls(
   return entries.some(
     (entry) =>
       entry.kind === "message" &&
-      entry.message !== undefined &&
-      collectUserMessageBlobPreviewUrls(entry.message).length > 0,
+      entry.message?.role === "user" &&
+      entry.message.attachments?.some(
+        (attachment) => isImageAttachment(attachment) && attachment.previewUrl?.startsWith("blob:"),
+      ),
   );
 }
 
@@ -1827,4 +1829,49 @@ export function isThreadEnvironmentLocked(input: {
   readonly activeProviderThreadId: ProviderThreadId | null;
 }): boolean {
   return input.messageCount > 0 || input.hasRuntime || input.activeProviderThreadId !== null;
+}
+
+export function mergeLeadingTimelineEntries(
+  leadingEntries: ReadonlyArray<TimelineEntry> | null,
+  ownEntries: ReadonlyArray<TimelineEntry>,
+): ReadonlyArray<TimelineEntry> {
+  if (leadingEntries === null || leadingEntries.length === 0) {
+    return ownEntries;
+  }
+  if (ownEntries.length === 0) {
+    return leadingEntries;
+  }
+
+  // Thread order is authoritative even if timestamps go backwards. Prefix maxima let
+  // us find the first matching slot without scanning the history for each Bot message.
+  const ownEffectiveMs: number[] = [];
+  let maxOwnMs = -Infinity;
+  const buckets: TimelineEntry[][] = [];
+  for (const entry of leadingEntries) {
+    const entryMs = Date.parse(entry.createdAt);
+    while (maxOwnMs < entryMs && ownEffectiveMs.length < ownEntries.length) {
+      const parsed = Date.parse(ownEntries[ownEffectiveMs.length]!.createdAt);
+      if (parsed > maxOwnMs) maxOwnMs = parsed;
+      ownEffectiveMs.push(maxOwnMs);
+    }
+
+    let low = 0;
+    let high = ownEffectiveMs.length;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (ownEffectiveMs[mid]! < entryMs) low = mid + 1;
+      else high = mid;
+    }
+    (buckets[low] ??= []).push(entry);
+  }
+
+  const merged: TimelineEntry[] = [];
+  for (let i = 0; i <= ownEntries.length; i += 1) {
+    const bucket = buckets[i];
+    if (bucket) {
+      for (const item of bucket) merged.push(item);
+    }
+    if (i < ownEntries.length) merged.push(ownEntries[i]!);
+  }
+  return merged;
 }

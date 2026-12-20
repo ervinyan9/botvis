@@ -38,7 +38,7 @@ import { primaryServerConfigAtom, primaryServerWelcomeAtom } from "../../state/s
 import { environmentShell } from "../../state/shell";
 import { environmentThreadShells } from "../../state/threads";
 import { BootSplash } from "../BootSplash";
-import { AgentSetupGuideGate } from "./AgentSetupGuideModal";
+import { AgentSetupGuideGate } from "./AgentSetupGuideGate";
 import { Button } from "../ui/button";
 
 /**

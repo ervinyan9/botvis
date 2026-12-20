@@ -5,13 +5,16 @@ import { EnvironmentRpcUnavailableError } from "@t3tools/client-runtime/rpc";
 import { createFileRoute, Link, useLocation, useRouter } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import { T, useGT } from "gt-react";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { isElectron } from "../env";
 import { hasBotvisFeature } from "../product/ProductSlots";
 import { BlankWorkspacePage } from "../components/BlankWorkspacePage";
-import { HostedEmptyState } from "../components/HostedEmptyState";
 import { NoProjectsHero } from "../components/NoProjectsHero";
+
+const HostedEmptyState = lazy(() =>
+  import("../components/HostedEmptyState").then((module) => ({ default: module.HostedEmptyState })),
+);
 import {
   describeWorkspaceWaiting,
   sortScopedProjectsForSidebar,
@@ -53,7 +56,13 @@ function ChatIndexRouteView() {
 
   if (authGateState.status === "hosted-static") {
     if (!isReady) return null;
-    if (environments.length === 0) return <HostedEmptyState />;
+    if (environments.length === 0) {
+      return (
+        <Suspense fallback={null}>
+          <HostedEmptyState />
+        </Suspense>
+      );
+    }
   }
 
   if (wantsDraftLanding) {
@@ -88,7 +97,7 @@ function DefaultBotLanding() {
     let cancelled = false;
     void (async () => {
       try {
-        const { ensureDefaultBot } = await import("@t3tools/tasks-web/bots");
+        const { ensureDefaultBot } = await loadBotsModule();
         const bot = await ensureDefaultBot(primaryEnvironmentId);
         if (cancelled || !isStillOnIndex()) return;
         if (bot === null) {
@@ -329,6 +338,8 @@ function DraftStartError({ onRetry }: { readonly onRetry: () => void }) {
     </SidebarInset>
   );
 }
+
+const loadBotsModule = () => import("@t3tools/tasks-web/bots");
 
 export const Route = createFileRoute("/_chat/")({
   component: ChatIndexRouteView,

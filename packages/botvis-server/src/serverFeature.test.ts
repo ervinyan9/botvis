@@ -1242,12 +1242,58 @@ describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
     const dispatchedTaskId = dispatchRes.json.taskId as string;
 
     // 2. GET threads.context with URL-encoded botvis%3Aconv%3A<convId>
+    const seed = new BotvisControlPlane({ dbPath, skipSeed: true });
+    const choiceCard = { question: "Which project?", options: [{ label: "A" }, { label: "B" }] };
+    const body = "Long conversation body ".repeat(100);
+    try {
+      for (let i = 0; i < 499; i++) {
+        seed.store.inbox.addConversationMessage({
+          conversationId: convId,
+          senderType: "bot",
+          senderId: bot.id,
+          content: body,
+          metadata: { hostMessageId: "host-" + i },
+        });
+      }
+      seed.store.inbox.upsertThreadTurnContext({
+        threadId: `botvis:conv:${convId}`,
+        messageId: "host-card",
+        patch: { proposedPlanMarkdown: body, quickCommandProposalIds: ["qc-1"] },
+      });
+      seed.store.inbox.addConversationMessage({
+        conversationId: convId,
+        senderType: "bot",
+        senderId: bot.id,
+        runId: "run-card",
+        content: body,
+        metadata: { hostMessageId: "host-card", choiceCard, transcript: body },
+      });
+    } finally {
+      seed.close();
+    }
     const ctxRes = await api(
       BOTVIS_HTTP_ROUTES.threadContext.replace(":threadId", encodedThreadId),
     );
     expect(ctxRes.status).toBe(200);
     expect(ctxRes.json.mode).toBe("bot");
     expect(ctxRes.json.conversationId).toBe(convId);
+    expect(ctxRes.text).toContain(body);
+    const cards = await api(
+      BOTVIS_HTTP_ROUTES.threadContext.replace(":threadId", encodedThreadId) + "?view=cards",
+    );
+    expect(cards.status).toBe(200);
+    expect(Buffer.byteLength(cards.text)).toBeLessThan(Buffer.byteLength(ctxRes.text) / 10);
+    expect(cards.json.turnEnrichments).toContainEqual(
+      expect.objectContaining({ messageId: "host-card", quickCommandProposalIds: ["qc-1"] }),
+    );
+    expect(cards.json.legacyMessages).toContainEqual(
+      expect.objectContaining({
+        runId: "run-card",
+        metadata: { hostMessageId: "host-card", choiceCard },
+      }),
+    );
+    expect(cards.text.includes(body)).toBe(false);
+    expect(cards.json.tasks).toEqual(ctxRes.json.tasks);
     expect((ctxRes.json.tasks as Array<{ id: string }>).map((t) => t.id)).toContain(
       dispatchedTaskId,
     );

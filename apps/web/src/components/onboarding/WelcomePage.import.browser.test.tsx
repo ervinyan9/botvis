@@ -793,12 +793,12 @@ it("says the phone is set up only once this computer is shared with the signed-i
       session([AuthOrchestrationOperateScope, AuthRelayReadScope, AuthRelayWriteScope]),
     ),
   );
-  state.linkError = "Could not read UpComputer Connect link state.";
+  state.linkError = "Could not read Botvis Connect link state.";
   await using _screen = await mountWelcome();
   await click("Set up");
   // A failed read says so instead of asking to share the computer again.
-  await vi.waitFor(() => expect(pageText()).toContain("Could not check UpComputer Connect."));
-  expect(pageText()).not.toContain("Set up UpComputer Connect");
+  await vi.waitFor(() => expect(pageText()).toContain("Could not check Botvis Connect."));
+  expect(pageText()).not.toContain("Set up Botvis Connect");
 
   state.linkError = null;
   await act(async () =>
@@ -811,7 +811,7 @@ it("says the phone is set up only once this computer is shared with the signed-i
     }),
   );
   // Signed in, but "Not now" on the share step left this computer unreachable.
-  await vi.waitFor(() => expect(pageText()).toContain("Set up UpComputer Connect"));
+  await vi.waitFor(() => expect(pageText()).toContain("Set up Botvis Connect"));
 
   const share = (reachability: EnvironmentCloudLinkStateResult["reachability"]) =>
     act(async () =>
@@ -835,14 +835,14 @@ it("says the phone is set up only once this computer is shared with the signed-i
     cause: "connector_not_running",
     reason: "The tunnel is not running.",
     hint: null,
-    fix: "Turn UpComputer Connect off and on.",
+    fix: "Turn Botvis Connect off and on.",
   });
-  await vi.waitFor(() => expect(pageText()).toContain("Check UpComputer Connect"));
+  await vi.waitFor(() => expect(pageText()).toContain("Check Botvis Connect"));
   expect(pageText()).not.toContain("Your phone can reach this computer.");
 
   await share({ status: "reachable", checkedAt, readyConnections: 4, protocol: "quic" });
   await vi.waitFor(() => expect(pageText()).toContain("Your phone can reach this computer."));
-  expect(pageText()).not.toContain("Check UpComputer Connect");
+  expect(pageText()).not.toContain("Check Botvis Connect");
 });
 
 it("shows Back to Settings when onBack is provided and calls it without completing setup", async () => {

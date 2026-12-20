@@ -168,6 +168,7 @@ export const layer = HttpApiBuilder.group(
         return yield* threadManagement
           .getThreadSnapshotWindow(threadId, {
             rowLimit: policy.maxItems + 2,
+            turnItemLimit: policy.maxTurnItems,
             deferWork,
             userTurnLimit:
               anchorItemId === undefined

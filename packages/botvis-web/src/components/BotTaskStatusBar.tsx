@@ -74,6 +74,7 @@ import { formatRelativeTime, formatShortTimestamp } from "../sorting.ts";
 import { canAbandonTask, canDismissTaskAttention } from "../taskActions.ts";
 import { BotQuickCommandsPane } from "./BotQuickCommandsPane.tsx";
 import { BotvisProjectIdentity } from "./BotvisProjectIdentity.tsx";
+import type { PendingThreadProjectAction } from "./BotvisThreadIntegration.logic.ts";
 import { ScheduleExecutorBadge, useScheduleExecutorContext } from "./ScheduleExecutorControls.tsx";
 import {
   executorSpecToSelection,
@@ -198,6 +199,11 @@ export interface BotTasksPanelContentProps {
   readonly botTasks: ReadonlyArray<InboxTask>;
   readonly projectsById: ReadonlyMap<string, ProjectInstance>;
   readonly pendingProposalCount: number;
+  readonly pendingProjectActions?: ReadonlyArray<PendingThreadProjectAction> | undefined;
+  readonly onLocatePendingProjectAction?: ((messageId: string) => void) | undefined;
+  readonly onReviewPendingProjectAction?: ((item: PendingThreadProjectAction) => void) | undefined;
+  readonly onCancelPendingProjectAction?: ((messageId: string) => void) | undefined;
+  readonly cancellingProjectActionId?: string | null | undefined;
   readonly currentConversationId?: string | null | undefined;
   readonly onOpenSession: (target: TaskSessionTarget) => void;
   readonly onOpenTaskDetail: (taskId: string) => void;
@@ -213,6 +219,11 @@ export function BotTasksPanelContent({
   botTasks,
   projectsById,
   pendingProposalCount,
+  pendingProjectActions,
+  onLocatePendingProjectAction,
+  onReviewPendingProjectAction,
+  onCancelPendingProjectAction,
+  cancellingProjectActionId = null,
   currentConversationId,
   onOpenSession,
   onOpenTaskDetail,
@@ -520,23 +531,83 @@ export function BotTasksPanelContent({
               {visibleChatProposalCount > 0 ? (
                 <div
                   data-botvis-pending-chat-proposals=""
-                  className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 p-2.5 text-xs"
+                  className="space-y-2 rounded-lg border border-warning/40 bg-warning/10 p-2.5 text-xs"
                 >
-                  <ShieldAlertIcon className="mt-0.5 size-3.5 shrink-0 text-warning-foreground" />
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="font-medium leading-snug text-foreground">
-                      {t(
-                        `${visibleChatProposalCount} project action${visibleChatProposalCount > 1 ? "s" : ""} awaiting confirmation in chat`,
-                        `对话中有 ${visibleChatProposalCount} 项待确认的项目操作`,
-                      )}
+                  <div className="flex items-start gap-2">
+                    <ShieldAlertIcon className="mt-0.5 size-3.5 shrink-0 text-warning-foreground" />
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="font-medium leading-snug text-foreground">
+                        {t(
+                          `${visibleChatProposalCount} project action${visibleChatProposalCount > 1 ? "s" : ""} awaiting confirmation in chat`,
+                          `对话中有 ${visibleChatProposalCount} 项待确认的项目操作`,
+                        )}
+                      </div>
+                      {!pendingProjectActions || pendingProjectActions.length === 0 ? (
+                        <p className="text-[11px] leading-relaxed text-muted-foreground">
+                          {t(
+                            "Review and confirm in the conversation stream to start tracking here.",
+                            "请在左侧对话流中确认或取消，确认后会在此显示执行进度。",
+                          )}
+                        </p>
+                      ) : null}
                     </div>
-                    <p className="text-[11px] leading-relaxed text-muted-foreground">
-                      {t(
-                        "Review and confirm in the conversation stream to start tracking here.",
-                        "请在左侧对话流中确认或取消，确认后会在此显示执行进度。",
-                      )}
-                    </p>
                   </div>
+                  {pendingProjectActions && pendingProjectActions.length > 0 ? (
+                    <div className="space-y-1.5">
+                      {pendingProjectActions.map((item) => {
+                        const busy = cancellingProjectActionId === item.messageId;
+                        return (
+                          <div
+                            key={item.messageId}
+                            className="space-y-1.5 rounded-md border border-warning/30 bg-background/85 p-2"
+                          >
+                            <div className="line-clamp-2 font-medium leading-snug text-foreground">
+                              {item.proposal.title}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {onReviewPendingProjectAction ? (
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="default"
+                                  disabled={busy}
+                                  onClick={() => onReviewPendingProjectAction(item)}
+                                >
+                                  {t("Review", "去确认")}
+                                </Button>
+                              ) : null}
+                              {onLocatePendingProjectAction ? (
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="outline"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    onLocatePendingProjectAction(
+                                      item.scrollTargetMessageId ?? item.messageId,
+                                    )
+                                  }
+                                >
+                                  {t("Locate", "定位")}
+                                </Button>
+                              ) : null}
+                              {onCancelPendingProjectAction ? (
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="ghost"
+                                  disabled={busy}
+                                  onClick={() => onCancelPendingProjectAction(item.messageId)}
+                                >
+                                  {busy ? t("Cancelling...", "取消中...") : t("Cancel", "取消")}
+                                </Button>
+                              ) : null}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
               {activeTaskSlice.visible.map(renderTaskCard)}
@@ -1139,6 +1210,11 @@ interface BotTaskStatusBarProps {
     | undefined;
   readonly projectsById: ReadonlyMap<string, ProjectInstance>;
   readonly pendingProposalCount: number;
+  readonly pendingProjectActions?: ReadonlyArray<PendingThreadProjectAction> | undefined;
+  readonly onLocatePendingProjectAction?: ((messageId: string) => void) | undefined;
+  readonly onReviewPendingProjectAction?: ((item: PendingThreadProjectAction) => void) | undefined;
+  readonly onCancelPendingProjectAction?: ((messageId: string) => void) | undefined;
+  readonly cancellingProjectActionId?: string | null | undefined;
   readonly pendingApprovalCount?: number | undefined;
   readonly layout?: "sidebar" | "composer" | undefined;
   readonly onOpenChangedFiles?: (() => void) | undefined;
@@ -1192,6 +1268,11 @@ export function BotTaskStatusBar({
   scheduleOccurrencesById = EMPTY_OCCURRENCES_MAP,
   projectsById,
   pendingProposalCount,
+  pendingProjectActions,
+  onLocatePendingProjectAction,
+  onReviewPendingProjectAction,
+  onCancelPendingProjectAction,
+  cancellingProjectActionId,
   pendingApprovalCount = 0,
   layout = "sidebar",
   onOpenChangedFiles,
@@ -1821,6 +1902,11 @@ export function BotTaskStatusBar({
           botTasks={botTasks}
           projectsById={projectsById}
           pendingProposalCount={pendingProposalCount}
+          pendingProjectActions={pendingProjectActions}
+          onLocatePendingProjectAction={onLocatePendingProjectAction}
+          onReviewPendingProjectAction={onReviewPendingProjectAction}
+          onCancelPendingProjectAction={onCancelPendingProjectAction}
+          cancellingProjectActionId={cancellingProjectActionId}
           currentConversationId={currentConversationId}
           onOpenSession={onOpenSession}
           onOpenTaskDetail={onOpenTaskDetail}

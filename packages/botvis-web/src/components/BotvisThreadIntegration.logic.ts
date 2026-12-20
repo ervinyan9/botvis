@@ -167,47 +167,100 @@ export interface FindTurnEnrichmentInput {
   readonly runs?: ReadonlyArray<Pick<OrchestrationV2Run, "id" | "userMessageId">> | undefined;
 }
 
-/**
- * Matches a thread enrichment to a rendered assistant message row.
- * Correlates both direct messageId matches (including `botvis:msg:` prefixes)
- * and run userMessageId matches (since turnContext often keys enrichments by userMessageId).
- */
+// A single immutable response backs all virtualized rows, including rows remounted on scroll.
+const positionsByEnrichments = new WeakMap<
+  ReadonlyArray<ThreadTurnEnrichment>,
+  Map<string, number[]>
+>();
+
+function enrichmentPositions(enrichments: ReadonlyArray<ThreadTurnEnrichment>) {
+  let index = positionsByEnrichments.get(enrichments);
+  if (index) return index;
+  index = new Map<string, number[]>();
+  for (const [position, entry] of enrichments.entries()) {
+    for (const id of normalizeBotvisMessageIdCandidates(entry.messageId)) {
+      const positions = index.get(id);
+      if (positions) positions.push(position);
+      else index.set(id, [position]);
+    }
+  }
+  positionsByEnrichments.set(enrichments, index);
+  return index;
+}
+
 export function findTurnEnrichmentForMessage(
   input: FindTurnEnrichmentInput,
 ): ThreadTurnEnrichment | null {
-  if (input.enrichments.length === 0) return null;
+  const { enrichments, messageId, legacyMessageId, runId, runs } = input;
+  if (enrichments.length === 0) return null;
+  const index = enrichmentPositions(enrichments);
+  const directIds = normalizeBotvisMessageIdCandidates(messageId);
+  if (legacyMessageId) directIds.push(legacyMessageId);
+  const userId = runId ? runs?.find((run) => run.id === runId)?.userMessageId : null;
 
-  const directCandidates = new Set(normalizeBotvisMessageIdCandidates(input.messageId));
-  // The Bot reply owns the proposal even when the host renders a different assistant ID.
-  if (input.legacyMessageId) directCandidates.add(input.legacyMessageId);
-  const runUserCandidates = new Set<string>();
-  if (input.runId && input.runs && input.runs.length > 0) {
-    const matchedRun = input.runs.find((run) => run.id === input.runId);
-    if (matchedRun) {
-      for (const candidate of normalizeBotvisMessageIdCandidates(matchedRun.userMessageId)) {
-        runUserCandidates.add(candidate);
+  // Aliases can hit the same entry. Preserve response order within each group and apply
+  // direct assistant updates last, even when an entry also matches the user turn.
+  const direct = new Set<number>();
+  for (const id of directIds) {
+    for (const position of index.get(id) ?? []) direct.add(position);
+  }
+  const fromRun = new Set<number>();
+  for (const id of normalizeBotvisMessageIdCandidates(userId)) {
+    for (const position of index.get(id) ?? []) {
+      if (!direct.has(position)) fromRun.add(position);
+    }
+  }
+  if (!direct.size && !fromRun.size) return null;
+  const inOrder = (positions: Set<number>) =>
+    [...positions].sort((a, b) => a - b).map((position) => enrichments[position]!);
+  return mergeTurnEnrichments([...inOrder(fromRun), ...inOrder(direct)]);
+}
+
+interface LegacyMessageIndex {
+  readonly byMessage: Map<string, number>;
+  readonly byActionRun: Map<string, number>;
+}
+
+const legacyIndexes = new WeakMap<ReadonlyArray<ConversationMessage>, LegacyMessageIndex>();
+
+export function findLegacyFooterMessage(
+  context: ThreadBotvisContextResponse,
+  messageId: string,
+  runId: string | null,
+) {
+  const { legacyMessages, turnEnrichments } = context;
+  if (!legacyMessages.length) return null;
+  let index = legacyIndexes.get(legacyMessages);
+  if (!index) {
+    const byMessage = new Map<string, number>();
+    const byActionRun = new Map<string, number>();
+    for (const [position, message] of legacyMessages.entries()) {
+      const hostId = message.metadata?.hostMessageId;
+      if (!byMessage.has(message.id)) byMessage.set(message.id, position);
+      if (typeof hostId === "string" && !byMessage.has(hostId)) byMessage.set(hostId, position);
+      if (
+        !hostId &&
+        message.runId &&
+        message.metadata?.projectAction &&
+        !byActionRun.has(message.runId)
+      ) {
+        byActionRun.set(message.runId, position);
       }
     }
+    index = { byMessage, byActionRun };
+    legacyIndexes.set(legacyMessages, index);
   }
-
-  const runMatched: ThreadTurnEnrichment[] = [];
-  const directMatched: ThreadTurnEnrichment[] = [];
-
-  for (const enrichment of input.enrichments) {
-    const enrichmentCandidates = normalizeBotvisMessageIdCandidates(enrichment.messageId);
-    const matchesDirect = enrichmentCandidates.some((c) => directCandidates.has(c));
-    if (matchesDirect) {
-      directMatched.push(enrichment);
-      continue;
-    }
-    const matchesRun = enrichmentCandidates.some((c) => runUserCandidates.has(c));
-    if (matchesRun) {
-      runMatched.push(enrichment);
-    }
+  const direct = index.byMessage.get(messageId);
+  const action = runId ? index.byActionRun.get(runId) : undefined;
+  // Old replies can be linked by run alone. As with a direct match, the first record wins.
+  if (
+    action !== undefined &&
+    (direct === undefined || action < direct) &&
+    turnEnrichments.some((entry) => entry.messageId === messageId && entry.projectAction)
+  ) {
+    return legacyMessages[action] ?? null;
   }
-
-  // Merge user-turn context first and assistant-turn updates second so newer action states win.
-  return mergeTurnEnrichments([...runMatched, ...directMatched]);
+  return direct === undefined ? null : (legacyMessages[direct] ?? null);
 }
 
 export interface LinkedEnrichmentTaskItem {
@@ -420,6 +473,7 @@ export function resolveLinkedTasksForEnrichment(input: {
 
 export interface PendingThreadProjectAction {
   readonly messageId: string;
+  readonly scrollTargetMessageId?: string | undefined;
   readonly proposal: BotProjectActionProposal;
 }
 
@@ -463,9 +517,17 @@ export function summarizeThreadOverlayContext(
   for (const legacy of context.legacyMessages) {
     const proposal = extractMessageProjectAction(legacy.metadata);
     if (!proposal) continue;
-    actions.set(legacy.id, { messageId: legacy.id, proposal });
-    const hostId = legacy.metadata?.hostMessageId;
-    if (typeof hostId === "string") replyByHostId.set(hostId, legacy.id);
+    const hostId =
+      typeof legacy.metadata?.hostMessageId === "string" &&
+      legacy.metadata.hostMessageId.trim().length > 0
+        ? legacy.metadata.hostMessageId.trim()
+        : undefined;
+    actions.set(legacy.id, {
+      messageId: legacy.id,
+      scrollTargetMessageId: hostId ?? legacy.id,
+      proposal,
+    });
+    if (hostId) replyByHostId.set(hostId, legacy.id);
     else if (legacy.runId) replyByRun.set(legacy.runId, legacy.id);
   }
   // Older Bot replies only carry the run ID linking them to the host assistant message.
@@ -473,7 +535,13 @@ export function summarizeThreadOverlayContext(
     for (const message of messages ?? []) {
       if (message.role !== "assistant" || !message.runId) continue;
       const id = replyByRun.get(message.runId);
-      if (id) replyByHostId.set(message.id, id);
+      if (id) {
+        replyByHostId.set(message.id, id);
+        const existing = actions.get(id);
+        if (existing) {
+          actions.set(id, { ...existing, scrollTargetMessageId: message.id });
+        }
+      }
     }
   }
   const citationKeys = new Set<string>();
@@ -491,7 +559,11 @@ export function summarizeThreadOverlayContext(
       const key = replyByHostId.get(messageId) ?? messageId.replace(/^botvis:msg:/, "");
       const prior = actions.get(key);
       if (!prior || prior.proposal.status === "pending") {
-        actions.set(key, { messageId, proposal });
+        actions.set(key, {
+          messageId,
+          scrollTargetMessageId: prior?.scrollTargetMessageId ?? messageId,
+          proposal,
+        });
       }
     }
   }

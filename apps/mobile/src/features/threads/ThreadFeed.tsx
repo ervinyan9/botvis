@@ -257,7 +257,11 @@ import {
   type ThreadFeedLatestRun,
   messageFoldRunId,
 } from "../../lib/threadActivity";
-import type { ThreadContentPresentation } from "./threadContentPresentation";
+import {
+  isThreadFeedWaitingForContent,
+  type ThreadContentPresentation,
+} from "./threadContentPresentation";
+import { ThreadFeedLoadingState, useThreadFeedLoadingVisible } from "./ThreadFeedLoadingState";
 import { type ThreadWorkGroupScrollPosition } from "./thread-feed-scroll-position";
 import {
   collapsedWorkLogHeight,
@@ -412,6 +416,14 @@ export interface ThreadFeedProps {
   readonly skills?: ReadonlyArray<SelectableMarkdownSkill>;
   readonly onUseArtifactTemplate?: (template: CodexArtifactTemplate) => void;
   readonly onCiteAssistantText?: (citation: AssistantCitation) => void;
+  readonly renderAssistantMessageFooter?:
+    | ((message: {
+        readonly id: MessageId;
+        readonly runId?: RunId | null;
+        readonly isTerminalForRun: boolean;
+      }) => ReactNode)
+    | undefined;
+  readonly assistantMessageFooterVersion?: string | number | undefined;
 }
 
 const USER_MESSAGE_COPY_MENU_ACTIONS = [
@@ -2132,6 +2144,7 @@ function renderFeedEntry(
     readonly threadTitle: string;
     readonly workflowOpening: WorkflowOpening | null;
     readonly userMessageGrouping: GroupedThreadFeedRow["userMessageGrouping"];
+    readonly renderAssistantMessageFooter?: ThreadFeedProps["renderAssistantMessageFooter"];
     readonly m: ReturnType<typeof useMessages>;
   },
 ) {
@@ -2780,7 +2793,14 @@ function renderFeedEntry(
       );
     }
 
-    if (renderedText.trim().length === 0 && attachments.length === 0) {
+    const isTerminalForRun = !message.runId || props.terminalAssistantMessageIds.has(message.id);
+    const assistantFooter = props.renderAssistantMessageFooter?.({
+      id: message.id,
+      runId: message.runId,
+      isTerminalForRun,
+    });
+
+    if (renderedText.trim().length === 0 && attachments.length === 0 && !assistantFooter) {
       return null;
     }
 
@@ -2817,6 +2837,7 @@ function renderFeedEntry(
           onPressPreview={props.onPressPreview}
           onPlaybackStart={props.onPlaybackStart}
         />
+        {assistantFooter}
         {showAssistantMeta && message.checkpointSummary ? (
           <TurnDiffStat
             checkpoint={message.checkpointSummary}
@@ -3932,6 +3953,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     contentWidth,
     skills: props.skills,
     workflowOpening,
+    assistantMessageFooterVersion: props.assistantMessageFooterVersion,
   };
   const reportHeaderMaterialVisibility = (visible: boolean) => {
     if (headerMaterialVisibleRef.current === visible) {
@@ -4019,6 +4041,14 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     guestShare,
     m,
   );
+  const waitingForContent = isThreadFeedWaitingForContent({
+    presentationKind: props.contentPresentation.kind,
+    presentedFeedLength: presentedFeed.length,
+    hasWorktreeSetup: Boolean(props.worktreeSetup),
+    hasActiveWork: props.activeWorkStartedAt !== null,
+    settling,
+  });
+  const showLoadingOverlay = useThreadFeedLoadingVisible(feedThreadKey, waitingForContent);
   const pendingFoldMessageId =
     presentedFeed.findLast((entry) => entry.type === "pending-fold")?.messageId ?? null;
   const jumpRunId =
@@ -4443,6 +4473,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             skills: props.skills,
             workspaceRoot: props.workspaceRoot,
             workflowOpening,
+            renderAssistantMessageFooter: props.renderAssistantMessageFooter,
           })}
           {props.worktreeSetup && info.index === setupAnchorIndex ? (
             <WorktreeSetupCard
@@ -4594,10 +4625,23 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             }}
           />
         </View>
-        {presentedFeed.length === 0 &&
-        !props.worktreeSetup &&
-        props.activeWorkStartedAt === null &&
-        props.contentPresentation.kind === "ready" ? (
+        {showLoadingOverlay ? (
+          <View
+            pointerEvents="none"
+            style={[StyleSheet.absoluteFill, { left: contentLeftInset, right: contentRightInset }]}
+          >
+            <ThreadFeedLoadingState
+              topInset={anchorTopInset}
+              bottomInset={bottomContentInset}
+              horizontalPadding={contentHorizontalPadding}
+              indicatorColor={iconSubtleColor}
+              label={gt("Loading messages…")}
+            />
+          </View>
+        ) : presentedFeed.length === 0 &&
+          !props.worktreeSetup &&
+          props.activeWorkStartedAt === null &&
+          props.contentPresentation.kind === "ready" ? (
           <View
             pointerEvents="none"
             style={[StyleSheet.absoluteFill, { left: contentLeftInset, right: contentRightInset }]}

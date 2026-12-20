@@ -293,6 +293,18 @@ it("shows 5h/7d remaining quota and refresh button for a single-account provider
             windowDurationMins: 300,
           },
           {
+            id: "3p-5h",
+            kind: "session",
+            label: "Claude & GPT (shared) · 5-hour",
+            usedPercent: 90,
+          },
+          {
+            id: "gemini-weekly",
+            kind: "weekly",
+            label: "Gemini · Weekly",
+            usedPercent: 100,
+          },
+          {
             id: "3p-weekly",
             kind: "weekly",
             label: "Claude & GPT (shared) · Weekly",
@@ -310,12 +322,20 @@ it("shows 5h/7d remaining quota and refresh button for a single-account provider
       environmentId={ENV_ID}
       group={singleGroup}
       selectedInstanceId={agyId}
+      model="claude-opus-5-5"
       onSelectAccount={vi.fn()}
     />,
   );
 
   await expect.element(screen.getByText("user@example.com")).toBeVisible();
   await expect.element(screen.getByText("5h 96%")).toBeVisible();
+  await expect.element(screen.getByText("5h 10%")).toBeVisible();
+  await expect.element(screen.getByText("7d 0%")).toBeVisible();
+  await expect.element(screen.getByText("Gemini", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Claude / GPT")).toBeVisible();
+  expect(
+    screen.container.querySelector("[data-account-status]")?.getAttribute("data-account-status"),
+  ).toBe("ready");
   await expect.element(screen.getByText("7d 70%")).toBeVisible();
   await screen.getByRole("button", { name: "Refresh quota" }).click();
   await vi.waitFor(() => {
@@ -716,7 +736,7 @@ it("shows estimated reset countdowns when 7d or 5h quota windows are exhausted",
 
   // Header shows the selected account's exhausted 7d compact reset countdown with full text in tooltip/aria-label.
   const trigger = screen.getByRole("button", { name: "Switch account for Antigravity" });
-  const headerReset = trigger.getByText("7d ↻ 3d 4h");
+  const headerReset = trigger.getByText("↻ 3d 4h");
   await expect.element(headerReset).toBeVisible();
   await expect.element(headerReset).toHaveAttribute("aria-label", "7d: resets in 3d 4h");
 

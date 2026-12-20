@@ -128,7 +128,6 @@ import { HandoffRow } from "./chat/V2LifecycleRow";
 import {
   codexFeedbackMessage,
   deriveWorkspaceMutationId,
-  isCompleteTurnItemRow,
   shouldShowLoadEarlierControl,
   type CodexFeedbackSubmission,
 } from "@t3tools/client-runtime/state/threads";
@@ -179,6 +178,7 @@ import {
   derivePhase,
   deriveActiveWorkStartedAt,
   deriveCanInterruptRunningThread,
+  createChatTimelineSelector,
   findRevertCheckpoint,
   isLatestRunSettled,
   type TimelineEntry,
@@ -1738,15 +1738,18 @@ export default function ChatView(props: ChatViewProps) {
           plans: serverProjection.plans,
         }),
   };
-  // The structure has no assistant or reasoning text, so those rows stay out of
-  // ChatView's own entries (anchoring, rewind, prompt history); ThreadTimeline
-  // renders every row from the live turn items.
-  const serverTimelineRows = serverVisibleTurnItems.filter(isCompleteTurnItemRow);
-  const hasStreamedTimelineRows =
-    isServerThread && serverTimelineRows.length !== serverVisibleTurnItems.length;
+  const activeRunningTurnId = activeRuntime?.activeRunId ?? null;
+  const [selectChatTimelineRows] = useState(createChatTimelineSelector);
+  const chatRows = selectChatTimelineRows(
+    serverVisibleTurnItems,
+    timelineAnchorMessageId === null ? null : activeRunningTurnId,
+    anchoredTimelineMessages.length > 0,
+  );
   const serverTimelineEntries = useIncrementalTimelineEntries(activeThreadKey, {
-    ...timelineEntriesInput,
-    visibleTurnItems: serverTimelineRows,
+    optimisticMessages: optimisticUserMessages,
+    anchoredMessages: anchoredTimelineMessages,
+    attachmentUrlById: timelineAttachmentUrlById,
+    visibleTurnItems: chatRows.visibleTurnItems,
   });
   const draftTimelineEntries = optimisticUserMessages.map(
     (message) =>
@@ -1773,7 +1776,9 @@ export default function ChatView(props: ChatViewProps) {
     entry.kind === "message" ? [entry.message] : [],
   );
   const timelineEmpty =
-    timelineEntries.length === 0 && !hasStreamedTimelineRows && !hasLeadingEntries;
+    timelineEntries.length === 0 &&
+    !(isServerThread && chatRows.hasOtherEntries) &&
+    !hasLeadingEntries;
   const displayedTimelineKey = activeThreadKey ?? routeThreadKey;
   const displayedThreadRef = parseScopedThreadKey(displayedTimelineKey);
   const {
@@ -2232,7 +2237,6 @@ export default function ChatView(props: ChatViewProps) {
         visiblePullRequests.map((link) => [link.host, link.repository, link.number]).sort(),
       )
     : linkedThreadPullRequestKey;
-  const activeRunningTurnId = activeRuntime?.activeRunId ?? null;
   useProactivePanels({
     threadRef: isServerThread && !embedded ? activeThreadRef : null,
     enabled: settings.proactivePanelsEnabled && !shouldUsePlanSidebarSheet && !embedded,

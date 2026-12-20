@@ -52,8 +52,10 @@ import {
 } from "@t3tools/shared/backgroundActivitySettings";
 import {
   isProviderRateLimited,
+  summarizeAntigravityQuotaPools,
   summarizeProviderAccountQuota,
 } from "@t3tools/shared/providerAccountSwitch";
+import { providerRateLimitUntil } from "@t3tools/shared/usageLimits";
 import * as Arr from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Result from "effect/Result";
@@ -221,6 +223,26 @@ function providerInstanceName(instance: ProviderInstanceConfig): string {
     providerClients.get(instance.driver)?.label ||
     String(instance.driver)
   );
+}
+
+function isProviderAccountQuotaExhausted(
+  provider: ServerProvider | undefined,
+  now: number,
+): boolean | null {
+  if (!provider) return null;
+  if (provider.driver === "antigravity") {
+    const pools = summarizeAntigravityQuotaPools(provider, now);
+    if (pools.length > 0) {
+      return pools.every(
+        ({ pool, windows }) =>
+          windows.some((window) => window.exhausted) ||
+          providerRateLimitUntil(provider, now, pool === "gemini" ? "gemini" : "3p-model") !==
+            undefined,
+      );
+    }
+  }
+  const summary = summarizeProviderAccountQuota(provider, now);
+  return summary ? summary.exhausted : null;
 }
 
 async function confirmProviderInstanceRemoval(
@@ -1093,13 +1115,8 @@ export function EnvironmentProviderSettings({
           primarySelection: nextSelection,
           primaryDriver: null,
           primaryAccountMode: resolvedNextMode,
-          candidateDriver:
-            fallbackAgent.driver ??
-            serverProviders.find(
-              (p) => p.instanceId === settings.fallbackModelSelection?.instanceId,
-            )?.driver ??
-            ProviderDriverKind.make(String(settings.fallbackModelSelection.instanceId)),
-          candidateInstanceId: settings.fallbackModelSelection.instanceId,
+          candidateDriver: fallbackAgent.driver,
+          candidateSelection: settings.fallbackModelSelection,
           candidateAccountMode: fallbackAgent.accountMode,
           settings,
           serverProviders,
@@ -1161,19 +1178,36 @@ export function EnvironmentProviderSettings({
   const resetDefaultAgent = useStableCallback(() => {
     saveDefaultModelSelection(null);
   });
+  const fallbackContext = {
+    primarySelection: defaultAgent.selection,
+    primaryDriver: defaultAgent.driver,
+    primaryAccountMode: effectiveDefaultAccountMode,
+    settings,
+    serverProviders,
+  };
+  const fallbackConflicts = (
+    candidateSelection: ModelSelection,
+    candidateAccountMode?: typeof fallbackAgent.accountMode,
+  ) =>
+    checkFallbackOptionConflict({
+      ...fallbackContext,
+      candidateDriver: fallbackAgent.driver,
+      candidateSelection,
+      candidateAccountMode: candidateAccountMode ?? fallbackAgent.accountMode,
+    }) !== null;
+  const pinnedFallback = (instanceId: ProviderInstanceId) =>
+    fallbackAgent.driver &&
+    buildFallbackAgentSelectionForDriver({
+      ...fallbackContext,
+      driver: fallbackAgent.driver,
+      pinnedInstanceId: instanceId,
+    });
   const selectFallbackAgent = useStableCallback((driver: ProviderDriverKind | null) => {
     if (driver === null) {
       updateSettings({ fallbackModelSelection: null });
       return;
     }
-    const built = buildFallbackAgentSelectionForDriver({
-      driver,
-      primarySelection: defaultAgent.selection,
-      primaryDriver: defaultAgent.driver,
-      primaryAccountMode: effectiveDefaultAccountMode,
-      settings,
-      serverProviders,
-    });
+    const built = buildFallbackAgentSelectionForDriver({ ...fallbackContext, driver });
     if (!built) {
       toastManager.add({
         type: "error",
@@ -1190,67 +1224,34 @@ export function EnvironmentProviderSettings({
     });
   });
   const selectFallbackAccountMode = useStableCallback((value: string) => {
-    if (fallbackAgent.driver === null || fallbackAgent.selection === null) return;
+    if (!fallbackAgent.selection) return;
     if (value === "__auto__") {
-      const conflict = checkFallbackOptionConflict({
-        primarySelection: defaultAgent.selection,
-        primaryDriver: defaultAgent.driver,
-        primaryAccountMode: effectiveDefaultAccountMode,
-        candidateDriver: fallbackAgent.driver,
-        candidateInstanceId: fallbackAgent.selection.instanceId,
-        candidateAccountMode: "auto",
-        settings,
-        serverProviders,
-      });
-      if (conflict !== null) {
-        toastManager.add({
-          type: "error",
-          title: gt("Secondary default agent conflicts with default agent"),
-          description: gt("Auto-switch cannot share the same agent as the default agent."),
+      if (!fallbackConflicts(fallbackAgent.selection, "auto")) {
+        updateSettings({ fallbackModelAccountMode: "auto" });
+        return;
+      }
+    } else {
+      const built = pinnedFallback(ProviderInstanceId.make(value));
+      if (built) {
+        updateSettings({
+          fallbackModelSelection: built.selection,
+          fallbackModelAccountMode: "manual",
         });
         return;
       }
-      updateSettings({ fallbackModelAccountMode: "auto" });
-      return;
     }
-    const instanceId = ProviderInstanceId.make(value);
-    const conflict = checkFallbackOptionConflict({
-      primarySelection: defaultAgent.selection,
-      primaryDriver: defaultAgent.driver,
-      primaryAccountMode: effectiveDefaultAccountMode,
-      candidateDriver: fallbackAgent.driver,
-      candidateInstanceId: instanceId,
-      candidateAccountMode: "manual",
-      settings,
-      serverProviders,
-    });
-    if (conflict !== null) {
-      toastManager.add({
-        type: "error",
-        title: gt("Secondary default agent conflicts with default agent"),
-        description: gt("Choose a different account from the default agent."),
-      });
-      return;
-    }
-    const targetProvider = serverProviders.find((provider) => provider.instanceId === instanceId);
-    const preservedModel = targetProvider?.models.some(
-      (model) => model.slug === fallbackAgent.selection?.model,
-    )
-      ? fallbackAgent.selection.model
-      : (targetProvider?.models[0]?.slug ?? fallbackAgent.selection.model);
-    updateSettings({
-      fallbackModelSelection: createModelSelection(
-        instanceId,
-        preservedModel,
-        fallbackAgent.selection.options,
-      ),
-      fallbackModelAccountMode: "manual",
+    toastManager.add({
+      type: "error",
+      title: gt("Secondary default agent conflicts with default agent"),
+      description:
+        value === "__auto__"
+          ? gt("Auto-switch cannot share the same agent as the default agent.")
+          : gt("Choose a different account from the default agent."),
     });
   });
   const selectFallbackModel = useStableCallback((instanceId: ProviderInstanceId, model: string) => {
-    updateSettings({
-      fallbackModelSelection: pickModelSelection(fallbackAgent.selection, instanceId, model),
-    });
+    const selection = pickModelSelection(fallbackAgent.selection, instanceId, model);
+    if (!fallbackConflicts(selection)) updateSettings({ fallbackModelSelection: selection });
   });
   const resetFallbackAgent = useStableCallback(() => {
     updateSettings({ fallbackModelSelection: null });
@@ -1863,9 +1864,9 @@ export function EnvironmentProviderSettings({
           : resolveProviderInstanceEnabled(instance);
         if (!enabled) continue;
         const liveProvider = liveProviderByInstanceId.get(row.instanceId);
-        const summary = summarizeProviderAccountQuota(liveProvider, effectiveQuotaNow);
-        if (!summary) continue;
-        if (summary.exhausted) quotaExhaustedCount += 1;
+        const exhausted = isProviderAccountQuotaExhausted(liveProvider, effectiveQuotaNow);
+        if (exhausted === null) continue;
+        if (exhausted) quotaExhaustedCount += 1;
         else quotaAvailableCount += 1;
       }
 
@@ -2368,12 +2369,8 @@ export function EnvironmentProviderSettings({
                               enabledCount > 0 &&
                               isManagedDriverAllowed(managedPolicy, group.driver) &&
                               buildFallbackAgentSelectionForDriver({
+                                ...fallbackContext,
                                 driver: group.driver,
-                                primarySelection: defaultAgent.selection,
-                                primaryDriver: defaultAgent.driver,
-                                primaryAccountMode: effectiveDefaultAccountMode,
-                                settings,
-                                serverProviders,
                               }) !== null;
                             return (
                               <SelectItem
@@ -2430,34 +2427,15 @@ export function EnvironmentProviderSettings({
                               <SelectItem
                                 value="__auto__"
                                 disabled={
-                                  activeFallbackInstanceId !== null &&
-                                  checkFallbackOptionConflict({
-                                    primarySelection: defaultAgent.selection,
-                                    primaryDriver: defaultAgent.driver,
-                                    primaryAccountMode: effectiveDefaultAccountMode,
-                                    candidateDriver: fallbackAgent.driver,
-                                    candidateInstanceId: activeFallbackInstanceId,
-                                    candidateAccountMode: "auto",
-                                    settings,
-                                    serverProviders,
-                                  }) !== null
+                                  fallbackAgent.selection !== null &&
+                                  fallbackConflicts(fallbackAgent.selection, "auto")
                                 }
                               >
                                 {gt("Auto-switch account")}
                               </SelectItem>
                             ) : null}
                             {fallbackDriverEnabledAccounts.map((entry) => {
-                              const disabled =
-                                checkFallbackOptionConflict({
-                                  primarySelection: defaultAgent.selection,
-                                  primaryDriver: defaultAgent.driver,
-                                  primaryAccountMode: effectiveDefaultAccountMode,
-                                  candidateDriver: entry.driverKind,
-                                  candidateInstanceId: entry.instanceId,
-                                  candidateAccountMode: "manual",
-                                  settings,
-                                  serverProviders,
-                                }) !== null;
+                              const disabled = !pinnedFallback(entry.instanceId);
                               return (
                                 <SelectItem
                                   key={entry.instanceId}
@@ -2514,7 +2492,13 @@ export function EnvironmentProviderSettings({
                             <SelectItem
                               key={option.slug}
                               value={option.slug}
-                              disabled={option.isUnavailable === true}
+                              disabled={
+                                option.isUnavailable === true ||
+                                fallbackConflicts({
+                                  instanceId: activeFallbackInstanceId,
+                                  model: option.slug,
+                                })
+                              }
                             >
                               {option.name}
                             </SelectItem>
@@ -2761,12 +2745,12 @@ export function EnvironmentProviderSettings({
                       )
                     : resolveProviderInstanceEnabled(instance);
                   if (!enabled) continue;
-                  const summary = summarizeProviderAccountQuota(
+                  const exhausted = isProviderAccountQuotaExhausted(
                     liveProviderByInstanceId.get(row.instanceId),
                     effectiveQuotaNow,
                   );
-                  if (!summary) continue;
-                  if (summary.exhausted) groupQuotaExhaustedCount += 1;
+                  if (exhausted === null) continue;
+                  if (exhausted) groupQuotaExhaustedCount += 1;
                   else groupQuotaAvailableCount += 1;
                 }
                 const isRefreshingGroup =

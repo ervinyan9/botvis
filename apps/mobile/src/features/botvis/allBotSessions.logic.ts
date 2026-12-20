@@ -99,10 +99,18 @@ export interface BuildMobileAllBotSessionsModelInput {
   readonly recentWindowDays?: number | null | undefined;
 }
 
+const timestampMsCache = new Map<string, number>();
+const TIMESTAMP_MS_CACHE_MAX = 4096;
+
 function parseTimestampMs(iso: string | null | undefined): number {
   if (!iso) return Number.NaN;
+  const cached = timestampMsCache.get(iso);
+  if (cached !== undefined) return cached;
   const parsed = Date.parse(iso);
-  return Number.isFinite(parsed) ? parsed : Number.NaN;
+  const value = Number.isFinite(parsed) ? parsed : Number.NaN;
+  if (timestampMsCache.size >= TIMESTAMP_MS_CACHE_MAX) timestampMsCache.clear();
+  timestampMsCache.set(iso, value);
+  return value;
 }
 
 function pickLaterIso(a: string | null | undefined, b: string | null | undefined): string | null {

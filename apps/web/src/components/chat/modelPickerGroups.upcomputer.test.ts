@@ -215,6 +215,68 @@ describe("groupModelPickerInstances", () => {
     ).toBe(ProviderInstanceId.make("codex_backup"));
   });
 
+  it("chooses auto accounts by the selected Antigravity model's quota", () => {
+    const entries = deriveProviderInstanceEntries(
+      ["a", "b"].map((instanceId, index) =>
+        makeSnapshot({
+          instanceId,
+          driver: ProviderDriverKind.make("antigravity"),
+          models: ["gemini-4-neon", "claude-opus-5-5"].map((slug) => ({
+            slug,
+            name: slug,
+            isCustom: false,
+            capabilities: {},
+          })),
+          usageLimits: {
+            checkedAt: "2026-12-04T11:55:00.000Z",
+            windows: [
+              {
+                id: "gemini-weekly",
+                label: "Gemini",
+                kind: "weekly",
+                usedPercent: index ? 20 : 100,
+              },
+              {
+                id: "3p-5h",
+                label: "Claude & GPT",
+                kind: "session",
+                usedPercent: index ? 100 : 90,
+              },
+            ],
+          },
+        }),
+      ),
+    );
+    const group = groupModelPickerInstances(entries)[0]!;
+    const geminiOnly = makeSnapshot({
+      instanceId: "gemini_only",
+      driver: group.driverKind,
+      models: entries[0]!.models.slice(0, 1),
+    });
+    const mixed = groupModelPickerInstances(
+      deriveProviderInstanceEntries([geminiOnly, ...entries.map((entry) => entry.snapshot)]),
+    )[0]!;
+    expect(
+      resolveAutoSwitchAccountInstance(mixed, {
+        currentInstanceId: entries[1]!.instanceId,
+        model: "claude-opus-5-5",
+        now: NOW,
+      }),
+    ).toBe("a");
+    for (const [model, expected] of [
+      ["gemini-4-neon", "b"],
+      ["claude-opus-5-5", "a"],
+    ] as const) {
+      expect(
+        resolveAutoSwitchAccountInstance(group, {
+          currentInstanceId: entries[0]!.instanceId,
+          now: NOW,
+          model,
+        }),
+      ).toBe(expected);
+    }
+  });
+
   it("moves off a rateLimitedUntil account and prefers the sibling with the most remaining quota", () => {
     const entries = deriveProviderInstanceEntries([
       makeSnapshot({

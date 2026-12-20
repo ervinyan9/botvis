@@ -6,11 +6,14 @@ import type {
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import * as Schema from "effect/Schema";
-import type { ReactNode } from "react";
+import { lazy, Suspense, type ReactNode } from "react";
 
 import { TYPOGRAPHY_ADVANCED_STORAGE_KEY } from "../../appearanceFonts";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
-import { TerminalViewport } from "../ThreadTerminalDrawer";
+
+const TerminalViewport = lazy(() =>
+  import("../ThreadTerminalDrawer").then((module) => ({ default: module.TerminalViewport })),
+);
 
 const CHAT_TERMINAL_FONT_SIZE = 14;
 
@@ -73,22 +76,24 @@ export function SetupTerminal({
       </div>
       <div className="h-64">
         {showTerminal ? (
-          <TerminalViewport
-            threadRef={scopeThreadRef(session.environmentId, session.threadId)}
-            threadId={session.threadId}
-            terminalId={session.terminalId}
-            terminalLabel={session.label}
-            cwd={session.cwd}
-            {...(session.providerInstanceId === undefined
-              ? {}
-              : { providerInstanceId: session.providerInstanceId })}
-            advancedTypography={advancedTypography}
-            onSessionExited={onSessionExited}
-            autoFocus={autoFocus}
-            visible
-            keybindings={session.keybindings}
-            {...(textSize === "chat" ? { fontSize: CHAT_TERMINAL_FONT_SIZE } : {})}
-          />
+          <Suspense fallback={null}>
+            <TerminalViewport
+              threadRef={scopeThreadRef(session.environmentId, session.threadId)}
+              threadId={session.threadId}
+              terminalId={session.terminalId}
+              terminalLabel={session.label}
+              cwd={session.cwd}
+              {...(session.providerInstanceId === undefined
+                ? {}
+                : { providerInstanceId: session.providerInstanceId })}
+              advancedTypography={advancedTypography}
+              onSessionExited={onSessionExited}
+              autoFocus={autoFocus}
+              visible
+              keybindings={session.keybindings}
+              {...(textSize === "chat" ? { fontSize: CHAT_TERMINAL_FONT_SIZE } : {})}
+            />
+          </Suspense>
         ) : null}
       </div>
     </div>

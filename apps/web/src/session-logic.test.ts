@@ -25,6 +25,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   deriveCanInterruptRunningThread,
+  createChatTimelineSelector,
   deriveTimelineEntriesFromVisibleTurnItems,
   deriveTimelineEntriesFromVisibleTurnItemsWithState,
   deriveRevertTurnCountByUserMessageId,
@@ -1116,6 +1117,38 @@ describe("native provider presentation in the v2 timeline", () => {
     item,
   });
 
+  it("keeps prompt history without formatting old tools, retaining work needed for follow and feedback", () => {
+    const { visibleTurnItems: rows, runId } = makeStreamingTimelineFixture();
+    const selectChatTimelineRows = createChatTimelineSelector();
+    const quiet = selectChatTimelineRows(rows, null, false);
+    expect(quiet.visibleTurnItems).toEqual([rows[0], rows[3]]);
+    expect(quiet.hasOtherEntries).toBe(true);
+    expect(selectChatTimelineRows(rows, null, false)).toBe(quiet);
+    expect(selectChatTimelineRows(rows, runId, false).visibleTurnItems).toEqual([
+      rows[0],
+      rows[3],
+      rows[4],
+    ]);
+    expect(selectChatTimelineRows(rows, null, true).visibleTurnItems).toEqual([
+      rows[0],
+      rows[1],
+      rows[3],
+      rows[4],
+    ]);
+    const setup = visible({
+      ...base,
+      type: "command_execution",
+      input: "Preparing workspace",
+      output: "",
+      exitCode: 0,
+    });
+    expect(selectChatTimelineRows([setup], null, false)).toEqual({
+      visibleTurnItems: [],
+      hasOtherEntries: false,
+    });
+    expect(selectChatTimelineRows([rows[1]!], null, false).hasOtherEntries).toBe(true);
+  });
+
   it("keeps async answers in the question row, including incrementally appended replies", () => {
     const requestId = RuntimeRequestId.make("question");
     const question: OrchestrationV2TurnItem = {
@@ -1142,6 +1175,9 @@ describe("native provider presentation in the v2 timeline", () => {
     const next = deriveTimelineEntriesFromVisibleTurnItemsWithState(nextInput, previous);
     expect(next.entries).toEqual(deriveTimelineEntriesFromVisibleTurnItems(nextInput));
     expect(next.entries).toHaveLength(1);
+    const selectChatTimelineRows = createChatTimelineSelector();
+    const quiet = selectChatTimelineRows(nextInput.visibleTurnItems, null, false);
+    expect(deriveTimelineEntriesFromVisibleTurnItems({ ...input, ...quiet })).toEqual(next.entries);
     const replyFirst = { ...input, visibleTurnItems: [visible(reply)] };
     const replyProjection = deriveTimelineEntriesFromVisibleTurnItemsWithState(replyFirst);
     const questionAfterReply = {

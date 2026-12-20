@@ -349,7 +349,17 @@ const config: ExpoConfig = {
     // JS back dispatch needs RN's Android 16 shim and withAndroidPredictiveBackCompat on Android 13-15.
     predictiveBackGestureEnabled: true,
     // expo-sensors declares this for its pedometer, which the app does not use.
-    blockedPermissions: ["android.permission.ACTIVITY_RECOGNITION"],
+    blockedPermissions: [
+      "android.permission.ACTIVITY_RECOGNITION",
+      ...(process.env.BOTVIS_ANDROID_CN === "1"
+        ? [
+            "android.permission.SYSTEM_ALERT_WINDOW",
+            "android.permission.READ_EXTERNAL_STORAGE",
+            "android.permission.WRITE_EXTERNAL_STORAGE",
+          ]
+        : []),
+    ],
+    ...(process.env.BOTVIS_ANDROID_CN === "1" ? { allowBackup: false } : {}),
     intentFilters: [
       {
         action: "VIEW",
@@ -498,6 +508,7 @@ const config: ExpoConfig = {
     ...(!isIosPersonalTeamBuild ? ["./plugins/withWidgetLogoAsset.cjs", widgetsPlugin] : []),
     "./plugins/withAndroidNetworkSecurityConfig.cjs",
     "./plugins/withAndroidGradleHeap.cjs",
+    ...(process.env.BOTVIS_ANDROID_CN === "1" ? ["./plugins/withChinaRelease.cjs"] : []),
     "./plugins/withAndroidInputBackground.cjs",
     "./plugins/withAndroidModernPopupMenu.cjs",
     "./plugins/withAndroidModernAlertDialog.cjs",

@@ -3783,6 +3783,46 @@ describe("streaming v2 row projection", () => {
     );
   }
 
+  it("reuses an unchanged thread on return and invalidates changed presentation inputs", () => {
+    const { timelineInput, input, historyRunId } = fixture("Partial");
+    const scope = "thread-a";
+    const timeline = deriveTimelineEntriesFromVisibleTurnItemsWithState(timelineInput, null, scope);
+    const snapshot = {
+      ...input,
+      timelineEntries: timeline.entries,
+      finishedRunElapsedMs: new Map([[historyRunId, 1000]]),
+    };
+    const rows = deriveMessagesTimelineRowsWithState(snapshot, null, undefined, scope);
+    const revisited = deriveTimelineEntriesFromVisibleTurnItemsWithState(
+      { ...timelineInput, optimisticMessages: [] },
+      null,
+      scope,
+    );
+    expect(revisited.entries).toBe(timeline.entries);
+    const again = deriveMessagesTimelineRowsWithState(
+      {
+        ...snapshot,
+        latestRun: { ...snapshot.latestRun },
+        finishedRunElapsedMs: new Map(snapshot.finishedRunElapsedMs),
+      },
+      null,
+      undefined,
+      scope,
+    );
+    expect(again.rows).toBe(rows.rows);
+    const changed = { ...snapshot, finishedRunElapsedMs: new Map([[historyRunId, 5000]]) };
+    const updated = deriveMessagesTimelineRowsWithState(changed, null, undefined, scope);
+    expect(updated.rows).not.toBe(rows.rows);
+    expect(updated.rows).toEqual(deriveMessagesTimelineRows(changed));
+    expect(
+      deriveMessagesTimelineRowsWithState(changed, null, undefined, "other-locale").rows,
+    ).not.toBe(updated.rows);
+    expect(
+      deriveTimelineEntriesFromVisibleTurnItemsWithState(timelineInput, null, "other-locale")
+        .entries,
+    ).not.toBe(timeline.entries);
+  });
+
   it.each([
     ["", "Now visible"],
     [" \n", "Now visible"],

@@ -129,6 +129,15 @@ export function createCompactPromptFit(): (measurement: CompactPromptMeasurement
 
 const px = (value: string) => Number.parseFloat(value) || 0;
 
+/** Whether the editor holds any characters, found without forcing layout. */
+function hasText(editor: HTMLElement): boolean {
+  const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.nodeValue) return true;
+  }
+  return false;
+}
+
 /** From the first character to the last: the range of the editor's contents spans its paragraph's box. */
 function textWidth(editor: HTMLElement): number {
   const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
@@ -165,7 +174,13 @@ export function useCompactPromptReachesFade(): readonly [
         editor = current;
         stopObservingEditor = current ? observeResize(current, measure) : undefined;
       }
-      if (!editor || editor.clientWidth === 0) return;
+      if (!editor) return;
+      // An empty prompt cannot reach the fade, so a draft switch skips the layout reads.
+      if (!hasText(editor)) {
+        setReachesFade(false);
+        return;
+      }
+      if (editor.clientWidth === 0) return;
       const bodyStyle = getComputedStyle(body);
       const editorStyle = getComputedStyle(editor);
       const lineEnd =

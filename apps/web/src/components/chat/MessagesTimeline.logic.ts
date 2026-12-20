@@ -73,7 +73,7 @@ import { htmlRenderReferencesEqual, type HtmlRenderReference } from "@t3tools/sh
 import { mcpAppReferencesEqual, type McpAppReference } from "@t3tools/shared/mcpApp";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { formatWorkspaceRelativePath } from "../../filePathDisplay";
-import { m, type MessageResolver } from "../../i18n/messages";
+import { m, memoizeMessageResolver, type MessageResolver } from "../../i18n/messages";
 import { collectToolFilePaths } from "@t3tools/shared/toolActivity";
 import {
   dynamicToolTitle,
@@ -107,6 +107,11 @@ function workEntryIsActiveTurnActivity(entry: WorkLogEntry): boolean {
       (entry.sourceActivityKind === "task.progress" || workLogEntryIsToolLike(entry)))
   );
 }
+
+const MSG_STOPPED_AFTER_DURATION = msg("You stopped after {duration}");
+const MSG_STOPPED_RESPONSE = msg("You stopped this response");
+const MSG_WORKED_FOR_DURATION = msg("Worked for {duration}");
+const MSG_WORKED = msg("Worked");
 
 function singleToolCallLabel(entry: WorkLogEntry, resolve: MessageResolver): string {
   if (entry.itemType === "reasoning") {
@@ -1296,11 +1301,11 @@ function deriveTurnFolds(input: {
     const duration = elapsedMs !== null ? formatDuration(elapsedMs, resolve) : null;
     const label = isLatestInterruptedTurn
       ? duration
-        ? resolve(msg("You stopped after {duration}", { duration }))
-        : resolve(msg("You stopped this response"))
+        ? resolve(MSG_STOPPED_AFTER_DURATION, { duration })
+        : resolve(MSG_STOPPED_RESPONSE)
       : duration
-        ? resolve(msg("Worked for {duration}", { duration }))
-        : resolve(msg("Worked"));
+        ? resolve(MSG_WORKED_FOR_DURATION, { duration })
+        : resolve(MSG_WORKED);
 
     // The top row keeps the whole turn's time, steers included. Work after a
     // steer folds under its own row below that steer, keyed apart from the run
@@ -1664,6 +1669,14 @@ export function deriveMessagesTimelineRows(
     revealedMessageId?: MessageId | null;
   },
   resolve: MessageResolver = m,
+): MessagesTimelineRow[] {
+  const cachedResolve = memoizeMessageResolver(resolve);
+  return deriveMessagesTimelineRowsInternal(input, cachedResolve);
+}
+
+function deriveMessagesTimelineRowsInternal(
+  input: Parameters<typeof deriveMessagesTimelineRows>[0],
+  resolve: MessageResolver,
 ): MessagesTimelineRow[] {
   const timelineEntries = timelineRowEntries(input);
   const embeddedResultRunIds = new Set<RunId>();
@@ -2608,6 +2621,7 @@ function replaceStreamingMessageRows(
   const {
     timelineEntries: previousEntries,
     latestRun: previousRun,
+    finishedRunElapsedMs: previousElapsed,
     turnDiffSummaries: previousCheckpoints,
     expandedRunIds: previousExpandedRuns,
     expandedAttemptIds: previousExpandedAttempts,
@@ -2619,6 +2633,7 @@ function replaceStreamingMessageRows(
   const {
     timelineEntries,
     latestRun,
+    finishedRunElapsedMs,
     turnDiffSummaries,
     expandedRunIds,
     expandedAttemptIds,
@@ -2632,6 +2647,7 @@ function replaceStreamingMessageRows(
     timelineEntries.length !== previousEntries.length ||
     !shallow(previousContext, context) ||
     !shallow(previousRun, latestRun) ||
+    !shallow(previousElapsed, finishedRunElapsedMs) ||
     !shallow(previousExpandedRuns, expandedRunIds) ||
     !shallow(previousExpandedAttempts, expandedAttemptIds) ||
     !shallow(previousExpandedGroups, expandedWorkGroupIds) ||
@@ -2641,6 +2657,7 @@ function replaceStreamingMessageRows(
   ) {
     return null;
   }
+  if (timelineEntries === previousEntries) return previous.rows;
   const replacements = new Map<ChatMessage, Extract<TimelineEntry, { kind: "message" }>>();
   const thoughts = new Map<string, WorkLogEntry>();
   const plans = new Map<string, ProposedPlan>();
@@ -2778,17 +2795,31 @@ function isStreamingThoughtUpdate(previous: WorkLogEntry, next: WorkLogEntry): b
   return shallow(rest, nextRest);
 }
 
+const rowsByEntries = new WeakMap<
+  MessagesTimelineRowsInput["timelineEntries"],
+  { scope: string; projection: MessagesTimelineRowsProjection }
+>();
+
 export function deriveMessagesTimelineRowsWithState(
   input: MessagesTimelineRowsInput,
   previous: MessagesTimelineRowsProjection | null = null,
   resolve: MessageResolver = m,
+  scope?: string,
 ): MessagesTimelineRowsProjection {
-  return {
+  const cached =
+    scope && input.timelineEntries.length > 0
+      ? rowsByEntries.get(input.timelineEntries)
+      : undefined;
+  const source = cached && cached.scope === scope ? cached.projection : previous;
+  const projection = {
     input,
     rows:
-      (previous === null ? null : replaceStreamingMessageRows(input, previous)) ??
+      (source === null ? null : replaceStreamingMessageRows(input, source)) ??
       deriveMessagesTimelineRows(input, resolve),
   };
+  if (scope && input.timelineEntries.length > 0)
+    rowsByEntries.set(input.timelineEntries, { scope, projection });
+  return projection;
 }
 
 export function computeStableMessagesTimelineRows(

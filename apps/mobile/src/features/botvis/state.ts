@@ -1674,7 +1674,9 @@ async function performStartNewBotConversation(
   seedInitialDraftPrompt(environmentId, threadId, opts?.initialPrompt);
   startOpeningEnvironmentThread(environmentId, threadId);
   const readAt = markBotvisMobileBotReadOptimistic(environmentId, bot.id, bot.lastCompletedAt);
-  void botvisMobileApi.markBotRead(environmentId, bot.id, { readAt }).catch(() => undefined);
+  void botvisMobileApi
+    .markBotRead(environmentId, bot.id, { readAt, conversationId: conversation.id })
+    .catch(() => undefined);
   if (!bot.chatIntro) {
     void botvisMobileApi
       .ensureBotChatProfile(environmentId, bot.id, { locale })
@@ -1748,7 +1750,9 @@ async function performOpenLatestOrCreateBotConversation(
   seedInitialDraftPrompt(environmentId, threadId, opts?.initialPrompt);
   startOpeningEnvironmentThread(environmentId, threadId);
   const readAt = markBotvisMobileBotReadOptimistic(environmentId, bot.id, bot.lastCompletedAt);
-  void botvisMobileApi.markBotRead(environmentId, bot.id, { readAt }).catch(() => undefined);
+  void botvisMobileApi
+    .markBotRead(environmentId, bot.id, { readAt, conversationId: conversation.id })
+    .catch(() => undefined);
   if (!bot.chatIntro) {
     void botvisMobileApi
       .ensureBotChatProfile(environmentId, bot.id, { locale })
@@ -1781,7 +1785,7 @@ async function performOpenExistingConversation(
   if (conversation.botId) {
     const readAt = markBotvisMobileBotReadOptimistic(environmentId, conversation.botId);
     void botvisMobileApi
-      .markBotRead(environmentId, conversation.botId, { readAt })
+      .markBotRead(environmentId, conversation.botId, { readAt, conversationId: conversation.id })
       .catch(() => undefined);
   }
   return { environmentId, threadId };

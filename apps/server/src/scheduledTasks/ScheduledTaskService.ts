@@ -1253,6 +1253,7 @@ export const layer = Layer.effect(
             providers: currentProviders,
             projectId: shell.projectId,
             nowMs,
+            failedModel: run.modelSelection.model,
             excludedInstanceIds: new Set([run.providerInstanceId]),
           });
           if (fallbackResolved) {
@@ -1578,6 +1579,7 @@ export const layer = Layer.effect(
             providers: currentProviders,
             projectId: active.projectId,
             nowMs,
+            failedModel: runtimeModelSelection.model,
             excludedInstanceIds: new Set([runtimeModelSelection.instanceId]),
           });
           if (fallbackResolved) {

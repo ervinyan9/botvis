@@ -222,10 +222,18 @@ function toLocalDayKey(date: Date): string {
   return `${year}-${month}-${day}`;
 }
 
+const isoMsCache = new Map<string, number>();
+const ISO_MS_CACHE_MAX = 4096;
+
 function parseIsoMs(iso: string | null | undefined): number {
   if (!iso) return 0;
+  const cached = isoMsCache.get(iso);
+  if (cached !== undefined) return cached;
   const parsed = Date.parse(iso);
-  return Number.isNaN(parsed) ? 0 : parsed;
+  const value = Number.isNaN(parsed) ? 0 : parsed;
+  if (isoMsCache.size >= ISO_MS_CACHE_MAX) isoMsCache.clear();
+  isoMsCache.set(iso, value);
+  return value;
 }
 
 function resolveHostThreadOccurrenceStatus(

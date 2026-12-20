@@ -12,6 +12,7 @@ import type {
 
 import type { HostScheduledTaskLike } from "../scheduledTasksAdapter.ts";
 import type { TaskSessionTarget } from "./BotTaskStatusBar.logic.ts";
+import type { PendingThreadProjectAction } from "./BotvisThreadIntegration.logic.ts";
 import type { SessionBackgroundTaskItem } from "./sessionBackgroundTasks.logic.ts";
 
 export function makeBotRightPanelThreadKey(
@@ -29,6 +30,11 @@ export interface BotRightPanelBridgeState {
   readonly scheduleOccurrencesById: ReadonlyMap<string, ReadonlyArray<ScheduleOccurrence>>;
   readonly projectsById: ReadonlyMap<string, ProjectInstance>;
   readonly pendingProposalCount: number;
+  readonly pendingProjectActions?: ReadonlyArray<PendingThreadProjectAction> | undefined;
+  readonly onLocatePendingProjectAction?: ((messageId: string) => void) | undefined;
+  readonly onReviewPendingProjectAction?: ((item: PendingThreadProjectAction) => void) | undefined;
+  readonly onCancelPendingProjectAction?: ((messageId: string) => void) | undefined;
+  readonly cancellingProjectActionId?: string | null | undefined;
   readonly pendingApprovalCount: number;
   readonly currentConversationId: string | null;
   readonly onOpenSession: (target: TaskSessionTarget) => void;

@@ -83,7 +83,7 @@ import {
 } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import { msg } from "gt-react-native";
-import { m, type MessageResolver } from "../i18n/messages";
+import { m, memoizeMessageResolver, type MessageResolver } from "../i18n/messages";
 import {
   IDLE_COMPACTION_TITLES,
   IDLE_COMPACTING_LABELS,
@@ -1690,6 +1690,16 @@ const DEFAULT_THREAD_FEED_DISPLAY: ThreadFeedDisplay = {
   revealedMessageId: null,
 };
 
+// Keep immutable thread snapshots reusable across screen unmount/remount cycles.
+const presentationByFeed = new WeakMap<
+  ReadonlyArray<ThreadFeedEntry>,
+  ThreadFeedPresentationBuild
+>();
+const feedBuildByRows = new WeakMap<
+  ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
+  ThreadFeedBuild
+>();
+
 export function deriveThreadFeedPresentation(
   feed: ReadonlyArray<ThreadFeedEntry>,
   latestRun: ThreadFeedLatestRun | null,
@@ -1702,7 +1712,52 @@ export function deriveThreadFeedPresentation(
   resolve: MessageResolver = m,
   locale?: string,
 ): ThreadFeedEntry[] {
-  const previous = cache?.presentation ?? null;
+  const previous =
+    cache?.presentation ?? (feed.length > 0 ? (presentationByFeed.get(feed) ?? null) : null);
+  if (
+    previous !== null &&
+    previous.feed === feed &&
+    previous.locale === locale &&
+    latestRunsEqual(previous.latestRun, latestRun) &&
+    previous.activeWorkStartedAt === activeWorkStartedAt &&
+    previous.runlessWorkActive === runlessWorkActive &&
+    previous.display.toolCallVisibility === display.toolCallVisibility &&
+    previous.display.revealedMessageId === display.revealedMessageId &&
+    setsEqual(previous.expandedRunIds, expandedRunIds) &&
+    setsEqual(previous.expandedWorkGroupIds, expandedWorkGroupIds)
+  ) {
+    if (cache) cache.presentation = previous;
+    return previous.rows as ThreadFeedEntry[];
+  }
+  const cachedResolve = memoizeMessageResolver(resolve);
+  return deriveThreadFeedPresentationUncached(
+    feed,
+    latestRun,
+    expandedRunIds,
+    expandedWorkGroupIds,
+    activeWorkStartedAt,
+    runlessWorkActive,
+    cache,
+    display,
+    cachedResolve,
+    locale,
+    previous,
+  );
+}
+
+function deriveThreadFeedPresentationUncached(
+  feed: ReadonlyArray<ThreadFeedEntry>,
+  latestRun: ThreadFeedLatestRun | null,
+  expandedRunIds: ReadonlySet<RunId>,
+  expandedWorkGroupIds: ReadonlySet<string>,
+  activeWorkStartedAt: string | null,
+  runlessWorkActive: boolean,
+  cache: ThreadFeedCache | undefined,
+  display: ThreadFeedDisplay,
+  resolve: MessageResolver,
+  locale: string | undefined,
+  previous: ThreadFeedPresentationBuild | null,
+): ThreadFeedEntry[] {
   const restart = presentationRestart(
     previous,
     feed,
@@ -2027,20 +2082,24 @@ export function deriveThreadFeedPresentation(
     }
     return crossingRuns === 0;
   });
+  const nextPresentation: ThreadFeedPresentationBuild = {
+    feed,
+    latestRun,
+    expandedRunIds,
+    expandedWorkGroupIds,
+    activeWorkStartedAt,
+    runlessWorkActive,
+    display,
+    locale,
+    rows: result,
+    restarts: cleanRestarts,
+    firstEntryByRun,
+  };
   if (cache) {
-    cache.presentation = {
-      feed,
-      latestRun,
-      expandedRunIds,
-      expandedWorkGroupIds,
-      activeWorkStartedAt,
-      runlessWorkActive,
-      display,
-      locale,
-      rows: result,
-      restarts: cleanRestarts,
-      firstEntryByRun,
-    };
+    cache.presentation = nextPresentation;
+  }
+  if (feed.length > 0) {
+    presentationByFeed.set(feed, nextPresentation);
   }
   return result;
 }
@@ -2527,21 +2586,42 @@ export function buildThreadFeed(
   },
 ): ThreadFeedEntry[] {
   const anchoredMessages = options?.anchoredMessages ?? [];
-  const resolve = options?.resolve ?? m;
   const locale = options?.locale;
-  const attemptByRootNodeId = new Map(
-    (options?.attempts ?? []).map((attempt) => [attempt.rootNodeId, attempt] as const),
-  );
-  const nodeById = new Map((options?.nodes ?? []).map((node) => [node.id, node] as const));
+  const cache = options?.cache;
+  if (anchoredMessages.length === 0 && visibleTurnItems.length > 0) {
+    const cachedBuild =
+      (cache?.feedBuild?.rows === visibleTurnItems ? cache.feedBuild : null) ??
+      feedBuildByRows.get(visibleTurnItems) ??
+      null;
+    if (
+      cachedBuild !== null &&
+      cachedBuild.locale === locale &&
+      cachedBuild.attempts === options?.attempts &&
+      cachedBuild.nodes === options?.nodes &&
+      checkpointSummariesEqual(cachedBuild.checkpointSummaries, options?.checkpointSummaries)
+    ) {
+      if (cache) cache.feedBuild = cachedBuild;
+      return cachedBuild.feed as ThreadFeedEntry[];
+    }
+  }
+  const resolve = memoizeMessageResolver(options?.resolve ?? m);
+  const hasAttempts = (options?.attempts?.length ?? 0) > 0;
+  const attemptByRootNodeId = hasAttempts
+    ? new Map((options?.attempts ?? []).map((attempt) => [attempt.rootNodeId, attempt] as const))
+    : null;
+  const nodeById =
+    hasAttempts && (options?.nodes?.length ?? 0) > 0
+      ? new Map((options?.nodes ?? []).map((node) => [node.id, node] as const))
+      : null;
   const resolveAttemptId = (item: OrchestrationV2TurnItem): RunAttemptId | null => {
-    if (item.nodeId === null || item.runId === null) return null;
+    if (attemptByRootNodeId === null || item.nodeId === null || item.runId === null) return null;
     let nodeId: OrchestrationV2ExecutionNode["id"] | null = item.nodeId;
     const visited = new Set<OrchestrationV2ExecutionNode["id"]>();
     while (nodeId !== null && !visited.has(nodeId)) {
       visited.add(nodeId);
       const directAttempt = attemptByRootNodeId.get(nodeId);
       if (directAttempt?.runId === item.runId) return directAttempt.id;
-      const node = nodeById.get(nodeId);
+      const node: OrchestrationV2ExecutionNode | undefined = nodeById?.get(nodeId);
       if (node === undefined) return null;
       const rootAttempt = attemptByRootNodeId.get(node.rootNodeId);
       if (rootAttempt?.runId === item.runId) return rootAttempt.id;
@@ -2564,7 +2644,6 @@ export function buildThreadFeed(
     }
   }
 
-  const cache = options?.cache;
   const previous = cache?.feedBuild ?? null;
   let restartIndex = -1;
   if (
@@ -2792,21 +2871,25 @@ export function buildThreadFeed(
           }),
   );
   const feed = prefix.length === 0 ? grouped : prefix.concat(grouped);
+  const nextBuild: ThreadFeedBuild | null =
+    anchoredMessages.length > 0
+      ? null
+      : {
+          rows: visibleTurnItems,
+          locale,
+          attempts: options?.attempts,
+          nodes: options?.nodes,
+          checkpointSummaries: options?.checkpointSummaries,
+          foldedAnswerRunIdByMessageId,
+          delegatedChildrenByRun,
+          feed,
+          restarts,
+        };
   if (cache) {
-    cache.feedBuild =
-      anchoredMessages.length > 0
-        ? null
-        : {
-            rows: visibleTurnItems,
-            locale,
-            attempts: options?.attempts,
-            nodes: options?.nodes,
-            checkpointSummaries: options?.checkpointSummaries,
-            foldedAnswerRunIdByMessageId,
-            delegatedChildrenByRun,
-            feed,
-            restarts,
-          };
+    cache.feedBuild = nextBuild;
+  }
+  if (nextBuild !== null && visibleTurnItems.length > 0) {
+    feedBuildByRows.set(visibleTurnItems, nextBuild);
   }
   return feed;
 }

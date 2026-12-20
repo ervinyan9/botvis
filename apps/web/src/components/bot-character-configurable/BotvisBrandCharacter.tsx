@@ -152,7 +152,7 @@ export function BotvisBrandCharacter({
             </g>
           </g>
         </g>
-        <BotStatusProps hand={BRAND_HAND} />
+        {state !== "idle" || changed ? <BotStatusProps hand={BRAND_HAND} /> : null}
       </g>
     </svg>
   );

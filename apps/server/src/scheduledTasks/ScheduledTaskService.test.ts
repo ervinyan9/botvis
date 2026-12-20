@@ -1429,7 +1429,7 @@ it.effect(
         {
           readonly id: RunId;
           readonly status: "failed" | "completed";
-          readonly instanceId: ProviderInstanceId;
+          readonly selection: ModelSelection;
         }
       >();
 
@@ -1494,7 +1494,7 @@ it.effect(
             runsByMessageId.set(String(input.initialMessage.messageId), {
               id: RunId.make("run:primary-failed"),
               status: "failed",
-              instanceId: input.modelSelection.instanceId,
+              selection: input.modelSelection,
             });
           }
           return Effect.succeed({ threadId, sequence: 1 } as never);
@@ -1513,7 +1513,7 @@ it.effect(
           runsByMessageId.set(String(input.messageId), {
             id: RunId.make("run:fallback-succeeded"),
             status: "completed",
-            instanceId: input.modelSelection?.instanceId ?? claudeId,
+            selection: input.modelSelection ?? { instanceId: claudeId, model: "claude-opus-4-6" },
           });
           return Effect.succeed({ run: { id: RunId.make("run:fallback-succeeded") } } as never);
         },
@@ -1522,7 +1522,8 @@ it.effect(
             runs: Array.from(runsByMessageId.entries()).map(([msgId, info]) => ({
               id: info.id,
               userMessageId: MessageId.make(msgId),
-              providerInstanceId: info.instanceId,
+              providerInstanceId: info.selection.instanceId,
+              modelSelection: info.selection,
               status: info.status,
               rootNodeId: null,
             })),
@@ -1541,7 +1542,8 @@ it.effect(
                 ? ({
                     id: found.id,
                     status: found.status,
-                    providerInstanceId: found.instanceId,
+                    providerInstanceId: found.selection.instanceId,
+                    modelSelection: found.selection,
                     rootNodeId: null,
                   } as never)
                 : null,

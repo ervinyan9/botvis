@@ -959,6 +959,79 @@ describe("EnvironmentProviderSettings default agent", () => {
     });
   });
 
+  it.each([
+    {
+      primarySlug: "gemini-4-neon",
+      primaryName: "Gemini Neon",
+      secondarySlug: "claude-opus-5-5",
+      secondaryName: "Claude Opus 5.5",
+    },
+    {
+      primarySlug: "claude-opus-5-5",
+      primaryName: "Claude Opus 5.5",
+      secondarySlug: "gemini-4-neon",
+      secondaryName: "Gemini Neon",
+    },
+  ])(
+    "offers Antigravity as its own secondary agent ($primarySlug -> $secondarySlug) and disables same-pool models",
+    async ({ primarySlug, primaryName, secondarySlug, secondaryName }) => {
+      await setup();
+      const instanceId = ProviderInstanceId.make("antigravity");
+      const backupId = ProviderInstanceId.make("antigravity_backup");
+      const driver = ProviderDriverKind.make("antigravity");
+      state.settings = {
+        ...DEFAULT_UNIFIED_SETTINGS,
+        defaultModelSelection: { instanceId, model: primarySlug },
+        defaultModelAccountMode: "auto",
+        providerInstances: {
+          [instanceId]: { driver, enabled: true },
+          [backupId]: { driver, enabled: true, displayName: "Antigravity Backup" },
+        },
+      };
+      const models = [
+        {
+          slug: "gemini-4-neon",
+          name: "Gemini Neon",
+          isDefault: true,
+          isCustom: false,
+          capabilities: null,
+        },
+        { slug: "claude-opus-5-5", name: "Claude Opus 5.5", isCustom: false, capabilities: null },
+      ];
+      await setProviders([
+        { ...provider(), instanceId, driver, models },
+        { ...provider(), instanceId: backupId, driver, models },
+      ]);
+      await using screen = await render(panel());
+      await expect
+        .element(screen.getByRole("combobox", { name: "Default agent account", exact: true }))
+        .toHaveTextContent("Auto-switch account");
+      await userEvent.click(
+        screen.getByRole("combobox", { name: "Secondary default agent", exact: true }),
+      );
+      await userEvent.click(page.getByRole("option", { name: "Antigravity", exact: true }));
+      const patch = {
+        fallbackModelSelection: { instanceId, model: secondarySlug },
+        fallbackModelAccountMode: "auto",
+      } as const;
+      expect(state.updateSettings).toHaveBeenCalledWith(patch);
+      state.settings = { ...state.settings, ...patch };
+      await screen.rerender(panel());
+      await expect
+        .element(
+          screen.getByRole("combobox", { name: "Secondary default agent account", exact: true }),
+        )
+        .toHaveTextContent("Auto-switch account");
+      await userEvent.click(screen.getByRole("combobox", { name: "Secondary default model" }));
+      await expect
+        .element(page.getByRole("option", { name: primaryName }))
+        .toHaveAttribute("aria-disabled", "true");
+      await expect
+        .element(page.getByRole("option", { name: secondaryName }))
+        .toHaveAttribute("aria-selected", "true");
+    },
+  );
+
   it("keeps AddProviderInstanceDialog on the sign-in step when creating navigates to the new instance", async () => {
     await setup();
     await setProviders([provider()]);

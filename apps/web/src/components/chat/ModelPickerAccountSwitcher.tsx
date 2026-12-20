@@ -6,11 +6,11 @@ import {
 } from "@t3tools/contracts";
 import {
   isAutoSwitchableDriver,
-  isProviderRateLimited,
+  summarizeAntigravityQuotaPools,
   summarizeProviderAccountQuotaWindows,
   type ProviderAccountQuotaSummary,
 } from "@t3tools/shared/providerAccountSwitch";
-import { resetCountdown } from "@t3tools/shared/usageLimits";
+import { providerRateLimitUntil, resetCountdown } from "@t3tools/shared/usageLimits";
 import { formatResetsIn } from "@t3tools/shared/usageLimitsCopy";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
@@ -253,9 +253,53 @@ function AccountQuotaWindows(props: {
   );
 }
 
+const ANTIGRAVITY_POOL_NAMES = { gemini: "Gemini", "3p": "Claude / GPT" };
+
+function AntigravityQuotaRows(props: {
+  readonly pools: ReturnType<typeof summarizeAntigravityQuotaPools>;
+  readonly now: number;
+  readonly header?: boolean;
+}) {
+  const m = useMessages();
+  if (!props.pools.length) return null;
+  return (
+    <div className="mt-0.5 grid min-w-0 grid-cols-[max-content_minmax(0,1fr)] items-baseline gap-x-2 gap-y-0.5 text-2xs">
+      {props.pools.map(({ pool, active, windows }) => (
+        <div key={pool} data-quota-pool={pool} className="contents">
+          <span
+            className={cn(
+              "whitespace-nowrap",
+              active ? "font-medium text-foreground" : "text-muted-foreground",
+            )}
+          >
+            {ANTIGRAVITY_POOL_NAMES[pool]}
+          </span>
+          <span className="flex min-w-0 flex-wrap gap-x-1.5 gap-y-0.5">
+            {windows.map((window) => {
+              const reset = collectExhaustedWindowResets([window], props.now, m)[0];
+              return (
+                <span key={formatQuotaWindowTag(window)} className="inline-flex items-center gap-1">
+                  <AccountQuotaWindows windows={[window]} layout="inline" now={props.now} />
+                  {reset ? (
+                    <QuotaResetHint
+                      item={reset}
+                      ariaLabel={props.header ? `${reset.tag}: ${reset.fullResetsIn}` : undefined}
+                    />
+                  ) : null}
+                </span>
+              );
+            })}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitcher(props: {
   readonly environmentId: EnvironmentId | null;
   readonly group: ModelPickerProviderGroup;
+  readonly model?: string | undefined;
   readonly selectedInstanceId: ProviderInstanceId;
   readonly accountSelectionMode?: ModelPickerAccountSelectionMode | undefined;
   readonly disabledInstanceIds?: ReadonlySet<ProviderInstanceId> | undefined;
@@ -339,20 +383,19 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
           : gt("{window} quota exhausted", { window: windowTag }),
       };
     }
-    if (isProviderRateLimited(input.entry.snapshot, effectiveNow)) {
-      const resetsIn = input.entry.snapshot.rateLimitedUntil
-        ? formatResetsIn(
-            {
-              id: "rate_limit",
-              kind: "session",
-              label: "",
-              usedPercent: 100,
-              resetsAt: input.entry.snapshot.rateLimitedUntil,
-            },
-            effectiveNow,
-            m,
-          )
-        : null;
+    const until = providerRateLimitUntil(input.entry.snapshot, effectiveNow, props.model);
+    if (until) {
+      const resetsIn = formatResetsIn(
+        {
+          id: "rate_limit",
+          kind: "session",
+          label: "",
+          usedPercent: 100,
+          resetsAt: until,
+        },
+        effectiveNow,
+        m,
+      );
       return {
         state: "rate_limited",
         dotClass: "bg-warning",
@@ -404,9 +447,15 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
     selectedEntry.snapshot,
     providerInstances[selectedEntry.instanceId],
   );
+  const selectedPools = summarizeAntigravityQuotaPools(
+    selectedEntry.snapshot,
+    effectiveNow,
+    props.model,
+  );
   const selectedQuotaWindows = summarizeProviderAccountQuotaWindows(
     selectedEntry.snapshot,
     effectiveNow,
+    props.model,
   );
   const selectedReady = isProviderInstancePickerReady(selectedEntry);
   const selectedStatus = resolveAccountStatusIndicator({
@@ -509,9 +558,17 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
               {selectedPlanBadge}
             </Badge>
           ) : null}
-          <AccountQuotaWindows windows={selectedQuotaWindows} layout="inline" now={effectiveNow} />
+          {selectedPools.length === 0 ? (
+            <AccountQuotaWindows
+              windows={selectedQuotaWindows}
+              layout="inline"
+              now={effectiveNow}
+            />
+          ) : null}
         </div>
-        {selectedExhaustedResets.length > 0 ? (
+        {selectedPools.length > 0 ? (
+          <AntigravityQuotaRows pools={selectedPools} now={effectiveNow} header />
+        ) : selectedExhaustedResets.length > 0 ? (
           <div
             data-model-picker-header-quota-resets="true"
             className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5"
@@ -626,6 +683,7 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
                       closeMenu();
                       const bestInstanceId = resolveAutoSwitchAccountInstance(props.group, {
                         currentInstanceId: props.selectedInstanceId,
+                        model: props.model,
                         disabledInstanceIds: props.disabledInstanceIds,
                         selectableUnavailableInstanceIds: props.selectableUnavailableInstanceIds,
                         now: effectiveNow,
@@ -680,10 +738,17 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
                   props.disabledInstanceIds,
                   props.selectableUnavailableInstanceIds,
                 );
-                const quotaWindows = summarizeProviderAccountQuotaWindows(
+                const pools = summarizeAntigravityQuotaPools(
                   entry.snapshot,
                   effectiveNow,
+                  props.model,
                 );
+                const activeWindows = summarizeProviderAccountQuotaWindows(
+                  entry.snapshot,
+                  effectiveNow,
+                  props.model,
+                );
+                const quotaWindows = pools.length > 0 ? [] : activeWindows;
                 const weeklyQuotaWindow = quotaWindows.find(
                   (window) => window.windowKind === "weekly",
                 );
@@ -703,7 +768,7 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
                 const statusIndicator = resolveAccountStatusIndicator({
                   entry,
                   ready,
-                  quotaWindows,
+                  quotaWindows: activeWindows,
                 });
                 const instanceConfig = providerInstances[entry.instanceId];
                 const planBadge = resolveProviderPlanBadge(entry.snapshot, instanceConfig);
@@ -831,6 +896,7 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
                           now={effectiveNow}
                         />
                       </div>
+                      <AntigravityQuotaRows pools={pools} now={effectiveNow} />
                       {weeklyQuotaWindow || trailingExhaustedResets.length > 0 || secondaryLabel ? (
                         <div className="mt-0.5 flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-2xs text-muted-foreground">
                           {weeklyQuotaWindow || secondaryLabel ? (

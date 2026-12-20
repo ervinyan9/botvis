@@ -60,9 +60,10 @@ import type {
   ExperimentalWebComposerRecipientContext,
 } from "~/product/WebFeature";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
+import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import { useProjects, useQuietThreadProjection } from "~/state/entities";
 import { createEnvironmentFetch } from "~/state/environmentFetch";
-import { useEnvironmentHttpBaseUrl } from "~/state/environments";
+import { readPreparedConnection } from "~/state/session";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
@@ -85,6 +86,12 @@ import {
 } from "../api.ts";
 import {
   bumpBotvisEventVersion,
+  getBotvisRefreshVersion,
+  readWorkspaceBots,
+  readWorkspaceProjects,
+  readWorkspaceSchedules,
+  readBotProjects,
+  readBotSchedules,
   getBotvisStoreSnapshot,
   openBotvisHostScheduleDrawer,
   openBotvisQuickCommandLogDrawer,
@@ -145,12 +152,14 @@ import { canRetryTask, retryTask } from "../taskActions.ts";
 import {
   buildBotvisComposerRecipients,
   convertTasksToInboxTasks,
+  findLegacyFooterMessage,
   findTurnEnrichmentForMessage,
   hasProjectThreadOverlayContent,
   resolveLinkedTasksForEnrichment,
   resolveTaskNavigationTarget,
   resolveTaskTargetDisplay,
   summarizeThreadOverlayContext,
+  type PendingThreadProjectAction,
 } from "./BotvisThreadIntegration.logic.ts";
 
 const RECALL_REASONS = {
@@ -213,17 +222,12 @@ const snapshotListeners = new Set<() => void>();
 const inFlightSnapshotSyncByEnvKey = new Map<string, Promise<void>>();
 const inFlightManagedBotProjects = new Map<string, Promise<void>>();
 const inFlightBotSchedules = new Map<string, Promise<void>>();
-const baseUrlByEnvironmentId = new Map<string, string>();
 let cachedRecipientLocale: BotvisLocale = normalizeBotvisLocale(
   typeof navigator !== "undefined" ? navigator.language : undefined,
 );
 
-function normalizeSnapshotEnvKey(environmentId?: EnvironmentId | null): string {
-  if (environmentId !== undefined) {
-    return environmentId ? String(environmentId) : "";
-  }
-  const activeId = getBotvisStoreSnapshot().activeEnvironmentId;
-  return activeId ? String(activeId) : "";
+function resolveSnapshotEnvironmentId(environmentId?: EnvironmentId | null) {
+  return environmentId === undefined ? getBotvisStoreSnapshot().activeEnvironmentId : environmentId;
 }
 
 function getSharedSnapshotForEnvKey(envKey: string): BotvisSharedSnapshot {
@@ -260,7 +264,8 @@ export async function ensureBotvisSnapshotSynced(
     readonly environmentId?: EnvironmentId | null | undefined;
   },
 ): Promise<void> {
-  const envKey = normalizeSnapshotEnvKey(options?.environmentId);
+  const environmentId = resolveSnapshotEnvironmentId(options?.environmentId);
+  const envKey = environmentId ?? "";
   const current = getSharedSnapshotForEnvKey(envKey);
   if (current.loaded && !options?.force) return;
   const existingInFlight = inFlightSnapshotSyncByEnvKey.get(envKey);
@@ -271,9 +276,9 @@ export async function ensureBotvisSnapshotSynced(
   const run = (async () => {
     try {
       const [bots, projects, schedules] = await Promise.all([
-        api.listBots().catch(() => null),
-        api.searchProjects().catch(() => null),
-        api.listSchedules().catch(() => null),
+        readWorkspaceBots(api, environmentId).catch(() => null),
+        readWorkspaceProjects(api, environmentId).catch(() => null),
+        readWorkspaceSchedules(api, environmentId).catch(() => null),
       ]);
       if (bots === null && projects === null && schedules === null) return;
       const latest = getSharedSnapshotForEnvKey(envKey);
@@ -284,8 +289,7 @@ export async function ensureBotvisSnapshotSynced(
         schedules: schedules ?? latest.schedules,
         loaded: true,
       });
-      const activeEnvKey = normalizeSnapshotEnvKey();
-      if (bots !== null && envKey === activeEnvKey) {
+      if (bots !== null && environmentId === resolveSnapshotEnvironmentId()) {
         syncBotvisBots(bots);
       }
       notifySnapshotListeners();
@@ -310,13 +314,13 @@ function ensureManagedProjectsForBot(
   },
 ): void {
   if (!botId) return;
-  const envKey = normalizeSnapshotEnvKey(options?.environmentId);
+  const environmentId = resolveSnapshotEnvironmentId(options?.environmentId);
+  const envKey = environmentId ?? "";
   const current = getSharedSnapshotForEnvKey(envKey);
   if (!options?.force && current.managedProjectIdsByBot[botId]) return;
   const inFlightKey = `${envKey}::${botId}`;
   if (inFlightManagedBotProjects.has(inFlightKey)) return;
-  const run = api
-    .getBotProjects(botId)
+  const run = readBotProjects(api, environmentId, botId)
     .then((res) => {
       const latest = getSharedSnapshotForEnvKey(envKey);
       sharedSnapshotByEnvKey.set(envKey, {
@@ -346,13 +350,13 @@ function ensureSchedulesForBot(
   },
 ): void {
   if (!botId) return;
-  const envKey = normalizeSnapshotEnvKey(options?.environmentId);
+  const environmentId = resolveSnapshotEnvironmentId(options?.environmentId);
+  const envKey = environmentId ?? "";
   const current = getSharedSnapshotForEnvKey(envKey);
   if (!options?.force && current.schedulesByBot[botId]) return;
   const inFlightKey = `${envKey}::${botId}`;
   if (inFlightBotSchedules.has(inFlightKey)) return;
-  const run = api
-    .listBotSchedules(botId)
+  const run = readBotSchedules(api, environmentId, botId)
     .then((schedules) => {
       const latest = getSharedSnapshotForEnvKey(envKey);
       sharedSnapshotByEnvKey.set(envKey, {
@@ -373,20 +377,23 @@ function ensureSchedulesForBot(
   inFlightBotSchedules.set(inFlightKey, run);
 }
 
-interface ThreadContextCacheState {
-  readonly byExactKey: Readonly<Record<string, ThreadBotvisContextResponse | null>>;
-  readonly latestByThreadId: Readonly<Record<string, ThreadBotvisContextResponse | null>>;
-  readonly projectHintByThreadId: Readonly<Record<string, string | null>>;
-}
-
-let threadContextCache: ThreadContextCacheState = {
-  byExactKey: {},
-  latestByThreadId: {},
-  projectHintByThreadId: {},
-};
-
-const threadContextListeners = new Set<() => void>();
-const inFlightThreadContext = new Map<string, Promise<ThreadBotvisContextResponse | null>>();
+const contextsByKey = new Map<
+  string,
+  {
+    readonly context: ThreadBotvisContextResponse;
+    readonly settledAt: number;
+    readonly refreshVersion: number;
+  }
+>();
+const latestContextByThread = new Map<string, ThreadBotvisContextResponse>();
+const projectHintByThread = new Map<string, string>();
+const threadContextListeners = new Map<string, Set<() => void>>();
+const inFlightThreadContext = new Map<
+  string,
+  { refreshVersion: number; request: Promise<ThreadBotvisContextResponse | null> }
+>();
+/** Consumers that mount together or right after each other share one fetch instead of one each. */
+const THREAD_CONTEXT_MOUNT_REUSE_MS = 2_000;
 
 function makeThreadContextKey(
   threadId: string,
@@ -400,28 +407,44 @@ function makeThreadLatestKey(threadId: string, environmentId?: EnvironmentId | n
   return `${environmentId ? String(environmentId) : ""}::${threadId}`;
 }
 
-function notifyThreadContextListeners(): void {
-  for (const listener of threadContextListeners) {
-    listener();
+function subscribeThreadContextStore(key: string, listener: () => void): () => void {
+  let listeners = threadContextListeners.get(key);
+  if (!listeners) {
+    listeners = new Set();
+    threadContextListeners.set(key, listeners);
   }
-}
-
-function subscribeThreadContextStore(listener: () => void): () => void {
-  threadContextListeners.add(listener);
+  listeners.add(listener);
   return () => {
-    threadContextListeners.delete(listener);
+    listeners.delete(listener);
+    if (listeners.size === 0) threadContextListeners.delete(key);
   };
 }
 
-function getThreadContextSnapshot(): ThreadContextCacheState {
-  return threadContextCache;
+function useCachedThreadContext(
+  threadId: string,
+  projectId: string | null,
+  environmentId?: EnvironmentId | null,
+) {
+  const latestKey = makeThreadLatestKey(threadId, environmentId);
+  const exactKey = projectId ? makeThreadContextKey(threadId, projectId, environmentId) : null;
+  const getSnapshot = useCallback(() => {
+    if (!threadId || threadId.startsWith("botvis:draft:")) return null;
+    const exact = exactKey ? contextsByKey.get(exactKey) : null;
+    return exact?.context ?? latestContextByThread.get(latestKey) ?? null;
+  }, [exactKey, latestKey, threadId]);
+  const subscribe = useCallback(
+    (listener: () => void) => subscribeThreadContextStore(latestKey, listener),
+    [latestKey],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 export async function refreshBotvisThreadContext(
-  api: BotvisApiClient,
+  api: Pick<BotvisApiClient, "getThreadContext">,
   threadId: string,
   projectId?: string | null,
   environmentId?: EnvironmentId | null,
+  options?: { readonly reuseWithinMs?: number },
 ): Promise<ThreadBotvisContextResponse | null> {
   const trimmedThreadId = threadId.trim();
   if (!trimmedThreadId || trimmedThreadId.startsWith("botvis:draft:")) {
@@ -429,93 +452,80 @@ export async function refreshBotvisThreadContext(
   }
 
   const latestKey = makeThreadLatestKey(trimmedThreadId, environmentId);
-  const effectiveProjectId =
-    projectId?.trim() ||
-    threadContextCache.projectHintByThreadId[latestKey] ||
-    threadContextCache.projectHintByThreadId[trimmedThreadId] ||
-    null;
+  const effectiveProjectId = projectId?.trim() || projectHintByThread.get(latestKey) || null;
   const key = makeThreadContextKey(trimmedThreadId, effectiveProjectId, environmentId);
   const existingInFlight = inFlightThreadContext.get(key);
+  const refreshVersion = getBotvisRefreshVersion(environmentId);
   if (existingInFlight) {
-    return existingInFlight;
+    if (existingInFlight.refreshVersion === refreshVersion) return existingInFlight.request;
+    await existingInFlight.request;
+    return refreshBotvisThreadContext(api, threadId, projectId, environmentId, options);
+  }
+  const cached = contextsByKey.get(key);
+  if (cached && cached.refreshVersion === refreshVersion && options?.reuseWithinMs) {
+    const age = Date.now() - cached.settledAt;
+    if (age >= 0 && age < options.reuseWithinMs) return cached.context;
   }
 
   const request = api
     .getThreadContext(trimmedThreadId, effectiveProjectId)
     .then((response) => {
-      threadContextCache = {
-        byExactKey: {
-          ...threadContextCache.byExactKey,
-          [key]: response,
-        },
-        latestByThreadId: {
-          ...threadContextCache.latestByThreadId,
-          [latestKey]: response,
-        },
-        projectHintByThreadId: {
-          ...threadContextCache.projectHintByThreadId,
-          ...(effectiveProjectId !== null ? { [latestKey]: effectiveProjectId } : {}),
-        },
-      };
-      notifyThreadContextListeners();
+      contextsByKey.set(key, { context: response, settledAt: Date.now(), refreshVersion });
+      latestContextByThread.set(latestKey, response);
+      if (effectiveProjectId !== null) projectHintByThread.set(latestKey, effectiveProjectId);
+      // Recipient pickers follow the whole environment. Message rows follow only their thread.
+      for (const listener of threadContextListeners.get(latestKey) ?? []) listener();
+      const recipientKey = makeThreadLatestKey("", environmentId);
+      for (const listener of threadContextListeners.get(recipientKey) ?? []) listener();
       return response;
     })
     .catch(() => null)
     .finally(() => {
-      if (inFlightThreadContext.get(key) === request) {
+      if (inFlightThreadContext.get(key)?.request === request) {
         inFlightThreadContext.delete(key);
       }
     });
 
-  inFlightThreadContext.set(key, request);
+  inFlightThreadContext.set(key, { refreshVersion, request });
   return request;
 }
 
 export function useBotvisThreadContext(
   threadId: string | null | undefined,
   projectId?: string | null | undefined,
-  environmentId?: EnvironmentId | null | undefined,
+  requestedEnvironmentId?: EnvironmentId | null | undefined,
 ): {
   readonly context: ThreadBotvisContextResponse | null;
   readonly refresh: () => Promise<void>;
 } {
+  const activeEnvironmentId = useBotvisEnvironmentId();
+  const environmentId =
+    requestedEnvironmentId === undefined ? activeEnvironmentId : requestedEnvironmentId;
   const api = useBotvisApi(environmentId);
-  const state = useSyncExternalStore(
-    subscribeThreadContextStore,
-    getThreadContextSnapshot,
-    getThreadContextSnapshot,
-  );
   const normalizedThreadId = threadId?.trim() ?? "";
-  const normalizedProjectId = projectId?.trim() ?? null;
-
-  const refresh = useCallback(async () => {
-    if (!normalizedThreadId || normalizedThreadId.startsWith("botvis:draft:")) return;
-    await refreshBotvisThreadContext(api, normalizedThreadId, normalizedProjectId, environmentId);
-  }, [api, environmentId, normalizedProjectId, normalizedThreadId]);
-
+  const normalizedProjectId = projectId?.trim() || null;
+  const context = useCachedThreadContext(normalizedThreadId, normalizedProjectId, environmentId);
+  const refresh = useCallback(
+    async (reason: "mount" | "event" = "event") => {
+      await refreshBotvisThreadContext(
+        api,
+        normalizedThreadId,
+        normalizedProjectId,
+        environmentId,
+        {
+          reuseWithinMs: reason === "mount" ? THREAD_CONTEXT_MOUNT_REUSE_MS : 0,
+        },
+      );
+    },
+    [api, environmentId, normalizedProjectId, normalizedThreadId],
+  );
   useBotvisRefreshEffect(refresh, environmentId);
-
-  const context = useMemo(() => {
-    if (!normalizedThreadId || normalizedThreadId.startsWith("botvis:draft:")) {
-      return null;
-    }
-    const exactKey = makeThreadContextKey(normalizedThreadId, normalizedProjectId, environmentId);
-    const latestKey = makeThreadLatestKey(normalizedThreadId, environmentId);
-    if (!normalizedProjectId) return state.latestByThreadId[latestKey] ?? null;
-    return state.byExactKey[exactKey] ?? state.latestByThreadId[latestKey] ?? null;
-  }, [
-    environmentId,
-    normalizedProjectId,
-    normalizedThreadId,
-    state.byExactKey,
-    state.latestByThreadId,
-  ]);
 
   return { context, refresh };
 }
 
 function getBotvisApiForEnvironment(environmentId: EnvironmentId): BotvisApiClient {
-  const baseUrl = baseUrlByEnvironmentId.get(String(environmentId)) ?? "";
+  const baseUrl = readPreparedConnection(environmentId)?.httpBaseUrl ?? "";
   return createBotvisApiClient({ baseUrl, fetchImpl: createEnvironmentFetch(environmentId) });
 }
 
@@ -524,12 +534,12 @@ export function subscribeBotvisComposerRecipients(
   onChange: () => void,
 ): () => void {
   const envKey = String(environmentId);
-  const api = getBotvisApiForEnvironment(environmentId);
-  void ensureBotvisSnapshotSynced(api, { environmentId });
+  void ensureBotvisSnapshotSynced(getBotvisApiForEnvironment(environmentId), { environmentId });
 
   const stopSnapshot = subscribeSharedSnapshot(onChange);
-  const stopContext = subscribeThreadContextStore(onChange);
+  const stopContext = subscribeThreadContextStore(makeThreadLatestKey("", environmentId), onChange);
   const stopRefresh = subscribeBotvisRefresh(() => {
+    const api = getBotvisApiForEnvironment(environmentId);
     void ensureBotvisSnapshotSynced(api, { force: true, environmentId });
     const snapshot = getSharedSnapshotForEnvKey(envKey);
     for (const botId of Object.keys(snapshot.managedProjectIdsByBot)) {
@@ -630,13 +640,12 @@ export function botvisComposerRecipients(
 
   const rawThreadId = context.threadId ? String(context.threadId) : null;
   const latestKey = rawThreadId ? makeThreadLatestKey(rawThreadId, context.environmentId) : null;
-  const threadCtx = latestKey ? (threadContextCache.latestByThreadId[latestKey] ?? null) : null;
+  const threadCtx = latestKey ? (latestContextByThread.get(latestKey) ?? null) : null;
   const currentBotId =
     threadCtx?.bot?.id ??
     (rawThreadId?.startsWith("botvis:draft:") ? rawThreadId.slice("botvis:draft:".length) : null);
   const currentProjectId =
-    threadCtx?.project?.id ??
-    (latestKey ? (threadContextCache.projectHintByThreadId[latestKey] ?? null) : null);
+    threadCtx?.project?.id ?? (latestKey ? (projectHintByThread.get(latestKey) ?? null) : null);
   const currentWorkspaceRoot = threadCtx?.project?.workspaceRoot ?? null;
 
   if (currentBotId && !snapshot.managedProjectIdsByBot[currentBotId]) {
@@ -708,28 +717,20 @@ function useSyncBotvisComposerMetadata(
 ): void {
   const api = useBotvisApi(environmentId);
   const locale = useBotvisLocale();
-  const baseUrl = useEnvironmentHttpBaseUrl(environmentId);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps non-hook recipient provider synced with mounted environment HTTP base URL, locale, and project hint
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps non-hook recipient provider synced with the mounted locale and project hint
   useEffect(() => {
     const localeChanged = cachedRecipientLocale !== locale;
     cachedRecipientLocale = locale;
-    baseUrlByEnvironmentId.set(String(environmentId), baseUrl ?? "");
     if (threadId && projectId) {
       const latestKey = makeThreadLatestKey(threadId, environmentId);
-      threadContextCache = {
-        ...threadContextCache,
-        projectHintByThreadId: {
-          ...threadContextCache.projectHintByThreadId,
-          [latestKey]: projectId,
-        },
-      };
+      projectHintByThread.set(latestKey, projectId);
     }
     if (localeChanged) {
       notifySnapshotListeners();
     }
     void ensureBotvisSnapshotSynced(api, { environmentId });
-  }, [api, baseUrl, environmentId, locale, projectId, threadId]);
+  }, [api, environmentId, locale, projectId, threadId]);
 }
 
 interface BotPanelDataSnapshot {
@@ -757,6 +758,7 @@ const EMPTY_BOT_PANEL_DATA: BotPanelDataSnapshot = {
 export function BotModeSidebarStatusPanel(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  readonly threadProjection: ThreadStructure | null;
   readonly botId: string;
   readonly conversationId: string | null;
   readonly conversations?: ReadonlyArray<Conversation> | undefined;
@@ -764,6 +766,11 @@ export function BotModeSidebarStatusPanel(props: {
   readonly projects: ReadonlyArray<ProjectInstance>;
   readonly projectsById: ReadonlyMap<string, ProjectInstance>;
   readonly pendingProposalCount: number;
+  readonly pendingProjectActions?: ReadonlyArray<PendingThreadProjectAction> | undefined;
+  readonly onLocatePendingProjectAction?: ((messageId: string) => void) | undefined;
+  readonly onReviewPendingProjectAction?: ((item: PendingThreadProjectAction) => void) | undefined;
+  readonly onCancelPendingProjectAction?: ((messageId: string) => void) | undefined;
+  readonly cancellingProjectActionId?: string | null | undefined;
   readonly pendingApprovalCount: number;
   readonly onInsertPrompt: (text: string) => void;
   readonly onOpenChangedFiles?: (() => void) | undefined;
@@ -794,11 +801,7 @@ export function BotModeSidebarStatusPanel(props: {
     () => new Set(),
   );
 
-  const threadProjection =
-    useQuietThreadProjection({
-      environmentId: props.environmentId,
-      threadId: props.threadId,
-    })?.projection ?? null;
+  const { threadProjection } = props;
   const hostProjects = useProjects();
   const hostScheduledTasksQuery = useEnvironmentQuery(
     serverEnvironment.scheduledTasksLive({
@@ -823,10 +826,10 @@ export function BotModeSidebarStatusPanel(props: {
     const [tasksRes, schedulesRes, qcRes, qcProposalsRes, botProjectsRes, bgRunsRes] =
       await Promise.all([
         api.listInboxTasks({ botId: targetBotId }).catch(() => null),
-        api.listBotSchedules(targetBotId).catch(() => null),
+        readBotSchedules(api, props.environmentId, targetBotId).catch(() => null),
         api.listQuickCommands({ botId: targetBotId }).catch(() => null),
         api.listQuickCommandProposals({ botId: targetBotId, status: "pending" }).catch(() => null),
-        api.getBotProjects(targetBotId).catch(() => null),
+        readBotProjects(api, props.environmentId, targetBotId).catch(() => null),
         api.listBackgroundRuns({ botId: targetBotId }).catch(() => null),
       ]);
 
@@ -874,7 +877,7 @@ export function BotModeSidebarStatusPanel(props: {
         };
       });
     }
-  }, [api, props.botId]);
+  }, [api, props.botId, props.environmentId]);
 
   useBotvisRefreshEffect(loadBotPanelData, props.environmentId);
 
@@ -1296,6 +1299,11 @@ export function BotModeSidebarStatusPanel(props: {
       scheduleOccurrencesById,
       projectsById: props.projectsById,
       pendingProposalCount: props.pendingProposalCount,
+      pendingProjectActions: props.pendingProjectActions,
+      onLocatePendingProjectAction: props.onLocatePendingProjectAction,
+      onReviewPendingProjectAction: props.onReviewPendingProjectAction,
+      onCancelPendingProjectAction: props.onCancelPendingProjectAction,
+      cancellingProjectActionId: props.cancellingProjectActionId,
       pendingApprovalCount: props.pendingApprovalCount,
       currentConversationId: props.conversationId,
       onOpenSession,
@@ -1358,8 +1366,13 @@ export function BotModeSidebarStatusPanel(props: {
       onOpenSessionBackgroundLogs,
       onOpenTaskDetail,
       props.botId,
+      props.cancellingProjectActionId,
       props.conversationId,
+      props.onCancelPendingProjectAction,
+      props.onLocatePendingProjectAction,
+      props.onReviewPendingProjectAction,
       props.pendingApprovalCount,
+      props.pendingProjectActions,
       props.pendingProposalCount,
       props.projects,
       props.projectsById,
@@ -1395,6 +1408,11 @@ export function BotModeSidebarStatusPanel(props: {
       scheduleOccurrencesById={scheduleOccurrencesById}
       projectsById={props.projectsById}
       pendingProposalCount={props.pendingProposalCount}
+      pendingProjectActions={props.pendingProjectActions}
+      onLocatePendingProjectAction={props.onLocatePendingProjectAction}
+      onReviewPendingProjectAction={props.onReviewPendingProjectAction}
+      onCancelPendingProjectAction={props.onCancelPendingProjectAction}
+      cancellingProjectActionId={props.cancellingProjectActionId}
       pendingApprovalCount={props.pendingApprovalCount}
       currentConversationId={props.conversationId}
       onOpenSession={onOpenSession}
@@ -1739,48 +1757,29 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
 }
 
 export function BotvisThreadMessageFooter(props: ExperimentalWebChatMessageFooterProps) {
-  const t = useBotvisText();
-  const navigate = useNavigate();
-  const api = useBotvisApi(props.environmentId);
-  const snapshot = useBotvisSharedSnapshot(props.environmentId);
-  const rawThreadId = String(props.threadId);
+  // The composer owns the thread subscription. Virtualized rows can remount on every scroll.
+  const context = useCachedThreadContext(String(props.threadId).trim(), null, props.environmentId);
+  if (!context || (!context.turnEnrichments.length && !context.legacyMessages.length)) return null;
+  return <ThreadMessageFooterContent {...props} context={context} />;
+}
+
+type ThreadFooterProps = ExperimentalWebChatMessageFooterProps & {
+  readonly context: ThreadBotvisContextResponse;
+};
+
+function useFooterDetails(props: ThreadFooterProps) {
+  const { context } = props;
   const rawMessageId = String(props.messageId);
   const rawRunId = props.runId ? String(props.runId) : null;
 
-  const { context, refresh } = useBotvisThreadContext(rawThreadId, null, props.environmentId);
   const projection =
     useQuietThreadProjection({
       environmentId: props.environmentId,
       threadId: props.threadId,
     })?.projection ?? null;
 
-  const [citationsExpanded, setCitationsExpanded] = useState(false);
-  const [projectActionDialogOpen, setProjectActionDialogOpen] = useState(false);
-  const [busyAction, setBusyAction] = useState(false);
-  const [retryingTaskId, setRetryingTaskId] = useState<string | null>(null);
-
-  const projectsById = useMemo(
-    () => new Map(snapshot.projects.map((project) => [project.id, project] as const)),
-    [snapshot.projects],
-  );
-  const botsById = useMemo(
-    () => new Map(snapshot.bots.map((bot) => [bot.id, bot] as const)),
-    [snapshot.bots],
-  );
-
   const legacyFallback = useMemo(() => {
-    const legacy = context?.legacyMessages.find(
-      (msg) =>
-        msg.id === rawMessageId ||
-        msg.metadata?.hostMessageId === rawMessageId ||
-        (rawRunId &&
-          msg.runId === rawRunId &&
-          !msg.metadata?.hostMessageId &&
-          msg.metadata?.projectAction &&
-          context.turnEnrichments.some(
-            (entry) => entry.messageId === rawMessageId && entry.projectAction,
-          )),
-    );
+    const legacy = findLegacyFooterMessage(context, rawMessageId, rawRunId);
     if (!legacy?.metadata) return null;
     const meta = legacy.metadata;
     return {
@@ -1794,13 +1793,13 @@ export function BotvisThreadMessageFooter(props: ExperimentalWebChatMessageFoote
   const enrichment = useMemo(
     () =>
       findTurnEnrichmentForMessage({
-        enrichments: context?.turnEnrichments ?? [],
+        enrichments: context.turnEnrichments,
         legacyMessageId: legacyFallback?.messageId,
         messageId: rawMessageId,
         runId: rawRunId,
         runs: projection?.runs,
       }),
-    [context?.turnEnrichments, legacyFallback?.messageId, projection?.runs, rawMessageId, rawRunId],
+    [context.turnEnrichments, legacyFallback?.messageId, projection?.runs, rawMessageId, rawRunId],
   );
 
   const citations = enrichment?.citations ?? [];
@@ -1817,9 +1816,9 @@ export function BotvisThreadMessageFooter(props: ExperimentalWebChatMessageFoote
     enrichment?.quickCommandProposal ?? legacyFallback?.quickCommandProposal ?? null;
   const targetQuickCommandProposalId =
     directProposal?.id ?? enrichment?.quickCommandProposalIds?.[0] ?? null;
-  const quickCommandProposalsList = context?.quickCommandProposals;
+  const quickCommandProposalsList = context.quickCommandProposals;
   const quickCommandProposal = useMemo(() => {
-    if (targetQuickCommandProposalId && quickCommandProposalsList) {
+    if (targetQuickCommandProposalId) {
       const liveMatch = quickCommandProposalsList.find(
         (p) => p.id === targetQuickCommandProposalId,
       );
@@ -1828,32 +1827,82 @@ export function BotvisThreadMessageFooter(props: ExperimentalWebChatMessageFoote
     return directProposal;
   }, [directProposal, quickCommandProposalsList, targetQuickCommandProposalId]);
 
+  const targetActionMessageId = useBotAction
+    ? legacyFallback.messageId
+    : (enrichment?.messageId ?? rawMessageId);
+  const hasDetails =
+    citations.length > 0 ||
+    ontologyHighlights.length > 0 ||
+    choiceCard !== null ||
+    quickCommandProposal !== null ||
+    projectAction !== null;
+  if (!hasDetails && !enrichment?.dispatchedTaskIds?.length) return null;
+  return {
+    enrichment,
+    citations,
+    ontologyHighlights,
+    choiceCard,
+    quickCommandProposal,
+    projectAction,
+    targetActionMessageId,
+    hasDetails,
+    threadTitle: projection?.thread.title?.trim(),
+  };
+}
+
+function ThreadMessageFooterContent(props: ThreadFooterProps) {
+  const details = useFooterDetails(props);
+  return details ? <ThreadMessageFooterView {...props} details={details} /> : null;
+}
+
+function ThreadMessageFooterView(
+  props: ThreadFooterProps & { readonly details: NonNullable<ReturnType<typeof useFooterDetails>> },
+) {
+  const { context, details } = props;
+  const {
+    enrichment,
+    citations,
+    ontologyHighlights,
+    choiceCard,
+    quickCommandProposal,
+    projectAction,
+    targetActionMessageId,
+    hasDetails,
+    threadTitle,
+  } = details;
+  const t = useBotvisText();
+  const navigate = useNavigate();
+  const api = useBotvisApi(props.environmentId);
+  const snapshot = useBotvisSharedSnapshot(props.environmentId);
+  const rawThreadId = String(props.threadId);
+  const refresh = () => refreshBotvisThreadContext(api, rawThreadId, null, props.environmentId);
+  const [citationsExpanded, setCitationsExpanded] = useState(false);
+  const [projectActionDialogOpen, setProjectActionDialogOpen] = useState(false);
+  const [busyAction, setBusyAction] = useState(false);
+  const [retryingTaskId, setRetryingTaskId] = useState<string | null>(null);
+
+  const projectsById = useMemo(
+    () => new Map(snapshot.projects.map((project) => [project.id, project] as const)),
+    [snapshot.projects],
+  );
+  const botsById = useMemo(
+    () => new Map(snapshot.bots.map((bot) => [bot.id, bot] as const)),
+    [snapshot.bots],
+  );
+
   const linkedTasks = useMemo(
     () =>
       resolveLinkedTasksForEnrichment({
         enrichment,
-        tasks: context?.tasks ?? [],
+        tasks: context.tasks,
         botsById,
         projectsById,
       }),
-    [botsById, context?.tasks, enrichment, projectsById],
+    [botsById, context.tasks, enrichment, projectsById],
   );
 
-  const hasContent =
-    citations.length > 0 ||
-    ontologyHighlights.length > 0 ||
-    linkedTasks.length > 0 ||
-    choiceCard !== null ||
-    quickCommandProposal !== null ||
-    projectAction !== null;
+  if (!hasDetails && !linkedTasks.length) return null;
 
-  if (!hasContent) {
-    return null;
-  }
-
-  const targetActionMessageId = useBotAction
-    ? legacyFallback.messageId
-    : (enrichment?.messageId ?? rawMessageId);
   const effectiveBotName = context?.bot?.name ?? t("Bot", "Bot");
 
   const handleRetryTask = async (taskId: string) => {
@@ -1998,7 +2047,7 @@ export function BotvisThreadMessageFooter(props: ExperimentalWebChatMessageFoote
                       kind: "bot",
                       botId: context.bot.id,
                       conversationId: context.conversationId ?? null,
-                      title: projection?.thread.title?.trim() || effectiveBotName,
+                      title: threadTitle || effectiveBotName,
                       ownerKind: "bot",
                       ownerLabel: effectiveBotName,
                     }
@@ -2006,8 +2055,7 @@ export function BotvisThreadMessageFooter(props: ExperimentalWebChatMessageFoote
                       kind: "thread",
                       environmentId: props.environmentId,
                       threadId: rawThreadId,
-                      title:
-                        projection?.thread.title?.trim() || context?.project?.name || rawThreadId,
+                      title: threadTitle || context?.project?.name || rawThreadId,
                       ownerKind: rawThreadId.startsWith("botvis:conv:") ? "bot" : "project",
                       ownerLabel: rawThreadId.startsWith("botvis:conv:")
                         ? effectiveBotName

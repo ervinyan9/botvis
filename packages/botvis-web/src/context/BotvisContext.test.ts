@@ -1,9 +1,14 @@
+import { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   clearBotvisChatReturnTarget,
   consumeBotvisChatReturnTarget,
   getBotvisStoreSnapshot,
+  loadBotvisWorkspaceLists,
+  readBotProjects,
+  readWorkspaceBots,
+  bumpBotvisEventVersion,
   openBotvisAllSessionsDialog,
   openBotvisAttentionDrawer,
   openBotvisBotSettings,
@@ -167,5 +172,59 @@ describe("BotvisContext navigation return target", () => {
     expect(snap.workspaceMode).toBe("bot");
     expect(snap.botSettingsOpen).toBe(false);
     expect(snap.selectedBotId).toBe("bot-1");
+  });
+});
+
+describe("workspace list reads", () => {
+  it("shares simultaneous reads, but isolates hosts, refreshes and subsequent retries", async () => {
+    const api = {
+      baseUrl: "",
+      listBots: vi.fn(async () => []).mockRejectedValueOnce(new Error("offline")),
+      listInboxTasks: async () => [],
+      listRootGroups: async () => [],
+      listConversationsWithMeta: async () => ({
+        conversations: [],
+        archivedCount: 2,
+        archivedCountByBot: { assistant: 2 },
+      }),
+    };
+    const env = EnvironmentId.make("local");
+    const read = () => loadBotvisWorkspaceLists(api, env);
+    const first = read();
+    const same = read();
+    const roster = readWorkspaceBots(api, env).catch(() => null);
+    expect(api.listBots).toHaveBeenCalledTimes(1);
+    const other = loadBotvisWorkspaceLists(api, EnvironmentId.make("other"));
+    const moved = loadBotvisWorkspaceLists({ ...api, baseUrl: "https://other.test" }, env);
+    bumpBotvisEventVersion(env);
+    const refreshed = read();
+    expect(api.listBots).toHaveBeenCalledTimes(4);
+    expect(await same).toBe(await first);
+    expect((await first).bots).toBeNull();
+    expect(await roster).toBeNull();
+    expect((await first).conversations?.archivedCountByBot).toEqual({ assistant: 2 });
+    for (const result of await Promise.all([other, moved, refreshed, read()])) {
+      expect(result.bots).toEqual([]);
+    }
+    expect(api.listBots).toHaveBeenCalledTimes(5);
+  });
+
+  it("keeps simultaneous project lists separate for different bots", async () => {
+    const api = {
+      baseUrl: "",
+      getBotProjects: vi.fn(async (botId: string) => ({
+        botId,
+        projectScope: { mode: "all" as const },
+        projects: [],
+      })),
+    };
+    const [a, b, repeated] = await Promise.all([
+      readBotProjects(api, null, "a"),
+      readBotProjects(api, null, "b"),
+      readBotProjects(api, null, "a"),
+    ]);
+    expect(a).toBe(repeated);
+    expect(a).not.toBe(b);
+    expect(api.getBotProjects).toHaveBeenCalledTimes(2);
   });
 });

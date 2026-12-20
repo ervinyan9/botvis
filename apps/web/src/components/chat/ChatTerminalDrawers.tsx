@@ -49,10 +49,13 @@ export function ChatTerminalDrawers(props: ChatTerminalDrawersProps) {
       ),
     ),
   );
-  const serverThreadRefs = useThreadRefs();
+  const hasOpenDrawers = openTerminalThreadKeys.length > 0;
+  const serverThreadRefs = useThreadRefs(hasOpenDrawers);
   const serverThreadKeys = serverThreadRefs.map(scopedThreadKey);
-  const draftThreadsByThreadKey = useComposerDraftStore((store) => store.draftThreadsByThreadKey);
-  const draftThreadKeys = Object.values(draftThreadsByThreadKey).map((draftThread) =>
+  const draftThreadsByThreadKey = useComposerDraftStore((store) =>
+    hasOpenDrawers ? store.draftThreadsByThreadKey : null,
+  );
+  const draftThreadKeys = Object.values(draftThreadsByThreadKey ?? {}).map((draftThread) =>
     scopedThreadKey(scopeThreadRef(draftThread.environmentId, draftThread.threadId)),
   );
   const { active: panelAnimationsActive, durationMs: panelAnimationDurationMs } =

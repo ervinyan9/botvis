@@ -1030,6 +1030,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
         useBoundedSnapshot
           ? threadManagement.getThreadSnapshotWindow(input.threadId, {
               rowLimit: boundedPolicy.maxItems + 2,
+              turnItemLimit: boundedPolicy.maxTurnItems,
               deferWork: input.acceptDeferredWork === true,
               userTurnLimit: boundedPolicy.maxUserTurns ?? THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
             })

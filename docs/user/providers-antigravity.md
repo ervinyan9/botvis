@@ -77,6 +77,11 @@ shows only the levels the selected model supports. A resumed thread keeps its
 selected model. If access to that model ends, select another available model
 before continuing.
 
+Gemini has its own allowance. Claude and GPT share a separate allowance. In
+**Settings > Providers**, you can choose Antigravity for both the default and
+secondary agents with **Auto-switch account** enabled. Pair a Gemini model with
+a Claude or GPT model in either order. Both can use the same Google account.
+
 Antigravity creates empty `.gemini/skills` and `.agents/skills` folders in the
 workspace when a session starts. Git does not track empty folders, so they never
 appear in commits.

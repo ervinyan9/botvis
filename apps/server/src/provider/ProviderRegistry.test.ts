@@ -504,15 +504,18 @@ const makeUpdateState = (status: ServerProviderUpdateState["status"]) =>
     output: null,
   }) satisfies ServerProviderUpdateState;
 
-// One Codex instance whose probe returns whatever `snapshot` currently holds.
+// One instance whose probe returns whatever `snapshot` currently holds.
 const buildRegistryOverSnapshot = Effect.fn("buildRegistryOverSnapshot")(function* (
   snapshot: Ref.Ref<ServerProvider>,
 ) {
-  const driver = ProviderDriverKind.make("codex");
+  const { driver, instanceId } = yield* Ref.get(snapshot);
   const instance = {
-    instanceId: ProviderInstanceId.make("codex"),
+    instanceId,
     driverKind: driver,
-    continuationIdentity: { driverKind: driver, continuationKey: "codex:instance:codex" },
+    continuationIdentity: {
+      driverKind: driver,
+      continuationKey: `${driver}:instance:${instanceId}`,
+    },
     displayName: undefined,
     enabled: true,
     snapshot: {
@@ -4359,6 +4362,50 @@ it.layer(
               expect(afterManual?.rateLimitedUntil).toBeUndefined();
             }).pipe(Effect.provide(runtimeServices));
           }),
+      );
+
+      it.effect("tracks independent Antigravity cooldowns through refresh and completion", () =>
+        Effect.gen(function* () {
+          const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+          const until = DateTime.formatIso(DateTime.makeUnsafe(nowMs + 60_000));
+          const agyId = ProviderInstanceId.make("antigravity");
+          const snapshot = yield* Ref.make<ServerProvider>({
+            ...withQuota(1, until),
+            instanceId: agyId,
+            driver: ProviderDriverKind.make("antigravity"),
+            usageLimits: {
+              checkedAt: "1970-01-01T00:00:00.000Z",
+              windows: [
+                { id: "gemini-weekly", label: "Gemini", kind: "weekly", usedPercent: 100 },
+                { id: "3p-5h", label: "Claude", kind: "session", usedPercent: 1 },
+              ],
+            },
+          });
+          const runtimeServices = yield* buildRegistryOverSnapshot(snapshot);
+          yield* Effect.gen(function* () {
+            const registry = yield* ProviderRegistry.ProviderRegistry;
+            for (const pool of ["gemini", "3p"] as const) {
+              yield* registry.setProviderRateLimitedUntil!({
+                instanceId: agyId,
+                rateLimitedUntil: until,
+                pool,
+              });
+            }
+            const [both] = yield* registry.refreshInstance(agyId);
+            expect(both?.rateLimitedUntil).toBeUndefined();
+            expect(both?.rateLimitedUntilByPool).toEqual({ gemini: until, "3p": until });
+            const [recovered] = yield* registry.refreshInstance(agyId, {
+              clearStaleRateLimit: true,
+            });
+            expect(recovered?.rateLimitedUntilByPool).toEqual({ gemini: until });
+            const [cleared] = yield* registry.setProviderRateLimitedUntil!({
+              instanceId: agyId,
+              rateLimitedUntil: null,
+              pool: "gemini",
+            });
+            expect(cleared?.rateLimitedUntilByPool).toBeUndefined();
+          }).pipe(Effect.provide(runtimeServices));
+        }),
       );
 
       it.effect(

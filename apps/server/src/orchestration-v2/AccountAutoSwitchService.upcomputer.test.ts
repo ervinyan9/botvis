@@ -594,12 +594,19 @@ describe("AccountAutoSwitchService", () => {
         const rateLimitUpdates: Array<{
           readonly instanceId: ProviderInstanceId;
           readonly rateLimitedUntil: string | null;
+          readonly pool?: string | undefined;
         }> = [];
+        const agy = makeProvider({
+          instanceId: "agy",
+          driver: ProviderDriverKind.make("antigravity"),
+        });
         const run1 = makeFailedRun({ id: "run:1", ordinal: 1, instanceId: "codex" });
-        const providers = [
-          makeProvider({ instanceId: "codex" }),
-          makeProvider({ instanceId: "codex_b" }),
-        ];
+        const agyRun = {
+          ...makeFailedRun({ id: "run:2", ordinal: 2, instanceId: "agy" }),
+          modelSelection: { instanceId: agy.instanceId, model: "claude-opus-5-5" },
+        };
+        let current = run1;
+        const providers = [makeProvider({ instanceId: "codex" }), agy];
 
         const layer = Layer.mergeAll(
           Layer.mock(Orchestrator.OrchestratorV2)({
@@ -615,10 +622,10 @@ describe("AccountAutoSwitchService", () => {
                   archivedAt: null,
                   deletedAt: null,
                   settledOverride: null,
-                  modelSelection: run1.modelSelection,
+                  modelSelection: current.modelSelection,
                 },
-                runs: [run1],
-                turnItems: [makeErrorItem(run1.id, "usage_limit")],
+                runs: [current],
+                turnItems: [makeErrorItem(current.id, "usage_limit")],
                 runtimeRequests: [],
               } as never),
           }),
@@ -643,6 +650,8 @@ describe("AccountAutoSwitchService", () => {
           const service = yield* AccountAutoSwitchService.make;
           yield* service.handleFailedRun(THREAD_ID, run1.id);
           yield* service.handleCompletedRun(ProviderInstanceId.make("codex"));
+          current = agyRun;
+          yield* service.handleFailedRun(THREAD_ID, agyRun.id);
         }).pipe(Effect.provide(layer));
 
         assert.deepEqual(rateLimitUpdates, [
@@ -653,6 +662,11 @@ describe("AccountAutoSwitchService", () => {
           {
             instanceId: ProviderInstanceId.make("codex"),
             rateLimitedUntil: null,
+          },
+          {
+            instanceId: agy.instanceId,
+            pool: "3p",
+            rateLimitedUntil: "2026-12-04T15:00:00.000Z",
           },
         ]);
       }),

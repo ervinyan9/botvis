@@ -264,6 +264,27 @@ describe("Botvis chatBridge", () => {
       },
     } as unknown as ServerProvider;
 
+    const splitAccounts = ["agy_a", "agy_b"].map((id, index): ServerProvider => ({
+      ...makeFakeProvider(id, "antigravity", [
+        { slug: "gemini-4-neon", name: "Gemini" },
+        { slug: "claude-opus-5-5", name: "Claude" },
+      ]),
+      usageLimits: {
+        checkedAt: "2026-12-04T11:55:00.000Z",
+        windows: [
+          { id: "gemini-weekly", kind: "weekly", label: "Gemini", usedPercent: index ? 100 : 20 },
+          { id: "3p-5h", kind: "session", label: "Claude", usedPercent: index ? 30 : 100 },
+        ],
+      },
+    }));
+    expect(
+      resolveHostModelSelection(
+        splitAccounts,
+        { provider: "antigravity", model: "claude-opus-5-5" },
+        null,
+      )?.instanceId,
+    ).toBe("agy_b");
+
     const autoResolved = resolveHostModelSelection(
       [exhaustedPrimary, healthyBackup],
       { provider: "codex", model: "gpt-6.3-astra" },

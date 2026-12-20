@@ -2711,4 +2711,100 @@ describe("botvis MCP tools & clean prompt builders", () => {
         }
       }),
   );
+
+  it.effect(
+    "attaches botvis:task: projectAction and quickCommandProposal confirmations to the task thread instead of injecting orphan rows into the parent Bot conversation",
+    () =>
+      Effect.gen(function* () {
+        const { tmpDir, cp, alpha, beta } = setupControlPlaneWithProjects();
+        try {
+          const bot = cp.store.saveBot({
+            id: "bot-task-caller",
+            name: "Task Caller Bot",
+            role: "worker",
+            enabled: true,
+          });
+          const conv = cp.store.inbox.createConversation({
+            title: "Parent Bot Chat",
+            scope: "bot",
+            botId: bot.id,
+          });
+          const parentMsg = cp.store.inbox.addConversationMessage({
+            conversationId: conv.id,
+            senderType: "bot",
+            senderId: bot.id,
+            taskId: null,
+            kind: "text",
+            content: "Dispatched initial task",
+            metadata: { status: "completed" },
+          });
+          const task = cp.store.inbox.createTask({
+            title: "Initial project check",
+            scope: "project",
+            assignedBotId: bot.id,
+            primaryProjectId: alpha.id,
+            sourceConversationId: conv.id,
+            status: "in_progress",
+            metadata: { sourceMessageId: parentMsg.id },
+          });
+          const taskThreadId = `botvis:task:${task.id}`;
+
+          const proposed = yield* dispatchBotvisProjectTask(
+            cp,
+            {
+              title: "Follow-up deploy",
+              reason: "Needs confirmation before deploying beta",
+              prompt: "Deploy beta",
+              projectIds: [beta.id],
+              requireConfirmation: true,
+            },
+            taskThreadId,
+          );
+          expect(proposed.ok).toBe(true);
+          expect(proposed.awaitingConfirmation).toBe(true);
+          if (!proposed.awaitingConfirmation) {
+            throw new Error("Expected awaitingConfirmation=true");
+          }
+          expect(proposed.conversationId).toBeNull();
+          expect(proposed.threadId).toBe(taskThreadId);
+
+          const taskEnrichments = cp.store.inbox.listThreadTurnContexts(taskThreadId);
+          expect(taskEnrichments).toHaveLength(1);
+          expect(taskEnrichments[0]?.projectAction?.status).toBe("pending");
+          expect(taskEnrichments[0]?.projectAction?.title).toBe("Follow-up deploy");
+          expect(taskEnrichments[0]?.botId).toBe(bot.id);
+
+          // Parent Bot conversation must NOT receive an orphan pending projectAction message.
+          const parentMsgsAfterProject = cp.store.inbox.listConversationMessages(conv.id, 50);
+          expect(parentMsgsAfterProject).toHaveLength(1);
+          expect(parentMsgsAfterProject[0]?.id).toBe(parentMsg.id);
+
+          // Same isolation for quick command proposals from a botvis:task: thread.
+          const qcProposed = yield* proposeBotvisQuickCommands(
+            cp,
+            {
+              reason: "Useful verification command",
+              items: [
+                {
+                  scope: "project",
+                  projectId: alpha.id,
+                  name: "Run alpha tests",
+                  command: "pnpm test",
+                  category: "test",
+                },
+              ],
+            },
+            taskThreadId,
+          );
+          expect(qcProposed.ok).toBe(true);
+          const storedQc = cp.store.quickCommands.getProposal(qcProposed.proposalId);
+          expect(storedQc?.conversationId).toBeNull();
+          expect(storedQc?.threadId).toBe(taskThreadId);
+          expect(cp.store.inbox.listConversationMessages(conv.id, 50)).toHaveLength(1);
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
 });

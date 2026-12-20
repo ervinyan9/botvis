@@ -73,26 +73,32 @@ function UpdatesSection() {
   async function checkForUpdate() {
     if (updateInFlight.current || busy || checksUnavailable) return;
     updateInFlight.current = true;
-    try {
-      const otaPromise =
-        status === "disabled"
-          ? Promise.resolve(null)
-          : settlePromise(() =>
-              runAppUpdateCheck({
-                applyMode: status === "ready" ? "immediate" : "background",
-                nativeUpdatePending: status === "ready",
-                onFailure: (message) => Dialog.alert(gt("Update failed"), message),
-              }),
-            );
-      const nativePromise =
-        status === "ready" || !nativeCheckSupported
-          ? Promise.resolve(null)
-          : checkForNativeAppUpdate({ force: true, prompt: "always" });
-      const [otaResult] = await Promise.all([otaPromise, nativePromise]);
-      if (otaResult && otaResult._tag === "Failure") Dialog.alert(gt("Update failed"));
-    } finally {
-      updateInFlight.current = false;
+    const otaPromise =
+      status === "disabled"
+        ? Promise.resolve(null)
+        : settlePromise(() =>
+            runAppUpdateCheck({
+              applyMode: status === "ready" ? "immediate" : "background",
+              nativeUpdatePending: status === "ready",
+              onFailure: (message) => Dialog.alert(gt("Update failed"), message),
+            }),
+          );
+    const nativePromise =
+      status === "ready" || !nativeCheckSupported
+        ? Promise.resolve(null)
+        : checkForNativeAppUpdate({ force: true, prompt: "always" });
+    const result = await Promise.allSettled([otaPromise, nativePromise]);
+    updateInFlight.current = false;
+    const otaSettled = result[0];
+    if (
+      otaSettled.status === "fulfilled" &&
+      otaSettled.value &&
+      otaSettled.value._tag === "Failure"
+    ) {
+      Dialog.alert(gt("Update failed"));
     }
+    if (otaSettled.status === "rejected") throw otaSettled.reason;
+    if (result[1].status === "rejected") throw result[1].reason;
   }
 
   async function installNativeUpdate() {

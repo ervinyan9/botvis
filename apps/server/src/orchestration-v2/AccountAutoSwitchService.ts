@@ -8,6 +8,12 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { selectAutoSwitchSiblingAccount } from "@t3tools/shared/providerAccountSwitch";
+import {
+  antigravityQuotaPool,
+  differentAntigravityQuotaPools,
+  resolveUsageLimitModelSlug,
+  type AntigravityQuotaPool,
+} from "@t3tools/shared/usageLimits";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FiberMap from "effect/FiberMap";
@@ -52,16 +58,19 @@ function latestRootErrorItem(
 }
 
 function collectTriedInstancesInChain(
-  failedRun: OrchestrationV2Run,
+  latestRun: OrchestrationV2Run,
   runs: ReadonlyArray<OrchestrationV2Run>,
+  antigravityModel?: string,
 ): ReadonlySet<ProviderInstanceId> {
-  const excluded = new Set<ProviderInstanceId>([failedRun.providerInstanceId]);
+  const excluded = new Set<ProviderInstanceId>([latestRun.providerInstanceId]);
   const ordered = runs
-    .filter((run) => run.status !== "rolled_back" && run.ordinal <= failedRun.ordinal)
+    .filter((run) => run.status !== "rolled_back" && run.ordinal < latestRun.ordinal)
     .toSorted((a, b) => b.ordinal - a.ordinal);
   for (const run of ordered) {
     if (run.status !== "failed") break;
-    excluded.add(run.providerInstanceId);
+    if (!differentAntigravityQuotaPools(antigravityModel, run.modelSelection.model)) {
+      excluded.add(run.providerInstanceId);
+    }
   }
   return excluded;
 }
@@ -119,21 +128,17 @@ export const make = Effect.gen(function* () {
       );
       if (query.runId !== null && latestRun?.id !== query.runId) return false;
 
-      const excludedInstanceIds = new Set<ProviderInstanceId>([query.currentInstanceId]);
-      if (latestRun !== undefined) {
-        excludedInstanceIds.add(latestRun.providerInstanceId);
-      }
-      const precedingRuns = activeRuns
-        .filter((run) => latestRun === undefined || run.ordinal < latestRun.ordinal)
-        .toSorted((a, b) => b.ordinal - a.ordinal);
-      for (const run of precedingRuns) {
-        if (run.status !== "failed") break;
-        excludedInstanceIds.add(run.providerInstanceId);
-      }
-
       const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
       const cooldownUntilByInstance = yield* Ref.get(cooldownRef);
       const providers = yield* providerRegistry.getProviders;
+      const current = providers.find((provider) => provider.instanceId === query.currentInstanceId);
+      const excludedInstanceIds =
+        latestRun &&
+        collectTriedInstancesInChain(
+          latestRun,
+          activeRuns,
+          current?.driver === "antigravity" ? query.model : undefined,
+        );
       const match = selectAutoSwitchSiblingAccount({
         currentInstanceId: query.currentInstanceId,
         model: query.model,
@@ -153,12 +158,17 @@ export const make = Effect.gen(function* () {
     yield* probe.value.register(hasEligibleSiblingAccount);
   }
 
-  const recordProviderRateLimit = (instanceId: ProviderInstanceId, untilMs: number | null) =>
+  const recordProviderRateLimit = (
+    instanceId: ProviderInstanceId,
+    untilMs: number | null,
+    pool?: AntigravityQuotaPool,
+  ) =>
     Effect.suspend(() => {
       const setter = providerRegistry.setProviderRateLimitedUntil;
       if (typeof setter !== "function") return Effect.void;
       return setter({
         instanceId,
+        ...(pool ? { pool } : {}),
         rateLimitedUntil:
           untilMs === null ? null : DateTime.formatIso(DateTime.makeUnsafe(untilMs)),
       }).pipe(Effect.asVoid);
@@ -166,6 +176,7 @@ export const make = Effect.gen(function* () {
 
   const handleCompletedRun = Effect.fn("AccountAutoSwitchService.handleCompletedRun")(function* (
     providerInstanceId: ProviderInstanceId,
+    model?: string,
   ) {
     const hadCooldown = yield* Ref.modify(cooldownRef, (previous) => {
       if (!previous.has(providerInstanceId)) return [false, previous] as const;
@@ -174,12 +185,15 @@ export const make = Effect.gen(function* () {
       return [true, next] as const;
     });
     const providers = yield* providerRegistry.getProviders;
-    const hasTrackedRateLimit = providers.some(
-      (provider) =>
-        provider.instanceId === providerInstanceId && provider.rateLimitedUntil !== undefined,
-    );
-    if (hadCooldown || hasTrackedRateLimit) {
+    const provider = providers.find((candidate) => candidate.instanceId === providerInstanceId);
+    if (hadCooldown || provider?.rateLimitedUntil) {
       yield* recordProviderRateLimit(providerInstanceId, null);
+    }
+    const pool =
+      provider?.driver === "antigravity" &&
+      antigravityQuotaPool(resolveUsageLimitModelSlug(provider, model));
+    if (pool && provider?.rateLimitedUntilByPool?.[pool]) {
+      yield* recordProviderRateLimit(providerInstanceId, null, pool);
     }
   });
 
@@ -218,7 +232,17 @@ export const make = Effect.gen(function* () {
       const cooldownUntil = atCapacity
         ? nowMs + CAPACITY_COOLDOWN_MS
         : resolveCooldownUntilMs(failure.resetAt, nowMs);
+      const providers = yield* providerRegistry.getProviders;
+      const current = providers.find(
+        (provider) => provider.instanceId === latestRun.providerInstanceId,
+      );
+      const antigravityModel =
+        current?.driver === "antigravity"
+          ? resolveUsageLimitModelSlug(current, latestRun.modelSelection.model)
+          : undefined;
+      const pool = antigravityQuotaPool(antigravityModel);
       const cooldownUntilByInstance = yield* Ref.updateAndGet(cooldownRef, (previous) => {
+        if (pool) return previous;
         const next = new Map<ProviderInstanceId, number>();
         for (const [instanceId, until] of previous) {
           if (until > nowMs) next.set(instanceId, until);
@@ -232,7 +256,7 @@ export const make = Effect.gen(function* () {
 
       // Publish the runtime rate-limit cooldown on the provider snapshot so clients and
       // pre-dispatch routing immediately avoid this account even before CLI quota polling completes.
-      yield* recordProviderRateLimit(latestRun.providerInstanceId, cooldownUntil);
+      yield* recordProviderRateLimit(latestRun.providerInstanceId, cooldownUntil, pool);
 
       // Refresh the exhausted instance in the background so UI quota bars stay current.
       yield* providerRegistry
@@ -249,8 +273,7 @@ export const make = Effect.gen(function* () {
         return;
       }
 
-      const excludedInstanceIds = collectTriedInstancesInChain(latestRun, runs);
-      const providers = yield* providerRegistry.getProviders;
+      const excludedInstanceIds = collectTriedInstancesInChain(latestRun, runs, antigravityModel);
       const match = selectAutoSwitchSiblingAccount({
         currentInstanceId: latestRun.providerInstanceId,
         model: latestRun.modelSelection.model,
@@ -323,7 +346,10 @@ export const make = Effect.gen(function* () {
           );
         }
         if (event.payload.status === "completed") {
-          return handleCompletedRun(event.payload.providerInstanceId).pipe(Effect.ignoreCause);
+          return handleCompletedRun(
+            event.payload.providerInstanceId,
+            event.payload.modelSelection.model,
+          ).pipe(Effect.ignoreCause);
         }
         return Effect.void;
       }),

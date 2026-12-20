@@ -36,6 +36,7 @@ import {
   setBotvisWorkspaceMode,
   useBotvisApi,
   useBotvisLiveSync,
+  useBotvisStore,
   useBotvisRefreshEffect,
 } from "../context/BotvisContext.tsx";
 import { BOTVIS_V02_LABELS, useBotvisText } from "../i18n.ts";
@@ -94,7 +95,8 @@ export function BotvisCoordinator() {
 export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceProps) {
   const navigate = useNavigate();
   const api = useBotvisApi();
-  const { badges, sseStatus } = useBotvisLiveSync();
+  useBotvisLiveSync();
+  const { badges, sseStatus } = useBotvisStore();
   const snapshot = useBotvisSharedSnapshot();
   const t = useBotvisText();
   const rawThreadId = String(props.threadId);

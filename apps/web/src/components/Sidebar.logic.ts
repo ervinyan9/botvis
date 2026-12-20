@@ -976,16 +976,16 @@ export function orderProjectsByManualPreference<
 }): TItem[] {
   const { getId, getPreferenceIds, items, preferredIds } = input;
   const sortUnorderedNewestFirst = (entries: ReadonlyArray<{ item: TItem; index: number }>) =>
-    [...entries]
+    entries
+      .map((entry) => ({
+        ...entry,
+        ts:
+          toSortableTimestamp(entry.item.createdAt ?? entry.item.updatedAt) ??
+          Number.NEGATIVE_INFINITY,
+      }))
       .sort((left, right) => {
-        const leftTs =
-          toSortableTimestamp(left.item.createdAt ?? left.item.updatedAt) ??
-          Number.NEGATIVE_INFINITY;
-        const rightTs =
-          toSortableTimestamp(right.item.createdAt ?? right.item.updatedAt) ??
-          Number.NEGATIVE_INFINITY;
-        if (leftTs !== rightTs) {
-          return rightTs > leftTs ? 1 : -1;
+        if (left.ts !== right.ts) {
+          return right.ts > left.ts ? 1 : -1;
         }
         return left.index - right.index;
       })

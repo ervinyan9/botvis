@@ -28,9 +28,22 @@ function claudeScopeToken(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, "_");
 }
 
+const GENERIC_MODEL_ALIASES = new Set(["default", "auto", "antigravity-default"]);
+
+/** An empty or pending catalog cannot rule out a model. */
+export function isModelUnavailableOnProvider(
+  provider: Pick<ServerProvider, "models" | "modelsPending"> | undefined,
+  model: string | undefined,
+): boolean {
+  const slug = model?.trim();
+  if (!provider || !slug || GENERIC_MODEL_ALIASES.has(slug)) return false;
+  if (provider.modelsPending || provider.models.length === 0) return false;
+  return !provider.models.some((entry) => entry.slug === slug || entry.aliases?.includes(slug));
+}
+
 /** Resolve model aliases (such as `antigravity-default`) to the concrete catalog slug when known. */
-function resolveUsageLimitModelSlug(
-  provider: ServerProvider | undefined,
+export function resolveUsageLimitModelSlug(
+  provider: Pick<ServerProvider, "models"> | undefined,
   model: string | undefined,
 ): string | undefined {
   if (model === undefined) return undefined;
@@ -46,9 +59,31 @@ function resolveUsageLimitModelSlug(
 }
 
 function antigravityModelFamily(model: string): "gemini" | "claude" | "gpt" | undefined {
-  const match = model.match(/^(gemini|orchestrator|claude|gpt)-/i)?.[1]?.toLowerCase();
+  const match = model
+    .trim()
+    .match(/^(gemini|orchestrator|claude|gpt)(?:-|$)/i)?.[1]
+    ?.toLowerCase();
   if (match === "orchestrator") return "gemini";
   return match as "gemini" | "claude" | "gpt" | undefined;
+}
+
+export type AntigravityQuotaPool = keyof NonNullable<ServerProvider["rateLimitedUntilByPool"]>;
+
+export function antigravityQuotaPool(model: string | undefined): AntigravityQuotaPool | undefined {
+  if (!model) return undefined;
+  if (/^3p-/i.test(model)) return "3p";
+  const family = antigravityModelFamily(model);
+  if (family === "claude" || family === "gpt") return "3p";
+  return family;
+}
+
+export function differentAntigravityQuotaPools(
+  first: string | undefined,
+  second: string | undefined,
+) {
+  const a = antigravityQuotaPool(first);
+  const b = antigravityQuotaPool(second);
+  return a !== undefined && b !== undefined && a !== b;
 }
 
 function antigravityGeminiSubFamily(value: string): string | undefined {
@@ -144,10 +179,25 @@ export function usageWindowAppliesToModel(
   }
 }
 
-export function isProviderRateLimited(provider: ServerProvider | undefined, now: number): boolean {
-  if (provider?.rateLimitedUntil === undefined) return false;
-  const untilMs = Date.parse(provider.rateLimitedUntil);
-  return Number.isFinite(untilMs) && untilMs > now;
+export function providerRateLimitUntil(
+  provider: ServerProvider | undefined,
+  now: number,
+  model?: string,
+) {
+  const global = provider?.rateLimitedUntil;
+  if (global && Date.parse(global) > now) return global;
+  if (provider?.driver !== "antigravity" || !provider.rateLimitedUntilByPool) return undefined;
+  const pool = antigravityQuotaPool(resolveUsageLimitModelSlug(provider, model));
+  const until = pool && provider.rateLimitedUntilByPool[pool];
+  return until && Date.parse(until) > now ? until : undefined;
+}
+
+export function isProviderRateLimited(
+  provider: ServerProvider | undefined,
+  now: number,
+  model?: string,
+): boolean {
+  return providerRateLimitUntil(provider, now, model) !== undefined;
 }
 
 export function exhaustedUsageWindow(
@@ -173,13 +223,14 @@ export function exhaustedUsageWindow(
   } else if (exhausted[0] !== undefined) {
     return exhausted[0];
   }
-  if (isProviderRateLimited(provider, now)) {
+  const until = providerRateLimitUntil(provider, now, resolvedModel);
+  if (until) {
     return {
       id: "rate_limit",
       kind: "session",
       label: "Rate limit",
       usedPercent: 100,
-      resetsAt: provider!.rateLimitedUntil!,
+      resetsAt: until,
     } satisfies ServerProviderUsageWindow;
   }
   return undefined;
@@ -209,6 +260,8 @@ export function resolveNewThreadModelSelection(input: {
     !fallback.installed ||
     fallback.auth.status === "unauthenticated" ||
     !isProviderAvailable(fallback) ||
+    (fallback.driver === "antigravity" &&
+      isModelUnavailableOnProvider(fallback, input.fallbackSelection.model)) ||
     exhaustedUsageWindow(fallback, input.now, input.fallbackSelection.model) ||
     (input.settings &&
       !resolveProjectProviderInstanceEnabled(

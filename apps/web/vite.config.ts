@@ -541,6 +541,31 @@ export default defineConfig(({ command }) => {
       ...(builtDev ? { watch: { exclude: rolldownWatchExclude } } : {}),
       rolldownOptions: {
         output: {
+          // Group static dependencies at the two startup boundaries. Keep lazy routes separate.
+          codeSplitting: {
+            groups: [
+              // The project picker and saved icons use the full Lucide catalog. Keep icons
+              // used by only those two entries out of the workspace's recursive group.
+              {
+                name: "shared-icons",
+                test: /[\\/]lucide-react[\\/]/,
+                minShareCount: 3,
+                priority: 4,
+              },
+              {
+                name: "icons",
+                test: /[\\/]lucide-react[\\/]/,
+                entriesAware: true,
+                priority: 3,
+              },
+              { name: "workspace", test: /[\\/]apps[\\/]web[\\/]src[\\/]main\.tsx$/, priority: 2 },
+              {
+                name: "chat",
+                test: /[\\/]apps[\\/]web[\\/]src[\\/]components[\\/]ChatView\.tsx$/,
+                priority: 1,
+              },
+            ],
+          },
           // PDF.js resolves decoder modules and ICC data relative to wasmUrl.
           assetFileNames: (asset) =>
             asset.originalFileNames.some((path) => /[/\\]pdfjs-dist[/\\]wasm[/\\]/.test(path))
