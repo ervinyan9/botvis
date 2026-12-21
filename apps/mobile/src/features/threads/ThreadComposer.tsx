@@ -472,6 +472,15 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     recipients: botvisComposerRecipients.recipients,
     disableWorkspacePathSearch: botvisComposerRecipients.isBotMode,
   });
+  const isAtMentionTriggerOpen = composerMenu.trigger?.kind === "path";
+  const wasAtMentionTriggerOpenRef = useRef(false);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refresh cached Botvis bots/projects/schedules whenever the @ mention popover opens so renamed bots appear immediately
+  useEffect(() => {
+    if (isAtMentionTriggerOpen && !wasAtMentionTriggerOpenRef.current) {
+      botvisComposerRecipients.refreshIfStale();
+    }
+    wasAtMentionTriggerOpenRef.current = isAtMentionTriggerOpen;
+  }, [botvisComposerRecipients, isAtMentionTriggerOpen]);
   const voiceInput = useVoiceInputController({
     ownerKey: composerDraftKey,
     label: props.selectedThread.title || gt("Untitled thread"),

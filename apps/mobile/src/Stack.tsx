@@ -219,10 +219,13 @@ const ROUTE_TITLES: Readonly<Record<string, string>> = {
 };
 
 // Compact bottom sheet so the current conversation stays visible above while switching
-// agents, accounts, models, or options. Dragging up expands when browsing large catalogs.
+// agents, accounts, models, or options. iOS expands on scroll; Android uses a single detent
+// because BottomSheetBehavior lays out the sheet at maxDetent and clips docked footers and
+// lower list rows off-screen while collapsed.
 const THREAD_SETTINGS_ROUTE = sheetRoute({
   detent: 0.58,
   maxDetent: 0.86,
+  androidDetent: 0.75,
   header: "none",
   android: "sheet",
 });

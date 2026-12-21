@@ -359,6 +359,15 @@ func (s *Service) UpdateBot(ctx context.Context, botID string, input domain.Upda
 	if err != nil {
 		return domain.BotProfile{}, err
 	}
+	if prevName, nextName := strings.TrimSpace(existing.Name), strings.TrimSpace(saved.Name); prevName != "" && nextName != "" && prevName != nextName {
+		_, _ = s.st.DB().ExecContext(
+			ctx,
+			`UPDATE conversations SET title = ? WHERE bot_id = ? AND trim(title) = ?`,
+			nextName,
+			saved.ID,
+			prevName,
+		)
+	}
 	if ev, evErr := s.st.Events().Append(ctx, "bot", saved.ID, "bot.updated", map[string]any{"bot": saved}); evErr == nil {
 		s.st.Events().Publish(ev)
 	}

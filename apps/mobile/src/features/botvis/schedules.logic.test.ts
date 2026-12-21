@@ -9,14 +9,17 @@ import { EnvironmentId, ProjectId, ScheduledTaskId, ThreadId } from "@t3tools/co
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  buildExecutionThreadLookup,
   buildMobileRunListRows,
   buildMobileScheduleRuns,
   buildScheduleChildConversationId,
   filterMobileScheduleRuns,
   filterUnifiedSchedules,
+  findMatchedOccurrenceThread,
   findMatchingExecutionThreads,
   formatMobileRunDuration,
   formatScheduleRuleLabel,
+  resolveCachedBotRunThreadId,
   resolveMobileTaskRunRowPresentation,
   resolveUnifiedScheduleStatus,
   sortUnifiedSchedules,
@@ -732,5 +735,51 @@ describe("mobile schedule runs helpers", () => {
       titleBold: true,
       titlePulse: false,
     });
+  });
+
+  it("indexes execution threads for O(1) occurrence matching and cached bot run opens", () => {
+    const directThread = { id: "thread-direct" };
+    const taskThread = { id: "botvis:task:root-task-1" };
+    const childConvThread = { id: "botvis:conv:conv_sched_root-task-2" };
+    const customConvThread = { id: "botvis:conv:conv-custom-3" };
+
+    const lookup = buildExecutionThreadLookup([
+      directThread,
+      taskThread,
+      childConvThread,
+      customConvThread,
+    ]);
+
+    expect(findMatchedOccurrenceThread({ rootTaskId: "", threadId: "thread-direct" }, lookup)).toBe(
+      directThread,
+    );
+    expect(findMatchedOccurrenceThread({ rootTaskId: "root-task-1" }, lookup)).toBe(taskThread);
+    expect(findMatchedOccurrenceThread({ rootTaskId: "root-task-2" }, lookup)).toBe(
+      childConvThread,
+    );
+    expect(
+      findMatchedOccurrenceThread({ rootTaskId: "", conversationId: "conv-custom-3" }, lookup),
+    ).toBe(customConvThread);
+    expect(findMatchedOccurrenceThread({ rootTaskId: "missing" }, lookup)).toBeUndefined();
+
+    const envThreadIds = new Set([childConvThread.id]);
+    expect(
+      resolveCachedBotRunThreadId(
+        { kind: "bot", threadId: ThreadId.make(childConvThread.id) },
+        envThreadIds,
+      ),
+    ).toBe(childConvThread.id);
+    expect(
+      resolveCachedBotRunThreadId(
+        { kind: "bot", threadId: ThreadId.make("botvis:conv:uncached") },
+        envThreadIds,
+      ),
+    ).toBeNull();
+    expect(
+      resolveCachedBotRunThreadId(
+        { kind: "project", threadId: ThreadId.make(childConvThread.id) },
+        envThreadIds,
+      ),
+    ).toBeNull();
   });
 });

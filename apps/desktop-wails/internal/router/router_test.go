@@ -168,6 +168,35 @@ func TestBotsRosterAndActivity(t *testing.T) {
 		t.Fatalf("expected responsibility UpdateBot to clear stale chat profile, got intro=%v prompts=%+v", updatedWeb.ChatIntro, updatedWeb.StarterPrompts)
 	}
 
+	// Renaming a Bot updates default conversations whose title matched the old Bot name
+	// while preserving custom conversation titles.
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	if _, err := env.st.DB().ExecContext(ctx,
+		`INSERT INTO conversations (id, bot_id, title, scope, created_at, updated_at) VALUES (?, ?, ?, 'bot', ?, ?), (?, ?, ?, 'bot', ?, ?)`,
+		"conv-web-default", "bot-web", "WebBot", nowISO, nowISO,
+		"conv-web-custom", "bot-web", "Custom Title", nowISO, nowISO,
+	); err != nil {
+		t.Fatalf("seed conversations: %v", err)
+	}
+	renamedWebName := "WebFleetBot"
+	if _, err := env.svc.UpdateBot(ctx, "bot-web", domain.UpdateBotInput{Name: &renamedWebName}); err != nil {
+		t.Fatalf("rename UpdateBot failed: %v", err)
+	}
+	var defaultConvTitle, customConvTitle string
+	if err := env.st.DB().QueryRowContext(ctx, `SELECT title FROM conversations WHERE id = 'conv-web-default'`).Scan(&defaultConvTitle); err != nil {
+		t.Fatalf("query default conv title: %v", err)
+	}
+	if err := env.st.DB().QueryRowContext(ctx, `SELECT title FROM conversations WHERE id = 'conv-web-custom'`).Scan(&customConvTitle); err != nil {
+		t.Fatalf("query custom conv title: %v", err)
+	}
+	if defaultConvTitle != "WebFleetBot" || customConvTitle != "Custom Title" {
+		t.Fatalf("expected default conv renamed to WebFleetBot and custom preserved, got default=%q custom=%q", defaultConvTitle, customConvTitle)
+	}
+	origWebName := "WebBot"
+	if _, err := env.svc.UpdateBot(ctx, "bot-web", domain.UpdateBotInput{Name: &origWebName}); err != nil {
+		t.Fatalf("restore bot name: %v", err)
+	}
+
 	saved, err := env.svc.SaveBot(ctx, domain.BotProfile{
 		ID:           "bot-custom",
 		Name:         "CustomBot",

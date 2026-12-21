@@ -15,6 +15,7 @@ import type {
 import type { StatusTone } from "../../components/StatusPill";
 import { isThreadStatusRunning } from "./botsList.logic";
 import { formatShortTime, type BotvisMobileLocale } from "./i18n";
+import { extractBotConversationIdFromThreadId } from "./projectIdentity";
 import type {
   Schedule,
   ScheduleOccurrence,
@@ -800,6 +801,84 @@ export function filterMobileScheduleRuns(
   });
 }
 
+let enMonthDayFormatter: Intl.DateTimeFormat | null = null;
+
+function formatEnMonthDay(date: Date): string {
+  try {
+    enMonthDayFormatter ??= new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
+    return enMonthDayFormatter.format(date);
+  } catch {
+    return `${date.getMonth() + 1}/${date.getDate()}`;
+  }
+}
+
+export interface ExecutionThreadLookup<T extends { readonly id: string }> {
+  readonly byId: ReadonlyMap<string, T>;
+  readonly byConversationId: ReadonlyMap<string, T>;
+}
+
+/**
+ * Indexes environment threads once for O(1) lookup by thread ID or embedded Bot
+ * conversation ID, avoiding O(occurrences * threads) scans during detail renders.
+ */
+export function buildExecutionThreadLookup<T extends { readonly id: string }>(
+  threads: ReadonlyArray<T>,
+): ExecutionThreadLookup<T> {
+  const byId = new Map<string, T>();
+  const byConversationId = new Map<string, T>();
+  for (const thread of threads) {
+    const id = String(thread.id);
+    if (!byId.has(id)) {
+      byId.set(id, thread);
+    }
+    const convId = extractBotConversationIdFromThreadId(id);
+    if (convId && !byConversationId.has(convId)) {
+      byConversationId.set(convId, thread);
+    }
+  }
+  return { byId, byConversationId };
+}
+
+export function findMatchedOccurrenceThread<T extends { readonly id: string }>(
+  occ: Pick<ScheduleOccurrence, "rootTaskId"> & {
+    readonly threadId?: string | null | undefined;
+    readonly conversationId?: string | null | undefined;
+  },
+  lookup: ExecutionThreadLookup<T>,
+): T | undefined {
+  if (occ.threadId != null) {
+    const direct = lookup.byId.get(occ.threadId);
+    if (direct) return direct;
+  }
+  if (occ.rootTaskId.length > 0) {
+    const byTaskThread = lookup.byId.get(`botvis:task:${occ.rootTaskId}`);
+    if (byTaskThread) return byTaskThread;
+    const childConvId = buildScheduleChildConversationId(occ.rootTaskId);
+    const byChildConv = lookup.byConversationId.get(childConvId);
+    if (byChildConv) return byChildConv;
+  }
+  if (occ.conversationId != null) {
+    const byOccConv = lookup.byConversationId.get(occ.conversationId);
+    if (byOccConv) return byOccConv;
+  }
+  return undefined;
+}
+
+/**
+ * Returns the cached host thread ID for a Bot run if it is already present in
+ * the local environment thread list, enabling instant navigation without a
+ * redundant HTTP round-trip.
+ */
+export function resolveCachedBotRunThreadId(
+  run: Pick<MobileScheduleRunItem, "kind" | "threadId">,
+  envThreadIds: ReadonlySet<string>,
+): ThreadId | null {
+  if (run.kind !== "bot" || run.threadId === null) {
+    return null;
+  }
+  return envThreadIds.has(String(run.threadId)) ? run.threadId : null;
+}
+
 export function buildMobileRunListRows(
   runs: ReadonlyArray<MobileScheduleRunItem>,
   locale: BotvisMobileLocale,
@@ -834,7 +913,7 @@ export function buildMobileRunListRows(
             ? pickLocaleText(locale, "Yesterday", "昨天")
             : locale === "zh"
               ? `${date.getMonth() + 1}月${date.getDate()}日`
-              : new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" }).format(date);
+              : formatEnMonthDay(date);
       bucket = {
         dateKey,
         dayStartMs: new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime(),

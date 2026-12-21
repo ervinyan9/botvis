@@ -1,6 +1,6 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import * as Haptics from "expo-haptics";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import {
   KeyboardAvoidingView,
   Modal,
@@ -10,7 +10,11 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
+import {
+  SafeAreaProvider,
+  SafeAreaView,
+  initialWindowMetrics,
+} from "react-native-safe-area-context";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -155,6 +159,52 @@ function resolveDispatchedSessionTarget(res: {
   return null;
 }
 
+const MAX_CACHED_TASK_DETAILS = 32;
+const INITIAL_VISIBLE_CHILD_TASKS = 12;
+
+interface CachedTaskDetailEntry {
+  readonly detail: BotTaskDetail;
+  readonly serialized: string;
+}
+
+const taskDetailCache = new Map<string, CachedTaskDetailEntry>();
+const taskDetailCacheListeners = new Set<() => void>();
+
+function makeTaskDetailCacheKey(environmentId: EnvironmentId, taskId: string): string {
+  return `${String(environmentId)}::${taskId}`;
+}
+
+function subscribeTaskDetailCache(listener: () => void): () => void {
+  taskDetailCacheListeners.add(listener);
+  return () => {
+    taskDetailCacheListeners.delete(listener);
+  };
+}
+
+function writeCachedTaskDetail(
+  environmentId: EnvironmentId,
+  taskId: string,
+  detail: BotTaskDetail,
+): void {
+  const key = makeTaskDetailCacheKey(environmentId, taskId);
+  const serialized = JSON.stringify(detail);
+  const existing = taskDetailCache.get(key);
+  if (existing && existing.serialized === serialized) {
+    return;
+  }
+  taskDetailCache.delete(key);
+  taskDetailCache.set(key, { detail, serialized });
+  if (taskDetailCache.size > MAX_CACHED_TASK_DETAILS) {
+    const oldestKey = taskDetailCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      taskDetailCache.delete(oldestKey);
+    }
+  }
+  for (const listener of taskDetailCacheListeners) {
+    listener();
+  }
+}
+
 export function BotPendingTaskDetailSheet(props: BotPendingTaskDetailSheetProps) {
   const { visible, target, onClose } = props;
   const resetKey = target
@@ -201,16 +251,30 @@ function BotPendingTaskDetailSheetBody(props: BotPendingTaskDetailSheetBodyProps
   const [navStack, setNavStack] = useState<ReadonlyArray<string>>([]);
   const activeTaskId = navStack[navStack.length - 1] ?? rootTaskId;
 
-  const [detailState, setDetailState] = useState<{
-    readonly taskId: string | null;
-    readonly detail: BotTaskDetail | null;
+  const getCachedDetail = useCallback(
+    () =>
+      activeTaskId
+        ? (taskDetailCache.get(makeTaskDetailCacheKey(environmentId, activeTaskId))?.detail ?? null)
+        : null,
+    [activeTaskId, environmentId],
+  );
+  const cachedDetail = useSyncExternalStore(
+    subscribeTaskDetailCache,
+    getCachedDetail,
+    getCachedDetail,
+  );
+
+  const [fetchStatus, setFetchStatus] = useState<{
+    readonly settledTaskId: string | null;
+    readonly errorTaskId: string | null;
     readonly error: string | null;
-  }>({ taskId: null, detail: null, error: null });
+  }>({ settledTaskId: null, errorTaskId: null, error: null });
   const [refreshing, setRefreshing] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState(false);
   const [proposalNoteOpen, setProposalNoteOpen] = useState(false);
   const [proposalNote, setProposalNote] = useState("");
+  const [expandedChildTasksForId, setExpandedChildTasksForId] = useState<string | null>(null);
   const [dispatchedSession, setDispatchedSession] = useState<{
     readonly taskId: string;
     readonly target: BotPendingTaskSessionTarget | null;
@@ -223,17 +287,22 @@ function BotPendingTaskDetailSheetBody(props: BotPendingTaskDetailSheetBodyProps
       }
       try {
         const next = await botvisMobileApi.getTaskDetail(environmentId, taskId);
-        setDetailState({ taskId, detail: next, error: null });
+        writeCachedTaskDetail(environmentId, taskId, next);
+        setFetchStatus((prev) =>
+          prev.settledTaskId === taskId && prev.errorTaskId !== taskId
+            ? prev
+            : { settledTaskId: taskId, errorTaskId: null, error: null },
+        );
       } catch (err) {
         const message = resolveErrorMessage(
           err,
           t("Failed to load task details", "加载任务详情失败"),
         );
-        setDetailState((prev) => ({
-          taskId,
-          detail: prev.taskId === taskId ? prev.detail : null,
+        setFetchStatus({
+          settledTaskId: taskId,
+          errorTaskId: taskId,
           error: message,
-        }));
+        });
       }
       setRefreshing(false);
     },
@@ -246,32 +315,62 @@ function BotPendingTaskDetailSheetBody(props: BotPendingTaskDetailSheetBodyProps
       return;
     }
     let cancelled = false;
-    void botvisMobileApi
-      .getTaskDetail(environmentId, activeTaskId)
-      .then((next) => {
-        if (cancelled) return;
-        setDetailState({ taskId: activeTaskId, detail: next, error: null });
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        const message = resolveErrorMessage(
-          err,
-          t("Failed to load task details", "加载任务详情失败"),
-        );
-        setDetailState((prev) => ({
-          taskId: activeTaskId,
-          detail: prev.taskId === activeTaskId ? prev.detail : null,
-          error: message,
-        }));
+    let frameId: number | null = null;
+    const runFetch = () => {
+      void botvisMobileApi
+        .getTaskDetail(environmentId, activeTaskId)
+        .then((next) => {
+          if (cancelled) return;
+          writeCachedTaskDetail(environmentId, activeTaskId, next);
+          setFetchStatus((prev) =>
+            prev.settledTaskId === activeTaskId && prev.errorTaskId !== activeTaskId
+              ? prev
+              : { settledTaskId: activeTaskId, errorTaskId: null, error: null },
+          );
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          const message = resolveErrorMessage(
+            err,
+            t("Failed to load task details", "加载任务详情失败"),
+          );
+          setFetchStatus({
+            settledTaskId: activeTaskId,
+            errorTaskId: activeTaskId,
+            error: message,
+          });
+        });
+    };
+
+    if (typeof requestAnimationFrame === "function") {
+      frameId = requestAnimationFrame(() => {
+        frameId = null;
+        if (!cancelled) {
+          runFetch();
+        }
       });
+    } else {
+      runFetch();
+    }
+
     return () => {
       cancelled = true;
+      if (frameId !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(frameId);
+      }
     };
   }, [activeTaskId, environmentId, t]);
 
-  const loading = Boolean(activeTaskId) && detailState.taskId !== activeTaskId;
-  const detail = detailState.taskId === activeTaskId ? detailState.detail : null;
-  const loadError = detailState.taskId === activeTaskId ? detailState.error : null;
+  const detail = cachedDetail;
+  const loading =
+    Boolean(activeTaskId) && detail === null && fetchStatus.settledTaskId !== activeTaskId;
+  const loadError = fetchStatus.errorTaskId === activeTaskId ? fetchStatus.error : null;
+  const showAllChildTasks = expandedChildTasksForId === activeTaskId;
+  const visibleChildTasks =
+    detail && !showAllChildTasks && detail.childTasks.length > INITIAL_VISIBLE_CHILD_TASKS
+      ? detail.childTasks.slice(0, INITIAL_VISIBLE_CHILD_TASKS)
+      : (detail?.childTasks ?? []);
+  const hiddenChildTasksCount = detail ? detail.childTasks.length - visibleChildTasks.length : 0;
 
   const initialTask =
     target.kind === "task" && activeTaskId === target.task.id ? target.task : null;
@@ -426,7 +525,7 @@ function BotPendingTaskDetailSheetBody(props: BotPendingTaskDetailSheetBodyProps
       : undefined;
 
   return (
-    <SafeAreaProvider style={{ flex: 1 }}>
+    <SafeAreaProvider initialMetrics={initialWindowMetrics} style={{ flex: 1 }}>
       <View className="flex-1 bg-sheet">
         <SafeAreaView
           edges={Platform.OS === "ios" ? ["bottom"] : ["top", "bottom"]}
@@ -1123,7 +1222,7 @@ function BotPendingTaskDetailSheetBody(props: BotPendingTaskDetailSheetBodyProps
                       />
                     </Pressable>
                   ) : null}
-                  {detail.childTasks.map((child) => (
+                  {visibleChildTasks.map((child) => (
                     <Pressable
                       key={child.id}
                       accessibilityRole="button"
@@ -1152,6 +1251,23 @@ function BotPendingTaskDetailSheetBody(props: BotPendingTaskDetailSheetBodyProps
                       />
                     </Pressable>
                   ))}
+                  {hiddenChildTasksCount > 0 ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        setExpandedChildTasksForId(activeTaskId);
+                      }}
+                      className="items-center rounded-xl border border-border-subtle bg-subtle/40 py-2 active:opacity-75"
+                    >
+                      <Text textRole="micro" className="font-t3-medium text-foreground-muted">
+                        {t(
+                          `Show ${hiddenChildTasksCount} more sub-tasks`,
+                          `展开其余 ${hiddenChildTasksCount} 个子任务`,
+                        )}
+                      </Text>
+                    </Pressable>
+                  ) : null}
                 </View>
               ) : null}
 

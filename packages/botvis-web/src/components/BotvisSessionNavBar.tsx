@@ -58,14 +58,21 @@ export function BotvisSessionNavBar(props: ExperimentalWebChatTopBannerProps) {
   } | null>(null);
   const [resolvedConvBotState, setResolvedConvBotState] = useState<{
     readonly threadId: string;
+    readonly botId: string | null;
     readonly botName: string | null;
   } | null>(null);
 
   const taskDetail = taskId && taskDetailState?.taskId === taskId ? taskDetailState.detail : null;
-  const resolvedConvBotName =
-    !props.isBotMode && hostConvId && resolvedConvBotState?.threadId === rawThreadId
-      ? resolvedConvBotState.botName
-      : null;
+  const resolvedConvBotName = (() => {
+    if (props.isBotMode || !hostConvId || resolvedConvBotState?.threadId !== rawThreadId) {
+      return null;
+    }
+    if (resolvedConvBotState.botId) {
+      const liveBot = snapshot.bots.find((b) => b.id === resolvedConvBotState.botId);
+      if (liveBot?.name) return liveBot.name;
+    }
+    return resolvedConvBotState.botName;
+  })();
 
   const loadTaskDetail = useCallback(async () => {
     if (!taskId) {
@@ -111,11 +118,15 @@ export function BotvisSessionNavBar(props: ExperimentalWebChatTopBannerProps) {
       .getThreadContext(rawThreadId)
       .then((ctx) => {
         if (cancelled) return;
-        setResolvedConvBotState({ threadId: rawThreadId, botName: ctx.bot?.name ?? null });
+        setResolvedConvBotState({
+          threadId: rawThreadId,
+          botId: ctx.bot?.id ?? null,
+          botName: ctx.bot?.name ?? null,
+        });
       })
       .catch(() => {
         if (!cancelled) {
-          setResolvedConvBotState({ threadId: rawThreadId, botName: null });
+          setResolvedConvBotState({ threadId: rawThreadId, botId: null, botName: null });
         }
       });
     return () => {

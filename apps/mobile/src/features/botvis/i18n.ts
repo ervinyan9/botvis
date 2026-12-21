@@ -127,6 +127,63 @@ export function formatRelativeTime(
   return locale === "zh" ? `${days} 天前` : `${days}d ago`;
 }
 
+let zhShortTimeFormatter: Intl.DateTimeFormat | null = null;
+let enShortTimeFormatter: Intl.DateTimeFormat | null = null;
+let zhShortClockFormatter: Intl.DateTimeFormat | null = null;
+let enShortClockFormatter: Intl.DateTimeFormat | null = null;
+
+function getShortTimeFormatter(locale: BotvisMobileLocale): Intl.DateTimeFormat | null {
+  try {
+    if (locale === "zh") {
+      zhShortTimeFormatter ??= new Intl.DateTimeFormat("zh-CN", {
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+      return zhShortTimeFormatter;
+    }
+    enShortTimeFormatter ??= new Intl.DateTimeFormat("en-US", {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    return enShortTimeFormatter;
+  } catch {
+    return null;
+  }
+}
+
+function getShortClockFormatter(locale: BotvisMobileLocale): Intl.DateTimeFormat | null {
+  try {
+    if (locale === "zh") {
+      zhShortClockFormatter ??= new Intl.DateTimeFormat("zh-CN", {
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+      return zhShortClockFormatter;
+    }
+    enShortClockFormatter ??= new Intl.DateTimeFormat("en-US", {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    return enShortClockFormatter;
+  } catch {
+    return null;
+  }
+}
+
+export function formatShortClockTime(date: Date, locale: BotvisMobileLocale): string {
+  const formatter = getShortClockFormatter(locale);
+  if (formatter) {
+    return formatter.format(date);
+  }
+  const hh = String(date.getHours()).padStart(2, "0");
+  const mm = String(date.getMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
 export function formatShortTime(
   iso: string | null | undefined,
   locale: BotvisMobileLocale,
@@ -137,6 +194,10 @@ export function formatShortTime(
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) {
     return iso;
+  }
+  const formatter = getShortTimeFormatter(locale);
+  if (formatter) {
+    return formatter.format(date);
   }
   return date.toLocaleString(locale === "zh" ? "zh-CN" : "en-US", {
     month: "short",

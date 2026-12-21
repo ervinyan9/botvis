@@ -128,25 +128,28 @@ export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceP
   const resolvedBotId = context?.bot?.id ?? null;
 
   const loadVersion = useRef(0);
-  const loadMemories = useCallback(async () => {
-    const version = ++loadVersion.current;
-    await ensureBotvisSnapshotSynced(api);
-    const [globalRes, localRes] = await Promise.all([
-      api.listGlobalMemories("active").catch(() => null),
-      resolvedProjectId
-        ? api.listMemories({ projectId: resolvedProjectId }).catch(() => null)
-        : resolvedBotId
-          ? api.listBotMemories(resolvedBotId, { status: "active" }).catch(() => null)
-          : Promise.resolve([] as BotMemoryEntry[]),
-    ]);
-    if (version !== loadVersion.current) return;
-    if (globalRes !== null) {
-      setGlobalMemories(globalRes.memories);
-    }
-    if (localRes !== null) {
-      setScopedMemories(localRes.filter((entry) => entry.status === "active"));
-    }
-  }, [api, resolvedBotId, resolvedProjectId]);
+  const loadMemories = useCallback(
+    async (reason: "mount" | "event" = "event") => {
+      const version = ++loadVersion.current;
+      await ensureBotvisSnapshotSynced(api, { force: reason === "event" });
+      const [globalRes, localRes] = await Promise.all([
+        api.listGlobalMemories("active").catch(() => null),
+        resolvedProjectId
+          ? api.listMemories({ projectId: resolvedProjectId }).catch(() => null)
+          : resolvedBotId
+            ? api.listBotMemories(resolvedBotId, { status: "active" }).catch(() => null)
+            : Promise.resolve([] as BotMemoryEntry[]),
+      ]);
+      if (version !== loadVersion.current) return;
+      if (globalRes !== null) {
+        setGlobalMemories(globalRes.memories);
+      }
+      if (localRes !== null) {
+        setScopedMemories(localRes.filter((entry) => entry.status === "active"));
+      }
+    },
+    [api, resolvedBotId, resolvedProjectId],
+  );
 
   useBotvisRefreshEffect(loadMemories);
 

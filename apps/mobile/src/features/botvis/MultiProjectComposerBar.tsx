@@ -308,6 +308,13 @@ export function MultiProjectComposerBar(props: MultiProjectComposerBarProps) {
   const [pickerQuery, setPickerQuery] = useState("");
   const searchInputRef = useRef<TextInputInstance>(null);
 
+  const { silentRefresh: refreshMentionSnapshot } = snapshot;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refresh Botvis bots/projects/schedules whenever the mobile @ mention picker opens
+  useEffect(() => {
+    if (!pickerVisible) return;
+    void refreshMentionSnapshot({ maxAgeMs: 1_000 });
+  }, [pickerVisible, refreshMentionSnapshot]);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- apply deep-link preselected @project chips from route query params
   useEffect(() => {
     if (!props.preselectProjects) return;

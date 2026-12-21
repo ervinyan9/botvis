@@ -1015,6 +1015,18 @@ export class InboxStore {
     return rows.map((r) => this.rowToConversation(r));
   }
 
+  renameDefaultBotConversations(botId: string, previousName: string, nextName: string): number {
+    const trimmedPrev = previousName.trim();
+    const trimmedNext = nextName.trim();
+    if (!botId.trim() || !trimmedPrev || !trimmedNext || trimmedPrev === trimmedNext) {
+      return 0;
+    }
+    const res = this.db
+      .prepare("UPDATE conversations SET title = ? WHERE bot_id = ? AND trim(title) = ?")
+      .run(trimmedNext, botId, trimmedPrev);
+    return Number(res.changes ?? 0);
+  }
+
   archiveConversation(conversationId: string, archivedAt?: string): Conversation | null {
     const existing = this.getConversation(conversationId);
     if (!existing) return null;

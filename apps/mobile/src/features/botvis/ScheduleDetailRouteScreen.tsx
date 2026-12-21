@@ -1,9 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
+import { LegendList } from "@legendapp/list/react-native";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { isTaskRunUnread } from "@t3tools/client-runtime/state/task-run-badges";
 import { AuthOrchestrationOperateScope, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as Haptics from "expo-haptics";
@@ -22,7 +24,7 @@ import { RefreshControl } from "../../components/ui/RefreshControl";
 import { cn } from "../../lib/cn";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import {
-  ScreenScrollView as ScrollView,
+  ScreenScrollView,
   ScreenScrollViewBottomInset,
   ScreenScrollViewSurface,
 } from "../../components/ui/ScreenScrollView";
@@ -45,9 +47,11 @@ import {
   useBotvisMobileLocale,
   useBotvisMobileText,
 } from "./i18n";
-import { extractBotConversationIdFromThreadId } from "./projectIdentity";
 import type { ScheduleDetailRouteParams } from "./SchedulesTabScreen";
 import {
+  buildExecutionThreadLookup,
+  buildScheduleChildConversationId,
+  findMatchedOccurrenceThread,
   findMatchingExecutionThreads,
   formatScheduleRuleLabel,
   getUnifiedSchedulePrompt,
@@ -62,7 +66,7 @@ import { botvisMobileApi } from "./api";
 import {
   bumpBotvisMobileRefresh,
   markMobileScheduleRunRead,
-  useBotvisWorkspaceSnapshot,
+  useBotvisWorkspaceSnapshotView,
   useMobileScheduleRunReadState,
   useScheduleOccurrences,
 } from "./state";
@@ -72,6 +76,18 @@ type OccurrenceWithLinks = ScheduleOccurrence & {
   readonly conversationId?: string | null | undefined;
   readonly threadId?: string | null | undefined;
 };
+
+type ScheduleDetailListRow =
+  | {
+      readonly kind: "occurrence";
+      readonly key: string;
+      readonly occ: ScheduleOccurrence;
+    }
+  | {
+      readonly kind: "project-thread";
+      readonly key: string;
+      readonly thread: EnvironmentThreadShell;
+    };
 
 function scheduleStatusTone(
   status: UnifiedScheduleStatus,
@@ -187,7 +203,7 @@ export function ScheduleDetailRouteScreen({ route }: StaticScreenProps<ScheduleD
   const envId = EnvironmentId.make(route.params.environmentId);
   const { kind, scheduleId } = route.params;
 
-  const snapshot = useBotvisWorkspaceSnapshot(envId);
+  const snapshot = useBotvisWorkspaceSnapshotView(envId);
   const hostTasksQuery = useEnvironmentQuery(
     kind === "project"
       ? serverEnvironment.scheduledTasksLive({ environmentId: envId, input: {} })
@@ -273,7 +289,7 @@ export function ScheduleDetailRouteScreen({ route }: StaticScreenProps<ScheduleD
   const isRefreshing =
     snapshot.isRefreshing ||
     (kind === "project" && hostTasksQuery.isPending) ||
-    occurrencesQuery.isLoading;
+    occurrencesQuery.isRefreshing;
   const loadError =
     snapshot.error ?? (kind === "project" ? hostTasksQuery.error : occurrencesQuery.error);
 
@@ -536,18 +552,19 @@ export function ScheduleDetailRouteScreen({ route }: StaticScreenProps<ScheduleD
     if (openingId !== null) return;
     void Haptics.selectionAsync().catch(() => {});
     const { occurrence } = input;
+    if (input.directThreadId) {
+      syncDetailRunRead({
+        key: `occ:${occurrence.id}`,
+        scheduledAt: occurrence.scheduledAt,
+        startedAt: occurrence.startedAt ?? null,
+        completedAt: occurrence.completedAt ?? null,
+        threadId: input.directThreadId,
+        rootTaskId: occurrence.rootTaskId?.trim() || null,
+      });
+      openThreadById(input.directThreadId);
+      return;
+    }
     if (!input.conversationId) {
-      if (input.directThreadId) {
-        syncDetailRunRead({
-          key: `occ:${occurrence.id}`,
-          scheduledAt: occurrence.scheduledAt,
-          startedAt: occurrence.startedAt ?? null,
-          completedAt: occurrence.completedAt ?? null,
-          threadId: input.directThreadId,
-          rootTaskId: occurrence.rootTaskId?.trim() || null,
-        });
-        openThreadById(input.directThreadId);
-      }
       return;
     }
 
@@ -583,12 +600,261 @@ export function ScheduleDetailRouteScreen({ route }: StaticScreenProps<ScheduleD
   };
 
   const envThreads = allThreads.filter((thread) => thread.environmentId === envId);
+  const threadLookup = buildExecutionThreadLookup(envThreads);
   const conversationIds = new Set(snapshot.conversations.map((conv) => conv.id));
 
   const matchedProjectThreads =
     unifiedItem?.kind === "project" ? findMatchingExecutionThreads(unifiedItem, envThreads) : [];
 
   const isWebhook = unifiedItem?.kind === "project" && unifiedItem.schedule.type === "webhook";
+
+  const listRows: ScheduleDetailListRow[] =
+    unifiedItem === null
+      ? []
+      : unifiedItem.kind === "bot"
+        ? sortedOccurrences.map((occ) => ({
+            kind: "occurrence" as const,
+            key: `occ:${occ.id}`,
+            occ,
+          }))
+        : matchedProjectThreads.map((thread) => ({
+            kind: "project-thread" as const,
+            key: `thread:${thread.environmentId}:${thread.id}`,
+            thread,
+          }));
+
+  const headerContent = (
+    <View className="gap-4 pb-3">
+      {loadError ? (
+        <View className="rounded-2xl border border-danger-border bg-danger px-4 py-3">
+          <Text textRole="footnote" className="text-danger-foreground">
+            {loadError}
+          </Text>
+        </View>
+      ) : null}
+
+      {isLoading ? (
+        <View className="items-center gap-3 py-12">
+          <AppActivityIndicator colorClassName="accent-icon" />
+          <Text textRole="footnote" className="text-foreground-muted">
+            {t("Loading schedule details…", "正在加载定时任务详情…")}
+          </Text>
+        </View>
+      ) : unifiedItem === null ? (
+        <View className="pt-6">
+          <EmptyState
+            title={t("Schedule not found", "未找到定时任务")}
+            detail={t(
+              "This schedule may have been deleted or belongs to an offline environment.",
+              "该定时任务可能已被删除，或所属环境尚未连接。",
+            )}
+            actionLabel={t("Refresh", "刷新")}
+            onAction={() => void handleRefresh()}
+          />
+        </View>
+      ) : (
+        <>
+          <View className="flex-row flex-wrap items-center gap-2.5">
+            <ActionPillButton
+              tone="primary"
+              size="md"
+              icon="play"
+              label={
+                busyAction === "trigger" ? t("Triggering…", "触发中…") : t("Run Now", "立即触发")
+              }
+              loading={busyAction === "trigger"}
+              disabled={busyAction !== null || isWebhook}
+              onPress={() => void handleTriggerNow()}
+            />
+            <ActionPillButton
+              tone="secondary"
+              size="md"
+              icon={unifiedItem.enabled ? "pause" : "play"}
+              label={unifiedItem.enabled ? t("Pause", "暂停") : t("Enable", "启用")}
+              loading={busyAction === "toggle"}
+              disabled={busyAction !== null}
+              onPress={() => void handleToggleEnabled()}
+            />
+            <ActionPillButton
+              tone="secondary"
+              size="md"
+              icon="arrow.clockwise"
+              label={t("Refresh", "刷新")}
+              loading={isRefreshing}
+              disabled={busyAction !== null}
+              onPress={() => void handleRefresh()}
+            />
+          </View>
+
+          <View className="gap-3.5 rounded-[22px] border border-border bg-card p-4">
+            <View className="flex-row items-center justify-between gap-2">
+              <View className="flex-row items-center gap-1.5 rounded-full bg-grouped-card px-2.5 py-1">
+                <SymbolView
+                  name={unifiedItem.kind === "bot" ? "robot" : "folder"}
+                  size={13}
+                  tintColorClassName="accent-icon-muted"
+                />
+                <Text className="text-xs font-t3-medium text-foreground-muted">
+                  {ownerLabel ?? ""}
+                </Text>
+              </View>
+              <StatusPill
+                {...scheduleStatusTone(resolveUnifiedScheduleStatus(unifiedItem), t)}
+                size="compact"
+              />
+            </View>
+
+            <View className="gap-2.5 border-t border-border-subtle pt-3">
+              <View className="flex-row items-start justify-between gap-3">
+                <Text textRole="caption" className="text-foreground-muted">
+                  {t("Schedule rule", "调度规则")}
+                </Text>
+                <Text textRole="caption" className="shrink text-right font-mono text-foreground">
+                  {unifiedItem.timezone
+                    ? `${formatScheduleRuleLabel(unifiedItem, locale)} · ${unifiedItem.timezone}`
+                    : formatScheduleRuleLabel(unifiedItem, locale)}
+                </Text>
+              </View>
+
+              <View className="flex-row items-start justify-between gap-3">
+                <Text textRole="caption" className="text-foreground-muted">
+                  {t("Next run", "下次执行")}
+                </Text>
+                <Text textRole="caption" className="shrink text-right tabular-nums text-foreground">
+                  {!unifiedItem.enabled
+                    ? t("Paused", "已暂停")
+                    : unifiedItem.nextRunAt
+                      ? `${formatShortTime(unifiedItem.nextRunAt, locale)} (${formatRelativeTime(unifiedItem.nextRunAt, locale)})`
+                      : "-"}
+                </Text>
+              </View>
+
+              <View className="flex-row items-start justify-between gap-3">
+                <Text textRole="caption" className="text-foreground-muted">
+                  {t("Last run", "上次执行")}
+                </Text>
+                <Text textRole="caption" className="shrink text-right tabular-nums text-foreground">
+                  {unifiedItem.lastRunAt
+                    ? `${formatShortTime(unifiedItem.lastRunAt, locale)} (${formatRelativeTime(unifiedItem.lastRunAt, locale)})`
+                    : t("Never", "尚未执行")}
+                </Text>
+              </View>
+
+              <View className="flex-row items-start justify-between gap-3">
+                <Text textRole="caption" className="text-foreground-muted">
+                  {t("Run count", "累计次数")}
+                </Text>
+                <Text
+                  textRole="caption"
+                  className="shrink text-right font-mono tabular-nums text-foreground"
+                >
+                  {unifiedItem.kind === "project"
+                    ? String(unifiedItem.runCount)
+                    : occurrencesQuery.isLoading && sortedOccurrences.length === 0
+                      ? "-"
+                      : String(sortedOccurrences.length)}
+                </Text>
+              </View>
+            </View>
+
+            <View className="gap-1.5 border-t border-border-subtle pt-3">
+              <Text textRole="caption" className="font-t3-medium text-foreground-muted">
+                {t("Prompt preview", "执行指令")}
+              </Text>
+              <View className="rounded-2xl bg-grouped-card p-3">
+                <Text textRole="footnote" className="leading-relaxed text-foreground">
+                  {getUnifiedSchedulePrompt(unifiedItem)}
+                </Text>
+              </View>
+            </View>
+          </View>
+
+          <View className="flex-row items-center justify-between px-1">
+            <Text textRole="headline" className="font-t3-bold text-foreground">
+              {t("Execution History", "执行记录")}
+            </Text>
+            <Text textRole="caption" className="font-mono tabular-nums text-foreground-muted">
+              {unifiedItem.kind === "bot"
+                ? String(sortedOccurrences.length)
+                : String(matchedProjectThreads.length)}
+            </Text>
+          </View>
+
+          {unifiedItem.kind === "project" ? (
+            <View className="gap-2.5 rounded-[20px] border border-border bg-card p-4">
+              <View className="flex-row flex-wrap items-center justify-between gap-2">
+                <StatusPill {...projectRunTone(unifiedItem.lastRunStatus, t)} size="compact" />
+                <Text className="text-2xs tabular-nums text-foreground-muted">
+                  {unifiedItem.lastRunAt
+                    ? formatShortTime(unifiedItem.lastRunAt, locale)
+                    : t("No runs yet", "尚未执行")}
+                </Text>
+              </View>
+
+              <Text textRole="caption" className="text-foreground-muted">
+                {t(
+                  `Total executions: ${unifiedItem.runCount}`,
+                  `累计执行次数: ${unifiedItem.runCount}`,
+                )}
+              </Text>
+
+              {unifiedItem.lastRunError ? (
+                <View className="rounded-xl border border-danger-border bg-danger px-3 py-2">
+                  <Text textRole="caption" className="text-danger-foreground">
+                    {unifiedItem.lastRunError}
+                  </Text>
+                </View>
+              ) : null}
+
+              {unifiedItem.threadId !== null &&
+              !matchedProjectThreads.some((thread) => thread.id === unifiedItem.threadId) ? (
+                <View className="flex-row pt-1">
+                  <ActionPillButton
+                    tone="secondary"
+                    icon="text.bubble"
+                    label={t("Open execution session", "进入执行会话")}
+                    onPress={() => {
+                      if (unifiedItem.threadId !== null) {
+                        openThreadById(unifiedItem.threadId);
+                      }
+                    }}
+                  />
+                </View>
+              ) : null}
+            </View>
+          ) : null}
+        </>
+      )}
+    </View>
+  );
+
+  const emptyHistoryContent =
+    unifiedItem === null ? null : unifiedItem.kind === "bot" ? (
+      occurrencesQuery.isLoading && sortedOccurrences.length === 0 ? (
+        <View className="items-center gap-2 rounded-[20px] border border-border bg-card py-8">
+          <AppActivityIndicator colorClassName="accent-icon" />
+          <Text textRole="caption" className="text-foreground-muted">
+            {t("Loading execution records…", "正在加载执行记录…")}
+          </Text>
+        </View>
+      ) : (
+        <EmptyState
+          title={t("No execution history yet", "暂无执行记录")}
+          detail={t(
+            "Tap Run Now above to trigger an immediate run.",
+            "点击上方「立即触发」可手动执行一次并查看记录。",
+          )}
+        />
+      )
+    ) : unifiedItem.threadId === null ? (
+      <EmptyState
+        title={t("No execution sessions yet", "暂无关联执行会话")}
+        detail={t(
+          "Sessions created when this task runs will appear here for one-tap access.",
+          "任务执行生成的会话将显示在这里，可一键进入查看详情。",
+        )}
+      />
+    ) : null;
 
   return (
     <View collapsable={false} className="flex-1 bg-screen">
@@ -605,507 +871,250 @@ export function ScheduleDetailRouteScreen({ route }: StaticScreenProps<ScheduleD
       <ScreenScrollViewBottomInset value={0}>
         <ScreenScrollViewSurface value="bg-screen">
           <ScreenContent surface="screen">
-            <ScrollView
+            <LegendList
+              data={listRows}
+              extraData={{
+                locale,
+                openingId,
+                localRunReadState,
+                isRefreshing,
+                busyAction,
+              }}
+              keyExtractor={(row) => row.key}
+              estimatedItemSize={128}
+              recycleItems
+              renderScrollComponent={ScreenScrollView}
               contentInsetAdjustmentBehavior="automatic"
               showsVerticalScrollIndicator={false}
               className="flex-1"
               refreshControl={
                 <RefreshControl refreshing={isRefreshing} onRefresh={() => void handleRefresh()} />
               }
-              contentContainerClassName="gap-4 px-4 pt-3"
-              contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 20) + 20 }}
-            >
-              {loadError ? (
-                <View className="rounded-2xl border border-danger-border bg-danger px-4 py-3">
-                  <Text textRole="footnote" className="text-danger-foreground">
-                    {loadError}
-                  </Text>
-                </View>
-              ) : null}
+              contentContainerStyle={{
+                paddingHorizontal: 16,
+                paddingTop: 12,
+                paddingBottom: Math.max(insets.bottom, 20) + 20,
+              }}
+              ListHeaderComponent={headerContent}
+              ListEmptyComponent={emptyHistoryContent}
+              renderItem={({ item: row }) => {
+                if (row.kind === "occurrence") {
+                  const occ = row.occ;
+                  const occMeta = occ as OccurrenceWithLinks;
+                  const childConvId = occ.rootTaskId
+                    ? buildScheduleChildConversationId(occ.rootTaskId)
+                    : null;
+                  const matchedThread = findMatchedOccurrenceThread(occMeta, threadLookup);
+                  const resolvedConversationId =
+                    occMeta.conversationId ??
+                    (childConvId && conversationIds.has(childConvId) ? childConvId : null) ??
+                    (matchedThread
+                      ? null
+                      : unifiedItem?.kind === "bot"
+                        ? (unifiedItem.reportConversationId ?? null)
+                        : null);
+                  const canOpenConversation =
+                    resolvedConversationId !== null || matchedThread !== undefined;
+                  const occProjects = (occ.resolvedProjectIds ?? []).map(
+                    (pid) => projectNameById.get(pid) ?? pid,
+                  );
+                  let effectiveStatus: ScheduleOccurrenceStatus = occ.status;
+                  if (
+                    matchedThread &&
+                    isThreadStatusRunning(matchedThread.runtime?.status) &&
+                    occ.status !== "completed" &&
+                    occ.status !== "failed"
+                  ) {
+                    effectiveStatus = "running";
+                  }
+                  const needsApproval = Boolean(
+                    matchedThread?.hasPendingApprovals ||
+                    matchedThread?.pendingSubagentRequest === "approval",
+                  );
+                  const needsInput =
+                    !needsApproval &&
+                    Boolean(
+                      matchedThread?.hasPendingUserInput ||
+                      matchedThread?.pendingSubagentRequest === "user_input",
+                    );
+                  const occKey = `occ:${occ.id}`;
+                  const isUnread = isTaskRunUnread(
+                    {
+                      status: effectiveStatus,
+                      silent: occ.silent,
+                      needsApproval,
+                      needsInput,
+                      scheduledAt: occ.scheduledAt,
+                      startedAt: occ.startedAt ?? null,
+                      completedAt: occ.completedAt ?? null,
+                      threadLastVisitedAt: matchedThread?.lastVisitedAt ?? null,
+                    },
+                    { localOverride: localRunReadState[occKey] },
+                  );
+                  const presentation = resolveMobileTaskRunRowPresentation({
+                    status: effectiveStatus,
+                    needsApproval,
+                    needsInput,
+                    isUnread,
+                    t,
+                  });
 
-              {isLoading ? (
-                <View className="items-center gap-3 py-12">
-                  <AppActivityIndicator colorClassName="accent-icon" />
-                  <Text textRole="footnote" className="text-foreground-muted">
-                    {t("Loading schedule details…", "正在加载定时任务详情…")}
-                  </Text>
-                </View>
-              ) : unifiedItem === null ? (
-                <View className="pt-6">
-                  <EmptyState
-                    title={t("Schedule not found", "未找到定时任务")}
-                    detail={t(
-                      "This schedule may have been deleted or belongs to an offline environment.",
-                      "该定时任务可能已被删除，或所属环境尚未连接。",
-                    )}
-                    actionLabel={t("Refresh", "刷新")}
-                    onAction={() => void handleRefresh()}
-                  />
-                </View>
-              ) : (
-                <>
-                  <View className="flex-row flex-wrap items-center gap-2.5">
-                    <ActionPillButton
-                      tone="primary"
-                      size="md"
-                      icon="play"
-                      label={
-                        busyAction === "trigger"
-                          ? t("Triggering…", "触发中…")
-                          : t("Run Now", "立即触发")
-                      }
-                      loading={busyAction === "trigger"}
-                      disabled={busyAction !== null || isWebhook}
-                      onPress={() => void handleTriggerNow()}
-                    />
-                    <ActionPillButton
-                      tone="secondary"
-                      size="md"
-                      icon={unifiedItem.enabled ? "pause" : "play"}
-                      label={unifiedItem.enabled ? t("Pause", "暂停") : t("Enable", "启用")}
-                      loading={busyAction === "toggle"}
-                      disabled={busyAction !== null}
-                      onPress={() => void handleToggleEnabled()}
-                    />
-                    <ActionPillButton
-                      tone="secondary"
-                      size="md"
-                      icon="arrow.clockwise"
-                      label={t("Refresh", "刷新")}
-                      loading={isRefreshing}
-                      disabled={busyAction !== null}
-                      onPress={() => void handleRefresh()}
-                    />
-                  </View>
-
-                  <View className="gap-3.5 rounded-[22px] border border-border bg-card p-4">
-                    <View className="flex-row items-center justify-between gap-2">
-                      <View className="flex-row items-center gap-1.5 rounded-full bg-grouped-card px-2.5 py-1">
-                        <SymbolView
-                          name={unifiedItem.kind === "bot" ? "robot" : "folder"}
-                          size={13}
-                          tintColorClassName="accent-icon-muted"
-                        />
-                        <Text className="text-xs font-t3-medium text-foreground-muted">
-                          {ownerLabel ?? ""}
+                  return (
+                    <View
+                      className={cn(
+                        "mb-3 gap-2.5 rounded-[20px] border bg-card p-4",
+                        presentation.cardBorderClassName,
+                      )}
+                    >
+                      <View className="flex-row flex-wrap items-center justify-between gap-2">
+                        <StatusPill {...presentation.statusTone} size="compact" />
+                        <Text className="text-2xs tabular-nums text-foreground-muted">
+                          {occ.completedAt
+                            ? `${formatShortTime(occ.scheduledAt, locale)} -> ${formatShortTime(occ.completedAt, locale)}`
+                            : formatShortTime(occ.scheduledAt, locale)}
                         </Text>
                       </View>
-                      <StatusPill
-                        {...scheduleStatusTone(resolveUnifiedScheduleStatus(unifiedItem), t)}
-                        size="compact"
+
+                      {occProjects.length > 0 ? (
+                        <View className="flex-row flex-wrap items-center gap-1.5">
+                          {occProjects.slice(0, 4).map((name) => (
+                            <View key={name} className="rounded-md bg-grouped-card px-2 py-0.5">
+                              <Text className="text-2xs text-foreground-muted">{name}</Text>
+                            </View>
+                          ))}
+                          {occProjects.length > 4 ? (
+                            <Text className="text-2xs text-foreground-muted">
+                              +{occProjects.length - 4}
+                            </Text>
+                          ) : null}
+                        </View>
+                      ) : null}
+
+                      {occ.contextSummary ? (
+                        <Text textRole="caption" className={presentation.summaryColorClassName}>
+                          {occ.contextSummary}
+                        </Text>
+                      ) : null}
+
+                      {occ.error ? (
+                        <View
+                          className={cn(
+                            "rounded-xl border px-3 py-2",
+                            presentation.errorBoxClassName,
+                          )}
+                        >
+                          <Text textRole="caption" className={presentation.errorTextClassName}>
+                            {occ.error}
+                          </Text>
+                        </View>
+                      ) : null}
+
+                      {canOpenConversation ? (
+                        <View className="flex-row pt-1">
+                          <ActionPillButton
+                            tone="secondary"
+                            icon="text.bubble"
+                            label={t("View conversation", "查看对话")}
+                            loading={openingId === occ.id}
+                            disabled={openingId !== null}
+                            onPress={() =>
+                              void openOccurrenceConversation({
+                                occurrence: occ,
+                                conversationId: resolvedConversationId,
+                                directThreadId: matchedThread?.id ?? null,
+                              })
+                            }
+                          />
+                        </View>
+                      ) : null}
+                    </View>
+                  );
+                }
+
+                const thread = row.thread;
+                const runtimeStatus = thread.runtime?.status ?? null;
+                const threadStatus: ScheduleOccurrenceStatus = isThreadStatusRunning(runtimeStatus)
+                  ? "running"
+                  : runtimeStatus === "failed" || thread.latestRun?.status === "failed"
+                    ? "failed"
+                    : thread.latestRun?.status === "interrupted" ||
+                        thread.latestRun?.status === "cancelled"
+                      ? "skipped"
+                      : "completed";
+                const needsApproval = Boolean(
+                  thread.hasPendingApprovals || thread.pendingSubagentRequest === "approval",
+                );
+                const needsInput =
+                  !needsApproval &&
+                  Boolean(
+                    thread.hasPendingUserInput || thread.pendingSubagentRequest === "user_input",
+                  );
+                const runKey = `host-thread:${thread.id}`;
+                const scheduledAt = thread.createdAt ?? thread.updatedAt;
+                const isUnread = isTaskRunUnread(
+                  {
+                    status: threadStatus,
+                    scheduledAt,
+                    startedAt: thread.createdAt ?? null,
+                    completedAt: thread.latestRun?.completedAt ?? null,
+                    threadLastVisitedAt: thread.lastVisitedAt ?? null,
+                  },
+                  { localOverride: localRunReadState[runKey] },
+                );
+                const presentation = resolveMobileTaskRunRowPresentation({
+                  status: threadStatus,
+                  needsApproval,
+                  needsInput,
+                  isUnread,
+                  t,
+                });
+
+                return (
+                  <View
+                    className={cn(
+                      "mb-3 gap-2.5 rounded-[20px] border bg-card p-4",
+                      presentation.cardBorderClassName,
+                    )}
+                  >
+                    <View className="flex-row items-center justify-between gap-2">
+                      <StatusPill {...presentation.statusTone} size="compact" />
+                      <Text className="text-2xs tabular-nums text-foreground-muted">
+                        {formatRelativeTime(thread.updatedAt, locale)}
+                      </Text>
+                    </View>
+
+                    <Text
+                      textRole="body"
+                      className={cn(
+                        presentation.titleBold && "font-t3-medium",
+                        presentation.titleColorClassName,
+                      )}
+                      numberOfLines={1}
+                    >
+                      {thread.title || t("Scheduled session", "定时执行会话")}
+                    </Text>
+
+                    <View className="flex-row">
+                      <ActionPillButton
+                        tone="secondary"
+                        icon="text.bubble"
+                        label={t("Open execution session", "进入执行会话")}
+                        onPress={() => {
+                          syncDetailRunRead({
+                            key: runKey,
+                            scheduledAt,
+                            startedAt: thread.createdAt ?? null,
+                            completedAt: thread.latestRun?.completedAt ?? null,
+                            threadId: thread.id,
+                          });
+                          openThreadById(thread.id);
+                        }}
                       />
                     </View>
-
-                    <View className="gap-2.5 border-t border-border-subtle pt-3">
-                      <View className="flex-row items-start justify-between gap-3">
-                        <Text textRole="caption" className="text-foreground-muted">
-                          {t("Schedule rule", "调度规则")}
-                        </Text>
-                        <Text
-                          textRole="caption"
-                          className="shrink text-right font-mono text-foreground"
-                        >
-                          {unifiedItem.timezone
-                            ? `${formatScheduleRuleLabel(unifiedItem, locale)} · ${unifiedItem.timezone}`
-                            : formatScheduleRuleLabel(unifiedItem, locale)}
-                        </Text>
-                      </View>
-
-                      <View className="flex-row items-start justify-between gap-3">
-                        <Text textRole="caption" className="text-foreground-muted">
-                          {t("Next run", "下次执行")}
-                        </Text>
-                        <Text
-                          textRole="caption"
-                          className="shrink text-right tabular-nums text-foreground"
-                        >
-                          {!unifiedItem.enabled
-                            ? t("Paused", "已暂停")
-                            : unifiedItem.nextRunAt
-                              ? `${formatShortTime(unifiedItem.nextRunAt, locale)} (${formatRelativeTime(unifiedItem.nextRunAt, locale)})`
-                              : "-"}
-                        </Text>
-                      </View>
-
-                      <View className="flex-row items-start justify-between gap-3">
-                        <Text textRole="caption" className="text-foreground-muted">
-                          {t("Last run", "上次执行")}
-                        </Text>
-                        <Text
-                          textRole="caption"
-                          className="shrink text-right tabular-nums text-foreground"
-                        >
-                          {unifiedItem.lastRunAt
-                            ? `${formatShortTime(unifiedItem.lastRunAt, locale)} (${formatRelativeTime(unifiedItem.lastRunAt, locale)})`
-                            : t("Never", "尚未执行")}
-                        </Text>
-                      </View>
-
-                      <View className="flex-row items-start justify-between gap-3">
-                        <Text textRole="caption" className="text-foreground-muted">
-                          {t("Run count", "累计次数")}
-                        </Text>
-                        <Text
-                          textRole="caption"
-                          className="shrink text-right font-mono tabular-nums text-foreground"
-                        >
-                          {unifiedItem.kind === "project"
-                            ? String(unifiedItem.runCount)
-                            : occurrencesQuery.isLoading && sortedOccurrences.length === 0
-                              ? "-"
-                              : String(sortedOccurrences.length)}
-                        </Text>
-                      </View>
-                    </View>
-
-                    <View className="gap-1.5 border-t border-border-subtle pt-3">
-                      <Text textRole="caption" className="font-t3-medium text-foreground-muted">
-                        {t("Prompt preview", "执行指令")}
-                      </Text>
-                      <View className="rounded-2xl bg-grouped-card p-3">
-                        <Text textRole="footnote" className="leading-relaxed text-foreground">
-                          {getUnifiedSchedulePrompt(unifiedItem)}
-                        </Text>
-                      </View>
-                    </View>
                   </View>
-
-                  <View className="gap-3">
-                    <View className="flex-row items-center justify-between px-1">
-                      <Text textRole="headline" className="font-t3-bold text-foreground">
-                        {t("Execution History", "执行记录")}
-                      </Text>
-                      <Text
-                        textRole="caption"
-                        className="font-mono tabular-nums text-foreground-muted"
-                      >
-                        {unifiedItem.kind === "bot"
-                          ? String(sortedOccurrences.length)
-                          : String(matchedProjectThreads.length)}
-                      </Text>
-                    </View>
-
-                    {unifiedItem.kind === "bot" ? (
-                      occurrencesQuery.isLoading && sortedOccurrences.length === 0 ? (
-                        <View className="items-center gap-2 rounded-[20px] border border-border bg-card py-8">
-                          <AppActivityIndicator colorClassName="accent-icon" />
-                          <Text textRole="caption" className="text-foreground-muted">
-                            {t("Loading execution records…", "正在加载执行记录…")}
-                          </Text>
-                        </View>
-                      ) : sortedOccurrences.length === 0 ? (
-                        <EmptyState
-                          title={t("No execution history yet", "暂无执行记录")}
-                          detail={t(
-                            "Tap Run Now above to trigger an immediate run.",
-                            "点击上方「立即触发」可手动执行一次并查看记录。",
-                          )}
-                        />
-                      ) : (
-                        sortedOccurrences.map((occ) => {
-                          const occMeta = occ as OccurrenceWithLinks;
-                          const childConvId = occ.rootTaskId
-                            ? `conv_sched_${occ.rootTaskId}`
-                            : null;
-                          const matchedThread = allThreads.find(
-                            (thread) =>
-                              thread.environmentId === envId &&
-                              ((occMeta.threadId != null && thread.id === occMeta.threadId) ||
-                                (occ.rootTaskId.length > 0 &&
-                                  (thread.id === `botvis:task:${occ.rootTaskId}` ||
-                                    extractBotConversationIdFromThreadId(thread.id) ===
-                                      childConvId)) ||
-                                (occMeta.conversationId != null &&
-                                  extractBotConversationIdFromThreadId(thread.id) ===
-                                    occMeta.conversationId)),
-                          );
-                          const resolvedConversationId =
-                            occMeta.conversationId ??
-                            (childConvId && conversationIds.has(childConvId)
-                              ? childConvId
-                              : null) ??
-                            (matchedThread ? null : (unifiedItem.reportConversationId ?? null));
-                          const canOpenConversation =
-                            resolvedConversationId !== null || matchedThread !== undefined;
-                          const occProjects = (occ.resolvedProjectIds ?? []).map(
-                            (pid) => projectNameById.get(pid) ?? pid,
-                          );
-                          let effectiveStatus: ScheduleOccurrenceStatus = occ.status;
-                          if (
-                            matchedThread &&
-                            isThreadStatusRunning(matchedThread.runtime?.status) &&
-                            occ.status !== "completed" &&
-                            occ.status !== "failed"
-                          ) {
-                            effectiveStatus = "running";
-                          }
-                          const needsApproval = Boolean(
-                            matchedThread?.hasPendingApprovals ||
-                            matchedThread?.pendingSubagentRequest === "approval",
-                          );
-                          const needsInput =
-                            !needsApproval &&
-                            Boolean(
-                              matchedThread?.hasPendingUserInput ||
-                              matchedThread?.pendingSubagentRequest === "user_input",
-                            );
-                          const occKey = `occ:${occ.id}`;
-                          const isUnread = isTaskRunUnread(
-                            {
-                              status: effectiveStatus,
-                              silent: occ.silent,
-                              needsApproval,
-                              needsInput,
-                              scheduledAt: occ.scheduledAt,
-                              startedAt: occ.startedAt ?? null,
-                              completedAt: occ.completedAt ?? null,
-                              threadLastVisitedAt: matchedThread?.lastVisitedAt ?? null,
-                            },
-                            { localOverride: localRunReadState[occKey] },
-                          );
-                          const presentation = resolveMobileTaskRunRowPresentation({
-                            status: effectiveStatus,
-                            needsApproval,
-                            needsInput,
-                            isUnread,
-                            t,
-                          });
-
-                          return (
-                            <View
-                              key={occ.id}
-                              className={cn(
-                                "gap-2.5 rounded-[20px] border bg-card p-4",
-                                presentation.cardBorderClassName,
-                              )}
-                            >
-                              <View className="flex-row flex-wrap items-center justify-between gap-2">
-                                <StatusPill {...presentation.statusTone} size="compact" />
-                                <Text className="text-2xs tabular-nums text-foreground-muted">
-                                  {occ.completedAt
-                                    ? `${formatShortTime(occ.scheduledAt, locale)} -> ${formatShortTime(occ.completedAt, locale)}`
-                                    : formatShortTime(occ.scheduledAt, locale)}
-                                </Text>
-                              </View>
-
-                              {occProjects.length > 0 ? (
-                                <View className="flex-row flex-wrap items-center gap-1.5">
-                                  {occProjects.slice(0, 4).map((name) => (
-                                    <View
-                                      key={name}
-                                      className="rounded-md bg-grouped-card px-2 py-0.5"
-                                    >
-                                      <Text className="text-2xs text-foreground-muted">{name}</Text>
-                                    </View>
-                                  ))}
-                                  {occProjects.length > 4 ? (
-                                    <Text className="text-2xs text-foreground-muted">
-                                      +{occProjects.length - 4}
-                                    </Text>
-                                  ) : null}
-                                </View>
-                              ) : null}
-
-                              {occ.contextSummary ? (
-                                <Text
-                                  textRole="caption"
-                                  className={presentation.summaryColorClassName}
-                                >
-                                  {occ.contextSummary}
-                                </Text>
-                              ) : null}
-
-                              {occ.error ? (
-                                <View
-                                  className={cn(
-                                    "rounded-xl border px-3 py-2",
-                                    presentation.errorBoxClassName,
-                                  )}
-                                >
-                                  <Text
-                                    textRole="caption"
-                                    className={presentation.errorTextClassName}
-                                  >
-                                    {occ.error}
-                                  </Text>
-                                </View>
-                              ) : null}
-
-                              {canOpenConversation ? (
-                                <View className="flex-row pt-1">
-                                  <ActionPillButton
-                                    tone="secondary"
-                                    icon="text.bubble"
-                                    label={t("View conversation", "查看对话")}
-                                    loading={openingId === occ.id}
-                                    disabled={openingId !== null}
-                                    onPress={() =>
-                                      void openOccurrenceConversation({
-                                        occurrence: occ,
-                                        conversationId: resolvedConversationId,
-                                        directThreadId: matchedThread?.id ?? null,
-                                      })
-                                    }
-                                  />
-                                </View>
-                              ) : null}
-                            </View>
-                          );
-                        })
-                      )
-                    ) : (
-                      <View className="gap-3">
-                        <View className="gap-2.5 rounded-[20px] border border-border bg-card p-4">
-                          <View className="flex-row flex-wrap items-center justify-between gap-2">
-                            <StatusPill
-                              {...projectRunTone(unifiedItem.lastRunStatus, t)}
-                              size="compact"
-                            />
-                            <Text className="text-2xs tabular-nums text-foreground-muted">
-                              {unifiedItem.lastRunAt
-                                ? formatShortTime(unifiedItem.lastRunAt, locale)
-                                : t("No runs yet", "尚未执行")}
-                            </Text>
-                          </View>
-
-                          <Text textRole="caption" className="text-foreground-muted">
-                            {t(
-                              `Total executions: ${unifiedItem.runCount}`,
-                              `累计执行次数: ${unifiedItem.runCount}`,
-                            )}
-                          </Text>
-
-                          {unifiedItem.lastRunError ? (
-                            <View className="rounded-xl border border-danger-border bg-danger px-3 py-2">
-                              <Text textRole="caption" className="text-danger-foreground">
-                                {unifiedItem.lastRunError}
-                              </Text>
-                            </View>
-                          ) : null}
-
-                          {unifiedItem.threadId !== null &&
-                          !matchedProjectThreads.some(
-                            (thread) => thread.id === unifiedItem.threadId,
-                          ) ? (
-                            <View className="flex-row pt-1">
-                              <ActionPillButton
-                                tone="secondary"
-                                icon="text.bubble"
-                                label={t("Open execution session", "进入执行会话")}
-                                onPress={() => {
-                                  if (unifiedItem.threadId !== null) {
-                                    openThreadById(unifiedItem.threadId);
-                                  }
-                                }}
-                              />
-                            </View>
-                          ) : null}
-                        </View>
-
-                        {matchedProjectThreads.length > 0 ? (
-                          matchedProjectThreads.map((thread) => {
-                            const runtimeStatus = thread.runtime?.status ?? null;
-                            const threadStatus: ScheduleOccurrenceStatus = isThreadStatusRunning(
-                              runtimeStatus,
-                            )
-                              ? "running"
-                              : runtimeStatus === "failed" || thread.latestRun?.status === "failed"
-                                ? "failed"
-                                : thread.latestRun?.status === "interrupted" ||
-                                    thread.latestRun?.status === "cancelled"
-                                  ? "skipped"
-                                  : "completed";
-                            const needsApproval = Boolean(
-                              thread.hasPendingApprovals ||
-                              thread.pendingSubagentRequest === "approval",
-                            );
-                            const needsInput =
-                              !needsApproval &&
-                              Boolean(
-                                thread.hasPendingUserInput ||
-                                thread.pendingSubagentRequest === "user_input",
-                              );
-                            const runKey = `host-thread:${thread.id}`;
-                            const scheduledAt = thread.createdAt ?? thread.updatedAt;
-                            const isUnread = isTaskRunUnread(
-                              {
-                                status: threadStatus,
-                                scheduledAt,
-                                startedAt: thread.createdAt ?? null,
-                                completedAt: thread.latestRun?.completedAt ?? null,
-                                threadLastVisitedAt: thread.lastVisitedAt ?? null,
-                              },
-                              { localOverride: localRunReadState[runKey] },
-                            );
-                            const presentation = resolveMobileTaskRunRowPresentation({
-                              status: threadStatus,
-                              needsApproval,
-                              needsInput,
-                              isUnread,
-                              t,
-                            });
-
-                            return (
-                              <View
-                                key={`${thread.environmentId}:${thread.id}`}
-                                className={cn(
-                                  "gap-2.5 rounded-[20px] border bg-card p-4",
-                                  presentation.cardBorderClassName,
-                                )}
-                              >
-                                <View className="flex-row items-center justify-between gap-2">
-                                  <StatusPill {...presentation.statusTone} size="compact" />
-                                  <Text className="text-2xs tabular-nums text-foreground-muted">
-                                    {formatRelativeTime(thread.updatedAt, locale)}
-                                  </Text>
-                                </View>
-
-                                <Text
-                                  textRole="body"
-                                  className={cn(
-                                    presentation.titleBold && "font-t3-medium",
-                                    presentation.titleColorClassName,
-                                  )}
-                                  numberOfLines={1}
-                                >
-                                  {thread.title || t("Scheduled session", "定时执行会话")}
-                                </Text>
-
-                                <View className="flex-row">
-                                  <ActionPillButton
-                                    tone="secondary"
-                                    icon="text.bubble"
-                                    label={t("Open execution session", "进入执行会话")}
-                                    onPress={() => {
-                                      syncDetailRunRead({
-                                        key: runKey,
-                                        scheduledAt,
-                                        startedAt: thread.createdAt ?? null,
-                                        completedAt: thread.latestRun?.completedAt ?? null,
-                                        threadId: thread.id,
-                                      });
-                                      openThreadById(thread.id);
-                                    }}
-                                  />
-                                </View>
-                              </View>
-                            );
-                          })
-                        ) : unifiedItem.threadId === null ? (
-                          <EmptyState
-                            title={t("No execution sessions yet", "暂无关联执行会话")}
-                            detail={t(
-                              "Sessions created when this task runs will appear here for one-tap access.",
-                              "任务执行生成的会话将显示在这里，可一键进入查看详情。",
-                            )}
-                          />
-                        ) : null}
-                      </View>
-                    )}
-                  </View>
-                </>
-              )}
-            </ScrollView>
+                );
+              }}
+            />
           </ScreenContent>
         </ScreenScrollViewSurface>
       </ScreenScrollViewBottomInset>

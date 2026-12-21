@@ -85,6 +85,7 @@ import {
   formatScheduleRuleLabel,
   getUnifiedScheduleLastError,
   getUnifiedScheduleTitle,
+  resolveCachedBotRunThreadId,
   resolveMobileTaskRunRowPresentation,
   resolveUnifiedScheduleStatus,
   sortUnifiedSchedules,
@@ -120,6 +121,10 @@ async function ensureRunThread(run: MobileScheduleRunItem) {
         run.environmentId,
         run.occurrenceId,
       );
+      const ensuredThreadId = session.threadId.trim();
+      if (ensuredThreadId.length > 0) {
+        return { ok: true, threadId: ensuredThreadId } as const;
+      }
       conversationId = session.conversation.id;
     }
     if (!conversationId) throw new Error("Missing conversation ID");
@@ -448,6 +453,7 @@ export function SchedulesTabScreen(
     primaryEnv.environmentId !== null
       ? allThreads.filter((thread) => thread.environmentId === primaryEnv.environmentId)
       : [];
+  const envThreadIds = new Set(envThreads.map((thread) => String(thread.id)));
   const conversationIds = new Set(snapshot.conversations.map((conv) => conv.id));
 
   const nowDate = new Date(todayMs);
@@ -640,6 +646,13 @@ export function SchedulesTabScreen(
           scheduleId: run.scheduleId,
         });
       }
+      return;
+    }
+
+    const cachedBotThreadId = resolveCachedBotRunThreadId(run, envThreadIds);
+    if (cachedBotThreadId !== null) {
+      syncRunReadToServer(run, cachedBotThreadId);
+      openThreadById(run.environmentId, cachedBotThreadId);
       return;
     }
 

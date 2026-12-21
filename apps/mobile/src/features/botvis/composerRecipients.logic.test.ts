@@ -143,6 +143,30 @@ describe("buildMobileBotvisComposerRecipients", () => {
     expect(unmanagedSchedule?.disabledReason).toBe("当前定时任务不属于当前 Bot 管辖");
   });
 
+  it("honors explicit isBotMode override for host-thread bot conversations", () => {
+    const recipients = buildMobileBotvisComposerRecipients({
+      threadId: "host-thread-uuid-123",
+      isBotMode: true,
+      currentBotId: "bot-1",
+      bots,
+      projects,
+      managedProjectIds: new Set(["p-1"]),
+      schedules,
+      locale: "zh",
+      now: Date.parse("2026-01-10T00:00:00.000Z"),
+    });
+
+    expect(
+      recipients.map((r) => `${r.group}:${r.name}:${r.behavior}:${Boolean(r.disabled)}`),
+    ).toEqual([
+      "bot:Reviewer:inline-mention:false",
+      "project:yinziai-v3-web:inline-mention:false",
+      "project:botvis-core:inline-mention:true",
+      "schedule:Daily Check:inline-mention:false",
+      "schedule:Weekly Audit:inline-mention:true",
+    ]);
+  });
+
   it("builds Project Mode recipients aligned with desktop (bots inline-mention, other projects reroute, no schedules)", () => {
     const recipients = buildMobileBotvisComposerRecipients({
       threadId: "thread-123",

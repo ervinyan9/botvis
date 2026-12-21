@@ -774,6 +774,9 @@ export class BotvisControlPlane {
       ? { ...patch, chatIntro: null, starterPrompts: [] }
       : patch;
     const updated = this.store.updateBot(botId, effectivePatch);
+    if (existing.name.trim() !== updated.name.trim()) {
+      this.store.inbox.renameDefaultBotConversations(updated.id, existing.name, updated.name);
+    }
     this.assetMirror.writeBot(updated);
     this.syncBotOntologyEntity(updated);
     this.publishDomainEvent("bot", updated.id, "bot.updated", { bot: updated });

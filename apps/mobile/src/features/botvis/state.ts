@@ -666,7 +666,7 @@ export interface BotvisWorkspaceSnapshot {
   readonly isRefreshing: boolean;
   readonly error: string | null;
   readonly refresh: () => Promise<void>;
-  readonly silentRefresh: () => Promise<void>;
+  readonly silentRefresh: (options?: { readonly maxAgeMs?: number | undefined }) => Promise<void>;
 }
 
 interface WorkspaceProjectSyncCandidate {
@@ -837,6 +837,7 @@ interface SharedEnvSnapshotEntry {
   unsubscribeAppActive: (() => void) | null;
   shellSyncTimer: ReturnType<typeof setTimeout> | null;
   lastShellSignature: string | null;
+  lastSuccessFetchAt: number;
   lastOccurrencesFetchAt: number;
   snapshotObj: {
     readonly data: WorkspaceSnapshotData;
@@ -889,6 +890,7 @@ function getOrCreateSharedEnvSnapshotEntry(environmentId: EnvironmentId): Shared
       unsubscribeAppActive: null,
       shellSyncTimer: null,
       lastShellSignature: null,
+      lastSuccessFetchAt: 0,
       lastOccurrencesFetchAt: 0,
       snapshotObj: {
         data: cached,
@@ -968,6 +970,7 @@ function runSharedEnvSnapshotFetch(
         );
         if (seq === entry.requestSeq) {
           if (result.ok) {
+            entry.lastSuccessFetchAt = Date.now();
             applyServerSidebarPreferences(environmentId, result.sidebarPreferences, prefRev);
             const refreshOccurrences =
               manual ||
@@ -1176,15 +1179,27 @@ export function useBotvisWorkspaceSnapshot(
     });
   }, [environmentId]);
 
-  const silentRefresh = useCallback(async () => {
-    if (environmentId === null || !isEnvConnected) {
-      return;
-    }
-    await runSharedEnvSnapshotFetch(environmentId, {
-      manual: false,
-      targetVersion: refreshVersion,
-    });
-  }, [environmentId, isEnvConnected]);
+  const silentRefresh = useCallback(
+    async (options?: { readonly maxAgeMs?: number | undefined }) => {
+      if (environmentId === null || !isEnvConnected) {
+        return;
+      }
+      if (options?.maxAgeMs !== undefined && options.maxAgeMs > 0) {
+        const entry = getOrCreateSharedEnvSnapshotEntry(environmentId);
+        if (
+          entry.lastSuccessFetchAt > 0 &&
+          Date.now() - entry.lastSuccessFetchAt < options.maxAgeMs
+        ) {
+          return;
+        }
+      }
+      await runSharedEnvSnapshotFetch(environmentId, {
+        manual: false,
+        targetVersion: refreshVersion,
+      });
+    },
+    [environmentId, isEnvConnected],
+  );
 
   const hasActiveRunningBot = useMemo(() => {
     if (environmentId === null) return false;
@@ -1294,6 +1309,107 @@ export function useBotvisWorkspaceSnapshot(
       isEnvConnected &&
       hasSettledForEnv &&
       sharedView.settledVersion !== version);
+  const error = hasSettledForEnv ? sharedView.error : null;
+
+  return {
+    bots: activeData.bots,
+    conversations: activeData.conversations,
+    projects: activeData.projects,
+    schedules: activeData.schedules,
+    occurrences: activeData.occurrences,
+    isLoading,
+    isRefreshing,
+    error,
+    refresh,
+    silentRefresh,
+  };
+}
+
+/**
+ * Lightweight read-only view of the shared Botvis workspace snapshot for detail
+ * screens. Avoids subscribing to high-frequency live thread-shell updates or
+ * registering duplicate poll/sync effects when a workspace tab already owns them.
+ */
+export function useBotvisWorkspaceSnapshotView(
+  environmentId: EnvironmentId | null,
+): BotvisWorkspaceSnapshot {
+  const version = useBotvisRefreshVersion();
+  const environments = useWorkspaceEnvironments();
+
+  const envEntry = useMemo(
+    () =>
+      environmentId === null
+        ? null
+        : (environments.find((item) => item.environmentId === environmentId) ?? null),
+    [environmentId, environments],
+  );
+  const isEnvConnected =
+    isBotvisDemoEnvironmentId(environmentId) ||
+    envEntry === null ||
+    envEntry.connectionState === "connected";
+
+  const getSharedView = useCallback(
+    () =>
+      environmentId !== null
+        ? getOrCreateSharedEnvSnapshotEntry(environmentId).snapshotObj
+        : EMPTY_SHARED_ENV_SNAPSHOT_VIEW,
+    [environmentId],
+  );
+  const sharedView = useSyncExternalStore(
+    subscribeSharedEnvSnapshots,
+    getSharedView,
+    getSharedView,
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetch workspace snapshot only if not yet populated (e.g. direct deep link to a detail route)
+  useEffect(() => {
+    if (environmentId === null || !isEnvConnected) {
+      return;
+    }
+    const entry = getOrCreateSharedEnvSnapshotEntry(environmentId);
+    if (entry.settledVersion >= 0 && entry.data.environmentId === environmentId) {
+      return;
+    }
+    void runSharedEnvSnapshotFetch(environmentId, { manual: false, targetVersion: version });
+  }, [environmentId, isEnvConnected, version]);
+
+  const refresh = useCallback(async () => {
+    if (environmentId === null) {
+      return;
+    }
+    await runSharedEnvSnapshotFetch(environmentId, {
+      manual: true,
+      targetVersion: refreshVersion,
+    });
+  }, [environmentId]);
+
+  const silentRefresh = useCallback(
+    async (options?: { readonly maxAgeMs?: number | undefined }) => {
+      if (environmentId === null || !isEnvConnected) {
+        return;
+      }
+      if (options?.maxAgeMs !== undefined && options.maxAgeMs > 0) {
+        const entry = getOrCreateSharedEnvSnapshotEntry(environmentId);
+        if (
+          entry.lastSuccessFetchAt > 0 &&
+          Date.now() - entry.lastSuccessFetchAt < options.maxAgeMs
+        ) {
+          return;
+        }
+      }
+      await runSharedEnvSnapshotFetch(environmentId, {
+        manual: false,
+        targetVersion: refreshVersion,
+      });
+    },
+    [environmentId, isEnvConnected],
+  );
+
+  const activeData =
+    sharedView.data.environmentId === environmentId ? sharedView.data : EMPTY_SNAPSHOT_DATA;
+  const hasSettledForEnv = environmentId !== null && sharedView.settledVersion >= 0;
+  const isLoading = environmentId !== null && isEnvConnected && !hasSettledForEnv;
+  const isRefreshing = sharedView.isManualRefreshing;
   const error = hasSettledForEnv ? sharedView.error : null;
 
   return {
@@ -1463,12 +1579,74 @@ export function useBotManagedProjects(
   };
 }
 
+const MAX_CACHED_SCHEDULE_OCCURRENCE_LISTS = 32;
+const scheduleOccurrencesCache = new Map<string, ScheduleOccurrence[]>();
+const scheduleOccurrencesListeners = new Set<() => void>();
+
+function notifyScheduleOccurrencesListeners(): void {
+  for (const listener of scheduleOccurrencesListeners) {
+    listener();
+  }
+}
+
+function subscribeScheduleOccurrencesCache(listener: () => void): () => void {
+  scheduleOccurrencesListeners.add(listener);
+  return () => {
+    scheduleOccurrencesListeners.delete(listener);
+  };
+}
+
+function areScheduleOccurrencesEqual(
+  left: ReadonlyArray<ScheduleOccurrence>,
+  right: ReadonlyArray<ScheduleOccurrence>,
+): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    const a = left[i];
+    const b = right[i];
+    if (
+      !a ||
+      !b ||
+      a.id !== b.id ||
+      a.status !== b.status ||
+      a.scheduledAt !== b.scheduledAt ||
+      a.startedAt !== b.startedAt ||
+      a.completedAt !== b.completedAt ||
+      a.error !== b.error ||
+      a.contextSummary !== b.contextSummary ||
+      a.rootTaskId !== b.rootTaskId ||
+      a.silent !== b.silent
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function writeScheduleOccurrencesCache(key: string, next: ScheduleOccurrence[]): void {
+  const existing = scheduleOccurrencesCache.get(key);
+  if (existing && areScheduleOccurrencesEqual(existing, next)) {
+    return;
+  }
+  scheduleOccurrencesCache.delete(key);
+  scheduleOccurrencesCache.set(key, next);
+  if (scheduleOccurrencesCache.size > MAX_CACHED_SCHEDULE_OCCURRENCE_LISTS) {
+    const oldestKey = scheduleOccurrencesCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      scheduleOccurrencesCache.delete(oldestKey);
+    }
+  }
+  notifyScheduleOccurrencesListeners();
+}
+
 export function useScheduleOccurrences(
   environmentId: EnvironmentId | null,
   scheduleId: string | null,
 ): {
   readonly occurrences: ScheduleOccurrence[];
   readonly isLoading: boolean;
+  readonly isRefreshing: boolean;
   readonly error: string | null;
   readonly refresh: () => Promise<void>;
 } {
@@ -1476,19 +1654,40 @@ export function useScheduleOccurrences(
   const targetKey =
     environmentId !== null && scheduleId !== null ? `${environmentId}:${scheduleId}` : null;
 
-  const versionRef = useRef(version);
-  const requestSeqRef = useRef(0);
-  const [state, setState] = useState<{
-    readonly key: string | null;
-    readonly version: number;
-    readonly occurrences: ScheduleOccurrence[];
-    readonly error: string | null;
-  }>({ key: null, version: -1, occurrences: [], error: null });
+  const cachedSnapshot = useCachedBotvisWorkspaceSnapshot(environmentId);
+  const getCached = useCallback(
+    () => (targetKey !== null ? (scheduleOccurrencesCache.get(targetKey) ?? null) : null),
+    [targetKey],
+  );
+  const cachedOccurrences = useSyncExternalStore(
+    subscribeScheduleOccurrencesCache,
+    getCached,
+    getCached,
+  );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep active refresh version available to stable refresh callback
-  useEffect(() => {
-    versionRef.current = version;
-  }, [version]);
+  const seededOccurrences = useMemo(() => {
+    if (scheduleId === null || cachedSnapshot.occurrences.length === 0) {
+      return [] as ScheduleOccurrence[];
+    }
+    return cachedSnapshot.occurrences.filter((occ) => occ.scheduleId === scheduleId);
+  }, [cachedSnapshot.occurrences, scheduleId]);
+
+  const hasImmediateOccurrences = cachedOccurrences !== null || seededOccurrences.length > 0;
+
+  const requestSeqRef = useRef(0);
+  const [statusState, setStatusState] = useState<{
+    readonly settledKey: string | null;
+    readonly settledVersion: number;
+    readonly isManualRefreshing: boolean;
+    readonly errorKey: string | null;
+    readonly error: string | null;
+  }>({
+    settledKey: null,
+    settledVersion: -1,
+    isManualRefreshing: false,
+    errorKey: null,
+    error: null,
+  });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- load schedule execution history when selected schedule or refresh version changes
   useEffect(() => {
@@ -1496,67 +1695,109 @@ export function useScheduleOccurrences(
       return;
     }
     let cancelled = false;
+    let frameId: number | null = null;
     const seq = ++requestSeqRef.current;
-    void botvisMobileApi
-      .listScheduleOccurrences(environmentId, scheduleId, 50)
-      .then((occurrences) => {
-        if (cancelled || seq !== requestSeqRef.current) {
-          return;
+
+    const runFetch = () => {
+      void botvisMobileApi
+        .listScheduleOccurrences(environmentId, scheduleId, 50)
+        .then((occurrences) => {
+          if (cancelled || seq !== requestSeqRef.current) {
+            return;
+          }
+          writeScheduleOccurrencesCache(targetKey, occurrences);
+          setStatusState((prev) =>
+            prev.settledKey === targetKey &&
+            prev.settledVersion === version &&
+            prev.errorKey !== targetKey
+              ? prev
+              : {
+                  settledKey: targetKey,
+                  settledVersion: version,
+                  isManualRefreshing: false,
+                  errorKey: null,
+                  error: null,
+                },
+          );
+        })
+        .catch((err) => {
+          if (cancelled || seq !== requestSeqRef.current) {
+            return;
+          }
+          const errorMessage = formatBotvisError(err);
+          setStatusState({
+            settledKey: targetKey,
+            settledVersion: version,
+            isManualRefreshing: false,
+            errorKey: targetKey,
+            error: errorMessage,
+          });
+        });
+    };
+
+    if (hasImmediateOccurrences && typeof requestAnimationFrame === "function") {
+      frameId = requestAnimationFrame(() => {
+        frameId = null;
+        if (!cancelled) {
+          runFetch();
         }
-        setState({ key: targetKey, version, occurrences, error: null });
-      })
-      .catch((err) => {
-        if (cancelled || seq !== requestSeqRef.current) {
-          return;
-        }
-        setState((prev) => ({
-          key: targetKey,
-          version,
-          occurrences: prev.key === targetKey ? prev.occurrences : [],
-          error: formatBotvisError(err),
-        }));
       });
+    } else {
+      runFetch();
+    }
+
     return () => {
       cancelled = true;
+      if (frameId !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(frameId);
+      }
     };
-  }, [environmentId, scheduleId, targetKey, version]);
+  }, [environmentId, hasImmediateOccurrences, scheduleId, targetKey, version]);
 
   const refresh = useCallback(async () => {
     if (environmentId === null || scheduleId === null || targetKey === null) {
       return;
     }
-    const targetVersion = versionRef.current;
     const seq = ++requestSeqRef.current;
+    setStatusState((prev) => ({
+      ...prev,
+      isManualRefreshing: true,
+    }));
     const result = await fetchScheduleOccurrencesResult(environmentId, scheduleId);
     if (seq !== requestSeqRef.current) {
       return;
     }
     if (result.ok) {
-      setState({
-        key: targetKey,
-        version: targetVersion,
-        occurrences: [...result.occurrences],
+      writeScheduleOccurrencesCache(targetKey, [...result.occurrences]);
+      setStatusState({
+        settledKey: targetKey,
+        settledVersion: refreshVersion,
+        isManualRefreshing: false,
+        errorKey: null,
         error: null,
       });
       return;
     }
     const errorMessage = result.error;
-    setState((prev) => ({
-      key: targetKey,
-      version: targetVersion,
-      occurrences: prev.key === targetKey ? prev.occurrences : [],
+    setStatusState({
+      settledKey: targetKey,
+      settledVersion: refreshVersion,
+      isManualRefreshing: false,
+      errorKey: targetKey,
       error: errorMessage,
-    }));
+    });
   }, [environmentId, scheduleId, targetKey]);
 
-  const hasForKey = targetKey !== null && state.key === targetKey;
-  const occurrences = hasForKey ? state.occurrences : [];
-  const isLoading = targetKey !== null && !hasForKey;
-  const error = hasForKey ? state.error : null;
+  const occurrences = cachedOccurrences ?? seededOccurrences;
+  const isSettledForKey = targetKey !== null && statusState.settledKey === targetKey;
+  const isLoading = targetKey !== null && !hasImmediateOccurrences && !isSettledForKey;
+  const isRefreshing = statusState.isManualRefreshing;
+  const error = targetKey !== null && statusState.errorKey === targetKey ? statusState.error : null;
 
   return {
     occurrences,
     isLoading,
+    isRefreshing,
     error,
     refresh,
   };

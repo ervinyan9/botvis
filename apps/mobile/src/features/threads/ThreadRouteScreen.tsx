@@ -14,6 +14,7 @@ import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setu
 import { AppBar } from "../../components/ui/AppBar";
 import {
   StackActions,
+  useFocusEffect,
   useNavigation,
   useRoute,
   type StaticScreenProps,
@@ -21,6 +22,7 @@ import {
 import {
   createContext,
   use,
+  useCallback,
   useEffect,
   useEffectEvent,
   useMemo,
@@ -448,6 +450,17 @@ function ThreadRouteContent(
     selectedThreadProject,
   );
   const botWorkspace = useBotvisWorkspaceSnapshot(selectedThread?.environmentId ?? null);
+  const { silentRefresh: refreshBotWorkspace } = botWorkspace;
+  useFocusEffect(
+    useCallback(() => {
+      void refreshBotWorkspace({ maxAgeMs: 1_000 });
+    }, [refreshBotWorkspace]),
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refresh Botvis bot roster when switching to another conversation so renamed bots update immediately
+  useEffect(() => {
+    if (!selectedThread?.id) return;
+    void refreshBotWorkspace({ maxAgeMs: 1_000 });
+  }, [refreshBotWorkspace, selectedThread?.id]);
   const matchedBotConversation =
     selectedThread === null
       ? null

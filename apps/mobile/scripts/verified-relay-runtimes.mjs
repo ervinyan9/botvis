@@ -4,7 +4,9 @@ import * as NodePath from "node:path";
 import { classifyChangedFiles } from "../../../scripts/detect-release-mode.mjs";
 
 // v1.1.11 was checked against the v1.1.7 iOS build 8 archive and the published Android APK.
-const reviewedCommit = "24757743baa736b31d54e7ef6ac71a5e1c62a7a6";
+// v1.1.32 (62bfff2ba3) only added BOTVIS_ANDROID_CN-gated config in app.config.ts and
+// plugins/withChinaRelease.cjs, leaving standard production iOS & Android native runtimes identical.
+const reviewedCommit = "5c355434565150565ecfb7940cfca2aacaaad0dc";
 const runtimes = {
   "ios-runtime": "fc4b76790a210a098b87589161b14ad532d2b993",
   "android-runtime": "dc99da29eb7695c19fab38b504299cf1d40c2b89",

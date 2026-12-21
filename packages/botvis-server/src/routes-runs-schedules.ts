@@ -591,14 +591,18 @@ export const BOTVIS_RUN_SCHEDULE_ROUTES: ReadonlyArray<HttpRouteContribution> = 
     "schedules.occurrences",
     "GET",
     BOTVIS_HTTP_ROUTES.scheduleOccurrences,
-    ({ cp, params }) => {
+    ({ cp, params, query }) => {
       const scheduleId = requireParam(params, "scheduleId");
       if (!cp.store.schedules.getSchedule(scheduleId)) {
         throw new NotFoundError(`Schedule "${scheduleId}" not found`);
       }
+      const rawLimit = Number(query.get("limit") ?? 200);
+      const limit = Number.isFinite(rawLimit)
+        ? Math.min(Math.max(Math.trunc(rawLimit), 1), 500)
+        : 200;
       cp.store.schedules.reconcileActiveOccurrences(scheduleId);
       return jsonResponse({
-        occurrences: cp.store.schedules.listScheduleOccurrences(scheduleId, 200),
+        occurrences: cp.store.schedules.listScheduleOccurrences(scheduleId, limit),
       });
     },
   ),

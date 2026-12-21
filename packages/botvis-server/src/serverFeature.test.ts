@@ -402,6 +402,41 @@ describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
       "Updated web fleet maintainer",
     );
 
+    // Renaming a Bot updates default conversations whose title matched the old Bot name
+    // while leaving custom-titled conversations untouched.
+    const defaultNamedConvRes = await api(`${BOTVIS_HTTP_BASE_PATH}/conversations`, {
+      method: "POST",
+      body: { botId: "bot-web", title: "WebBot", scope: "bot" },
+    });
+    expect(defaultNamedConvRes.status).toBe(201);
+    const defaultNamedConvId = (defaultNamedConvRes.json.conversation as { id: string }).id;
+
+    const customNamedConvRes = await api(`${BOTVIS_HTTP_BASE_PATH}/conversations`, {
+      method: "POST",
+      body: { botId: "bot-web", title: "Release Q3 Audit", scope: "bot" },
+    });
+    expect(customNamedConvRes.status).toBe(201);
+    const customNamedConvId = (customNamedConvRes.json.conversation as { id: string }).id;
+
+    const renameBotRes = await api(`${BOTVIS_HTTP_BASE_PATH}/bots/bot-web`, {
+      method: "PATCH",
+      body: { name: "WebFleetBot" },
+    });
+    expect(renameBotRes.status).toBe(200);
+    expect((renameBotRes.json.bot as { name: string }).name).toBe("WebFleetBot");
+
+    const convsAfterRename = await api(`${BOTVIS_HTTP_BASE_PATH}/conversations`);
+    const convList = convsAfterRename.json.conversations as Array<{ id: string; title: string }>;
+    expect(convList.find((c) => c.id === defaultNamedConvId)?.title).toBe("WebFleetBot");
+    expect(convList.find((c) => c.id === customNamedConvId)?.title).toBe("Release Q3 Audit");
+
+    // Rename back to WebBot so downstream assertions keep their original name expectation.
+    const restoreNameRes = await api(`${BOTVIS_HTTP_BASE_PATH}/bots/bot-web`, {
+      method: "PATCH",
+      body: { name: "WebBot" },
+    });
+    expect(restoreNameRes.status).toBe(200);
+
     const chatProfileRes = await api(`${BOTVIS_HTTP_BASE_PATH}/bots/bot-web/chat-profile`, {
       method: "POST",
       body: { locale: "en" },
@@ -864,6 +899,12 @@ describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
     const occRes = await api(`${BOTVIS_HTTP_BASE_PATH}/schedules/${scheduleId}/occurrences`);
     expect(occRes.status).toBe(200);
     expect((occRes.json.occurrences as unknown[]).length).toBe(1);
+
+    const limitedOccRes = await api(
+      `${BOTVIS_HTTP_BASE_PATH}/schedules/${scheduleId}/occurrences?limit=1`,
+    );
+    expect(limitedOccRes.status).toBe(200);
+    expect((limitedOccRes.json.occurrences as unknown[]).length).toBe(1);
 
     const allOccRes = await api(BOTVIS_HTTP_ROUTES.scheduleOccurrencesAll);
     expect(allOccRes.status).toBe(200);

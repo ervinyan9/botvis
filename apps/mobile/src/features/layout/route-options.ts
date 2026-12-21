@@ -75,6 +75,8 @@ export interface SheetRouteOptions {
   readonly maxDetent?: number;
   /** Android's expanded detent when `maxDetent` is unset. */
   readonly androidMaxDetent?: number;
+  /** Single fixed detent on Android when the sheet has a docked footer that cannot sit off-screen below a collapsed detent. */
+  readonly androidDetent?: number;
   /** Android sizes the sheet to its content instead of using detents. */
   readonly androidFit?: boolean;
   /**
@@ -89,6 +91,9 @@ export interface SheetRouteOptions {
 }
 
 function sheetDetents(options: SheetRouteOptions): number[] {
+  if (Platform.OS === "android" && options.androidDetent !== undefined) {
+    return [options.androidDetent];
+  }
   if (options.detent === "full") return [1];
   if (options.maxDetent !== undefined) return [options.detent, options.maxDetent];
   return formSheetDetents(options.detent, options.androidMaxDetent);

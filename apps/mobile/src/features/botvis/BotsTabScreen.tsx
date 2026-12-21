@@ -96,6 +96,7 @@ import {
 } from "./demoWorkspace";
 import {
   formatRelativeTime,
+  formatShortClockTime,
   formatShortTime,
   localizeBuiltInBotDescription,
   useBotvisMobileLocale,
@@ -690,10 +691,7 @@ function formatSessionCreatedLabel(iso: string | null | undefined, locale: "zh" 
     date.getMonth() === now.getMonth() &&
     date.getDate() === now.getDate();
   if (sameDay) {
-    return date.toLocaleTimeString(locale === "zh" ? "zh-CN" : "en-US", {
-      hour: "2-digit",
-      minute: "2-digit",
-    });
+    return formatShortClockTime(date, locale);
   }
   return formatShortTime(iso, locale);
 }

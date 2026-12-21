@@ -326,6 +326,14 @@ interface ActiveEventStreamEntry {
 
 const activeStreamsByEnvKey = new Map<string, ActiveEventStreamEntry>();
 
+export function retainBotvisEventStream(
+  environmentId: EnvironmentId | null,
+  baseUrl: string,
+  options?: { readonly trackGlobalStatus?: boolean | undefined },
+) {
+  return retainEventStream(environmentId, baseUrl, options);
+}
+
 function retainEventStream(
   environmentId: EnvironmentId | null,
   baseUrl: string,

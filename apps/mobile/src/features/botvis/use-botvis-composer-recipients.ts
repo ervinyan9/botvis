@@ -1,5 +1,5 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 
 import { useProjects } from "../../state/entities";
 import {
@@ -19,6 +19,7 @@ export function useMobileBotvisComposerRecipients(input: {
 }): {
   readonly isBotMode: boolean;
   readonly recipients: ReadonlyArray<MobileComposerRecipient>;
+  readonly refreshIfStale: () => void;
 } {
   const locale = useBotvisMobileLocale();
   const [now] = useState(() => Date.now());
@@ -73,6 +74,7 @@ export function useMobileBotvisComposerRecipients(input: {
         ? []
         : buildMobileBotvisComposerRecipients({
             threadId: rawThreadId,
+            isBotMode,
             currentProjectId: input.currentProjectId,
             currentProjectWorkspaceRoot: input.currentProjectWorkspaceRoot,
             currentBotId: resolvedBot?.id ?? null,
@@ -89,6 +91,7 @@ export function useMobileBotvisComposerRecipients(input: {
       input.currentProjectId,
       input.currentProjectWorkspaceRoot,
       input.environmentId,
+      isBotMode,
       locale,
       managedProjectIds,
       now,
@@ -100,5 +103,10 @@ export function useMobileBotvisComposerRecipients(input: {
     ],
   );
 
-  return { isBotMode, recipients };
+  const { silentRefresh } = snapshot;
+  const refreshIfStale = useCallback(() => {
+    void silentRefresh({ maxAgeMs: 1_000 });
+  }, [silentRefresh]);
+
+  return { isBotMode, recipients, refreshIfStale };
 }

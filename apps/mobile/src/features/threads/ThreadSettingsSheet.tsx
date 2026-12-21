@@ -764,6 +764,7 @@ function ProviderIconRail() {
     <View className="w-[52px] shrink-0 border-r border-border-subtle bg-subtle/45">
       <ScrollView
         className="flex-1"
+        nestedScrollEnabled
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{ alignItems: "center", paddingTop: 6, paddingBottom: 8, gap: 4 }}
@@ -1506,6 +1507,9 @@ function ModelListPane() {
   const reduceMotionEnabled = useReduceMotionEnabled();
   const animationsReady = listLoaded && !reducedMotion && !reduceMotionEnabled;
   const hasActiveSearch = session.searchQuery.trim().length > 0;
+  const listDataKey = hasActiveSearch
+    ? "search"
+    : `${session.activeAgentKey ?? "none"}:${session.activeAccount?.providerKey ?? "none"}`;
   const listItems = buildCompactCatalogItems(session, m, locale);
 
   const renderItem = (itemProps: LegendListRenderItemProps<ThreadSettingsCatalogItem>) => {
@@ -1601,8 +1605,11 @@ function ModelListPane() {
     <AnimatedLegendList
       alwaysBounceVertical
       className="flex-1"
-      contentContainerStyle={{ paddingTop: 4, paddingBottom: 8 }}
+      style={{ flex: 1 }}
+      nestedScrollEnabled
+      contentContainerStyle={{ paddingTop: 4, paddingBottom: 16 }}
       data={listItems}
+      dataKey={listDataKey}
       estimatedItemSize={ROW_MIN_HEIGHT.control}
       extraData={animationsReady}
       getItemType={(item) => item.kind}
@@ -1619,7 +1626,7 @@ function ModelListPane() {
       }
       onLoad={() => setListLoaded(true)}
       renderItem={renderItem}
-      showsVerticalScrollIndicator={false}
+      showsVerticalScrollIndicator
     />
   );
 }
@@ -1964,17 +1971,20 @@ function ThreadSettingsCompactSheet() {
     session.activeAgentKey === FAVORITES_AGENT_KEY;
 
   return (
-    <View className="flex-1 bg-sheet pt-5">
-      <View className="relative flex-1 flex-row overflow-hidden">
-        {showRail ? <ProviderIconRail /> : null}
-        <View className="min-w-0 flex-1 bg-sheet">
+    // Without collapsable={false}, Android formSheet layout can collapse the flex list wrapper.
+    // The right pane renders first in a reversed row so sheet nested-scroll discovery binds to
+    // ModelListPane instead of the narrow left ProviderIconRail ScrollView.
+    <View collapsable={false} className="flex-1 bg-sheet pt-5">
+      <View collapsable={false} className="relative flex-1 flex-row-reverse overflow-hidden">
+        <View collapsable={false} className="min-w-0 flex-1 bg-sheet">
           <RightPaneHeader />
-          <View className="relative flex-1 overflow-hidden">
+          <View collapsable={false} className="relative flex-1 overflow-hidden">
             <InlineSearchInput />
             <ModelListPane />
             <InlineAccountDropdown />
           </View>
         </View>
+        {showRail ? <ProviderIconRail /> : null}
         <FooterOptionPopover />
       </View>
       <DockedOptionsFooter />

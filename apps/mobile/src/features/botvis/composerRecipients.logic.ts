@@ -40,6 +40,7 @@ export interface MobileComposerRecipient {
 
 export interface BuildMobileBotvisComposerRecipientsInput {
   readonly threadId: string | null | undefined;
+  readonly isBotMode?: boolean | undefined;
   readonly currentProjectId?: string | null | undefined;
   readonly currentProjectWorkspaceRoot?: string | null | undefined;
   readonly currentBotId?: string | null | undefined;
@@ -158,7 +159,7 @@ function pickLocaleText(locale: BotvisMobileLocale, en: string, zh: string): str
 export function buildMobileBotvisComposerRecipients(
   input: BuildMobileBotvisComposerRecipientsInput,
 ): MobileComposerRecipient[] {
-  const isBotMode = isBotModeThreadId(input.threadId);
+  const isBotMode = input.isBotMode ?? isBotModeThreadId(input.threadId);
   const now = input.now ?? Date.now();
   const recipients: MobileComposerRecipient[] = [];
 

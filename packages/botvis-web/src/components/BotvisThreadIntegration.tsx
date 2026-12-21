@@ -98,12 +98,14 @@ import {
   openBotvisScheduleDrawer,
   openBotvisSessionBackgroundLogDrawer,
   openBotvisTaskDrawer,
+  retainBotvisEventStream,
   selectBotvisBot,
   selectBotvisConversation,
   setBotvisChatReturnTarget,
   setBotvisDraftConversation,
   setBotvisWorkspaceMode,
   subscribeBotvisRefresh,
+  subscribeBotvisStore,
   syncBotvisBots,
   useBotvisApi,
   useBotvisEnvironmentId,
@@ -206,6 +208,7 @@ interface BotvisSharedSnapshot {
   readonly managedProjectIdsByBot: Readonly<Record<string, ReadonlySet<string>>>;
   readonly schedulesByBot: Readonly<Record<string, ReadonlyArray<Schedule>>>;
   readonly loaded: boolean;
+  readonly syncedRefreshVersion: number;
 }
 
 const EMPTY_SNAPSHOT: BotvisSharedSnapshot = {
@@ -215,11 +218,16 @@ const EMPTY_SNAPSHOT: BotvisSharedSnapshot = {
   managedProjectIdsByBot: {},
   schedulesByBot: {},
   loaded: false,
+  syncedRefreshVersion: -1,
 };
 
 const sharedSnapshotByEnvKey = new Map<string, BotvisSharedSnapshot>();
 const snapshotListeners = new Set<() => void>();
-const inFlightSnapshotSyncByEnvKey = new Map<string, Promise<void>>();
+const inFlightSnapshotSyncByEnvKey = new Map<
+  string,
+  { readonly refreshVersion: number; readonly request: Promise<void> }
+>();
+const snapshotRequestSeqByEnvKey = new Map<string, number>();
 const inFlightManagedBotProjects = new Map<string, Promise<void>>();
 const inFlightBotSchedules = new Map<string, Promise<void>>();
 let cachedRecipientLocale: BotvisLocale = normalizeBotvisLocale(
@@ -239,6 +247,57 @@ function notifySnapshotListeners(): void {
     listener();
   }
 }
+
+function sameBotRosterMetadata(
+  left: ReadonlyArray<BotRosterItem>,
+  right: ReadonlyArray<BotRosterItem>,
+): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    const a = left[i]!;
+    const b = right[i]!;
+    if (
+      a.id !== b.id ||
+      a.name !== b.name ||
+      a.enabled !== b.enabled ||
+      a.avatar !== b.avatar ||
+      a.updatedAt !== b.updatedAt ||
+      a.lastMessageAt !== b.lastMessageAt
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function mirrorStoreBotsIntoSharedSnapshot(): void {
+  const store = getBotvisStoreSnapshot();
+  if (!store.botsLoaded) return;
+  const envKey = store.activeEnvironmentId ? String(store.activeEnvironmentId) : "";
+  const latest = getSharedSnapshotForEnvKey(envKey);
+  if (sameBotRosterMetadata(latest.bots, store.bots)) return;
+  sharedSnapshotByEnvKey.set(envKey, {
+    ...latest,
+    bots: store.bots,
+  });
+  notifySnapshotListeners();
+}
+
+let lastMirroredStoreBots: ReadonlyArray<BotRosterItem> | null = null;
+let lastMirroredStoreEnvId: EnvironmentId | null = null;
+subscribeBotvisStore(() => {
+  const store = getBotvisStoreSnapshot();
+  if (
+    !store.botsLoaded ||
+    (store.bots === lastMirroredStoreBots && store.activeEnvironmentId === lastMirroredStoreEnvId)
+  ) {
+    return;
+  }
+  lastMirroredStoreBots = store.bots;
+  lastMirroredStoreEnvId = store.activeEnvironmentId;
+  mirrorStoreBotsIntoSharedSnapshot();
+});
 
 function subscribeSharedSnapshot(listener: () => void): () => void {
   snapshotListeners.add(listener);
@@ -266,13 +325,22 @@ export async function ensureBotvisSnapshotSynced(
 ): Promise<void> {
   const environmentId = resolveSnapshotEnvironmentId(options?.environmentId);
   const envKey = environmentId ?? "";
+  const targetRefreshVersion = getBotvisRefreshVersion(environmentId);
   const current = getSharedSnapshotForEnvKey(envKey);
-  if (current.loaded && !options?.force) return;
-  const existingInFlight = inFlightSnapshotSyncByEnvKey.get(envKey);
-  if (existingInFlight && !options?.force) {
-    await existingInFlight;
+  if (current.loaded && current.syncedRefreshVersion === targetRefreshVersion && !options?.force) {
     return;
   }
+  const existingInFlight = inFlightSnapshotSyncByEnvKey.get(envKey);
+  if (
+    existingInFlight &&
+    !options?.force &&
+    existingInFlight.refreshVersion === targetRefreshVersion
+  ) {
+    await existingInFlight.request;
+    return;
+  }
+  const seq = (snapshotRequestSeqByEnvKey.get(envKey) ?? 0) + 1;
+  snapshotRequestSeqByEnvKey.set(envKey, seq);
   const run = (async () => {
     try {
       const [bots, projects, schedules] = await Promise.all([
@@ -280,6 +348,7 @@ export async function ensureBotvisSnapshotSynced(
         readWorkspaceProjects(api, environmentId).catch(() => null),
         readWorkspaceSchedules(api, environmentId).catch(() => null),
       ]);
+      if (seq !== snapshotRequestSeqByEnvKey.get(envKey)) return;
       if (bots === null && projects === null && schedules === null) return;
       const latest = getSharedSnapshotForEnvKey(envKey);
       sharedSnapshotByEnvKey.set(envKey, {
@@ -288,6 +357,7 @@ export async function ensureBotvisSnapshotSynced(
         projects: projects ?? latest.projects,
         schedules: schedules ?? latest.schedules,
         loaded: true,
+        syncedRefreshVersion: targetRefreshVersion,
       });
       if (bots !== null && environmentId === resolveSnapshotEnvironmentId()) {
         syncBotvisBots(bots);
@@ -297,11 +367,11 @@ export async function ensureBotvisSnapshotSynced(
       // Leave snapshot intact on transient errors.
     }
   })().finally(() => {
-    if (inFlightSnapshotSyncByEnvKey.get(envKey) === run) {
+    if (inFlightSnapshotSyncByEnvKey.get(envKey)?.request === run) {
       inFlightSnapshotSyncByEnvKey.delete(envKey);
     }
   });
-  inFlightSnapshotSyncByEnvKey.set(envKey, run);
+  inFlightSnapshotSyncByEnvKey.set(envKey, { refreshVersion: targetRefreshVersion, request: run });
   await run;
 }
 
@@ -534,8 +604,12 @@ export function subscribeBotvisComposerRecipients(
   onChange: () => void,
 ): () => void {
   const envKey = String(environmentId);
+  mirrorStoreBotsIntoSharedSnapshot();
   void ensureBotvisSnapshotSynced(getBotvisApiForEnvironment(environmentId), { environmentId });
 
+  const preparedBaseUrl = readPreparedConnection(environmentId)?.httpBaseUrl ?? null;
+  const releaseStream =
+    preparedBaseUrl !== null ? retainBotvisEventStream(environmentId, preparedBaseUrl) : null;
   const stopSnapshot = subscribeSharedSnapshot(onChange);
   const stopContext = subscribeThreadContextStore(makeThreadLatestKey("", environmentId), onChange);
   const stopRefresh = subscribeBotvisRefresh(() => {
@@ -555,6 +629,7 @@ export function subscribeBotvisComposerRecipients(
     stopSnapshot();
     stopContext();
     stopRefresh();
+    releaseStream?.();
   };
 }
 
@@ -634,7 +709,10 @@ export function botvisComposerRecipients(
   const envKey = String(context.environmentId);
   const api = getBotvisApiForEnvironment(context.environmentId);
   const snapshot = getSharedSnapshotForEnvKey(envKey);
-  if (!snapshot.loaded) {
+  if (
+    !snapshot.loaded ||
+    snapshot.syncedRefreshVersion !== getBotvisRefreshVersion(context.environmentId)
+  ) {
     void ensureBotvisSnapshotSynced(api, { environmentId: context.environmentId });
   }
 
