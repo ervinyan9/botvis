@@ -19,6 +19,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -42,6 +43,7 @@ import {
   antigravityAuthUsesBrowser,
   buildAntigravityAcpSpawnInput,
   inspectAntigravityStoredAuth,
+  isAntigravityNoBrowserAuthError,
   isAntigravitySignInRequiredError,
   prepareAntigravityProfile,
   resolveAntigravityInstanceDirectories,
@@ -92,6 +94,11 @@ const isAcpErrorDetails = Schema.is(Schema.Struct({ details: Schema.String }));
 const REFRESH_FAILED =
   "Could not refresh Antigravity models. The previous model list is unchanged.";
 const PYTHON_SOCKS_REQUIRED = "python-socks is required to use a SOCKS proxy";
+// When `agy` hits a transient proxy/network error while refreshing an expired access token, it
+// falls back to interactive browser login, hits the synthetic `SSH_CONNECTION` env var, and
+// replies with `-32603: No browser is available here...`. Retrying `authenticate` on the live
+// process recovers without respawning the CLI or clearing persisted account metadata.
+const ANTIGRAVITY_TRANSIENT_AUTH_RETRY_DELAYS = ["1500 millis", "3000 millis"] as const;
 
 // Keep upstream diagnostics in cause; only recognized, fixed text reaches clients.
 function refreshFailureDetail(cause: unknown) {
@@ -345,6 +352,46 @@ export const AntigravityDriver: ProviderDriver<
         }
         return yield* runtime.start();
       });
+      const startWithTransientAuthRetry = Effect.fn(
+        "AntigravityDriver.startWithTransientAuthRetry",
+      )(function* () {
+        for (let attempt = 0; ; attempt += 1) {
+          const result = yield* Effect.result(startCompatible());
+          if (Result.isSuccess(result)) {
+            return result.success;
+          }
+          const cause = result.failure;
+          const retryDelay = ANTIGRAVITY_TRANSIENT_AUTH_RETRY_DELAYS[attempt];
+          if (
+            retryDelay === undefined ||
+            runtimeInput.onAuthorizationUrl !== undefined ||
+            !isAntigravityNoBrowserAuthError(cause)
+          ) {
+            return yield* cause;
+          }
+          const storedAuth = yield* inspectAntigravityStoredAuth({
+            profileDirectory,
+            authMethod: auth.authMethod,
+            allowKeyringState: isDefaultUserGeminiHome,
+          }).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+          );
+          if (storedAuth?.authenticated !== true) {
+            return yield* cause;
+          }
+          yield* Effect.logWarning(
+            "Antigravity authenticate failed with a no-browser error despite persisted OAuth credentials; retrying.",
+            {
+              instanceId,
+              attempt: attempt + 1,
+              maxRetries: ANTIGRAVITY_TRANSIENT_AUTH_RETRY_DELAYS.length,
+              retryDelay,
+            },
+          );
+          yield* Effect.sleep(retryDelay);
+        }
+      });
       return {
         ...runtime,
         setMode: (modeId: string) =>
@@ -354,7 +401,7 @@ export const AntigravityDriver: ProviderDriver<
             ),
           ),
         start: () =>
-          startCompatible().pipe(
+          startWithTransientAuthRetry().pipe(
             Effect.tapError((cause): Effect.Effect<void> =>
               runtimeInput.onAuthorizationUrl === undefined &&
               isAntigravitySignInRequiredError(cause)
