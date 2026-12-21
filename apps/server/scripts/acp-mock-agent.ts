@@ -109,6 +109,10 @@ const advertisedAuthMethodId = process.env.T3_ACP_AUTH_METHOD_ID?.trim();
 const initializeAuthMethodId =
   advertisedAuthMethodId ?? (supportsSessionLifecycle ? "test" : undefined);
 const requiresAuthentication = process.env.T3_ACP_REQUIRE_AUTH === "1";
+const authNoBrowserFailures = Math.max(
+  0,
+  Number(process.env.T3_ACP_AUTH_NO_BROWSER_FAILURES ?? "0"),
+);
 const permissionOptionIds = {
   allowOnce: "allow-once",
   allowAlways: "allow-always",
@@ -128,6 +132,7 @@ let currentContext = "272k";
 let currentFast = false;
 let currentAgent = "";
 let authenticated = !requiresAuthentication;
+let authAttempts = 0;
 let promptCount = 0;
 const cancelledSessions = new Set<string>();
 const sessionsLoading = new Set<string>();
@@ -586,6 +591,12 @@ const program = Effect.gen(function* () {
   // Antigravity requires GEMINI_API_KEY for API key authentication.
   yield* agent.handleAuthenticate((request) =>
     Effect.gen(function* () {
+      authAttempts += 1;
+      if (authAttempts <= authNoBrowserFailures) {
+        return yield* AcpError.AcpRequestError.internalError(
+          "No browser is available here (this is a remote (SSH) session, so the browser's sign-in redirect can't reach this machine). Run `agy acp --login` in a terminal on this machine (personal Google accounts), then retry; or use a Gemini API key or Gemini Enterprise Agent Platform.",
+        );
+      }
       if (antigravityProfile) {
         if (
           request.methodId !== "oauth-personal" &&

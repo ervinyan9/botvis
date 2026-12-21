@@ -27,6 +27,7 @@ import {
   type AntigravityAuthConfig,
   type AntigravityProfile,
   buildAntigravityAcpSpawnInput,
+  isAntigravityNoBrowserAuthError,
   isAntigravitySignInRequiredError,
   makeAntigravityStderrHandler,
   makeAntigravityStdoutTransform,
@@ -327,23 +328,28 @@ describe("Antigravity code sign-in", () => {
 
 describe("Antigravity sign-in errors", () => {
   it("recognizes native auth-required errors and the blocked-login transport error", () => {
-    expect(isAntigravitySignInRequiredError(AcpErrors.AcpRequestError.authRequired())).toBe(true);
+    const noBrowserDisplayError = AcpErrors.AcpRequestError.internalError(
+      "No browser is available here (no graphical display is available to open a browser). Run `agy acp --login` in a terminal on this machine, then retry; or use a Gemini API key.",
+    );
+    const noBrowserSshError = AcpErrors.AcpRequestError.internalError(
+      "No browser is available here (this is a remote (SSH) session, so the browser's sign-in redirect can't reach this machine). Run `agy acp --login` in a terminal on this machine (personal Google accounts), then retry; or use a Gemini API key or Gemini Enterprise Agent Platform.",
+    );
+    const authRequiredError = AcpErrors.AcpRequestError.authRequired();
+    const transportSignInError = new AcpErrors.AcpTransportError({
+      detail: ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE,
+      cause: undefined,
+    });
+
+    expect(isAntigravityNoBrowserAuthError(noBrowserDisplayError)).toBe(true);
+    expect(isAntigravityNoBrowserAuthError(noBrowserSshError)).toBe(true);
+    expect(isAntigravityNoBrowserAuthError(authRequiredError)).toBe(false);
+    expect(isAntigravityNoBrowserAuthError(transportSignInError)).toBe(false);
+
+    expect(isAntigravitySignInRequiredError(authRequiredError)).toBe(true);
     // The 1.5 CLI's `authenticate` answer when it has no sign-in and no display to open a browser on.
-    expect(
-      isAntigravitySignInRequiredError(
-        AcpErrors.AcpRequestError.internalError(
-          "No browser is available here (no graphical display is available to open a browser). Run `agy acp --login` in a terminal on this machine, then retry; or use a Gemini API key.",
-        ),
-      ),
-    ).toBe(true);
-    expect(
-      isAntigravitySignInRequiredError(
-        new AcpErrors.AcpTransportError({
-          detail: ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE,
-          cause: undefined,
-        }),
-      ),
-    ).toBe(true);
+    expect(isAntigravitySignInRequiredError(noBrowserDisplayError)).toBe(true);
+    expect(isAntigravitySignInRequiredError(noBrowserSshError)).toBe(true);
+    expect(isAntigravitySignInRequiredError(transportSignInError)).toBe(true);
   });
 
   it("does not treat other failures or arbitrary text as missing authentication", () => {
@@ -355,7 +361,10 @@ describe("Antigravity sign-in errors", () => {
       ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE,
       undefined,
     ];
-    for (const error of otherErrors) expect(isAntigravitySignInRequiredError(error)).toBe(false);
+    for (const error of otherErrors) {
+      expect(isAntigravityNoBrowserAuthError(error)).toBe(false);
+      expect(isAntigravitySignInRequiredError(error)).toBe(false);
+    }
   });
 });
 

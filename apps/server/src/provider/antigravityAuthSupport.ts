@@ -167,14 +167,23 @@ function authSupportError(detail: string) {
   return new AcpErrors.AcpTransportError({ detail, cause: undefined });
 }
 
-// The 1.5 CLI answers `authenticate` with this internal error when it has no sign-in and no display.
+// The 1.5+ CLI answers `authenticate` with this internal error both when it has no sign-in and no
+// display, and when a transient network error breaks OAuth token refresh and it falls back to
+// browser re-authentication under the synthetic SSH_CONNECTION environment.
 const NATIVE_CLI_NO_BROWSER_PREFIX = "No browser is available here";
+
+export function isAntigravityNoBrowserAuthError(error: unknown): boolean {
+  return (
+    isAcpRequestError(error) &&
+    error.code === -32603 &&
+    error.errorMessage.startsWith(NATIVE_CLI_NO_BROWSER_PREFIX)
+  );
+}
 
 export function isAntigravitySignInRequiredError(error: unknown): boolean {
   return (
-    (isAcpRequestError(error) &&
-      (error.code === -32000 ||
-        (error.code === -32603 && error.errorMessage.startsWith(NATIVE_CLI_NO_BROWSER_PREFIX)))) ||
+    (isAcpRequestError(error) && error.code === -32000) ||
+    isAntigravityNoBrowserAuthError(error) ||
     (isAcpTransportError(error) && error.detail === ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE)
   );
 }

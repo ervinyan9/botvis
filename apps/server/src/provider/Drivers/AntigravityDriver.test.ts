@@ -20,6 +20,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as TestClock from "effect/testing/TestClock";
 import { HttpClient } from "effect/http";
 
 import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
@@ -92,6 +93,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     name: string,
     options: {
       readonly loginRequired?: boolean;
+      readonly authNoBrowserFailures?: number;
       /** `data` of the agent's "Internal error" response to `session/new`. */
       readonly newSessionErrorData?: unknown;
       readonly initialMode?: string;
@@ -114,6 +116,11 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
         ...(options.loginRequired
           ? [`printf '%s\\n' ${shellQuote(ANTIGRAVITY_AUTH_STDOUT_PREFIX + authorizationUrl)}`]
           : []),
+        ...(options.authNoBrowserFailures === undefined
+          ? []
+          : [
+              `export T3_ACP_AUTH_NO_BROWSER_FAILURES=${shellQuote(String(options.authNoBrowserFailures))}`,
+            ]),
         ...(options.newSessionErrorData === undefined
           ? []
           : [
@@ -736,6 +743,186 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         );
         expect(yield* fs.exists(directories.runtimeTemp)).toBe(false);
         expect(yield* fs.exists(legacyRoot)).toBe(false);
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "retries transient no-browser authenticate errors when persisted OAuth credentials exist",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness();
+        yield* h.refresh();
+
+        const acpDir = h.path.join(h.profileDirectory, "antigravity-acp");
+        yield* h.fs.makeDirectory(acpDir, { recursive: true });
+        yield* h.fs.writeFileString(
+          h.path.join(acpDir, "antigravity-oauth-token"),
+          JSON.stringify({
+            auth_method: "consumer",
+            id_token_email: "persisted@example.com",
+            token: { refresh_token: "fixture-refresh-token" },
+          }),
+        );
+
+        const requestsBefore = (yield* h.readRequests).length;
+        const flaky = yield* h.makeExecutable("runtime flaky-auth", { authNoBrowserFailures: 2 });
+        h.controls.selected = flaky;
+
+        const threadId = ThreadId.make("thread-antigravity-auth-retry");
+        const modelSelection = { instanceId: h.instance.instanceId, model: "gemini-test-low" };
+
+        yield* TestClock.withLive(
+          Effect.scoped(
+            Effect.gen(function* () {
+              const workspace = yield* h.fs.makeTempDirectoryScoped({
+                prefix: "t3-ag-auth-retry-",
+              });
+              const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+                runtimeMode: "approval-required",
+                interactionMode: "default",
+                cwd: workspace,
+              });
+              const session = yield* h.instance.orchestrationAdapter.openSession({
+                threadId,
+                providerSessionId: ProviderSessionId.make("provider-session-auth-retry"),
+                modelSelection,
+                runtimePolicy,
+              });
+              yield* session.ensureThread({ threadId, modelSelection, runtimePolicy });
+            }),
+          ),
+        );
+
+        const sessionRequests = (yield* h.readRequests)
+          .slice(requestsBefore)
+          .map((request) => request.method);
+        expect(sessionRequests).toEqual([
+          "initialize",
+          "auth/login",
+          "auth/login",
+          "auth/login",
+          "session/new",
+          "session/close",
+        ]);
+        const flakyLaunches = h.launches.filter(
+          (launch) => launch.command === flaky.executablePath && launch.args[0] === "acp",
+        );
+        expect(flakyLaunches).toHaveLength(1);
+        const snapshot = yield* h.instance.snapshot.getSnapshot;
+        expect(snapshot.auth.status).toBe("authenticated");
+        expect(snapshot.models.map((model) => model.slug)).toEqual([
+          "gemini-test-low",
+          "gemini-test-high",
+        ]);
+        yield* flakyLaunches[0]!.handle.exitCode.pipe(Effect.ignore);
+        expect(yield* flakyLaunches[0]!.handle.isRunning).toBe(false);
+        if (flakyLaunches[0]!.tempDirectory) {
+          expect(yield* h.fs.exists(flakyLaunches[0]!.tempDirectory)).toBe(false);
+        }
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "marks sign-in required after exhausting retries on persistent no-browser errors",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness();
+        yield* h.refresh();
+
+        const acpDir = h.path.join(h.profileDirectory, "antigravity-acp");
+        yield* h.fs.makeDirectory(acpDir, { recursive: true });
+        yield* h.fs.writeFileString(
+          h.path.join(acpDir, "antigravity-oauth-token"),
+          JSON.stringify({
+            auth_method: "consumer",
+            id_token_email: "revoked@example.com",
+            token: { refresh_token: "revoked-refresh-token" },
+          }),
+        );
+
+        const requestsBefore = (yield* h.readRequests).length;
+        h.controls.selected = yield* h.makeExecutable("runtime revoked-auth", {
+          authNoBrowserFailures: 3,
+        });
+
+        const threadId = ThreadId.make("thread-antigravity-auth-revoked");
+        const modelSelection = { instanceId: h.instance.instanceId, model: "gemini-test-low" };
+
+        const error = yield* TestClock.withLive(
+          Effect.scoped(
+            Effect.gen(function* () {
+              const workspace = yield* h.fs.makeTempDirectoryScoped({
+                prefix: "t3-ag-auth-revoked-",
+              });
+              const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+                runtimeMode: "approval-required",
+                interactionMode: "default",
+                cwd: workspace,
+              });
+              return yield* h.instance.orchestrationAdapter.openSession({
+                threadId,
+                providerSessionId: ProviderSessionId.make("provider-session-auth-revoked"),
+                modelSelection,
+                runtimePolicy,
+              });
+            }),
+          ),
+        ).pipe(Effect.flip);
+
+        expect(error._tag).toBe("ProviderAdapterOpenSessionError");
+        expect(error._tag === "ProviderAdapterOpenSessionError" && error.requiresSignIn).toBe(true);
+        const sessionRequests = (yield* h.readRequests)
+          .slice(requestsBefore)
+          .map((request) => request.method);
+        expect(sessionRequests).toEqual(["initialize", "auth/login", "auth/login", "auth/login"]);
+        const snapshot = yield* h.instance.snapshot.getSnapshot;
+        expect(snapshot.auth.status).toBe("unauthenticated");
+        expect(snapshot.models).toEqual([]);
+        yield* h.assertClosed;
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "fails immediately without retrying no-browser errors when no OAuth credentials are stored",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness();
+        yield* h.refresh();
+
+        const requestsBefore = (yield* h.readRequests).length;
+        h.controls.selected = yield* h.makeExecutable("runtime unauthenticated-no-browser", {
+          authNoBrowserFailures: 1,
+        });
+
+        const threadId = ThreadId.make("thread-antigravity-auth-none");
+        const modelSelection = { instanceId: h.instance.instanceId, model: "gemini-test-low" };
+
+        const error = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const workspace = yield* h.fs.makeTempDirectoryScoped({ prefix: "t3-ag-auth-none-" });
+            const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+              runtimeMode: "approval-required",
+              interactionMode: "default",
+              cwd: workspace,
+            });
+            return yield* h.instance.orchestrationAdapter.openSession({
+              threadId,
+              providerSessionId: ProviderSessionId.make("provider-session-auth-none"),
+              modelSelection,
+              runtimePolicy,
+            });
+          }),
+        ).pipe(Effect.flip);
+
+        expect(error._tag).toBe("ProviderAdapterOpenSessionError");
+        expect(error._tag === "ProviderAdapterOpenSessionError" && error.requiresSignIn).toBe(true);
+        const sessionRequests = (yield* h.readRequests)
+          .slice(requestsBefore)
+          .map((request) => request.method);
+        expect(sessionRequests).toEqual(["initialize", "auth/login"]);
+        const snapshot = yield* h.instance.snapshot.getSnapshot;
+        expect(snapshot.auth.status).toBe("unauthenticated");
+        yield* h.assertClosed;
       }),
   );
 });
