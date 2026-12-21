@@ -285,17 +285,7 @@ export function useAllUnifiedSessions(source: "sidebar" | "dialog") {
       if (item.taskRun) {
         const run = item.taskRun;
         if (source === "dialog") setSidebarViewMode("tasks");
-        if (run.threadId && run.environmentId) {
-          void navigate({
-            to: "/$environmentId/$threadId",
-            params: {
-              environmentId: run.environmentId as EnvironmentId,
-              threadId: ThreadId.make(run.threadId),
-            },
-          });
-          return;
-        }
-        if (run.occurrenceId) {
+        if (run.source === "botvis" && run.occurrenceId) {
           try {
             const ensured = await api.ensureScheduleOccurrenceSession(run.occurrenceId);
             if (request !== selection.current) return;
@@ -313,6 +303,16 @@ export function useAllUnifiedSessions(source: "sidebar" | "dialog") {
           } catch {
             if (request !== selection.current) return;
           }
+        }
+        if (run.threadId && run.environmentId) {
+          void navigate({
+            to: "/$environmentId/$threadId",
+            params: {
+              environmentId: run.environmentId as EnvironmentId,
+              threadId: ThreadId.make(run.threadId),
+            },
+          });
+          return;
         }
         if (run.source === "host" && run.environmentId) {
           openBotvisHostScheduleDrawer(run.scheduleId, run.environmentId);

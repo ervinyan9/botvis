@@ -1247,3 +1247,76 @@ it.effect("catches up after startup without polling after success", () =>
     assert.equal(publications[1]?.state?.threadId, THREAD_ID);
   }),
 );
+
+it.effect(
+  "suppresses silent schedule thread running and completion while still alerting approval, failure, and un-silenced reports",
+  () =>
+    Effect.gen(function* () {
+      let silent = true;
+      let current = shell({ status: "running" });
+      const { relay, publications } = yield* makeTestRelay({
+        readShell: () => Effect.succeed(current),
+      });
+      yield* relay.registerSilentThreadChecker?.((id) => silent && id === THREAD_ID) ?? Effect.void;
+
+      // Silent running & completed runs emit zero relay notifications.
+      yield* relay.publishThread(THREAD_ID);
+      current = shell({
+        status: "completed",
+        latestRunCompletedAt: DateTime.makeUnsafe("2026-09-04T12:00:05.000Z"),
+        updatedAt: DateTime.makeUnsafe("2026-09-04T12:00:05.000Z"),
+      });
+      yield* relay.publishThread(THREAD_ID);
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+      assert.equal(publications.length, 0);
+
+      // Approval requests override silence immediately; resolving silently clears the live card.
+      current = shell({
+        status: "running",
+        updatedAt: DateTime.makeUnsafe("2026-09-04T12:01:00.000Z"),
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("silent-approval"),
+          kind: "command",
+          createdAt: DateTime.makeUnsafe("2026-09-04T12:01:00.000Z"),
+        },
+      });
+      yield* relay.publishThread(THREAD_ID);
+      assert.equal(publications.length, 1);
+      assert.equal(publications[0]?.state?.phase, "waiting_for_approval");
+
+      current = shell({
+        status: "running",
+        updatedAt: DateTime.makeUnsafe("2026-09-04T12:01:10.000Z"),
+        pendingRuntimeRequest: null,
+      });
+      yield* relay.publishThread(THREAD_ID);
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+      assert.equal(publications.length, 2);
+      assert.isNull(publications[1]?.state);
+
+      // Failures always alert even while marked silent.
+      current = shell({
+        status: "failed",
+        latestRunCompletedAt: DateTime.makeUnsafe("2026-09-04T12:02:00.000Z"),
+        updatedAt: DateTime.makeUnsafe("2026-09-04T12:02:00.000Z"),
+      });
+      yield* relay.publishThread(THREAD_ID);
+      assert.equal(publications.length, 3);
+      assert.equal(publications[2]?.state?.phase, "failed");
+
+      // Un-silencing an on_report completion allows the completion notification through.
+      silent = false;
+      current = shell({
+        status: "completed",
+        latestRunCompletedAt: DateTime.makeUnsafe("2026-09-04T12:03:00.000Z"),
+        updatedAt: DateTime.makeUnsafe("2026-09-04T12:03:00.000Z"),
+      });
+      yield* relay.publishThread(THREAD_ID);
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+      assert.equal(publications.length, 4);
+      assert.equal(publications[3]?.state?.phase, "completed");
+    }),
+);

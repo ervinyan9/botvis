@@ -353,6 +353,8 @@ export function resolveScheduleRuntimeMode(
 export interface BotvisChatTurnOutcome {
   readonly status: "completed" | "failed" | "cancelled";
   readonly text: string;
+  readonly finalMessageText?: string | undefined;
+  readonly hasInteractiveCard?: boolean | undefined;
   readonly error?: string | undefined;
 }
 
@@ -1360,15 +1362,46 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
       content: completion.finalContent,
       metadata: completion.completionMetadata,
     });
+    const lastAssistantText =
+      runMessages.at(-1)?.text ?? (lastStreamedText || fallbackAssistant?.text || "");
+    const hasInteractiveCard = Boolean(
+      completion.completionMetadata.choiceCard ||
+      completion.completionMetadata.projectAction ||
+      completion.completionMetadata.quickCommandProposal ||
+      completion.completionMetadata.proposedPlanMarkdown,
+    );
+    const finalMessageText =
+      runMessages.length > 1
+        ? lastAssistantText
+        : hasInteractiveCard && !completion.finalContent.trim()
+          ? lastAssistantText
+          : completion.finalContent;
     const runFailedOrInterrupted =
       finalRun?.status === "failed" || finalRun?.status === "interrupted";
     const runCancelled = finalRun?.status === "cancelled";
     yield* notifyOutcome(
       runCancelled
-        ? { status: "cancelled", text: completion.finalContent, error: "cancelled" }
+        ? {
+            status: "cancelled",
+            text: completion.finalContent,
+            finalMessageText,
+            hasInteractiveCard,
+            error: "cancelled",
+          }
         : runFailedOrInterrupted
-          ? { status: "failed", text: completion.finalContent, error: finalRun.status }
-          : { status: "completed", text: completion.finalContent },
+          ? {
+              status: "failed",
+              text: completion.finalContent,
+              finalMessageText,
+              hasInteractiveCard,
+              error: finalRun.status,
+            }
+          : {
+              status: "completed",
+              text: completion.finalContent,
+              finalMessageText,
+              hasInteractiveCard,
+            },
     );
   }).pipe(
     Effect.catch((cause) =>
@@ -4360,7 +4393,8 @@ type AutomationRun = Pick<
   "id" | "resolvedProjectIds" | "contextSummary" | "scheduledAt"
 >;
 
-const SILENT_SCHEDULE_REPLY_RE = /^\[?(?:SILENT|NO_REPORT|NO_REPLY)\]?[.!。！\s]*$/i;
+const SILENT_SCHEDULE_REPLY_RE =
+  /^(?:[`*_]{1,3})?\[?(?:SILENT|NO_REPORT|NO_REPLY)\]?(?:[`*_]{1,3})?[.!。！\s]*$/i;
 
 export function isSilentScheduleReply(text: string): boolean {
   const trimmed = text.trim();
@@ -4740,8 +4774,13 @@ export const launchBotvisScheduleOccurrence = Effect.fn(
   const finalizeScheduleOutcome = (outcome: BotvisChatTurnOutcome, usedFallback: boolean) => {
     try {
       activeScheduleTaskIds.delete(rootTask.id);
-      const rawSummary = outcome.text.trim().slice(0, 240);
-      const replyIsSilent = isSilentScheduleReply(outcome.text);
+      const silentCheckText = outcome.finalMessageText ?? outcome.text;
+      const replyIsSilent = !outcome.hasInteractiveCard && isSilentScheduleReply(silentCheckText);
+      const summarySource =
+        outcome.finalMessageText && !outcome.finalMessageText.includes("<<<BOTVIS_")
+          ? outcome.finalMessageText
+          : outcome.text;
+      const rawSummary = summarySource.trim().slice(0, 240);
       const summary = replyIsSilent ? "" : rawSummary;
       if (outcome.status === "completed") {
         const shouldRemainSilent =

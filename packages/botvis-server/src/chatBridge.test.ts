@@ -4490,9 +4490,13 @@ describe("Botvis chatBridge", () => {
     expect(isSilentScheduleReply("")).toBe(true);
     expect(isSilentScheduleReply("   \n\t ")).toBe(true);
     expect(isSilentScheduleReply("[SILENT]")).toBe(true);
+    expect(isSilentScheduleReply("\n\n[SILENT]\n")).toBe(true);
+    expect(isSilentScheduleReply("`[SILENT]`")).toBe(true);
+    expect(isSilentScheduleReply("**[SILENT]**")).toBe(true);
     expect(isSilentScheduleReply("NO_REPORT.")).toBe(true);
     expect(isSilentScheduleReply("[no_reply]")).toBe(true);
     expect(isSilentScheduleReply("Disk usage at 94% on srv-3")).toBe(false);
+    expect(isSilentScheduleReply("Alert: [SILENT]")).toBe(false);
   });
 
   it.effect(
@@ -4542,8 +4546,15 @@ describe("Botvis chatBridge", () => {
               }),
           });
 
-          const runCase = (scheduledAt: string, runIdStr: string, assistantText: string) =>
+          const runCase = (
+            scheduledAt: string,
+            runIdStr: string,
+            assistantTexts: string | ReadonlyArray<string>,
+          ) =>
             Effect.gen(function* () {
+              const messagesText = Array.isArray(assistantTexts)
+                ? assistantTexts
+                : [assistantTexts];
               const triggered = cp.store.schedules.triggerSchedule(schedule.id, { scheduledAt });
               const rootTask = triggered.rootTask!;
               expect(triggered.occurrence.silent).toBe(true);
@@ -4580,15 +4591,13 @@ describe("Botvis chatBridge", () => {
                   }),
                 getThreadRecords: () =>
                   Effect.succeed({
-                    messages: [
-                      {
-                        id: MessageId.make(`msg:${runIdStr}`),
-                        role: "assistant",
-                        runId,
-                        text: assistantText,
-                        streaming: false,
-                      },
-                    ],
+                    messages: messagesText.map((text, idx) => ({
+                      id: MessageId.make(`msg:${runIdStr}:${idx}`),
+                      role: "assistant",
+                      runId,
+                      text,
+                      streaming: false,
+                    })),
                     runs: [{ id: runId, status: "completed" }],
                     turnItems: [],
                   } as never),
@@ -4615,18 +4624,29 @@ describe("Botvis chatBridge", () => {
           );
           expect(cp.store.inbox.listConversationMessages(mainConv.id)).toHaveLength(0);
 
-          // 2. Anomaly report un-silences the occurrence and posts an outcome reminder card.
-          const alertRun = yield* runCase(
-            "2026-12-17T10:05:00.000Z",
-            "run:silent-alert",
-            "Alert: srv-04 disk usage reached 94%.",
+          // 1b. Intermediate narration before final [SILENT] still stays silent.
+          const multiStepSilentRun = yield* runCase(
+            "2026-12-17T09:05:00.000Z",
+            "run:silent-multistep",
+            ["Testing is running in the background; waiting for completion.", "\n\n[SILENT]"],
           );
+          expect(
+            cp.store.schedules.getScheduleOccurrence(multiStepSilentRun.occurrenceId)?.silent,
+          ).toBe(true);
+          expect(cp.store.inbox.listConversationMessages(mainConv.id)).toHaveLength(0);
+
+          // 2. Anomaly report un-silences the occurrence and posts an outcome reminder card using the final message.
+          const alertRun = yield* runCase("2026-12-17T10:05:00.000Z", "run:silent-alert", [
+            "Checking servers in the background; waiting for completion.",
+            "Alert: srv-04 disk usage reached 94%.",
+          ]);
           expect(cp.store.schedules.getScheduleOccurrence(alertRun.occurrenceId)?.silent).toBe(
             false,
           );
           const mainMessages = cp.store.inbox.listConversationMessages(mainConv.id);
           expect(mainMessages).toHaveLength(1);
           expect(mainMessages[0]?.content).toContain("srv-04 disk usage reached 94%");
+          expect(mainMessages[0]?.content).not.toContain("Checking servers in the background");
         } finally {
           cp.close();
           NodeFS.rmSync(tmp, { recursive: true, force: true });

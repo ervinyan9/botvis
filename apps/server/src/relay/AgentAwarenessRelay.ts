@@ -63,6 +63,9 @@ export class AgentAwarenessRelay extends Context.Service<
     readonly drain: Effect.Effect<void>;
     readonly requestCatchUp: () => Effect.Effect<void>;
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
+    readonly registerSilentThreadChecker?: (
+      checker: (threadId: ThreadId) => boolean,
+    ) => Effect.Effect<void>;
   }
 >()("t3/relay/AgentAwarenessRelay") {}
 
@@ -497,6 +500,24 @@ export const make = Effect.gen(function* () {
   const cancelPublishRetries = Effect.suspend(() =>
     Effect.forEach([...publishRetries.keys()], cancelPublishRetry, { discard: true }),
   );
+  const silentThreadCheckers: Array<(threadId: ThreadId) => boolean> = [];
+  const isSilentThread = (threadId: ThreadId): boolean =>
+    silentThreadCheckers.some((check) => check(threadId));
+  const suppressSilentState = (
+    threadId: ThreadId,
+    state: RelayAgentActivityState | null,
+  ): RelayAgentActivityState | null => {
+    if (state === null) return null;
+    if (
+      state.phase === "waiting_for_approval" ||
+      state.phase === "waiting_for_input" ||
+      state.phase === "failed"
+    ) {
+      return state;
+    }
+    return isSilentThread(threadId) ? null : state;
+  };
+
   let schedulePublishRetry: (threadId: ThreadId) => Effect.Effect<void> = () => Effect.void;
   let enqueueTopLevelPublish: (threadId: ThreadId) => Effect.Effect<void> = () => Effect.void;
   const resetPublishedConnection = Effect.gen(function* () {
@@ -601,14 +622,22 @@ export const make = Effect.gen(function* () {
     const project = Option.isSome(thread)
       ? yield* projects.getById(thread.value.projectId)
       : Option.none<Project>();
-    const snapshot = resolveAgentAwarenessRelayPublishSnapshot({
+    const rawSnapshot = resolveAgentAwarenessRelayPublishSnapshot({
       environmentId,
       thread,
       project,
       pendingSubagentRequest: yield* currentSubagentRequestFor(threadId),
     });
-    const publishIdentity = agentAwarenessPublishIdentity(snapshot.state, snapshot.subagentWait);
+    const suppressedState = suppressSilentState(threadId, rawSnapshot.state);
+    const silenced = rawSnapshot.state !== null && suppressedState === null;
     const publishedStateByThread = yield* Ref.get(publishedStateByThreadRef);
+    if (silenced && !hasLivePublishedState(publishedStateByThread, threadId)) {
+      publishConfirmDeadlines.delete(threadId);
+      heldCompletions.delete(threadId);
+      return;
+    }
+    const snapshot = silenced ? { ...rawSnapshot, state: null } : rawSnapshot;
+    const publishIdentity = agentAwarenessPublishIdentity(snapshot.state, snapshot.subagentWait);
     if (
       (snapshot.state?.phase === "completed" || snapshot.state?.phase === "failed") &&
       !hasLivePublishedState(publishedStateByThread, threadId)
@@ -663,7 +692,7 @@ export const make = Effect.gen(function* () {
       });
       // Settled during the hold, not resumed: alert the current completion, then clear the card
       // on a new window. Only settlement may hide it; queued or silent runs also project to null.
-      const unsettled =
+      const rawUnsettled =
         snapshot.state === null &&
         heldCompletions.has(threadId) &&
         Option.isSome(thread) &&
@@ -674,6 +703,10 @@ export const make = Effect.gen(function* () {
               project,
               pendingSubagentRequest: null,
             })
+          : null;
+      const unsettled =
+        rawUnsettled !== null
+          ? { ...rawUnsettled, state: suppressSilentState(threadId, rawUnsettled.state) }
           : null;
       if (unsettled?.state?.phase === "completed") {
         const completion = unsettled.state;
@@ -1007,6 +1040,13 @@ export const make = Effect.gen(function* () {
       return Queue.offer(catchUpRequests, undefined).pipe(Effect.asVoid);
     }),
     start,
+    registerSilentThreadChecker: Effect.fn("AgentAwarenessRelay.registerSilentThreadChecker")(
+      function* (checker) {
+        yield* Effect.sync(() => {
+          silentThreadCheckers.push(checker);
+        });
+      },
+    ),
   });
 });
 

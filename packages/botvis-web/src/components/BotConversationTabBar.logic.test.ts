@@ -5,6 +5,7 @@ import type { BotSidebarStatusKind } from "./BotvisSidebarSection.logic.ts";
 import {
   computeConversationMenuBadgeCount,
   computeTabStripOverflow,
+  countViewportOverflowTabs,
   partitionHiddenConversationsForMenu,
   resolveHorizontalWheelDelta,
   selectAutoHiddenTabIds,
@@ -113,10 +114,50 @@ describe("BotConversationTabBar.logic", () => {
     ]);
     expect(
       computeConversationMenuBadgeCount({
-        openTabCount: 2,
+        autoHiddenTabCount: 2,
         priorityHiddenCount: result.priorityHiddenCount,
       }),
     ).toBe(3);
+    expect(
+      computeConversationMenuBadgeCount({
+        autoHiddenTabCount: 0,
+        overflowTabCount: 0,
+        priorityHiddenCount: 0,
+      }),
+    ).toBe(0);
+    expect(
+      computeConversationMenuBadgeCount({
+        autoHiddenTabCount: 2,
+        overflowTabCount: 1,
+        priorityHiddenCount: 0,
+      }),
+    ).toBe(3);
+  });
+
+  it("counts tabs clipped or scrolled outside the viewport", () => {
+    const bounds = [
+      { left: 0, right: 160 },
+      { left: 164, right: 324 },
+      { left: 328, right: 488 },
+      { left: 492, right: 652 },
+      { left: 656, right: 816 },
+    ];
+    expect(countViewportOverflowTabs({ tabBounds: bounds, scrollLeft: 0, clientWidth: 820 })).toBe(
+      0,
+    );
+    expect(countViewportOverflowTabs({ tabBounds: bounds, scrollLeft: 0, clientWidth: 500 })).toBe(
+      2,
+    );
+    expect(
+      countViewportOverflowTabs({ tabBounds: bounds, scrollLeft: 164, clientWidth: 500 }),
+    ).toBe(2);
+    expect(
+      countViewportOverflowTabs({
+        tabBounds: [{ left: 0, right: 200 }],
+        scrollLeft: 0,
+        clientWidth: 120,
+      }),
+    ).toBe(0);
   });
 
   it("shows more read/idle conversations when they occurred today (up to todayLimit) and hides older ones", () => {
@@ -199,6 +240,18 @@ describe("BotConversationTabBar.logic", () => {
         containerWidth: 700,
         newChatButtonWidth: 24,
         menuTriggerWidth: 42,
+        hasBaseHistoryEntries: true,
+      }),
+    ]).toEqual([]);
+
+    // Fits with compact history trigger (chevron-only, 24px) even when badge trigger (42px) would not.
+    expect([
+      ...selectAutoHiddenTabIds({
+        candidates,
+        containerWidth: 642,
+        newChatButtonWidth: 24,
+        menuTriggerWidth: 42,
+        baseHistoryMenuTriggerWidth: 24,
         hasBaseHistoryEntries: true,
       }),
     ]).toEqual([]);

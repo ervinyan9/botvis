@@ -16,6 +16,7 @@ import type { Conversation } from "@botvis/contracts";
 import { Button } from "~/components/ui/button";
 import { SlidingTabIndicator } from "~/components/ui/motion";
 import { Popover, PopoverClose, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { observeResize } from "~/lib/observeResize";
 
 import {
@@ -29,6 +30,7 @@ import { isActiveConversationStatus } from "./botLiveStatus.logic.ts";
 import {
   computeConversationMenuBadgeCount,
   computeTabStripOverflow,
+  countViewportOverflowTabs,
   MAX_MEASURED_IDLE_TABS,
   partitionHiddenConversationsForMenu,
   resolveHorizontalWheelDelta,
@@ -70,10 +72,15 @@ function ConversationTabStatusDot({
   );
 }
 
-const INITIAL_OVERFLOW: TabStripOverflowState = {
+interface TabStripLayoutOverflow extends TabStripOverflowState {
+  readonly scrolledOutTabCount: number;
+}
+
+const INITIAL_OVERFLOW: TabStripLayoutOverflow = {
   canScrollLeft: false,
   canScrollRight: false,
   isOverflowing: false,
+  scrolledOutTabCount: 0,
 };
 
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
@@ -131,11 +138,12 @@ export function BotConversationTabBar({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const measureRef = useRef<HTMLDivElement | null>(null);
   const measureMenuRef = useRef<HTMLSpanElement | null>(null);
+  const measureCompactMenuRef = useRef<HTMLSpanElement | null>(null);
   const newChatRef = useRef<HTMLButtonElement | null>(null);
   const availableRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const tablistRef = useRef<HTMLDivElement | null>(null);
-  const [overflow, setOverflow] = useState<TabStripOverflowState>(INITIAL_OVERFLOW);
+  const [overflow, setOverflow] = useState<TabStripLayoutOverflow>(INITIAL_OVERFLOW);
   const [autoHiddenIds, setAutoHiddenIds] = useState<ReadonlySet<string>>(EMPTY_STRING_SET);
 
   const resolveStatusLabel = (convStatus: BotSidebarStatusKind): string | null =>
@@ -218,12 +226,9 @@ export function BotConversationTabBar({
   const hasBaseHistoryEntries =
     hiddenConversations.length > 0 || archivedConversationCount > 0 || cappedIdleIds.size > 0;
 
-  let basePriorityHiddenCount = 0;
-  for (const conv of hiddenConversations) {
-    if ((conversationStatusById.get(conv.id) ?? "idle") !== "idle") {
-      basePriorityHiddenCount += 1;
-    }
-  }
+  const basePriorityHiddenCount = hiddenConversations.filter(
+    (conv) => (conversationStatusById.get(conv.id) ?? "idle") !== "idle",
+  ).length;
 
   const syncTabFit = useCallback(() => {
     const root = rootRef.current;
@@ -236,6 +241,11 @@ export function BotConversationTabBar({
     const menuTriggerWidth = measureMenuRef.current
       ? Math.ceil(measureMenuRef.current.getBoundingClientRect().width)
       : 0;
+    const compactMenuTriggerWidth = measureCompactMenuRef.current
+      ? Math.ceil(measureCompactMenuRef.current.getBoundingClientRect().width)
+      : menuTriggerWidth;
+    const baseHistoryMenuTriggerWidth =
+      basePriorityHiddenCount > 0 ? menuTriggerWidth : compactMenuTriggerWidth;
 
     const widthById = new Map<string, number>();
     for (const node of measure.querySelectorAll<HTMLElement>("[data-measure-tab-id]")) {
@@ -257,6 +267,7 @@ export function BotConversationTabBar({
       containerWidth,
       newChatButtonWidth,
       menuTriggerWidth,
+      baseHistoryMenuTriggerWidth,
       hasBaseHistoryEntries,
     });
     for (const id of cappedIdleIds) {
@@ -264,7 +275,7 @@ export function BotConversationTabBar({
     }
 
     setAutoHiddenIds((prev) => (areStringSetsEqual(prev, nextHidden) ? prev : nextHidden));
-  }, [cappedIdleIds, hasBaseHistoryEntries, measuredTabs]);
+  }, [basePriorityHiddenCount, cappedIdleIds, hasBaseHistoryEntries, measuredTabs]);
 
   const effectiveAutoHiddenIds: ReadonlySet<string> =
     autoHiddenIds.size === 0 && cappedIdleIds.size === 0
@@ -343,12 +354,26 @@ export function BotConversationTabBar({
       availableWidth: hasHistoryEntries ? el.clientWidth : available.clientWidth,
       clientWidth: el.clientWidth,
     });
+    const scrolledOutTabCount = next.isOverflowing
+      ? countViewportOverflowTabs({
+          tabBounds: Array.from(
+            list.querySelectorAll<HTMLElement>("[data-conv-tab-item]"),
+            (node) => ({
+              left: node.offsetLeft,
+              right: node.offsetLeft + node.offsetWidth,
+            }),
+          ),
+          scrollLeft: el.scrollLeft,
+          clientWidth: el.clientWidth,
+        })
+      : 0;
     setOverflow((prev) =>
       prev.canScrollLeft === next.canScrollLeft &&
       prev.canScrollRight === next.canScrollRight &&
-      prev.isOverflowing === next.isOverflowing
+      prev.isOverflowing === next.isOverflowing &&
+      prev.scrolledOutTabCount === scrolledOutTabCount
         ? prev
-        : next,
+        : { ...next, scrolledOutTabCount },
     );
   }, [hasHistoryEntries]);
 
@@ -366,7 +391,7 @@ export function BotConversationTabBar({
   }, []);
 
   const menuMeasureBadgeCount = computeConversationMenuBadgeCount({
-    openTabCount: allTabs.length,
+    autoHiddenTabCount: Math.max(1, allTabs.length),
     priorityHiddenCount: basePriorityHiddenCount,
   });
 
@@ -419,7 +444,8 @@ export function BotConversationTabBar({
 
   const showConversationMenu = overflow.isOverflowing || hasHistoryEntries;
   const menuBadgeCount = computeConversationMenuBadgeCount({
-    openTabCount: tabs.length,
+    autoHiddenTabCount: effectiveAutoHiddenIds.size,
+    overflowTabCount: overflow.scrolledOutTabCount,
     priorityHiddenCount: partitionedHidden.priorityHiddenCount,
   });
   const historyTotalOverflow = partitionedHidden.overflowHiddenCount + archivedConversationCount;
@@ -462,6 +488,12 @@ export function BotConversationTabBar({
               <span className="inline-flex size-1.5 shrink-0 rounded-full" />
             ) : null}
           </span>
+          <span
+            ref={measureCompactMenuRef}
+            className="inline-flex h-7 shrink-0 items-center gap-1 border border-transparent px-[calc(--spacing(2)-1px)] text-sm font-medium sm:h-6 sm:text-xs"
+          >
+            <span className="size-3.5 shrink-0" />
+          </span>
         </div>
       </div>
 
@@ -482,6 +514,7 @@ export function BotConversationTabBar({
               {tabs.map((tab) => (
                 <div
                   key={tab.id}
+                  data-conv-tab-item=""
                   data-conversation-status={tab.status}
                   data-conv-tab={tab.active ? "active" : undefined}
                   className={`relative z-1 inline-flex max-w-[12.5rem] shrink-0 items-center rounded-md text-xs transition-colors ${
@@ -541,7 +574,9 @@ export function BotConversationTabBar({
                   aria-label={t("All conversation tabs", "全部会话标签")}
                 >
                   <ChevronDownIcon className="size-3.5" />
-                  <span className="tabular-nums">{menuBadgeCount}</span>
+                  {menuBadgeCount > 0 ? (
+                    <span className="tabular-nums">{menuBadgeCount}</span>
+                  ) : null}
                   {hasHiddenUnread ? (
                     <span
                       aria-hidden="true"
@@ -663,16 +698,23 @@ export function BotConversationTabBar({
         ) : null}
       </div>
 
-      <Button
-        ref={newChatRef}
-        size="icon-xs"
-        variant="ghost"
-        className="shrink-0 [-webkit-app-region:no-drag]"
-        aria-label={gt("New Chat")}
-        onClick={onOpenNewChat}
-      >
-        <PlusIcon className="size-3.5" />
-      </Button>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              ref={newChatRef}
+              size="icon-sm"
+              variant="outline"
+              className="h-8 w-9 shrink-0 rounded-lg border-primary/30 bg-primary/10 text-primary shadow-xs [--control-icon-color:currentColor] [-webkit-app-region:no-drag] sm:h-8 sm:w-9 [:hover,[data-pressed]]:border-primary/50 [:hover,[data-pressed]]:bg-primary/18 [:hover,[data-pressed]]:text-primary dark:border-primary/35 dark:bg-primary/15 dark:[:hover,[data-pressed]]:border-primary/55 dark:[:hover,[data-pressed]]:bg-primary/25"
+              aria-label={gt("New Chat")}
+              onClick={onOpenNewChat}
+            >
+              <PlusIcon className="size-4.5" strokeWidth={2.25} />
+            </Button>
+          }
+        />
+        <TooltipPopup side="bottom">{gt("New Chat")}</TooltipPopup>
+      </Tooltip>
     </div>
   );
 }

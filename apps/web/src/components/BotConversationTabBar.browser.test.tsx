@@ -85,6 +85,7 @@ it("keeps all eligible tabs visible when width permits and auto-hides oldest rea
 
   const menuButton = screen.getByRole("button", { name: "All conversation tabs" });
   await expect.element(menuButton).toBeVisible();
+  await expect.element(menuButton).toHaveTextContent("2");
   await userEvent.click(menuButton);
   await expect.element(page.getByRole("button", { name: "Older read discussion" })).toBeVisible();
   await expect.element(page.getByRole("button", { name: "Recent read discussion" })).toBeVisible();
@@ -117,6 +118,7 @@ it("keeps all eligible tabs visible when width permits and auto-hides oldest rea
   await expect
     .element(screen.getByRole("tab", { name: "二、关于“直接把 COS 创建到缓存目录”" }))
     .not.toBeInTheDocument();
+  await expect.element(menuButton).toHaveTextContent("3");
 
   // Widening back restores all auto-hidden tabs and drops the overflow menu.
   await screen.rerender(
@@ -133,4 +135,40 @@ it("keeps all eligible tabs visible when width permits and auto-hides oldest rea
   await expect
     .element(screen.getByRole("button", { name: "All conversation tabs" }))
     .not.toBeInTheDocument();
+
+  // When all open tabs fit and only read/idle history exists, show the history trigger without a count badge.
+  await screen.rerender(
+    <div style={{ width: "1100px", display: "flex" }}>
+      <BotConversationTabBar
+        {...baseProps}
+        hiddenConversations={[
+          makeConversation("conv-history-1", "Read history 1", "2026-12-15T08:00:00.000Z"),
+          makeConversation("conv-history-2", "Read history 2", "2026-12-15T09:00:00.000Z"),
+        ]}
+      />
+    </div>,
+  );
+
+  const historyOnlyMenuButton = screen.getByRole("button", { name: "All conversation tabs" });
+  await expect.element(historyOnlyMenuButton).toBeVisible();
+  await expect.element(historyOnlyMenuButton).toHaveTextContent("");
+
+  // When priority tabs themselves overflow the horizontal viewport, count the clipped/off-screen tabs.
+  await screen.rerender(
+    <div style={{ width: "460px", display: "flex" }}>
+      <BotConversationTabBar
+        {...baseProps}
+        conversationStatusById={
+          new Map<string, "unread">([
+            ["conv-old", "unread"],
+            ["conv-mid", "unread"],
+            ["conv-cos", "unread"],
+            ["conv-unread", "unread"],
+          ])
+        }
+      />
+    </div>,
+  );
+
+  await expect.element(historyOnlyMenuButton).toHaveTextContent("3");
 });

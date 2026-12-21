@@ -265,12 +265,46 @@ describe("buildAllBotSessionsModel", () => {
       processingItems: [initial[4]!],
       recentReadItems: [...model.recentReadItems, opened],
     };
-    expect(
-      resolveRecentSessionRows(
-        refreshed,
-        initial.map((row) => row.id),
-      ),
-    ).toEqual([initial[0], opened, initial[2], initial[4], incoming]);
+    // Current read row stays in place after clicking so the list doesn't jump.
+    const whileViewing = resolveRecentSessionRows(
+      refreshed,
+      initial.map((row) => row.id),
+    );
+    expect(whileViewing).toEqual([initial[0], opened, initial[2], initial[4], incoming]);
+
+    // After switching away from `opened`, it stays only while the pointer is still inside the list.
+    const leftOpened = { ...opened, isCurrent: false };
+    const afterSwitch = {
+      ...refreshed,
+      recentReadItems: [...model.recentReadItems, leftOpened],
+    };
+    const whileHovering = resolveRecentSessionRows(
+      afterSwitch,
+      whileViewing.map((row) => row.id),
+      { holdNonCurrentRead: true },
+    );
+    expect(whileHovering).toEqual([initial[0], leftOpened, initial[2], initial[4], incoming]);
+
+    // Once the pointer leaves (or switched from outside), the non-current read row auto-hides.
+    const afterPointerLeave = resolveRecentSessionRows(
+      afterSwitch,
+      whileHovering.map((row) => row.id),
+      { holdNonCurrentRead: false },
+    );
+    expect(afterPointerLeave).toEqual([initial[0], initial[2], initial[4], incoming]);
+
+    // If that hidden session changes status again (e.g. new reply arrives), it automatically reappears.
+    const reactivated = { ...leftOpened, status: "unread" as const, bucket: "unread" as const };
+    const reappeared = resolveRecentSessionRows(
+      {
+        ...afterSwitch,
+        unreadItems: [reactivated, ...afterSwitch.unreadItems],
+      },
+      afterPointerLeave.map((row) => row.id),
+      { holdNonCurrentRead: false },
+    );
+    expect(reappeared).toEqual([initial[0], initial[2], initial[4], incoming, reactivated]);
+
     expect(resolveRecentSessionRows(refreshed, [])).toEqual([
       ...refreshed.unreadItems,
       ...refreshed.processingItems,
@@ -566,7 +600,7 @@ describe("buildAllBotSessionsModel", () => {
     expect(pinnedStatus.fullLabel).toBe("2 条未读 · 1 个处理中");
   });
 
-  it("hides silent running and completed scheduled runs from All Sessions while surfacing failed runs", () => {
+  it("surfaces silent running scheduled runs while processing and hides silent completed runs", () => {
     const bot = makeBot("bot-ops", "服务器监控");
     const silentRunningConv = makeConversation(
       "conv_sched_task-silent-run",
@@ -649,9 +683,13 @@ describe("buildAllBotSessionsModel", () => {
       nowMs: NOW_MS,
     });
 
-    expect(model.items).toEqual([]);
     expect(model.unreadItems).toEqual([]);
-    expect(model.processingItems).toEqual([]);
+    expect(model.processingItems.map((item) => item.id)).toEqual([
+      "bot:conv_sched_task-silent-run",
+    ]);
+    expect(model.processingItems[0]?.sourceKind).toBe("schedule");
+    expect(model.processingItems[0]?.status).toBe("running");
+    expect(model.items.map((item) => item.id)).toEqual(["bot:conv_sched_task-silent-run"]);
   });
 
   it("surfaces conversations with pending confirmations as attention/needsConfirmation instead of unread", () => {

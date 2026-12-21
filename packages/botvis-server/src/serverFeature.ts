@@ -1,4 +1,5 @@
 import { BOTVIS_EXTENSION_OWNER_ID } from "@botvis/contracts";
+import { ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import {
@@ -8,6 +9,7 @@ import {
   ServerSettingsService,
   ThreadManagementService,
 } from "../../../apps/server/src/extensionApi.ts";
+import { AgentAwarenessRelay } from "../../../apps/server/src/relay/AgentAwarenessRelay.ts";
 import { ScheduledTaskService } from "../../../apps/server/src/scheduledTasks/ScheduledTaskService.ts";
 import { migrateAllChatsToGlobalMemory } from "./allChatsMemoryMigration.ts";
 import {
@@ -57,6 +59,39 @@ const BotvisHostThreadWatcherLive = Layer.effectDiscard(
         Effect.catchCause((cause) =>
           Effect.logWarning("Botvis allChats global memory migration failed", { cause }),
         ),
+      );
+    }
+    const awarenessRelay = yield* Effect.serviceOption(AgentAwarenessRelay);
+    if (awarenessRelay._tag === "Some" && awarenessRelay.value.registerSilentThreadChecker) {
+      yield* awarenessRelay.value.registerSilentThreadChecker((threadId) => {
+        const raw = String(threadId);
+        if (!raw.startsWith("botvis:conv:conv_sched_")) return false;
+        const convId = raw.slice("botvis:conv:".length).split(":")[0];
+        if (!convId) return false;
+        return cp.store.schedules.listSilentOccurrenceConversationIds().has(convId);
+      });
+      const publishRelay = awarenessRelay.value.publishThread;
+      const runFork = Effect.runForkWith(yield* Effect.context<never>());
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          cp.subscribe((event) => {
+            if (event.type !== "schedule.occurrence_updated") return;
+            const occ = (
+              event.payload as {
+                occurrence?: { id?: string; rootTaskId?: string; silent?: boolean };
+              }
+            )?.occurrence;
+            if (!occ || occ.silent) return;
+            const convId = occ.rootTaskId
+              ? `conv_sched_${occ.rootTaskId}`
+              : occ.id
+                ? `conv_sched_occ_${occ.id}`
+                : null;
+            if (!convId) return;
+            runFork(publishRelay(ThreadId.make(`botvis:conv:${convId}`)).pipe(Effect.ignore));
+          }),
+        ),
+        (unsubscribe) => Effect.sync(unsubscribe),
       );
     }
     const threads = yield* Effect.serviceOption(ThreadManagementService);

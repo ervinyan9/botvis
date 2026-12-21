@@ -24,7 +24,7 @@ import {
   resolveHostScheduledTaskAssociation,
   type HostScheduledTaskLike,
 } from "../scheduledTasksAdapter.ts";
-import { isThreadStatusRunning } from "./botLiveStatus.logic.ts";
+import { isThreadStatusRunning, isThreadStatusWaiting } from "./botLiveStatus.logic.ts";
 import { getBotvisScheduleAlertKey } from "./BotTaskStatusBar.logic.ts";
 
 export {
@@ -241,6 +241,7 @@ function resolveHostThreadOccurrenceStatus(
 ): ScheduleOccurrenceStatus {
   const runtimeStatus = thread.runtime?.status ?? null;
   if (isThreadStatusRunning(runtimeStatus)) return "running";
+  if (isThreadStatusWaiting(runtimeStatus)) return "pending";
   if (runtimeStatus === "error" || thread.latestRun?.status === "error") return "failed";
   if (thread.latestRun?.status === "interrupted" || thread.latestRun?.status === "cancelled") {
     return "skipped";

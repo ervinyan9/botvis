@@ -45,6 +45,7 @@ export function selectAutoHiddenTabIds(input: {
   readonly containerWidth: number;
   readonly newChatButtonWidth: number;
   readonly menuTriggerWidth: number;
+  readonly baseHistoryMenuTriggerWidth?: number | undefined;
   readonly hasBaseHistoryEntries: boolean;
   readonly gapPx?: number;
   readonly epsilon?: number;
@@ -64,8 +65,10 @@ export function selectAutoHiddenTabIds(input: {
 
   const stripAreaBudget = Math.max(0, input.containerWidth - input.newChatButtonWidth - gapPx);
   const menuReservation = input.menuTriggerWidth > 0 ? input.menuTriggerWidth + gapPx : 0;
+  const baseHistoryMenuWidth = input.baseHistoryMenuTriggerWidth ?? input.menuTriggerWidth;
+  const baseHistoryReservation = baseHistoryMenuWidth > 0 ? baseHistoryMenuWidth + gapPx : 0;
   const budgetWhenAllFit = input.hasBaseHistoryEntries
-    ? Math.max(0, stripAreaBudget - menuReservation)
+    ? Math.max(0, stripAreaBudget - baseHistoryReservation)
     : stripAreaBudget;
 
   const allTabsWidth = computeRowWidth(
@@ -148,6 +151,31 @@ export function computeTabStripOverflow(
     canScrollRight,
     isOverflowing: true,
   };
+}
+
+/**
+ * Counts rendered tabs in the strip that are clipped or scrolled outside the
+ * horizontal viewport (e.g. when too many priority tabs overflow the strip).
+ */
+export function countViewportOverflowTabs(input: {
+  readonly tabBounds: ReadonlyArray<{ readonly left: number; readonly right: number }>;
+  readonly scrollLeft: number;
+  readonly clientWidth: number;
+  readonly epsilon?: number;
+}): number {
+  const epsilon = input.epsilon ?? DEFAULT_OVERFLOW_EPSILON;
+  if (input.tabBounds.length <= 1 || input.clientWidth <= 0) {
+    return 0;
+  }
+  const viewLeft = input.scrollLeft;
+  const viewRight = viewLeft + input.clientWidth;
+  let hiddenCount = 0;
+  for (const tab of input.tabBounds) {
+    if (tab.left < viewLeft - epsilon || tab.right > viewRight + epsilon) {
+      hiddenCount += 1;
+    }
+  }
+  return Math.min(hiddenCount, input.tabBounds.length - 1);
 }
 
 /**
@@ -318,11 +346,16 @@ export function partitionHiddenConversationsForMenu(input: {
 
 /**
  * Computes the compact badge count on the conversation menu trigger:
- * counts open tabs + priority (unread/active) hidden sessions only, excluding idle read history.
+ * counts remaining unshown tabs (auto-hidden tabs + tabs clipped out of the strip viewport)
+ * plus any priority (unread/active) hidden sessions, excluding visible tabs and idle read history.
  */
 export function computeConversationMenuBadgeCount(input: {
-  readonly openTabCount: number;
+  readonly autoHiddenTabCount: number;
+  readonly overflowTabCount?: number | undefined;
   readonly priorityHiddenCount: number;
 }): number {
-  return Math.max(0, input.openTabCount + input.priorityHiddenCount);
+  return Math.max(
+    0,
+    input.autoHiddenTabCount + (input.overflowTabCount ?? 0) + input.priorityHiddenCount,
+  );
 }

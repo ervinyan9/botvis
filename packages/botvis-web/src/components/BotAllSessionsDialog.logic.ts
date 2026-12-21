@@ -88,17 +88,22 @@ export interface AllBotSessionsModel {
   readonly sourceCounts: AllSessionsSourceCounts;
 }
 
-// Keep rows under the pointer while replies arrive or a visit marks a session read.
+// Keep rows stable while the pointer is inside the list (`holdNonCurrentRead`); once it
+// leaves, drop non-current read rows so viewed sessions auto-hide until their status changes.
 export function resolveRecentSessionRows(
   model: Pick<AllBotSessionsModel, "unreadItems" | "processingItems" | "recentReadItems">,
   previousIds: readonly string[],
+  options?: { readonly holdNonCurrentRead?: boolean | undefined },
 ): AllBotSessionItem[] {
   const active = [...model.unreadItems, ...model.processingItems];
   if (previousIds.length === 0) return active;
+  const holdNonCurrentRead = options?.holdNonCurrentRead === true;
   const byId = new Map(active.map((item) => [item.id, item]));
   const previous = new Set(previousIds);
   for (const item of model.recentReadItems) {
-    if (previous.has(item.id)) byId.set(item.id, item);
+    if (previous.has(item.id) && (holdNonCurrentRead || item.isCurrent)) {
+      byId.set(item.id, item);
+    }
   }
   const rows: AllBotSessionItem[] = [];
   for (const id of previousIds) {
@@ -724,15 +729,6 @@ export function buildAllBotSessionsModel(
   const skippedScheduleConvIds = new Set<string>();
 
   for (const run of taskRuns) {
-    if (run.status === "skipped" || isTaskRunSilenced(run)) {
-      if (run.conversationId) skippedScheduleConvIds.add(run.conversationId);
-      if (run.rootTaskId) skippedScheduleConvIds.add(`conv_sched_${run.rootTaskId}`);
-      if (run.occurrenceId) skippedScheduleConvIds.add(`conv_sched_occ_${run.occurrenceId}`);
-      if (run.threadId && run.environmentId) {
-        supersededScheduleThreadKeys.add(`${run.environmentId}:${run.threadId}`);
-      }
-      continue;
-    }
     if (
       run.status === "running" ||
       run.status === "pending" ||
@@ -741,6 +737,15 @@ export function buildAllBotSessionsModel(
     ) {
       activeOrLatestTaskRuns.push(run);
       keptTaskRunKeys.add(run.key);
+      continue;
+    }
+    if (run.status === "skipped" || isTaskRunSilenced(run)) {
+      if (run.conversationId) skippedScheduleConvIds.add(run.conversationId);
+      if (run.rootTaskId) skippedScheduleConvIds.add(`conv_sched_${run.rootTaskId}`);
+      if (run.occurrenceId) skippedScheduleConvIds.add(`conv_sched_occ_${run.occurrenceId}`);
+      if (run.threadId && run.environmentId) {
+        supersededScheduleThreadKeys.add(`${run.environmentId}:${run.threadId}`);
+      }
       continue;
     }
     const scheduleKey = `${run.source}:${run.environmentId ?? ""}:${run.scheduleId}`;
@@ -931,12 +936,22 @@ export function buildAllBotSessionsModel(
     const thread = matchedThread?.thread ?? null;
     const threadKey = thread ? `${thread.environmentId}:${thread.id}` : null;
     const isCurrent = activeConversationId !== null && conv.id === activeConversationId;
+    const matchedRun =
+      taskRunByConvId.get(conv.id) ??
+      (threadKey ? taskRunByThreadKey.get(threadKey) : null) ??
+      null;
+    const runLiveActive =
+      matchedRun !== null &&
+      (matchedRun.status === "running" ||
+        matchedRun.status === "pending" ||
+        matchedRun.needsApproval ||
+        matchedRun.needsInput);
     const threadLiveActive =
       matchedThread?.status === "attention" ||
       (!skippedScheduleConvIds.has(conv.id) &&
         (matchedThread?.status === "running" || matchedThread?.status === "waiting"));
 
-    if (!isCurrent && !threadLiveActive) {
+    if (!isCurrent && !threadLiveActive && !runLiveActive) {
       if (skippedScheduleConvIds.has(conv.id) || supersededScheduleConvIds.has(conv.id)) {
         continue;
       }
@@ -949,10 +964,6 @@ export function buildAllBotSessionsModel(
       }
     }
 
-    const matchedRun =
-      taskRunByConvId.get(conv.id) ??
-      (threadKey ? taskRunByThreadKey.get(threadKey) : null) ??
-      null;
     if (matchedRun) {
       consumedTaskRunKeys.add(matchedRun.key);
     }

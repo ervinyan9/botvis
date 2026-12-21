@@ -67,6 +67,47 @@ it("keeps the recent session list open while switching between project threads i
   const alpha = screen.getByRole("button", { name: /Thread alpha/ }).first();
   await userEvent.click(alpha);
   await expect.element(alpha).toHaveAttribute("aria-current", "page");
+
+  // Dragging the divider resizes the recent sessions list while keeping the Bot list scrollable.
+  const divider = screen.getByRole("separator", { name: /Resize recent sessions height/ });
+  await expect.element(divider).toBeVisible();
+  const listEl = document.querySelector<HTMLElement>("[data-botvis-recent-sessions-list]");
+  expect(listEl).not.toBeNull();
+  const dividerEl = divider.element() as HTMLElement;
+  const startRect = dividerEl.getBoundingClientRect();
+  dividerEl.dispatchEvent(
+    new PointerEvent("pointerdown", {
+      bubbles: true,
+      button: 0,
+      pointerId: 1,
+      clientY: startRect.top,
+    }),
+  );
+  dividerEl.dispatchEvent(
+    new PointerEvent("pointermove", {
+      bubbles: true,
+      pointerId: 1,
+      clientY: startRect.top + 900,
+    }),
+  );
+  dividerEl.dispatchEvent(
+    new PointerEvent("pointerup", {
+      bubbles: true,
+      pointerId: 1,
+      clientY: startRect.top + 900,
+    }),
+  );
+  await expect.poll(() => Number.parseFloat(listEl!.style.height)).toBeGreaterThan(150);
+  const botScrollViewport = document.querySelector<HTMLElement>(
+    "[data-botvis-sidebar-bots] [data-slot='scroll-area-viewport']",
+  );
+  expect(botScrollViewport).not.toBeNull();
+  expect(botScrollViewport!.getBoundingClientRect().height).toBeGreaterThanOrEqual(135);
+
+  // Double-clicking the divider resets back to auto height.
+  await userEvent.dblClick(divider);
+  await expect.poll(() => listEl!.style.height).toBe("");
+
   await userEvent.click(screen.getByRole("button", { name: "View session history" }));
   const history = page.getByRole("dialog", { name: "Recent Sessions" });
   await expect.element(history).toBeVisible();
