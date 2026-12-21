@@ -94,6 +94,8 @@ export function ThreadHeader(props: {
   readonly inspectorMode: ThreadInspectorMode | null;
   readonly onOpenFilesInspector: () => void;
   readonly botMode?: boolean | undefined;
+  readonly onCreateNewBotConversation?: (() => void) | undefined;
+  readonly creatingNewBotConversation?: boolean | undefined;
   readonly onOpenBotConversations?: (() => void) | undefined;
   readonly botConversationsOpen?: boolean | undefined;
   readonly onOpenProjectSessions?: (() => void) | undefined;
@@ -112,9 +114,12 @@ export function ThreadHeader(props: {
   const actions: AppBarAction[] = buildThreadHeaderActions({
     botMode: props.botMode,
     botSessionsLabel: gt("Conversations"),
+    newBotConversationLabel: gt("New conversation"),
     projectSessionsLabel: gt("Project sessions"),
     botConversationsOpen: props.botConversationsOpen,
     projectSessionsOpen: props.projectSessionsOpen,
+    creatingNewBotConversation: props.creatingNewBotConversation,
+    onCreateNewBotConversation: props.onCreateNewBotConversation,
     onOpenBotConversations: props.onOpenBotConversations,
     onOpenProjectSessions: props.onOpenProjectSessions,
   });
@@ -152,7 +157,9 @@ export function ThreadHeader(props: {
       }
       subtitle={iosSubtitle}
       onBackToList={goBack}
-      onCompose={props.draft ? undefined : (props.onComposeOverride ?? startNewTask)}
+      onCompose={
+        props.draft || props.botMode ? undefined : (props.onComposeOverride ?? startNewTask)
+      }
       backInSplitView={
         props.onReturnToThread
           ? {

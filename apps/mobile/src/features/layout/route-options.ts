@@ -71,12 +71,10 @@ export interface SheetRouteOptions {
   readonly header?: HeaderStyle;
   /** The initial detent, or "full" for a sheet that always covers the window. */
   readonly detent: number | "full";
-  /** The largest detent. Defaults to the full window on iOS, where the Duo needs it. */
+  /** The largest detent. Set equal to `detent` for a single fixed-height sheet (required when a docked footer must stay visible on open). Defaults to the full window on iOS, where the Duo needs it. */
   readonly maxDetent?: number;
   /** Android's expanded detent when `maxDetent` is unset. */
   readonly androidMaxDetent?: number;
-  /** Single fixed detent on Android when the sheet has a docked footer that cannot sit off-screen below a collapsed detent. */
-  readonly androidDetent?: number;
   /** Android sizes the sheet to its content instead of using detents. */
   readonly androidFit?: boolean;
   /**
@@ -91,11 +89,12 @@ export interface SheetRouteOptions {
 }
 
 function sheetDetents(options: SheetRouteOptions): number[] {
-  if (Platform.OS === "android" && options.androidDetent !== undefined) {
-    return [options.androidDetent];
-  }
   if (options.detent === "full") return [1];
-  if (options.maxDetent !== undefined) return [options.detent, options.maxDetent];
+  if (options.maxDetent !== undefined) {
+    return options.maxDetent <= options.detent
+      ? [options.detent]
+      : [options.detent, options.maxDetent];
+  }
   return formSheetDetents(options.detent, options.androidMaxDetent);
 }
 

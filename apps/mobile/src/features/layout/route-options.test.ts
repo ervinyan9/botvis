@@ -10,27 +10,31 @@ vi.mock("../../native/glass-header-options", () => ({
 import { sheetRoute } from "./route-options";
 
 describe("sheetRoute", () => {
-  it("uses a single fixed detent on Android when androidDetent is set while keeping multi-detent on iOS", () => {
-    platform.OS = "android";
-    const androidOptions = sheetRoute({
-      detent: 0.58,
-      maxDetent: 0.86,
-      androidDetent: 0.75,
-      header: "none",
-      android: "sheet",
-    });
-    expect(androidOptions.presentation).toBe("formSheet");
-    expect(androidOptions.sheetAllowedDetents).toEqual([0.75]);
+  it("uses a single fixed detent on both Android and iOS when maxDetent equals detent", () => {
+    for (const os of ["android", "ios"] as const) {
+      platform.OS = os;
+      const options = sheetRoute({
+        detent: 0.75,
+        maxDetent: 0.75,
+        header: "none",
+        android: "sheet",
+      });
+      expect(options.presentation).toBe("formSheet");
+      expect(options.sheetAllowedDetents).toEqual([0.75]);
+    }
+  });
 
-    platform.OS = "ios";
-    const iosOptions = sheetRoute({
-      detent: 0.58,
-      maxDetent: 0.86,
-      androidDetent: 0.75,
-      header: "none",
-      android: "sheet",
-    });
-    expect(iosOptions.presentation).toBe("formSheet");
-    expect(iosOptions.sheetAllowedDetents).toEqual([0.58, 0.86]);
+  it("keeps two detents when maxDetent exceeds detent", () => {
+    for (const os of ["android", "ios"] as const) {
+      platform.OS = os;
+      const options = sheetRoute({
+        detent: 0.55,
+        maxDetent: 0.7,
+        header: "none",
+        android: "sheet",
+      });
+      expect(options.presentation).toBe("formSheet");
+      expect(options.sheetAllowedDetents).toEqual([0.55, 0.7]);
+    }
   });
 });

@@ -369,6 +369,9 @@ export function SchedulesTabScreen(
   const [expandedScheduleKeys, setExpandedScheduleKeys] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  const [dateExpandedOverrides, setDateExpandedOverrides] = useState<
+    Readonly<Record<string, boolean>>
+  >({});
   const [clearUndoToast, setClearUndoToast] = useState<ClearAlertsUndoState | null>(null);
   const clearUndoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clearUndoNonceRef = useRef(0);
@@ -479,7 +482,12 @@ export function SchedulesTabScreen(
 
   const runSummary = summarizeMobileScheduleRuns(visibleRuns, nowDate);
   const filteredRuns = filterMobileScheduleRuns(visibleRuns, runFilter, searchQuery);
-  const runRows = buildMobileRunListRows(filteredRuns, locale, nowDate);
+  const hasSearchQuery = searchQuery.trim().length > 0;
+  const runRows = buildMobileRunListRows(filteredRuns, locale, nowDate, {
+    dateExpandedOverrides,
+    expandAllDates: hasSearchQuery,
+  });
+  const hasAnyEarlierLoadedRun = runSummary.total > runSummary.todayTotal;
 
   const listRows: ReadonlyArray<SchedulesTabListRow> =
     viewMode === "runs"
@@ -807,11 +815,28 @@ export function SchedulesTabScreen(
     });
   };
 
+  const toggleDateExpanded = (dateKey: string, currentlyExpanded: boolean) => {
+    void Haptics.selectionAsync().catch(() => {});
+    setDateExpandedOverrides((prev) => ({
+      ...prev,
+      [dateKey]: !currentlyExpanded,
+    }));
+  };
+
+  const handleLoadEarlierOccurrences = async () => {
+    if (snapshot.isLoadingEarlierOccurrences) return;
+    void Haptics.selectionAsync().catch(() => {});
+    await snapshot.loadEarlierOccurrences();
+  };
+
   const isInitialLoading =
     (snapshot.isLoading || hostTasksQuery.isPending) &&
     sortedItems.length === 0 &&
     allRuns.length === 0;
-  const combinedError = snapshot.error ?? hostTasksQuery.error;
+  const combinedError =
+    snapshot.error ??
+    (listRows.length === 0 ? snapshot.earlierOccurrencesError : null) ??
+    hostTasksQuery.error;
 
   const isFilterCustomized = viewMode === "runs" ? runFilter !== "all" : scheduleFilter !== "all";
   const filterItems =
@@ -903,7 +928,11 @@ export function SchedulesTabScreen(
           triggeringKey,
           openingRunKey,
           expandedScheduleKeys,
+          dateExpandedOverrides,
           localRunReadState,
+          hasLoadedEarlierOccurrences: snapshot.hasLoadedEarlierOccurrences,
+          isLoadingEarlierOccurrences: snapshot.isLoadingEarlierOccurrences,
+          earlierOccurrencesError: snapshot.earlierOccurrencesError,
         }}
         keyExtractor={(row) => row.key}
         estimatedItemSize={128}
@@ -938,10 +967,12 @@ export function SchedulesTabScreen(
                         `Today ${runSummary.todayTotal} · ${runSummary.todayFailed} failed`,
                         `今日 ${runSummary.todayTotal} 次 · ${runSummary.todayFailed} 失败`,
                       )
-                    : t(
-                        `Today ${runSummary.todayTotal} · Total ${runSummary.total}`,
-                        `今日 ${runSummary.todayTotal} 次 · 共 ${runSummary.total} 条`,
-                      )
+                    : snapshot.hasLoadedEarlierOccurrences || hasAnyEarlierLoadedRun
+                      ? t(
+                          `Today ${runSummary.todayTotal} · Total ${runSummary.total}`,
+                          `今日 ${runSummary.todayTotal} 次 · 共 ${runSummary.total} 条`,
+                        )
+                      : t(`Today ${runSummary.todayTotal}`, `今日 ${runSummary.todayTotal} 次`)
                   : t(
                       `${scheduleSummary.enabled}/${scheduleSummary.total} active`,
                       `已启用 ${scheduleSummary.enabled}/${scheduleSummary.total}`,
@@ -1082,10 +1113,39 @@ export function SchedulesTabScreen(
         renderItem={({ item: row }) => {
           if (row.kind === "date-header") {
             return (
-              <View className="mt-1 mb-2 flex-row items-center justify-between px-1">
-                <Text textRole="caption" className="font-t3-semibold text-foreground-muted">
-                  {row.label}
-                </Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ expanded: row.isExpanded }}
+                accessibilityLabel={
+                  row.isExpanded
+                    ? t(`Collapse ${row.label}`, `折叠 ${row.label}`)
+                    : t(`Expand ${row.label}`, `展开 ${row.label}`)
+                }
+                onPress={() => toggleDateExpanded(row.dateKey, row.isExpanded)}
+                className={cn(
+                  "flex-row items-center justify-between active:opacity-70",
+                  row.isExpanded
+                    ? "mt-1 mb-2 rounded-xl px-1.5 py-1.5"
+                    : "mb-2 rounded-2xl border border-border-subtle bg-card/70 px-3.5 py-2.5",
+                )}
+              >
+                <View className="flex-row items-center gap-1.5">
+                  <SymbolView
+                    name={row.isExpanded ? "chevron.down" : "chevron.right"}
+                    size={12}
+                    tintColorClassName="accent-icon-muted"
+                    type="monochrome"
+                  />
+                  <Text
+                    textRole="caption"
+                    className={cn(
+                      "font-t3-semibold",
+                      row.isExpanded ? "text-foreground-muted" : "text-foreground",
+                    )}
+                  >
+                    {row.label}
+                  </Text>
+                </View>
                 <View className="flex-row items-center gap-2">
                   <Text textRole="caption" className="tabular-nums text-foreground-muted">
                     {t(`${row.totalCount}`, `${row.totalCount} 次`)}
@@ -1099,7 +1159,7 @@ export function SchedulesTabScreen(
                     </Text>
                   ) : null}
                 </View>
-              </View>
+              </Pressable>
             );
           }
 
@@ -1485,6 +1545,59 @@ export function SchedulesTabScreen(
             </View>
           );
         }}
+        ListFooterComponent={
+          viewMode === "runs" &&
+          primaryEnv.hasConnections &&
+          !isInitialLoading &&
+          listRows.length > 0 ? (
+            !snapshot.hasLoadedEarlierOccurrences ? (
+              <View className="mt-1 gap-1.5">
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t(
+                    "Load earlier records from the last 7 days",
+                    "加载近 7 天更早的执行记录",
+                  )}
+                  disabled={snapshot.isLoadingEarlierOccurrences}
+                  onPress={() => void handleLoadEarlierOccurrences()}
+                  className="flex-row items-center justify-between rounded-2xl border border-border-subtle bg-card/70 px-3.5 py-2.5 active:opacity-70"
+                >
+                  <View className="flex-row items-center gap-1.5">
+                    {snapshot.isLoadingEarlierOccurrences ? (
+                      <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
+                    ) : (
+                      <SymbolView
+                        name="chevron.right"
+                        size={12}
+                        tintColorClassName="accent-icon-muted"
+                        type="monochrome"
+                      />
+                    )}
+                    <Text textRole="caption" className="font-t3-semibold text-foreground">
+                      {t("Earlier records (last 7 days)", "更早记录（近 7 天）")}
+                    </Text>
+                  </View>
+                  <Text textRole="caption" className="text-foreground-muted">
+                    {snapshot.isLoadingEarlierOccurrences
+                      ? t("Loading…", "加载中…")
+                      : snapshot.earlierOccurrencesError
+                        ? t("Retry", "重试")
+                        : t("Tap to load", "点击加载")}
+                  </Text>
+                </Pressable>
+                {snapshot.earlierOccurrencesError ? (
+                  <Text textRole="caption" className="px-1 text-danger-foreground">
+                    {snapshot.earlierOccurrencesError}
+                  </Text>
+                ) : null}
+              </View>
+            ) : !hasAnyEarlierLoadedRun && !isFilterCustomized && !hasSearchQuery ? (
+              <Text textRole="caption" className="py-2 text-center text-foreground-tertiary">
+                {t("No earlier records in the last 7 days", "近 7 天无更早执行记录")}
+              </Text>
+            ) : null
+          ) : null
+        }
         ListEmptyComponent={
           <View className="pt-8">
             <EmptyState
@@ -1494,12 +1607,19 @@ export function SchedulesTabScreen(
                   ? t("No environments connected", "尚未连接运行环境")
                   : isInitialLoading
                     ? t("Loading schedules…", "正在加载定时任务…")
-                    : isFilterCustomized || searchQuery.trim().length > 0
+                    : isFilterCustomized || hasSearchQuery
                       ? viewMode === "runs"
-                        ? t("No matching execution records", "没有符合条件的执行记录")
+                        ? !snapshot.hasLoadedEarlierOccurrences
+                          ? t("No matching records today", "今日暂无符合条件的记录")
+                          : t("No matching execution records", "没有符合条件的执行记录")
                         : t("No matching schedules", "没有匹配的定时任务")
                       : viewMode === "runs"
-                        ? t("No execution records in the last 7 days", "最近 7 天暂无定时执行记录")
+                        ? !snapshot.hasLoadedEarlierOccurrences
+                          ? t("No execution records today", "今日暂无定时执行记录")
+                          : t(
+                              "No execution records in the last 7 days",
+                              "最近 7 天暂无定时执行记录",
+                            )
                         : t("No scheduled tasks yet", "暂无定时任务")
               }
               detail={
@@ -1510,16 +1630,26 @@ export function SchedulesTabScreen(
                     )
                   : isInitialLoading
                     ? t("Fetching scheduled runs and timers.", "正在获取定时任务与执行记录。")
-                    : isFilterCustomized || searchQuery.trim().length > 0
-                      ? t(
-                          "Try another filter or search keyword.",
-                          "可尝试切换筛选条件或搜索关键词。",
-                        )
-                      : viewMode === "runs"
+                    : isFilterCustomized || hasSearchQuery
+                      ? viewMode === "runs" && !snapshot.hasLoadedEarlierOccurrences
                         ? t(
-                            "Switch to Schedules view to trigger a task or check your Bot timers.",
-                            "可切换到「按定时」视图查看全部定时器并手动触发一次。",
+                            "Only today's runs are loaded by default. Load the last 7 days to inspect earlier records.",
+                            "默认仅加载今日任务记录，可按需加载近 7 天更早记录。",
                           )
+                        : t(
+                            "Try another filter or search keyword.",
+                            "可尝试切换筛选条件或搜索关键词。",
+                          )
+                      : viewMode === "runs"
+                        ? !snapshot.hasLoadedEarlierOccurrences
+                          ? t(
+                              "Only today's runs are loaded by default to save data. Load the last 7 days on demand.",
+                              "默认仅加载今日任务记录以减少数据加载，需要时可动态加载近 7 天记录。",
+                            )
+                          : t(
+                              "Switch to Schedules view to trigger a task or check your Bot timers.",
+                              "可切换到「按定时」视图查看全部定时器并手动触发一次。",
+                            )
                         : t(
                             "Bot schedules and project scheduled tasks will appear here.",
                             "创建的 Bot 定时任务与项目定时任务会显示在这里。",
@@ -1539,22 +1669,60 @@ export function SchedulesTabScreen(
                       onPress={() => enableBotvisDemoMode()}
                     />
                   </View>
+                ) : viewMode === "runs" &&
+                  !isInitialLoading &&
+                  !snapshot.hasLoadedEarlierOccurrences ? (
+                  <View className="flex-row flex-wrap items-center justify-center gap-2.5">
+                    <Button
+                      tone="primary"
+                      label={
+                        snapshot.isLoadingEarlierOccurrences
+                          ? t("Loading…", "加载中…")
+                          : t("Load last 7 days", "加载近 7 天记录")
+                      }
+                      disabled={snapshot.isLoadingEarlierOccurrences}
+                      onPress={() => void handleLoadEarlierOccurrences()}
+                    />
+                    {isFilterCustomized ? (
+                      <Button
+                        tone="secondary"
+                        label={t("Show all", "查看全部")}
+                        onPress={() => setRunFilter("all")}
+                      />
+                    ) : sortedItems.length > 0 ? (
+                      <Button
+                        tone="secondary"
+                        label={t("View Schedules", "查看定时器")}
+                        onPress={() => setViewMode("schedules")}
+                      />
+                    ) : null}
+                  </View>
                 ) : undefined
               }
               actionLabel={
-                primaryEnv.hasConnections && isFilterCustomized
+                primaryEnv.hasConnections &&
+                !(viewMode === "runs" && !snapshot.hasLoadedEarlierOccurrences) &&
+                isFilterCustomized
                   ? t("Show all", "查看全部")
-                  : primaryEnv.hasConnections && viewMode === "runs" && sortedItems.length > 0
+                  : primaryEnv.hasConnections &&
+                      viewMode === "runs" &&
+                      snapshot.hasLoadedEarlierOccurrences &&
+                      sortedItems.length > 0
                     ? t("View Schedules", "查看定时器")
                     : undefined
               }
               onAction={
-                primaryEnv.hasConnections && isFilterCustomized
+                primaryEnv.hasConnections &&
+                !(viewMode === "runs" && !snapshot.hasLoadedEarlierOccurrences) &&
+                isFilterCustomized
                   ? () => {
                       if (viewMode === "runs") setRunFilter("all");
                       else setScheduleFilter("all");
                     }
-                  : primaryEnv.hasConnections && viewMode === "runs" && sortedItems.length > 0
+                  : primaryEnv.hasConnections &&
+                      viewMode === "runs" &&
+                      snapshot.hasLoadedEarlierOccurrences &&
+                      sortedItems.length > 0
                     ? () => setViewMode("schedules")
                     : undefined
               }

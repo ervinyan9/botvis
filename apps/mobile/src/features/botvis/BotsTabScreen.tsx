@@ -1530,7 +1530,7 @@ export function BotsTabScreen(
   const botActionSheetDismiss = useAfterModalDismiss();
   const groupActionSheetDismiss = useAfterModalDismiss();
   const conversationsSheetDismiss = useAfterModalDismiss();
-  const [allSessionsExpanded, setAllSessionsExpanded] = useState(true);
+  const [allSessionsExpanded, setAllSessionsExpanded] = useState(false);
   const [openingSessionId, setOpeningSessionId] = useState<string | null>(null);
   const createBotRequestVersion = useCreateBotSheetRequestVersion();
   const [handledCreateBotRequestVersion, setHandledCreateBotRequestVersion] =

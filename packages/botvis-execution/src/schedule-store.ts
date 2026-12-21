@@ -1247,18 +1247,62 @@ export class ScheduleStore {
     return true;
   }
 
-  listScheduleOccurrences(scheduleId?: string, limit = 100): ScheduleOccurrence[] {
-    const rows = (
-      scheduleId
-        ? this.db
-            .prepare(
-              "SELECT * FROM schedule_occurrences WHERE schedule_id = ? ORDER BY scheduled_at DESC LIMIT ?",
-            )
-            .all(scheduleId, limit)
-        : this.db
-            .prepare("SELECT * FROM schedule_occurrences ORDER BY scheduled_at DESC LIMIT ?")
-            .all(limit)
-    ) as Array<Record<string, unknown>>;
+  listScheduleOccurrences(
+    scheduleId?: string,
+    limit = 100,
+    options?: {
+      readonly botId?: string | undefined;
+      readonly since?: string | undefined;
+      readonly until?: string | undefined;
+      readonly includeActive?: boolean | undefined;
+    },
+  ): ScheduleOccurrence[] {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+
+    if (scheduleId) {
+      clauses.push("schedule_id = ?");
+      params.push(scheduleId);
+    }
+    if (options?.botId) {
+      clauses.push("bot_id = ?");
+      params.push(options.botId);
+    }
+
+    const since = options?.since?.trim() || undefined;
+    const until = options?.until?.trim() || undefined;
+    if (since && until) {
+      if (options?.includeActive) {
+        clauses.push(
+          "((scheduled_at >= ? AND scheduled_at < ?) OR status IN ('pending', 'running'))",
+        );
+      } else {
+        clauses.push("(scheduled_at >= ? AND scheduled_at < ?)");
+      }
+      params.push(since, until);
+    } else if (since) {
+      if (options?.includeActive) {
+        clauses.push("(scheduled_at >= ? OR status IN ('pending', 'running'))");
+      } else {
+        clauses.push("scheduled_at >= ?");
+      }
+      params.push(since);
+    } else if (until) {
+      if (options?.includeActive) {
+        clauses.push("(scheduled_at < ? OR status IN ('pending', 'running'))");
+      } else {
+        clauses.push("scheduled_at < ?");
+      }
+      params.push(until);
+    }
+
+    const whereClause = clauses.length > 0 ? ` WHERE ${clauses.join(" AND ")}` : "";
+    params.push(limit);
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM schedule_occurrences${whereClause} ORDER BY scheduled_at DESC LIMIT ?`,
+      )
+      .all(...params) as Array<Record<string, unknown>>;
     return rows.map(rowToOccurrence);
   }
 

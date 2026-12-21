@@ -469,13 +469,25 @@ export const BOTVIS_RUN_SCHEDULE_ROUTES: ReadonlyArray<HttpRouteContribution> = 
     ({ cp, query }) => {
       const scheduleId = query.get("scheduleId")?.trim() || undefined;
       const botId = query.get("botId")?.trim() || undefined;
+      const rawSince = query.get("since")?.trim();
+      const rawUntil = query.get("until")?.trim();
+      const sinceMs = rawSince ? Date.parse(rawSince) : Number.NaN;
+      const untilMs = rawUntil ? Date.parse(rawUntil) : Number.NaN;
+      const since = Number.isFinite(sinceMs) ? new Date(sinceMs).toISOString() : undefined;
+      const until = Number.isFinite(untilMs) ? new Date(untilMs).toISOString() : undefined;
+      const rawIncludeActive = query.get("includeActive")?.trim().toLowerCase();
+      const includeActive = rawIncludeActive === "1" || rawIncludeActive === "true";
       const rawLimit = Number(query.get("limit") ?? 300);
       const limit = Number.isFinite(rawLimit)
         ? Math.min(Math.max(Math.trunc(rawLimit), 1), 1000)
         : 300;
       cp.store.schedules.reconcileActiveOccurrences(scheduleId);
-      const all = cp.store.schedules.listScheduleOccurrences(scheduleId, limit);
-      const occurrences = botId ? all.filter((occ) => occ.botId === botId) : all;
+      const occurrences = cp.store.schedules.listScheduleOccurrences(scheduleId, limit, {
+        botId,
+        since,
+        until,
+        includeActive,
+      });
       return jsonResponse({ occurrences });
     },
   ),

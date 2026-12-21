@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   filterAndSortProjectActionProjects,
   formatChoiceCardSubmission,
+  hasThreadContextInteractiveCards,
   normalizeBotvisMessageIdCandidates,
   resolveInitialProjectActionSelection,
   resolveMessageInteractiveCards,
@@ -323,5 +324,46 @@ describe("threadContext.logic", () => {
         selectionMode: "multiple",
       }),
     ).toEqual(["p-z", "p-a"]);
+  });
+
+  it("reports whether a thread context contains any interactive message cards", () => {
+    expect(hasThreadContextInteractiveCards(null)).toBe(false);
+    expect(hasThreadContextInteractiveCards(makeEmptyContext())).toBe(false);
+    expect(
+      hasThreadContextInteractiveCards(
+        makeEmptyContext({
+          legacyMessages: [
+            {
+              id: "legacy-1",
+              conversationId: "conv-1",
+              senderType: "bot",
+              runId: "run-1",
+              metadata: { hostMessageId: "msg-1" },
+            },
+          ],
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      hasThreadContextInteractiveCards(
+        makeEmptyContext({
+          turnEnrichments: [
+            {
+              threadId: "t-1",
+              messageId: "msg-1",
+              botId: "bot-1",
+              projectId: null,
+              choiceCard: {
+                question: "Pick one",
+                selectionMode: "single",
+                options: [{ id: "a", label: "A" }],
+              },
+              createdAt: "2026-12-21T00:00:00.000Z",
+              updatedAt: "2026-12-21T00:00:00.000Z",
+            },
+          ],
+        }),
+      ),
+    ).toBe(true);
   });
 });

@@ -911,6 +911,16 @@ type InboxService interface {
 	GetTaskDetail(ctx context.Context, taskID string) (TaskDetail, error)
 }
 
+// ScheduleOccurrenceQuery filters schedule occurrence list queries.
+type ScheduleOccurrenceQuery struct {
+	ScheduleID    string
+	BotID         string
+	Since         string
+	Until         string
+	IncludeActive bool
+	Limit         int
+}
+
 // SchedulerService owns Bot-owned cron schedules and occurrence execution.
 type SchedulerService interface {
 	ListSchedules(ctx context.Context) ([]Schedule, error)
@@ -920,6 +930,7 @@ type SchedulerService interface {
 	DeleteSchedule(ctx context.Context, scheduleID string) error
 	TriggerSchedule(ctx context.Context, scheduleID string, input TriggerScheduleInput) (TriggerScheduleResult, error)
 	ListScheduleOccurrences(ctx context.Context, scheduleID string, limit int) ([]ScheduleOccurrence, error)
+	ListScheduleOccurrencesQuery(ctx context.Context, query ScheduleOccurrenceQuery) ([]ScheduleOccurrence, error)
 	UpdateOccurrenceStatus(ctx context.Context, occurrenceID string, status string, errMsg *string) (ScheduleOccurrence, error)
 	DeleteScheduleOccurrence(ctx context.Context, occurrenceID string) error
 }

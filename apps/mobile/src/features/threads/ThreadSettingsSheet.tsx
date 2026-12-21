@@ -761,10 +761,16 @@ function ProviderIconRail() {
   const isSearching = session.searchQuery.trim().length > 0;
 
   return (
-    <View className="w-[52px] shrink-0 border-r border-border-subtle bg-subtle/45">
+    <View
+      collapsable={false}
+      className="min-h-0 w-[52px] shrink-0 overflow-hidden border-r border-border-subtle bg-subtle/45"
+    >
       <ScrollView
-        className="flex-1"
+        className="min-h-0 flex-1"
+        style={{ flex: 1 }}
+        alwaysBounceVertical
         nestedScrollEnabled
+        keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{ alignItems: "center", paddingTop: 6, paddingBottom: 8, gap: 4 }}
@@ -850,7 +856,7 @@ function ProviderIconRail() {
         })}
       </ScrollView>
 
-      <View className="items-center border-t border-border-subtle py-1.5">
+      <View className="shrink-0 items-center border-t border-border-subtle py-1.5">
         <Pressable
           accessibilityLabel={gt("Manage hidden models")}
           accessibilityRole="switch"
@@ -892,7 +898,7 @@ function RightPaneHeader() {
 
   if (session.activeAgentKey === FAVORITES_AGENT_KEY) {
     return (
-      <View className="min-h-11 flex-row items-center gap-2 border-b border-border-subtle px-3 py-2">
+      <View className="min-h-11 shrink-0 flex-row items-center gap-2 border-b border-border-subtle px-3 py-2">
         <SymbolView name="star.fill" size={14} tintColorClassName="accent-icon" type="monochrome" />
         <Text className="text-sm font-t3-semibold text-foreground">{gt("Favorites")}</Text>
       </View>
@@ -978,7 +984,7 @@ function RightPaneHeader() {
   );
 
   return (
-    <View className="flex-row items-center border-b border-border-subtle">
+    <View className="shrink-0 flex-row items-center border-b border-border-subtle">
       {isMultiAccount ? (
         <Pressable
           accessibilityLabel={`${gt("Account")}: ${account.shortLabel}`}
@@ -1172,7 +1178,7 @@ function InlineSearchInput() {
   const hasQuery = session.searchQuery.length > 0;
 
   return (
-    <View className="border-b border-border-subtle px-2.5 py-1.5">
+    <View className="shrink-0 border-b border-border-subtle px-2.5 py-1.5">
       <View className="h-9 flex-row items-center gap-2 rounded-xl bg-input px-2.5">
         <SymbolView
           name="magnifyingglass"
@@ -1682,12 +1688,13 @@ function DockedOptionsFooter() {
     secondarySelects.length > 0;
 
   if (!reasoningSelect && !hasSecondaryRow) {
-    return <View style={{ height: Math.max(insets.bottom, 8) }} />;
+    return <View className="shrink-0" style={{ height: Math.max(insets.bottom, 8) }} />;
   }
 
   return (
     <View
-      className="border-t border-border-subtle bg-subtle/40"
+      collapsable={false}
+      className="shrink-0 border-t border-border-subtle bg-subtle/40"
       style={{ paddingBottom: Math.max(insets.bottom, 8) }}
     >
       {reasoningSelect && reasoningChoices.length > 0 ? (
@@ -1975,10 +1982,13 @@ function ThreadSettingsCompactSheet() {
     // The right pane renders first in a reversed row so sheet nested-scroll discovery binds to
     // ModelListPane instead of the narrow left ProviderIconRail ScrollView.
     <View collapsable={false} className="flex-1 bg-sheet pt-5">
-      <View collapsable={false} className="relative flex-1 flex-row-reverse overflow-hidden">
-        <View collapsable={false} className="min-w-0 flex-1 bg-sheet">
+      <View
+        collapsable={false}
+        className="relative min-h-0 flex-1 flex-row-reverse overflow-hidden"
+      >
+        <View collapsable={false} className="min-h-0 min-w-0 flex-1 bg-sheet">
           <RightPaneHeader />
-          <View collapsable={false} className="relative flex-1 overflow-hidden">
+          <View collapsable={false} className="relative min-h-0 flex-1 overflow-hidden">
             <InlineSearchInput />
             <ModelListPane />
             <InlineAccountDropdown />

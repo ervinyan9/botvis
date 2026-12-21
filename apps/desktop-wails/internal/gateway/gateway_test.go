@@ -489,6 +489,10 @@ func (m *mockControlPlane) ListScheduleOccurrences(ctx context.Context, schedule
 	return []domain.ScheduleOccurrence{{ID: "occ-1", ScheduleID: scheduleID, RootTaskID: "task-sched", Status: "completed"}}, nil
 }
 
+func (m *mockControlPlane) ListScheduleOccurrencesQuery(ctx context.Context, query domain.ScheduleOccurrenceQuery) ([]domain.ScheduleOccurrence, error) {
+	return m.ListScheduleOccurrences(ctx, query.ScheduleID, query.Limit)
+}
+
 func (m *mockControlPlane) UpdateOccurrenceStatus(ctx context.Context, occurrenceID string, status string, errMsg *string) (domain.ScheduleOccurrence, error) {
 	return domain.ScheduleOccurrence{ID: occurrenceID, ScheduleID: "sched-1", RootTaskID: "task-sched", Status: status, Error: errMsg}, nil
 }

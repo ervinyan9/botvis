@@ -3,25 +3,37 @@ import type { AppBarAction, AppBarMenu, AppBarMenuItem } from "../../components/
 export function buildThreadHeaderActions(input: {
   readonly botMode?: boolean | undefined;
   readonly botSessionsLabel: string;
+  readonly newBotConversationLabel: string;
   readonly projectSessionsLabel: string;
   readonly botConversationsOpen?: boolean | undefined;
   readonly projectSessionsOpen?: boolean | undefined;
+  readonly creatingNewBotConversation?: boolean | undefined;
+  readonly onCreateNewBotConversation?: (() => void) | undefined;
   readonly onOpenBotConversations?: (() => void) | undefined;
   readonly onOpenProjectSessions?: (() => void) | undefined;
 }): AppBarAction[] {
   if (input.botMode) {
-    if (!input.onOpenBotConversations) {
-      return [];
+    const actions: AppBarAction[] = [];
+    if (input.onCreateNewBotConversation) {
+      actions.push({
+        accessibilityLabel: input.newBotConversationLabel,
+        icon: "square.and.pencil",
+        loading: input.creatingNewBotConversation,
+        disabled: input.creatingNewBotConversation,
+        separateBackground: false,
+        onPress: input.onCreateNewBotConversation,
+      });
     }
-    return [
-      {
+    if (input.onOpenBotConversations) {
+      actions.push({
         accessibilityLabel: input.botSessionsLabel,
         icon: "sidebar.right",
         selected: input.botConversationsOpen,
         separateBackground: false,
         onPress: input.onOpenBotConversations,
-      },
-    ];
+      });
+    }
+    return actions;
   }
 
   if (!input.onOpenProjectSessions) {

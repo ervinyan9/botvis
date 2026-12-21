@@ -354,6 +354,38 @@ export interface ResolvedMessageInteractiveCards {
   readonly quickCommandProposal: BotQuickCommandProposal | null;
 }
 
+/**
+ * Fast O(n) check for whether a thread context carries any inline message cards.
+ * Keeps `LegendList` `extraData` stable on normal conversations without cards so
+ * context hydration does not invalidate and re-render every mounted message row.
+ */
+export function hasThreadContextInteractiveCards(
+  context: BotThreadContextResponse | null,
+): boolean {
+  if (!context) return false;
+  for (const enrichment of context.turnEnrichments) {
+    if (
+      enrichment.choiceCard ||
+      enrichment.projectAction ||
+      enrichment.quickCommandProposal ||
+      (enrichment.quickCommandProposalIds !== undefined &&
+        enrichment.quickCommandProposalIds.length > 0)
+    ) {
+      return true;
+    }
+  }
+  for (const legacy of context.legacyMessages) {
+    if (
+      extractMessageChoiceCard(legacy.metadata) ||
+      extractMessageProjectAction(legacy.metadata) ||
+      extractMessageQuickCommandProposal(legacy.metadata)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function resolveMessageInteractiveCards(input: {
   readonly context: BotThreadContextResponse | null;
   readonly messageId: string;

@@ -5,6 +5,7 @@ import remarkGfm from "remark-gfm";
 import { remarkKeepWindowsProsePaths } from "@t3tools/shared/markdownWindowsPaths";
 import {
   absoluteFilePathMatches,
+  extractMarkdownLinkHrefs,
   inlineCodeFilePathCandidate,
   parseMarkdownFileLink,
 } from "@t3tools/shared/markdownLinks";
@@ -674,6 +675,52 @@ export function parseMarkdownDocument(markdown: string): Root {
 
 export function markdownForNativeRendering(markdown: string, fileLink: RegExp): string {
   return transformNativeMarkdown(markdownForNativeParsing(markdown), fileLink, true);
+}
+
+const NATIVE_MARKDOWN_CACHE_LIMIT = 128;
+const nativeMarkdownRenderCache = new Map<string, string>();
+const COMMONMARK_BACKSLASH_ESCAPE = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g;
+
+/**
+ * Cached single-pass preprocessing for messages without image/file embeds.
+ * Avoids re-running remark/GFM AST parses when rows remount or re-render.
+ */
+export function prepareNativeMarkdownCached(markdown: string, fileLink: RegExp): string {
+  const cached = nativeMarkdownRenderCache.get(markdown);
+  if (cached !== undefined) {
+    nativeMarkdownRenderCache.delete(markdown);
+    nativeMarkdownRenderCache.set(markdown, cached);
+    return cached;
+  }
+  const rendered = markdownWithTextDirection(markdownForNativeRendering(markdown, fileLink));
+  nativeMarkdownRenderCache.set(markdown, rendered);
+  if (nativeMarkdownRenderCache.size > NATIVE_MARKDOWN_CACHE_LIMIT) {
+    const oldestKey = nativeMarkdownRenderCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      nativeMarkdownRenderCache.delete(oldestKey);
+    }
+  }
+  return rendered;
+}
+
+/**
+ * Extracts inline link destinations already present in preprocessed Markdown so native
+ * link pill styles are supplied on the first render instead of waiting for `onLinksChange`
+ * to trigger a full second parse, layout pass, and native view recreation.
+ */
+export function extractInitialEnrichedLinkUrls(markdown: string): ReadonlyArray<string> {
+  if (!markdown.includes("](")) return [];
+  const rawHrefs = extractMarkdownLinkHrefs(markdown);
+  if (rawHrefs.length === 0) return [];
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of rawHrefs) {
+    const unescaped = raw.includes("\\") ? raw.replace(COMMONMARK_BACKSLASH_ESCAPE, "$1") : raw;
+    if (!unescaped || seen.has(unescaped)) continue;
+    seen.add(unescaped);
+    urls.push(unescaped);
+  }
+  return urls;
 }
 
 /** Native media slots only cover standalone images; nested file embeds must become links. */

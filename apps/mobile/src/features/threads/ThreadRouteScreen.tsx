@@ -153,6 +153,7 @@ import { BotThreadPendingBanner } from "../botvis/BotThreadPendingBanner";
 import { useBotvisMobileText } from "../botvis/i18n";
 import { ProjectSessionsDrawer } from "../botvis/ProjectSessionsDrawer";
 import {
+  hasThreadContextInteractiveCards,
   resolveMessageInteractiveCards,
   summarizeThreadPendingActions,
   type PendingThreadProjectAction,
@@ -173,7 +174,7 @@ import {
 } from "../botvis/projectIdentity";
 import {
   bumpBotvisMobileRefresh,
-  useBotvisWorkspaceSnapshot,
+  useBotvisWorkspaceSnapshotView,
   useOpenBotConversation,
 } from "../botvis/state";
 import { resumeThread } from "./resume-thread";
@@ -444,22 +445,21 @@ function ThreadRouteContent(
   const [projectSessionsFastClose, setProjectSessionsFastClose] = useState(false);
   const botDrawerDismiss = useAfterModalDismiss(300);
   const projectDrawerDismiss = useAfterModalDismiss(300);
-  const allThreadShells = useAtomValue(steadyNavigationThreadShellsAtom);
   const directBotConversationId = extractBotConversationIdFromThread(
     selectedThread,
     selectedThreadProject,
   );
-  const botWorkspace = useBotvisWorkspaceSnapshot(selectedThread?.environmentId ?? null);
+  const botWorkspace = useBotvisWorkspaceSnapshotView(selectedThread?.environmentId ?? null);
   const { silentRefresh: refreshBotWorkspace } = botWorkspace;
   useFocusEffect(
     useCallback(() => {
-      void refreshBotWorkspace({ maxAgeMs: 1_000 });
+      void refreshBotWorkspace({ maxAgeMs: 15_000 });
     }, [refreshBotWorkspace]),
   );
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refresh Botvis bot roster when switching to another conversation so renamed bots update immediately
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refresh Botvis bot roster when switching to another conversation so renamed bots update when stale
   useEffect(() => {
     if (!selectedThread?.id) return;
-    void refreshBotWorkspace({ maxAgeMs: 1_000 });
+    void refreshBotWorkspace({ maxAgeMs: 15_000 });
   }, [refreshBotWorkspace, selectedThread?.id]);
   const matchedBotConversation =
     selectedThread === null
@@ -470,18 +470,6 @@ function ThreadRouteContent(
   const botConversationId =
     directBotConversationId ?? (matchedBotConversation?.botId ? matchedBotConversation.id : null);
   const isBotThread = botConversationId !== null;
-  const projectThreads =
-    !isBotThread && selectedThreadProject
-      ? allThreadShells.filter(
-          (thread) =>
-            thread.deletedAt === null &&
-            thread.archivedAt === null &&
-            !isBotConversationThread(thread) &&
-            thread.environmentId === selectedThreadProject.environmentId &&
-            (thread.projectId === selectedThreadProject.id ||
-              (thread.linkedProjectIds?.includes(selectedThreadProject.id) ?? false)),
-        )
-      : [];
   const handleSwitchProjectThread = (thread: EnvironmentThreadShell) => {
     startOpeningEnvironmentThread(thread.environmentId, thread.id);
     const replaceThread = () => {
@@ -559,8 +547,10 @@ function ThreadRouteContent(
     }
     replaceThread();
   };
+  const creatingNewBotConversation =
+    isBotThread && activeBot !== null && openBotConversation.openingBotId === activeBot.id;
   const handleCreateNewBotConversation = async () => {
-    if (!activeBot || !selectedThread) return;
+    if (!activeBot || !selectedThread || openBotConversation.openingBotId === activeBot.id) return;
     const opened = await openBotConversation.startNewBotConversation(activeBot);
     if (opened) {
       handleOpenBotThreadById(opened.threadId);
@@ -780,11 +770,17 @@ function ThreadRouteContent(
     });
   };
 
+  const hasInteractiveMessageCards = useMemo(
+    () => hasThreadContextInteractiveCards(botvisThreadContext.context),
+    [botvisThreadContext.context],
+  );
+
   const renderAssistantMessageFooter = (msg: {
     readonly id: MessageId;
     readonly runId?: string | null;
     readonly isTerminalForRun: boolean;
   }) => {
+    if (!hasInteractiveMessageCards) return null;
     const cards = resolveMessageInteractiveCards({
       context: botvisThreadContext.context,
       messageId: String(msg.id),
@@ -839,7 +835,9 @@ function ThreadRouteContent(
     );
   };
 
-  const assistantMessageFooterVersion = `${botvisThreadContext.contextVersion}:${threadContextBusyKey ?? ""}:${effectiveBotvisProjects.length}`;
+  const assistantMessageFooterVersion = hasInteractiveMessageCards
+    ? `${botvisThreadContext.contextVersion}:${threadContextBusyKey ?? ""}:${effectiveBotvisProjects.length}`
+    : "none";
   useThreadStatusAnnouncements({
     threadKey:
       selectedThread === null || isProviderNativeSubagentThread(selectedThread.source)
@@ -1488,6 +1486,14 @@ function ThreadRouteContent(
                 onOpenFilesInspector={handleOpenFilesInspector}
                 onReturnToThread={props.onReturnToThread}
                 botMode={isBotThread}
+                onCreateNewBotConversation={
+                  isBotThread && activeBot
+                    ? () => {
+                        void handleCreateNewBotConversation();
+                      }
+                    : undefined
+                }
+                creatingNewBotConversation={creatingNewBotConversation}
                 onOpenBotConversations={
                   isBotThread
                     ? () => {
@@ -1506,13 +1512,6 @@ function ThreadRouteContent(
                     : undefined
                 }
                 projectSessionsOpen={projectSessionsVisible}
-                onComposeOverride={
-                  isBotThread && activeBot
-                    ? () => {
-                        void handleCreateNewBotConversation();
-                      }
-                    : undefined
-                }
               />
             )
           }
@@ -1696,11 +1695,10 @@ function ThreadRouteContent(
         />
       ) : null}
       {!isBotThread && selectedThread && selectedThreadProject ? (
-        <ProjectSessionsDrawer
+        <ProjectSessionsDrawerHost
           visible={projectSessionsVisible}
           dismissImmediately={projectSessionsFastClose}
           project={selectedThreadProject}
-          threads={projectThreads}
           currentThreadId={selectedThread.id}
           onClose={() => {
             setProjectSessionsFastClose(false);
@@ -1782,4 +1780,32 @@ export function FullscreenThreadRouteScreen(
 function ThreadInspectorPreviewWhileVisible(props: Parameters<typeof ThreadInspectorPreview>[0]) {
   const { panes } = useWorkspacePaneState();
   return panes.auxiliaryPaneVisible ? <ThreadInspectorPreview {...props} /> : null;
+}
+
+/** Isolates the workspace-wide thread shell subscription so Bot and idle Project threads don't re-render on unrelated thread updates. */
+function ProjectSessionsDrawerHost(props: {
+  readonly visible: boolean;
+  readonly dismissImmediately: boolean;
+  readonly project: EnvironmentProject;
+  readonly currentThreadId: ThreadId;
+  readonly onClose: () => void;
+  readonly onDismiss?: (() => void) | undefined;
+  readonly onSelectThread: (thread: EnvironmentThreadShell) => void;
+  readonly onStartNewSession: (project: EnvironmentProject) => void;
+}) {
+  const allThreadShells = useAtomValue(steadyNavigationThreadShellsAtom);
+  const projectThreads = useMemo(
+    () =>
+      allThreadShells.filter(
+        (thread) =>
+          thread.deletedAt === null &&
+          thread.archivedAt === null &&
+          !isBotConversationThread(thread) &&
+          thread.environmentId === props.project.environmentId &&
+          (thread.projectId === props.project.id ||
+            (thread.linkedProjectIds?.includes(props.project.id) ?? false)),
+      ),
+    [allThreadShells, props.project.environmentId, props.project.id],
+  );
+  return <ProjectSessionsDrawer {...props} threads={projectThreads} />;
 }

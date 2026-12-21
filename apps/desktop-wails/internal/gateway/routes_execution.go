@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/yaakua/botvis/apps/desktop-wails/internal/domain"
 )
@@ -436,29 +437,44 @@ func (s *Server) handleTriggerSchedule(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func normalizeOccurrenceISOParam(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, trimmed)
+	if err != nil {
+		return ""
+	}
+	return parsed.UTC().Format("2006-01-02T15:04:05.000Z")
+}
+
 func (s *Server) handleListAllScheduleOccurrences(w http.ResponseWriter, r *http.Request) {
 	if !s.requireControlPlane(w) {
 		return
 	}
-	scheduleID := strings.TrimSpace(r.URL.Query().Get("scheduleId"))
-	botID := strings.TrimSpace(r.URL.Query().Get("botId"))
-	limit := parsePositiveIntOrDefault(r.URL.Query().Get("limit"), 300)
+	q := r.URL.Query()
+	scheduleID := strings.TrimSpace(q.Get("scheduleId"))
+	botID := strings.TrimSpace(q.Get("botId"))
+	since := normalizeOccurrenceISOParam(q.Get("since"))
+	until := normalizeOccurrenceISOParam(q.Get("until"))
+	includeActiveRaw := strings.ToLower(strings.TrimSpace(q.Get("includeActive")))
+	includeActive := includeActiveRaw == "1" || includeActiveRaw == "true"
+	limit := parsePositiveIntOrDefault(q.Get("limit"), 300)
 	if limit > 1000 {
 		limit = 1000
 	}
-	occs, err := s.cp.ListScheduleOccurrences(r.Context(), scheduleID, limit)
+	occs, err := s.cp.ListScheduleOccurrencesQuery(r.Context(), domain.ScheduleOccurrenceQuery{
+		ScheduleID:    scheduleID,
+		BotID:         botID,
+		Since:         since,
+		Until:         until,
+		IncludeActive: includeActive,
+		Limit:         limit,
+	})
 	if err != nil {
 		writeDomainError(w, err)
 		return
-	}
-	if botID != "" {
-		filtered := make([]domain.ScheduleOccurrence, 0, len(occs))
-		for _, occ := range occs {
-			if occ.BotID == botID {
-				filtered = append(filtered, occ)
-			}
-		}
-		occs = filtered
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"occurrences": nonNilSlice(occs),

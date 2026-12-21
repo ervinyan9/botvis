@@ -921,3 +921,76 @@ func TestScheduleNotifyPolicyAndSilentOccurrence(t *testing.T) {
 		t.Fatalf("expected validation error for invalid notifyPolicy")
 	}
 }
+
+func TestListScheduleOccurrencesQueryDateRangeAndActive(t *testing.T) {
+	ctx := context.Background()
+	st := openSchedulerTestStore(t)
+	defer st.Close()
+	inboxSvc := inbox.NewService(st)
+	svc := NewService(st, inboxSvc)
+
+	sched, err := svc.CreateSchedule(ctx, domain.CreateScheduleInput{
+		Name:                "Daily check",
+		PromptTemplate:      "Run check",
+		Cron:                "0 * * * *",
+		Timezone:            "UTC",
+		BotID:               "bot-ops",
+		MaxActiveOccurrences: 5,
+	})
+	if err != nil {
+		t.Fatalf("CreateSchedule: %v", err)
+	}
+
+	oldDone, err := svc.TriggerSchedule(ctx, sched.ID, domain.TriggerScheduleInput{
+		ScheduledAt: "2026-12-20T10:00:00.000Z",
+	})
+	if err != nil {
+		t.Fatalf("TriggerSchedule oldDone: %v", err)
+	}
+	if _, err := svc.UpdateOccurrenceStatus(ctx, oldDone.Occurrence.ID, "completed", nil); err != nil {
+		t.Fatalf("UpdateOccurrenceStatus oldDone: %v", err)
+	}
+
+	oldRunning, err := svc.TriggerSchedule(ctx, sched.ID, domain.TriggerScheduleInput{
+		ScheduledAt: "2026-12-20T23:55:00.000Z",
+	})
+	if err != nil {
+		t.Fatalf("TriggerSchedule oldRunning: %v", err)
+	}
+
+	todayDone, err := svc.TriggerSchedule(ctx, sched.ID, domain.TriggerScheduleInput{
+		ScheduledAt: "2026-12-21T08:00:00.000Z",
+	})
+	if err != nil {
+		t.Fatalf("TriggerSchedule todayDone: %v", err)
+	}
+	if _, err := svc.UpdateOccurrenceStatus(ctx, todayDone.Occurrence.ID, "completed", nil); err != nil {
+		t.Fatalf("UpdateOccurrenceStatus todayDone: %v", err)
+	}
+
+	todayAndActive, err := svc.ListScheduleOccurrencesQuery(ctx, domain.ScheduleOccurrenceQuery{
+		ScheduleID:    sched.ID,
+		Since:         "2026-12-21T00:00:00.000Z",
+		IncludeActive: true,
+		Limit:         50,
+	})
+	if err != nil {
+		t.Fatalf("ListScheduleOccurrencesQuery todayAndActive: %v", err)
+	}
+	if len(todayAndActive) != 2 || todayAndActive[0].ID != todayDone.Occurrence.ID || todayAndActive[1].ID != oldRunning.Occurrence.ID {
+		t.Fatalf("expected [todayDone, oldRunning], got %+v", todayAndActive)
+	}
+
+	earlierOnly, err := svc.ListScheduleOccurrencesQuery(ctx, domain.ScheduleOccurrenceQuery{
+		ScheduleID: sched.ID,
+		Since:      "2026-12-15T00:00:00.000Z",
+		Until:      "2026-12-21T00:00:00.000Z",
+		Limit:      50,
+	})
+	if err != nil {
+		t.Fatalf("ListScheduleOccurrencesQuery earlierOnly: %v", err)
+	}
+	if len(earlierOnly) != 2 || earlierOnly[0].ID != oldRunning.Occurrence.ID || earlierOnly[1].ID != oldDone.Occurrence.ID {
+		t.Fatalf("expected [oldRunning, oldDone], got %+v", earlierOnly)
+	}
+}

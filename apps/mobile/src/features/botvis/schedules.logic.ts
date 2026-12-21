@@ -461,6 +461,8 @@ export type MobileRunListRow =
       readonly kind: "date-header";
       readonly key: string;
       readonly dateKey: string;
+      readonly isToday: boolean;
+      readonly isExpanded: boolean;
       readonly label: string;
       readonly totalCount: number;
       readonly failedCount: number;
@@ -470,6 +472,11 @@ export type MobileRunListRow =
       readonly key: string;
       readonly run: MobileScheduleRunItem;
     };
+
+export interface BuildMobileRunListRowsOptions {
+  readonly dateExpandedOverrides?: Readonly<Record<string, boolean>> | undefined;
+  readonly expandAllDates?: boolean | undefined;
+}
 
 export interface MobileScheduleRunThreadLike extends ExecutionThreadMatchCandidate {
   readonly hasPendingApprovals?: boolean | undefined;
@@ -497,6 +504,50 @@ function toLocalDayKey(date: Date): string {
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
+}
+
+export function getLocalDayKey(date: Date = new Date()): string {
+  return toLocalDayKey(date);
+}
+
+export function getLocalDayStartMs(date: Date = new Date()): number {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+}
+
+export function getLocalDayStartIso(date: Date = new Date()): string {
+  return new Date(getLocalDayStartMs(date)).toISOString();
+}
+
+export function mergeScheduleOccurrences(
+  primary: ReadonlyArray<ScheduleOccurrence>,
+  secondary: ReadonlyArray<ScheduleOccurrence>,
+): ScheduleOccurrence[] {
+  const byId = new Map<string, ScheduleOccurrence>();
+  for (const occ of secondary) {
+    byId.set(occ.id, occ);
+  }
+  for (const occ of primary) {
+    byId.set(occ.id, occ);
+  }
+  return [...byId.values()].sort((left, right) => {
+    const diff =
+      (parseSortableMs(right.scheduledAt) ?? 0) - (parseSortableMs(left.scheduledAt) ?? 0);
+    return diff !== 0 ? diff : left.id.localeCompare(right.id);
+  });
+}
+
+export function hasSettledOccurrencesBefore(
+  occurrences: ReadonlyArray<ScheduleOccurrence>,
+  cutoffMs: number,
+): boolean {
+  for (const occ of occurrences) {
+    if (occ.status === "running" || occ.status === "pending") continue;
+    const ms = parseSortableMs(occ.scheduledAt);
+    if (ms !== null && ms < cutoffMs) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function formatMobileRunTime(iso: string): string {
@@ -883,6 +934,7 @@ export function buildMobileRunListRows(
   runs: ReadonlyArray<MobileScheduleRunItem>,
   locale: BotvisMobileLocale,
   now: Date = new Date(),
+  options?: BuildMobileRunListRowsOptions,
 ): MobileRunListRow[] {
   const todayKey = toLocalDayKey(now);
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
@@ -932,16 +984,23 @@ export function buildMobileRunListRows(
   const sortedBuckets = [...buckets.values()].sort((a, b) => b.dayStartMs - a.dayStartMs);
   const rows: MobileRunListRow[] = [];
   for (const bucket of sortedBuckets) {
+    const isToday = bucket.dateKey === todayKey;
+    const override = options?.dateExpandedOverrides?.[bucket.dateKey];
+    const isExpanded = override !== undefined ? override : options?.expandAllDates ? true : isToday;
     rows.push({
       kind: "date-header",
       key: `date:${bucket.dateKey}`,
       dateKey: bucket.dateKey,
+      isToday,
+      isExpanded,
       label: bucket.label,
       totalCount: bucket.totalCount,
       failedCount: bucket.failedCount,
     });
-    for (const run of bucket.runs) {
-      rows.push({ kind: "run", key: run.key, run });
+    if (isExpanded) {
+      for (const run of bucket.runs) {
+        rows.push({ kind: "run", key: run.key, run });
+      }
     }
   }
   return rows;

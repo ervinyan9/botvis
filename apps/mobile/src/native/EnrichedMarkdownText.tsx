@@ -5,12 +5,13 @@ import {
   formatComposerContextReference,
 } from "@t3tools/shared/composerContextReferences";
 import {
-  markdownForNativeRendering,
+  extractInitialEnrichedLinkUrls,
   markdownWithFileEmbeds,
   markdownForNativeParsing,
   markdownWithInlineFileLinks,
   markdownWithTableBreaks,
   markdownWithTextDirection,
+  prepareNativeMarkdownCached,
 } from "../lib/markdownDocument";
 import { useGT } from "gt-react-native";
 import { isValidElement, useMemo, useState, type ReactElement, type ReactNode } from "react";
@@ -222,6 +223,8 @@ function codeBlockElement(
   return undefined;
 }
 
+const EMPTY_FILE_HREFS: ReadonlySet<string> = new Set();
+
 export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
   const { renderImage, resolveImageSource, fileEmbedLabel } = props;
   const gt = useGT();
@@ -248,12 +251,10 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
     [gt],
   );
   const { markdown, fileHrefs } = useMemo(() => {
-    if (!fileEmbedLabel) {
+    if (!fileEmbedLabel || !props.markdown.includes("![")) {
       return {
-        markdown: markdownWithTextDirection(
-          markdownForNativeRendering(props.markdown, ENRICHED_INLINE_FILE_LINK_REGEX),
-        ),
-        fileHrefs: new Set<string>(),
+        markdown: prepareNativeMarkdownCached(props.markdown, ENRICHED_INLINE_FILE_LINK_REGEX),
+        fileHrefs: EMPTY_FILE_HREFS,
       };
     }
     const content = markdownWithInlineFileLinks(
@@ -266,15 +267,6 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
       markdown: markdownWithTextDirection(markdownWithTableBreaks(files.markdown)),
     };
   }, [props.markdown, fileEmbedLabel]);
-  const [parsedLinkUrls, setParsedLinkUrls] = useState<ReadonlyArray<string>>([]);
-  const onLinksChange = (links: MarkdownLinkOccurrence[]) => {
-    const urls = [...new Set(links.map((link) => link.url))];
-    setParsedLinkUrls((previous) =>
-      previous.length === urls.length && previous.every((url, index) => url === urls[index])
-        ? previous
-        : urls,
-    );
-  };
   const textLinkRegex = useMemo(
     () => enrichedTextLinkRegex(props.skills, props.models),
     [props.skills, props.models],
@@ -288,11 +280,35 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
         : "",
     [markdown, textLinkRegex],
   );
-  const linkUrls = useMemo(
-    () =>
-      textLinkKey ? [...new Set([...parsedLinkUrls, ...textLinkKey.split("\n")])] : parsedLinkUrls,
-    [parsedLinkUrls, textLinkKey],
-  );
+  const initialLinkUrls = useMemo(() => {
+    const extracted = extractInitialEnrichedLinkUrls(markdown);
+    if (!textLinkKey) return extracted;
+    const merged = new Set(extracted);
+    for (const token of textLinkKey.split("\n")) {
+      if (token) merged.add(token);
+    }
+    return [...merged];
+  }, [markdown, textLinkKey]);
+  const initialLinkUrlSet = useMemo(() => new Set(initialLinkUrls), [initialLinkUrls]);
+  const [extraLinkUrls, setExtraLinkUrls] = useState<ReadonlyArray<string>>([]);
+  const onLinksChange = (links: MarkdownLinkOccurrence[]) => {
+    const extras: string[] = [];
+    for (const link of links) {
+      if (!initialLinkUrlSet.has(link.url) && !extras.includes(link.url)) {
+        extras.push(link.url);
+      }
+    }
+    setExtraLinkUrls((previous) =>
+      previous.length === extras.length && previous.every((url, index) => url === extras[index])
+        ? previous
+        : extras,
+    );
+  };
+  const linkUrls = useMemo(() => {
+    if (extraLinkUrls.length === 0) return initialLinkUrls;
+    const additional = extraLinkUrls.filter((url) => !initialLinkUrlSet.has(url));
+    return additional.length === 0 ? initialLinkUrls : [...initialLinkUrls, ...additional];
+  }, [extraLinkUrls, initialLinkUrlSet, initialLinkUrls]);
   const { linkVariants, linkPillContent } = useEnrichedLinkVariants(linkUrls, props, fileHrefs);
   const linkRecognition = useMemo(() => ({ text: textLinkRegex ?? undefined }), [textLinkRegex]);
   const [activeMenu, setActiveMenu] = useState<{

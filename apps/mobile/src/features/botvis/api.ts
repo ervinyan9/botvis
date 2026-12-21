@@ -734,6 +734,9 @@ export const botvisMobileApi = {
     opts?: {
       readonly scheduleId?: string | undefined;
       readonly botId?: string | undefined;
+      readonly since?: string | undefined;
+      readonly until?: string | undefined;
+      readonly includeActive?: boolean | undefined;
       readonly limit?: number | undefined;
       readonly fallbackSchedules?: ReadonlyArray<Pick<Schedule, "id">> | undefined;
     },
@@ -742,13 +745,29 @@ export const botvisMobileApi = {
       typeof opts?.limit === "number" && Number.isFinite(opts.limit) && opts.limit > 0
         ? Math.floor(opts.limit)
         : 300;
+    const sinceMs = opts?.since ? Date.parse(opts.since) : Number.NaN;
+    const untilMs = opts?.until ? Date.parse(opts.until) : Number.NaN;
+    const hasSince = Number.isFinite(sinceMs);
+    const hasUntil = Number.isFinite(untilMs);
+    const matchesWindow = (occ: ScheduleOccurrence): boolean => {
+      if (opts?.includeActive && (occ.status === "running" || occ.status === "pending")) {
+        return true;
+      }
+      if (!hasSince && !hasUntil) return true;
+      const ms = Date.parse(occ.scheduledAt);
+      if (!Number.isFinite(ms)) return false;
+      if (hasSince && ms < sinceMs) return false;
+      if (hasUntil && ms >= untilMs) return false;
+      return true;
+    };
+
     if (isBotvisDemoEnvironmentId(environmentId)) {
       const demoSchedules = getDemoSchedules();
       const merged = demoSchedules.flatMap((sched) => getDemoScheduleOccurrences(sched.id));
       const scoped = merged.filter((occ) => {
         if (opts?.scheduleId && occ.scheduleId !== opts.scheduleId) return false;
         if (opts?.botId && occ.botId !== opts.botId) return false;
-        return true;
+        return matchesWindow(occ);
       });
       return scoped
         .sort((a, b) => b.scheduledAt.localeCompare(a.scheduledAt))
@@ -759,6 +778,9 @@ export const botvisMobileApi = {
         path: withQuery(`${BOTVIS_HTTP_BASE_PATH}/schedules/occurrences`, {
           scheduleId: opts?.scheduleId,
           botId: opts?.botId,
+          since: hasSince ? new Date(sinceMs).toISOString() : undefined,
+          until: hasUntil ? new Date(untilMs).toISOString() : undefined,
+          includeActive: opts?.includeActive ? "1" : undefined,
           limit: normalizedLimit,
         }),
         method: "GET",
@@ -776,7 +798,10 @@ export const botvisMobileApi = {
         ),
       );
       const merged = settled.flatMap((entry) => (entry.status === "fulfilled" ? entry.value : []));
-      const scoped = opts?.botId ? merged.filter((occ) => occ.botId === opts.botId) : merged;
+      const scoped = merged.filter((occ) => {
+        if (opts?.botId && occ.botId !== opts.botId) return false;
+        return matchesWindow(occ);
+      });
       return scoped
         .sort((a, b) => b.scheduledAt.localeCompare(a.scheduledAt))
         .slice(0, normalizedLimit);

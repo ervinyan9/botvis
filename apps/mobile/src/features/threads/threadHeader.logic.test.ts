@@ -94,18 +94,30 @@ describe("threadHeader.logic", () => {
     ).toBeNull();
   });
 
-  it("uses the same sidebar.right drawer action for Bot and Project sessions", () => {
+  it("places New conversation before the sidebar.right drawer action for Bot threads", () => {
+    const onCreateNew = vi.fn();
     const onOpenBot = vi.fn();
     const onOpenProject = vi.fn();
 
     const botActions = buildThreadHeaderActions({
       botMode: true,
       botSessionsLabel: "Conversations",
+      newBotConversationLabel: "New conversation",
       projectSessionsLabel: "Project sessions",
       botConversationsOpen: true,
+      creatingNewBotConversation: false,
+      onCreateNewBotConversation: onCreateNew,
       onOpenBotConversations: onOpenBot,
     });
     expect(botActions).toEqual([
+      {
+        accessibilityLabel: "New conversation",
+        icon: "square.and.pencil",
+        loading: false,
+        disabled: false,
+        separateBackground: false,
+        onPress: onCreateNew,
+      },
       {
         accessibilityLabel: "Conversations",
         icon: "sidebar.right",
@@ -115,9 +127,29 @@ describe("threadHeader.logic", () => {
       },
     ]);
 
+    const creatingActions = buildThreadHeaderActions({
+      botMode: true,
+      botSessionsLabel: "Conversations",
+      newBotConversationLabel: "New conversation",
+      projectSessionsLabel: "Project sessions",
+      creatingNewBotConversation: true,
+      onCreateNewBotConversation: onCreateNew,
+    });
+    expect(creatingActions).toEqual([
+      {
+        accessibilityLabel: "New conversation",
+        icon: "square.and.pencil",
+        loading: true,
+        disabled: true,
+        separateBackground: false,
+        onPress: onCreateNew,
+      },
+    ]);
+
     const projectActions = buildThreadHeaderActions({
       botMode: false,
       botSessionsLabel: "Conversations",
+      newBotConversationLabel: "New conversation",
       projectSessionsLabel: "Project sessions",
       projectSessionsOpen: false,
       onOpenProjectSessions: onOpenProject,
@@ -136,6 +168,7 @@ describe("threadHeader.logic", () => {
       buildThreadHeaderActions({
         botMode: true,
         botSessionsLabel: "Conversations",
+        newBotConversationLabel: "New conversation",
         projectSessionsLabel: "Project sessions",
       }),
     ).toEqual([]);

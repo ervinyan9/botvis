@@ -9,7 +9,7 @@ import {
 } from "./composerRecipients.logic";
 import { useBotvisMobileLocale } from "./i18n";
 import { extractBotConversationIdFromThreadId } from "./projectIdentity";
-import { useBotManagedProjects, useBotvisWorkspaceSnapshot } from "./state";
+import { useBotManagedProjects, useBotvisWorkspaceSnapshotView } from "./state";
 
 export function useMobileBotvisComposerRecipients(input: {
   readonly environmentId: EnvironmentId | null;
@@ -24,7 +24,7 @@ export function useMobileBotvisComposerRecipients(input: {
   const locale = useBotvisMobileLocale();
   const [now] = useState(() => Date.now());
   const rawThreadId = input.threadId ? String(input.threadId) : null;
-  const snapshot = useBotvisWorkspaceSnapshot(input.environmentId);
+  const snapshot = useBotvisWorkspaceSnapshotView(input.environmentId);
   const convId = extractBotConversationIdFromThreadId(rawThreadId);
   const matchedConv = useMemo(
     () =>

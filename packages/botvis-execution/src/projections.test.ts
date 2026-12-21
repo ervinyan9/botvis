@@ -286,6 +286,47 @@ describe("@botvis/execution: Projections, Schedules, Governance, Backup/Restore"
     const afterRecover = store.schedules.getScheduleOccurrence(retried.occurrence.id);
     expect(afterRecover?.status).toBe("completed");
     expect(afterRecover?.error).toBeNull();
+
+    // Date-range & includeActive filtering for on-demand mobile history loading
+    store.schedules.upsertOccurrenceRow({
+      id: "occ_range_old_done",
+      scheduleId: sched.id,
+      botId: "bot_sched",
+      dedupeKey: "range:old:done",
+      rootTaskId: "task_range_old_done",
+      scheduledAt: "2026-04-30T10:00:00.000Z",
+      startedAt: "2026-04-30T10:00:00.000Z",
+      completedAt: "2026-04-30T10:01:00.000Z",
+      status: "completed",
+      error: null,
+    });
+    store.schedules.upsertOccurrenceRow({
+      id: "occ_range_old_running",
+      scheduleId: sched.id,
+      botId: "bot_sched",
+      dedupeKey: "range:old:running",
+      rootTaskId: "task_range_old_running",
+      scheduledAt: "2026-04-30T23:55:00.000Z",
+      startedAt: "2026-04-30T23:55:00.000Z",
+      completedAt: null,
+      status: "running",
+      error: null,
+    });
+    const todayAndActive = store.schedules.listScheduleOccurrences(sched.id, 50, {
+      since: "2026-05-01T00:00:00.000Z",
+      includeActive: true,
+    });
+    expect(todayAndActive.some((occ) => occ.id === "occ_range_old_running")).toBe(true);
+    expect(todayAndActive.some((occ) => occ.id === "occ_range_old_done")).toBe(false);
+
+    const earlierWindow = store.schedules.listScheduleOccurrences(sched.id, 50, {
+      since: "2026-04-25T00:00:00.000Z",
+      until: "2026-05-01T00:00:00.000Z",
+    });
+    expect(earlierWindow.map((occ) => occ.id)).toEqual([
+      "occ_range_old_running",
+      "occ_range_old_done",
+    ]);
     store.close();
   });
 

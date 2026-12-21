@@ -2,9 +2,11 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { ENRICHED_INLINE_FILE_LINK_REGEX } from "./enrichedLinkPresentation";
 import {
+  extractInitialEnrichedLinkUrls,
   markdownForNativeRendering,
   markdownHtmlTags,
   markdownWithInlineFileLinks,
+  prepareNativeMarkdownCached,
 } from "./markdownDocument";
 
 describe("markdownDocument", () => {
@@ -48,5 +50,19 @@ describe("markdownDocument", () => {
     expect(rendered).toContain(
       "[https://example.com/reports/199](<https://example.com/reports/199>)",
     );
+  });
+
+  it("extracts initial enriched link URLs with CommonMark unescaping and deduplication", () => {
+    const raw =
+      "Check `/Users/yangkui/.botvis/mcp_config.json`, `/Users/yangkui/.botvis/mcp_config.json`, `C:\\work\\a.ts`, and https://example.com/report?a=1&b=2";
+    const prepared = prepareNativeMarkdownCached(raw, ENRICHED_INLINE_FILE_LINK_REGEX);
+    const urls = extractInitialEnrichedLinkUrls(prepared);
+    expect(urls).toEqual([
+      "/Users/yangkui/.botvis/mcp_config.json",
+      "C:\\work\\a.ts",
+      "https://example.com/report?a=1&b=2",
+    ]);
+    // Second call returns the cached output identically.
+    expect(prepareNativeMarkdownCached(raw, ENRICHED_INLINE_FILE_LINK_REGEX)).toBe(prepared);
   });
 });

@@ -218,14 +218,13 @@ const ROUTE_TITLES: Readonly<Record<string, string>> = {
   ConnectionsNew: msg("Add Environment"),
 };
 
-// Compact bottom sheet so the current conversation stays visible above while switching
-// agents, accounts, models, or options. iOS expands on scroll; Android uses a single detent
-// because BottomSheetBehavior lays out the sheet at maxDetent and clips docked footers and
-// lower list rows off-screen while collapsed.
+// Compact single-detent bottom sheet so the current conversation stays visible above while
+// keeping DockedOptionsFooter (reasoning effort, runtime mode, service tier) visible on open on
+// both iOS and Android. Multi-detent formSheets lay out at maxDetent and clip docked footers
+// off-screen while collapsed; the model list and left provider rail scroll inside the sheet.
 const THREAD_SETTINGS_ROUTE = sheetRoute({
-  detent: 0.58,
-  maxDetent: 0.86,
-  androidDetent: 0.75,
+  detent: 0.75,
+  maxDetent: 0.75,
   header: "none",
   android: "sheet",
 });

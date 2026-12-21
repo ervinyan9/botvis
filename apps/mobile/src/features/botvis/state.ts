@@ -8,6 +8,7 @@ import { countProjectBadges } from "@t3tools/client-runtime/state/workspace-badg
 import {
   countTaskRunBadgeCounts,
   getTaskRunActivityAt,
+  getTaskRunRetentionCutoffMs,
   type TaskRunLocalReadOverride,
 } from "@t3tools/client-runtime/state/task-run-badges";
 import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
@@ -49,6 +50,11 @@ import {
 } from "./projectIdentity";
 import {
   collectMobileScheduleRuns,
+  getLocalDayKey,
+  getLocalDayStartIso,
+  getLocalDayStartMs,
+  hasSettledOccurrencesBefore,
+  mergeScheduleOccurrences,
   toUnifiedProjectScheduleItem,
   type MobileScheduleRunItem,
 } from "./schedules.logic";
@@ -662,11 +668,15 @@ export interface BotvisWorkspaceSnapshot {
   readonly projects: ProjectInstance[];
   readonly schedules: Schedule[];
   readonly occurrences: readonly ScheduleOccurrence[];
+  readonly hasLoadedEarlierOccurrences: boolean;
+  readonly isLoadingEarlierOccurrences: boolean;
+  readonly earlierOccurrencesError: string | null;
   readonly isLoading: boolean;
   readonly isRefreshing: boolean;
   readonly error: string | null;
   readonly refresh: () => Promise<void>;
   readonly silentRefresh: (options?: { readonly maxAgeMs?: number | undefined }) => Promise<void>;
+  readonly loadEarlierOccurrences: () => Promise<void>;
 }
 
 interface WorkspaceProjectSyncCandidate {
@@ -823,6 +833,13 @@ const BOTVIS_SHELL_SYNC_THROTTLE_MS = 350;
 
 interface SharedEnvSnapshotEntry {
   data: WorkspaceSnapshotData;
+  todayOccurrences: readonly ScheduleOccurrence[];
+  earlierOccurrences: readonly ScheduleOccurrence[];
+  todayDayKey: string | null;
+  earlierLoadedDayKey: string | null;
+  isLoadingEarlierOccurrences: boolean;
+  earlierOccurrencesError: string | null;
+  earlierInFlight: Promise<void> | null;
   settledVersion: number;
   error: string | null;
   isManualRefreshing: boolean;
@@ -844,6 +861,9 @@ interface SharedEnvSnapshotEntry {
     readonly settledVersion: number;
     readonly error: string | null;
     readonly isManualRefreshing: boolean;
+    readonly earlierLoadedDayKey: string | null;
+    readonly isLoadingEarlierOccurrences: boolean;
+    readonly earlierOccurrencesError: string | null;
   };
 }
 
@@ -852,6 +872,9 @@ const EMPTY_SHARED_ENV_SNAPSHOT_VIEW = {
   settledVersion: -1,
   error: null as string | null,
   isManualRefreshing: false,
+  earlierLoadedDayKey: null as string | null,
+  isLoadingEarlierOccurrences: false,
+  earlierOccurrencesError: null as string | null,
 };
 
 const sharedEnvSnapshots = new Map<EnvironmentId, SharedEnvSnapshotEntry>();
@@ -876,6 +899,13 @@ function getOrCreateSharedEnvSnapshotEntry(environmentId: EnvironmentId): Shared
     const cached = snapshotCacheByEnv.get(environmentId) ?? EMPTY_SNAPSHOT_DATA;
     entry = {
       data: cached,
+      todayOccurrences: cached.occurrences,
+      earlierOccurrences: [],
+      todayDayKey: null,
+      earlierLoadedDayKey: null,
+      isLoadingEarlierOccurrences: false,
+      earlierOccurrencesError: null,
+      earlierInFlight: null,
       settledVersion: cached.environmentId === environmentId ? refreshVersion : -1,
       error: null,
       isManualRefreshing: false,
@@ -897,6 +927,9 @@ function getOrCreateSharedEnvSnapshotEntry(environmentId: EnvironmentId): Shared
         settledVersion: cached.environmentId === environmentId ? refreshVersion : -1,
         error: null,
         isManualRefreshing: false,
+        earlierLoadedDayKey: null,
+        isLoadingEarlierOccurrences: false,
+        earlierOccurrencesError: null,
       },
     };
     sharedEnvSnapshots.set(environmentId, entry);
@@ -910,6 +943,9 @@ function commitSharedEnvSnapshotEntry(entry: SharedEnvSnapshotEntry): void {
     settledVersion: entry.settledVersion,
     error: entry.error,
     isManualRefreshing: entry.isManualRefreshing,
+    earlierLoadedDayKey: entry.earlierLoadedDayKey,
+    isLoadingEarlierOccurrences: entry.isLoadingEarlierOccurrences,
+    earlierOccurrencesError: entry.earlierOccurrencesError,
   };
   notifySharedEnvSnapshotListeners();
 }
@@ -1006,18 +1042,64 @@ function runSharedEnvSnapshotFetch(
             }
             if (refreshOccurrences) {
               entry.lastOccurrencesFetchAt = Date.now();
-              const occurrences = await botvisMobileApi
-                .listAllScheduleOccurrences(environmentId, {
-                  limit: 400,
-                  fallbackSchedules: result.schedules,
-                })
-                .catch(() => null);
-              if (occurrences && seq === entry.requestSeq) {
+              const nowDate = new Date();
+              const todayKey = getLocalDayKey(nowDate);
+              const todayStartMs = getLocalDayStartMs(nowDate);
+              const todayStartIso = getLocalDayStartIso(nowDate);
+              if (entry.todayDayKey !== null && entry.todayDayKey !== todayKey) {
+                entry.earlierOccurrences = [];
+                entry.earlierLoadedDayKey = null;
+                entry.earlierOccurrencesError = null;
+              }
+              entry.todayDayKey = todayKey;
+
+              const shouldAlsoRefreshEarlier = manual && entry.earlierLoadedDayKey === todayKey;
+              const retentionStartIso = new Date(
+                getTaskRunRetentionCutoffMs(nowDate),
+              ).toISOString();
+              const [todayFetched, earlierFetched] = await Promise.all([
+                botvisMobileApi
+                  .listAllScheduleOccurrences(environmentId, {
+                    since: todayStartIso,
+                    includeActive: true,
+                    limit: 200,
+                    fallbackSchedules: result.schedules,
+                  })
+                  .catch(() => null),
+                shouldAlsoRefreshEarlier
+                  ? botvisMobileApi
+                      .listAllScheduleOccurrences(environmentId, {
+                        since: retentionStartIso,
+                        until: todayStartIso,
+                        limit: 400,
+                        fallbackSchedules: result.schedules,
+                      })
+                      .catch(() => null)
+                  : Promise.resolve(null),
+              ]);
+              if (todayFetched && seq === entry.requestSeq) {
+                entry.todayOccurrences = todayFetched;
+                if (earlierFetched !== null) {
+                  entry.earlierOccurrences = earlierFetched;
+                } else if (
+                  entry.earlierLoadedDayKey !== todayKey &&
+                  hasSettledOccurrencesBefore(todayFetched, todayStartMs)
+                ) {
+                  // Legacy servers ignore `since` and return full history in one response.
+                  entry.earlierLoadedDayKey = todayKey;
+                }
+                const mergedOccurrences = mergeScheduleOccurrences(
+                  entry.todayOccurrences,
+                  entry.earlierOccurrences,
+                );
                 const occurrencesChanged =
-                  occurrences.length !== entry.data.occurrences.length ||
-                  JSON.stringify(occurrences) !== JSON.stringify(entry.data.occurrences);
-                if (occurrencesChanged) {
-                  entry.data = { ...entry.data, occurrences };
+                  mergedOccurrences.length !== entry.data.occurrences.length ||
+                  JSON.stringify(mergedOccurrences) !== JSON.stringify(entry.data.occurrences);
+                if (
+                  occurrencesChanged ||
+                  entry.snapshotObj.earlierLoadedDayKey !== entry.earlierLoadedDayKey
+                ) {
+                  entry.data = { ...entry.data, occurrences: mergedOccurrences };
                   publishWorkspaceSnapshotCache(entry.data);
                   commitSharedEnvSnapshotEntry(entry);
                 }
@@ -1043,6 +1125,59 @@ function runSharedEnvSnapshotFetch(
   })();
 
   entry.inFlight = promise;
+  return promise;
+}
+
+function loadSharedEnvEarlierOccurrences(environmentId: EnvironmentId): Promise<void> {
+  const entry = getOrCreateSharedEnvSnapshotEntry(environmentId);
+  const nowDate = new Date();
+  const todayKey = getLocalDayKey(nowDate);
+  if (entry.earlierLoadedDayKey === todayKey && entry.earlierOccurrencesError === null) {
+    return Promise.resolve();
+  }
+  if (entry.earlierInFlight) {
+    return entry.earlierInFlight;
+  }
+
+  entry.isLoadingEarlierOccurrences = true;
+  entry.earlierOccurrencesError = null;
+  commitSharedEnvSnapshotEntry(entry);
+
+  const todayStartIso = getLocalDayStartIso(nowDate);
+  const retentionStartIso = new Date(getTaskRunRetentionCutoffMs(nowDate)).toISOString();
+
+  const promise = (async () => {
+    try {
+      const earlier = await botvisMobileApi.listAllScheduleOccurrences(environmentId, {
+        since: retentionStartIso,
+        until: todayStartIso,
+        limit: 400,
+        fallbackSchedules: entry.data.schedules,
+      });
+      entry.todayDayKey = todayKey;
+      entry.earlierOccurrences = earlier;
+      entry.earlierLoadedDayKey = todayKey;
+      entry.earlierOccurrencesError = null;
+      const mergedOccurrences = mergeScheduleOccurrences(
+        entry.todayOccurrences,
+        entry.earlierOccurrences,
+      );
+      entry.data = {
+        ...entry.data,
+        environmentId: entry.data.environmentId ?? environmentId,
+        occurrences: mergedOccurrences,
+      };
+      publishWorkspaceSnapshotCache(entry.data);
+    } catch (err) {
+      entry.earlierOccurrencesError = formatBotvisError(err);
+    } finally {
+      entry.isLoadingEarlierOccurrences = false;
+      entry.earlierInFlight = null;
+      commitSharedEnvSnapshotEntry(entry);
+    }
+  })();
+
+  entry.earlierInFlight = promise;
   return promise;
 }
 
@@ -1299,6 +1434,13 @@ export function useBotvisWorkspaceSnapshot(
     }
   }, [environmentId, isEnvConnected, liveBotThreadSignature]);
 
+  const loadEarlierOccurrences = useCallback(async () => {
+    if (environmentId === null || !isEnvConnected) {
+      return;
+    }
+    await loadSharedEnvEarlierOccurrences(environmentId);
+  }, [environmentId, isEnvConnected]);
+
   const activeData =
     sharedView.data.environmentId === environmentId ? sharedView.data : EMPTY_SNAPSHOT_DATA;
   const hasSettledForEnv = environmentId !== null && sharedView.settledVersion >= 0;
@@ -1310,6 +1452,9 @@ export function useBotvisWorkspaceSnapshot(
       hasSettledForEnv &&
       sharedView.settledVersion !== version);
   const error = hasSettledForEnv ? sharedView.error : null;
+  const currentTodayKey = getLocalDayKey();
+  const hasLoadedEarlierOccurrences =
+    environmentId !== null && sharedView.earlierLoadedDayKey === currentTodayKey;
 
   return {
     bots: activeData.bots,
@@ -1317,11 +1462,15 @@ export function useBotvisWorkspaceSnapshot(
     projects: activeData.projects,
     schedules: activeData.schedules,
     occurrences: activeData.occurrences,
+    hasLoadedEarlierOccurrences,
+    isLoadingEarlierOccurrences: environmentId !== null && sharedView.isLoadingEarlierOccurrences,
+    earlierOccurrencesError: environmentId !== null ? sharedView.earlierOccurrencesError : null,
     isLoading,
     isRefreshing,
     error,
     refresh,
     silentRefresh,
+    loadEarlierOccurrences,
   };
 }
 
@@ -1405,12 +1554,22 @@ export function useBotvisWorkspaceSnapshotView(
     [environmentId, isEnvConnected],
   );
 
+  const loadEarlierOccurrences = useCallback(async () => {
+    if (environmentId === null || !isEnvConnected) {
+      return;
+    }
+    await loadSharedEnvEarlierOccurrences(environmentId);
+  }, [environmentId, isEnvConnected]);
+
   const activeData =
     sharedView.data.environmentId === environmentId ? sharedView.data : EMPTY_SNAPSHOT_DATA;
   const hasSettledForEnv = environmentId !== null && sharedView.settledVersion >= 0;
   const isLoading = environmentId !== null && isEnvConnected && !hasSettledForEnv;
   const isRefreshing = sharedView.isManualRefreshing;
   const error = hasSettledForEnv ? sharedView.error : null;
+  const currentTodayKey = getLocalDayKey();
+  const hasLoadedEarlierOccurrences =
+    environmentId !== null && sharedView.earlierLoadedDayKey === currentTodayKey;
 
   return {
     bots: activeData.bots,
@@ -1418,11 +1577,15 @@ export function useBotvisWorkspaceSnapshotView(
     projects: activeData.projects,
     schedules: activeData.schedules,
     occurrences: activeData.occurrences,
+    hasLoadedEarlierOccurrences,
+    isLoadingEarlierOccurrences: environmentId !== null && sharedView.isLoadingEarlierOccurrences,
+    earlierOccurrencesError: environmentId !== null ? sharedView.earlierOccurrencesError : null,
     isLoading,
     isRefreshing,
     error,
     refresh,
     silentRefresh,
+    loadEarlierOccurrences,
   };
 }
 

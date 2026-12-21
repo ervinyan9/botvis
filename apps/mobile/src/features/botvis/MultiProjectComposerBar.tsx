@@ -52,7 +52,7 @@ import {
   normalizeProjectRootPath,
   selectCoreProjectTags,
 } from "./projectIdentity";
-import { useBotManagedProjects, useBotvisWorkspaceSnapshot } from "./state";
+import { useBotManagedProjects, useBotvisWorkspaceSnapshotView } from "./state";
 import type { BotRosterItem, ProjectInstance, Schedule } from "./types";
 
 export interface MultiProjectComposerBarProps {
@@ -280,7 +280,7 @@ export function MultiProjectComposerBar(props: MultiProjectComposerBarProps) {
   const threadKey = scopedThreadKey(props.environmentId, props.threadId);
   const selectedProjectNames = useSelectedProjectMentions(threadKey);
   const draft = useComposerDraft(threadKey);
-  const snapshot = useBotvisWorkspaceSnapshot(props.environmentId);
+  const snapshot = useBotvisWorkspaceSnapshotView(props.environmentId);
   const allWorkspaceProjects = useProjects();
   const workspaceProjectByRoot = useMemo(() => {
     const map = new Map<

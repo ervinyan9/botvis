@@ -34,7 +34,7 @@ import {
 import { resolveBotRowStatus } from "./botsList.logic";
 import { BotvisMobileBotAvatar } from "./BotvisMobileBotAvatar";
 import { formatRelativeTime, useBotvisMobileLocale, useBotvisMobileText } from "./i18n";
-import { useBotvisWorkspaceSnapshot } from "./state";
+import { useBotvisWorkspaceSnapshotView } from "./state";
 import type { BotRosterItem, Conversation } from "./types";
 
 type DrawerFilterMode = "all" | "priority";
@@ -148,7 +148,7 @@ function BotConversationsDrawerContent(
   const [busyId, setBusyId] = useState<string | null>(null);
   const [creatingNew, setCreatingNew] = useState(false);
 
-  const snapshot = useBotvisWorkspaceSnapshot(props.environmentId);
+  const snapshot = useBotvisWorkspaceSnapshotView(props.environmentId);
   const threadShells = useThreadShells();
 
   const loadConversations = useCallback(async () => {

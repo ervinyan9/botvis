@@ -19,6 +19,8 @@ import {
   findMatchingExecutionThreads,
   formatMobileRunDuration,
   formatScheduleRuleLabel,
+  hasSettledOccurrencesBefore,
+  mergeScheduleOccurrences,
   resolveCachedBotRunThreadId,
   resolveMobileTaskRunRowPresentation,
   resolveUnifiedScheduleStatus,
@@ -469,12 +471,101 @@ describe("mobile schedule runs helpers", () => {
     expect(filtered.map((r) => r.key)).toEqual(["occ:occ-today"]);
 
     const rows = buildMobileRunListRows(allRuns, "zh", now);
-    expect(rows.map((r) => r.kind)).toEqual(["date-header", "run", "date-header", "run"]);
-    if (rows[0]?.kind === "date-header") {
-      expect(rows[0].label).toBe("今天");
-      expect(rows[0].failedCount).toBe(1);
+    // By default, today is expanded and earlier dates are collapsed (matching PC).
+    expect(rows.map((r) => r.kind)).toEqual(["date-header", "run", "date-header"]);
+    const todayRow = rows[0];
+    const yesterdayRow = rows[2];
+    if (todayRow?.kind === "date-header") {
+      expect(todayRow.label).toBe("今天");
+      expect(todayRow.isToday).toBe(true);
+      expect(todayRow.isExpanded).toBe(true);
+      expect(todayRow.failedCount).toBe(1);
     }
+    if (todayRow?.kind === "date-header" && yesterdayRow?.kind === "date-header") {
+      expect(yesterdayRow.label).toBe("昨天");
+      expect(yesterdayRow.isToday).toBe(false);
+      expect(yesterdayRow.isExpanded).toBe(false);
+      expect(yesterdayRow.totalCount).toBe(1);
+
+      // Expanding yesterday and collapsing today via overrides.
+      const toggledRows = buildMobileRunListRows(allRuns, "zh", now, {
+        dateExpandedOverrides: {
+          [todayRow.dateKey]: false,
+          [yesterdayRow.dateKey]: true,
+        },
+      });
+      expect(toggledRows.map((r) => r.kind)).toEqual(["date-header", "date-header", "run"]);
+      if (toggledRows[2]?.kind === "run") {
+        expect(toggledRows[2].run.key).toBe("occ:occ-yesterday");
+      }
+    }
+
+    // Search mode expands all dates unless explicitly overridden to false.
+    const expandedAllRows = buildMobileRunListRows(allRuns, "zh", now, { expandAllDates: true });
+    expect(expandedAllRows.map((r) => r.kind)).toEqual([
+      "date-header",
+      "run",
+      "date-header",
+      "run",
+    ]);
+
     expect(formatMobileRunDuration("2026-12-11T01:30:00Z", "2026-12-11T01:31:15Z")).toBe("1m 15s");
+  });
+
+  it("merges today and earlier schedule occurrences cleanly and detects pre-cutoff settled records", () => {
+    const todayCutoffMs = Date.parse("2026-12-11T00:00:00.000Z");
+    const todayRunning = {
+      id: "occ-cross-day",
+      scheduleId: "sched-1",
+      botId: "bot-1",
+      dedupeKey: "d-cross",
+      rootTaskId: "task-cross",
+      scheduledAt: "2026-12-10T23:50:00.000Z",
+      startedAt: "2026-12-10T23:50:00.000Z",
+      completedAt: null,
+      status: "running" as const,
+      error: null,
+    };
+    const todayDone = {
+      id: "occ-today",
+      scheduleId: "sched-1",
+      botId: "bot-1",
+      dedupeKey: "d-today",
+      rootTaskId: "task-today",
+      scheduledAt: "2026-12-11T08:00:00.000Z",
+      startedAt: "2026-12-11T08:00:00.000Z",
+      completedAt: "2026-12-11T08:01:00.000Z",
+      status: "completed" as const,
+      error: null,
+    };
+    const yesterdayDone = {
+      id: "occ-yesterday",
+      scheduleId: "sched-1",
+      botId: "bot-1",
+      dedupeKey: "d-yest",
+      rootTaskId: "task-yest",
+      scheduledAt: "2026-12-10T10:00:00.000Z",
+      startedAt: "2026-12-10T10:00:00.000Z",
+      completedAt: "2026-12-10T10:02:00.000Z",
+      status: "completed" as const,
+      error: null,
+    };
+
+    // Running occurrence from yesterday does NOT count as settled history.
+    expect(hasSettledOccurrencesBefore([todayDone, todayRunning], todayCutoffMs)).toBe(false);
+    expect(hasSettledOccurrencesBefore([todayDone, yesterdayDone], todayCutoffMs)).toBe(true);
+
+    // Primary (today poll) overrides stale secondary copy on duplicate ID.
+    const staleCrossDay = { ...todayRunning, status: "pending" as const };
+    const merged = mergeScheduleOccurrences(
+      [todayDone, todayRunning],
+      [staleCrossDay, yesterdayDone],
+    );
+    expect(merged.map((occ) => `${occ.id}:${occ.status}`)).toEqual([
+      "occ-today:completed",
+      "occ-cross-day:running",
+      "occ-yesterday:completed",
+    ]);
   });
 
   it("retains only the last 7 days of settled mobile runs and supports one-click clear with undo", () => {

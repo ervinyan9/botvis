@@ -1457,26 +1457,64 @@ func (s *Service) UpdateOccurrenceStatus(
 
 // ListScheduleOccurrences returns occurrences for scheduleID (or all schedules if empty).
 func (s *Service) ListScheduleOccurrences(ctx context.Context, scheduleID string, limit int) ([]domain.ScheduleOccurrence, error) {
+	return s.ListScheduleOccurrencesQuery(ctx, domain.ScheduleOccurrenceQuery{
+		ScheduleID: scheduleID,
+		Limit:      limit,
+	})
+}
+
+// ListScheduleOccurrencesQuery returns occurrences matching optional schedule, bot, and date-range filters.
+func (s *Service) ListScheduleOccurrencesQuery(ctx context.Context, query domain.ScheduleOccurrenceQuery) ([]domain.ScheduleOccurrence, error) {
+	limit := query.Limit
 	if limit <= 0 {
 		limit = 100
 	}
-	var rows *sql.Rows
-	var err error
-	if strings.TrimSpace(scheduleID) != "" {
-		rows, err = s.st.DB().QueryContext(
-			ctx,
-			`SELECT `+occurrenceSelectCols+`
-			 FROM schedule_occurrences WHERE schedule_id = ? ORDER BY scheduled_at DESC LIMIT ?`,
-			strings.TrimSpace(scheduleID), limit,
-		)
-	} else {
-		rows, err = s.st.DB().QueryContext(
-			ctx,
-			`SELECT `+occurrenceSelectCols+`
-			 FROM schedule_occurrences ORDER BY scheduled_at DESC LIMIT ?`,
-			limit,
-		)
+	var clauses []string
+	var args []any
+
+	if schedID := strings.TrimSpace(query.ScheduleID); schedID != "" {
+		clauses = append(clauses, "schedule_id = ?")
+		args = append(args, schedID)
 	}
+	if botID := strings.TrimSpace(query.BotID); botID != "" {
+		clauses = append(clauses, "bot_id = ?")
+		args = append(args, botID)
+	}
+
+	since := strings.TrimSpace(query.Since)
+	until := strings.TrimSpace(query.Until)
+	switch {
+	case since != "" && until != "":
+		if query.IncludeActive {
+			clauses = append(clauses, "((scheduled_at >= ? AND scheduled_at < ?) OR status IN ('pending', 'running'))")
+		} else {
+			clauses = append(clauses, "(scheduled_at >= ? AND scheduled_at < ?)")
+		}
+		args = append(args, since, until)
+	case since != "":
+		if query.IncludeActive {
+			clauses = append(clauses, "(scheduled_at >= ? OR status IN ('pending', 'running'))")
+		} else {
+			clauses = append(clauses, "scheduled_at >= ?")
+		}
+		args = append(args, since)
+	case until != "":
+		if query.IncludeActive {
+			clauses = append(clauses, "(scheduled_at < ? OR status IN ('pending', 'running'))")
+		} else {
+			clauses = append(clauses, "scheduled_at < ?")
+		}
+		args = append(args, until)
+	}
+
+	sqlQuery := `SELECT ` + occurrenceSelectCols + ` FROM schedule_occurrences`
+	if len(clauses) > 0 {
+		sqlQuery += ` WHERE ` + strings.Join(clauses, " AND ")
+	}
+	sqlQuery += ` ORDER BY scheduled_at DESC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := s.st.DB().QueryContext(ctx, sqlQuery, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list schedule occurrences: %w", err)
 	}
