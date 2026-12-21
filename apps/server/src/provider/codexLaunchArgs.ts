@@ -1,6 +1,45 @@
 import { tokenizeCliArgs } from "@t3tools/shared/cliArgs";
 
 const T3CODE_CODEX_LAUNCH_ARGS_ENV = "T3CODE_CODEX_LAUNCH_ARGS";
+const BOTVIS_CUSTOM_CODEX_PROVIDER_ID = "botvis_custom";
+
+const quoteCliArg = (value: string) => `"${value.replace(/["\\$`]/g, "\\$&")}"`;
+
+/**
+ * Normalizes a user-configured custom OpenAI-compatible API base URL for Codex.
+ * Returns `undefined` when empty or not an http(s) URL.
+ */
+export function normalizeCodexApiBaseUrl(rawUrl: string | undefined): string | undefined {
+  const trimmed = rawUrl?.trim();
+  if (!trimmed) return undefined;
+  const parsed = URL.parse(trimmed);
+  if (!parsed || !/^https?:$/.test(parsed.protocol)) return undefined;
+  return trimmed.replace(/\/+$/, "");
+}
+
+/**
+ * Prepends inline `-c` custom provider flags when `apiBaseUrl` is set, keeping the API key in env
+ * (`requires_openai_auth = false`) and user launch args last so explicit overrides still win.
+ */
+export function codexCustomEndpointLaunchArgs(
+  apiBaseUrl: string | undefined,
+  launchArgs: string,
+): string {
+  const normalizedUrl = normalizeCodexApiBaseUrl(apiBaseUrl);
+  if (!normalizedUrl) return launchArgs;
+  const providerPrefix = `model_providers.${BOTVIS_CUSTOM_CODEX_PROVIDER_ID}`;
+  const overrides = [
+    `model_provider=${JSON.stringify(BOTVIS_CUSTOM_CODEX_PROVIDER_ID)}`,
+    `${providerPrefix}.name=${JSON.stringify("Custom API")}`,
+    `${providerPrefix}.base_url=${JSON.stringify(normalizedUrl)}`,
+    `${providerPrefix}.wire_api=${JSON.stringify("responses")}`,
+    `${providerPrefix}.env_key=${JSON.stringify("OPENAI_API_KEY")}`,
+    `${providerPrefix}.requires_openai_auth=false`,
+  ]
+    .map((setting) => `-c ${quoteCliArg(setting)}`)
+    .join(" ");
+  return launchArgs.trim().length > 0 ? `${overrides} ${launchArgs.trim()}` : overrides;
+}
 
 export const resolveCodexLaunchArgs = (
   launchArgs?: string,

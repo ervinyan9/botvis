@@ -8,6 +8,7 @@ import {
   ChevronDownIcon,
   FileJsonIcon,
   FolderSearchIcon,
+  KeyRoundIcon,
   RefreshCwIcon,
 } from "lucide-react";
 import { useState } from "react";
@@ -79,6 +80,14 @@ import {
 } from "./DiscoveredLocalAccountsSection";
 import { ProviderEnvironmentSection } from "./ProviderInstanceCard";
 import { useSecretSources } from "./SecretSourceInput";
+import {
+  CustomApiEndpointSection,
+  DEFAULT_CUSTOM_API_ENDPOINT_DRAFT,
+  deriveCustomEndpointDefaultLabel,
+  hasCustomApiKeyValue,
+  isValidCustomApiBaseUrl,
+  type CustomApiEndpointDraft,
+} from "./CustomApiEndpointSection";
 
 const DEFAULT_DRIVER_KIND = ProviderDriverKind.make("codex");
 const ACP_REGISTRY_DRIVER_KIND = ProviderDriverKind.make("acpRegistry");
@@ -190,7 +199,10 @@ export function AddProviderInstanceDialog({
   });
 
   const [wizardStep, setWizardStep] = useState(0);
-  const [addMode, setAddMode] = useState<"local" | "json" | "new">("local");
+  const [addMode, setAddMode] = useState<"local" | "json" | "custom" | "new">("local");
+  const [customEndpointDraft, setCustomEndpointDraft] = useState<CustomApiEndpointDraft>(
+    DEFAULT_CUSTOM_API_ENDPOINT_DRAFT,
+  );
   const [jsonFiles, setJsonFiles] = useState<ReadonlyArray<LoadedJsonFile>>([]);
   const [jsonPastedText, setJsonPastedText] = useState("");
   const [jsonSelectionOverrides, setJsonSelectionOverrides] = useState<
@@ -288,6 +300,7 @@ export function AddProviderInstanceDialog({
   const selectDriver = (value: string) => {
     setDriver(ProviderDriverKind.make(value));
     setAddMode("local");
+    setCustomEndpointDraft(DEFAULT_CUSTOM_API_ENDPOINT_DRAFT);
     setIsManualAcpConfiguration(false);
     setHasAttemptedSubmit(false);
     setJsonImportResult(null);
@@ -471,14 +484,24 @@ export function AddProviderInstanceDialog({
   const hasReadyLocalAccounts =
     !isAcpRegistry && wizardStep === 0 && readyDriverLocalAccounts.length > 0;
   const canImportCodexJson = driver === "codex" && wizardStep === 0;
-  const effectiveAddMode: "local" | "json" | "new" =
+  const canConfigureCustomApi =
+    (driver === "codex" || driver === "claudeAgent") && wizardStep === 0;
+  const effectiveAddMode: "local" | "json" | "custom" | "new" =
     canImportCodexJson && addMode === "json"
       ? "json"
-      : hasReadyLocalAccounts && addMode === "local"
-        ? "local"
-        : "new";
+      : canConfigureCustomApi && addMode === "custom"
+        ? "custom"
+        : hasReadyLocalAccounts && addMode === "local"
+          ? "local"
+          : "new";
   const isImportingLocal = wizardStep === 0 && effectiveAddMode === "local";
   const isImportingJson = wizardStep === 0 && effectiveAddMode === "json";
+  const isConfiguringCustom = wizardStep === 0 && effectiveAddMode === "custom";
+  const customApiCanSubmit =
+    isConfiguringCustom &&
+    isValidCustomApiBaseUrl(customEndpointDraft.apiBaseUrl) &&
+    customEndpointDraft.apiKeyValid &&
+    hasCustomApiKeyValue(customEndpointDraft.apiKey);
 
   const environmentProviders = providersByEnvironment.get(environmentId) ?? [];
   const existingCodexSummaries = collectExistingCodexSummaries({
@@ -595,10 +618,72 @@ export function AddProviderInstanceDialog({
   const showWizardSteps =
     !isImportingLocal &&
     !isImportingJson &&
+    !isConfiguringCustom &&
     (createdInstanceId !== null ||
       (isAcpRegistry && !isLocalAcp) ||
       hasConfigStep ||
       supportsGuidedSignIn);
+
+  const handleSaveCustomEndpoint = async () => {
+    if (!readEnvironmentScope(environmentId, AuthProvidersManageScope)) return;
+    if (isSaving || createdInstanceId) return;
+    setHasAttemptedSubmit(true);
+    if (!customApiCanSubmit) return;
+
+    const normalizedBaseUrl = customEndpointDraft.apiBaseUrl.trim().replace(/\/+$/, "");
+    const targetLabel =
+      customEndpointDraft.displayName.trim() ||
+      deriveCustomEndpointDefaultLabel(driver, driverOption.label, normalizedBaseUrl);
+    const targetInstanceId = deriveAvailableInstanceId(
+      (candidateLabel) => deriveInstanceId(driver, candidateLabel),
+      targetLabel,
+      existingIds,
+    );
+    const apiKeyValue =
+      typeof customEndpointDraft.apiKey === "string"
+        ? customEndpointDraft.apiKey.trim()
+        : customEndpointDraft.apiKey;
+
+    const config: Record<string, unknown> =
+      driver === "codex"
+        ? {
+            setupMode: "existing",
+            apiBaseUrl: normalizedBaseUrl || "https://api.openai.com/v1",
+          }
+        : normalizedBaseUrl
+          ? { apiBaseUrl: normalizedBaseUrl }
+          : {};
+
+    const environment: ProviderInstanceEnvironmentVariable[] =
+      driver === "codex"
+        ? [{ name: "OPENAI_API_KEY", value: apiKeyValue, sensitive: true }]
+        : [
+            {
+              name: customEndpointDraft.claudeAuthHeader,
+              value: apiKeyValue,
+              sensitive: true,
+            },
+            ...(customEndpointDraft.defaultModel.trim()
+              ? [
+                  {
+                    name: "ANTHROPIC_MODEL",
+                    value: customEndpointDraft.defaultModel.trim(),
+                    sensitive: false,
+                  },
+                ]
+              : []),
+          ];
+
+    await persistInstance({
+      targetDriver: driver,
+      targetLabel,
+      targetInstanceId,
+      config,
+      environment,
+      continueToSignIn: false,
+      providerLabel: driverOption.label,
+    });
+  };
 
   const handleSave = async (options?: { readonly forceSignIn?: boolean }) => {
     if (!readEnvironmentScope(environmentId, AuthProvidersManageScope)) return;
@@ -812,19 +897,32 @@ export function AddProviderInstanceDialog({
                 </Collapsible>
               ) : null}
 
-              {wizardStep === 0 && (hasReadyLocalAccounts || canImportCodexJson) ? (
+              {wizardStep === 0 &&
+              (hasReadyLocalAccounts || canImportCodexJson || canConfigureCustomApi) ? (
                 <div className="grid min-w-0 gap-3 pt-4">
                   <ToggleGroup
                     value={[effectiveAddMode]}
                     onValueChange={(nextValue) => {
                       const nextMode = nextValue[0];
-                      if (nextMode === "local" || nextMode === "json" || nextMode === "new") {
+                      if (
+                        nextMode === "local" ||
+                        nextMode === "json" ||
+                        nextMode === "custom" ||
+                        nextMode === "new"
+                      ) {
                         setAddMode(nextMode);
+                        setHasAttemptedSubmit(false);
                       }
                     }}
                     className={cn(
                       "grid w-full",
-                      hasReadyLocalAccounts && canImportCodexJson ? "grid-cols-3" : "grid-cols-2",
+                      hasReadyLocalAccounts && canImportCodexJson && canConfigureCustomApi
+                        ? "grid-cols-2 sm:grid-cols-4"
+                        : (hasReadyLocalAccounts && canImportCodexJson) ||
+                            (hasReadyLocalAccounts && canConfigureCustomApi) ||
+                            (canImportCodexJson && canConfigureCustomApi)
+                          ? "grid-cols-3"
+                          : "grid-cols-2",
                     )}
                     aria-label={gt("Add method")}
                   >
@@ -852,6 +950,18 @@ export function AddProviderInstanceDialog({
                         <FileJsonIcon aria-hidden className="size-3.5" />
                         <span>
                           <T>Import JSON</T>
+                        </span>
+                      </ToggleGroupItem>
+                    ) : null}
+                    {canConfigureCustomApi ? (
+                      <ToggleGroupItem
+                        value="custom"
+                        disabled={localAccounts.isAdding || isImportingJsonAccounts}
+                        className="w-full justify-center"
+                      >
+                        <KeyRoundIcon aria-hidden className="size-3.5" />
+                        <span>
+                          <T>API key</T>
                         </span>
                       </ToggleGroupItem>
                     ) : null}
@@ -956,6 +1066,17 @@ export function AddProviderInstanceDialog({
                       onClearAll={resetJsonImport}
                     />
                   ) : null}
+                  {effectiveAddMode === "custom" ? (
+                    <CustomApiEndpointSection
+                      driver={driver}
+                      draft={customEndpointDraft}
+                      disabled={isSaving}
+                      showErrors={hasAttemptedSubmit}
+                      secretSources={secretSources}
+                      environmentId={environmentId}
+                      onChange={setCustomEndpointDraft}
+                    />
+                  ) : null}
                 </div>
               ) : null}
 
@@ -985,6 +1106,10 @@ export function AddProviderInstanceDialog({
                 ) : isImportingJson ? (
                   <span className="text-xs text-muted-foreground">
                     <T>Stores isolated Codex credentials with owner-only permissions.</T>
+                  </span>
+                ) : isConfiguringCustom ? (
+                  <span className="text-xs text-muted-foreground">
+                    <T>Creates an isolated profile and discovers models via /v1/models.</T>
                   </span>
                 ) : undefined
               }
@@ -1058,6 +1183,14 @@ export function AddProviderInstanceDialog({
                       ) : (
                         <T>Import selected</T>
                       )}
+                    </Button>
+                  ) : isConfiguringCustom ? (
+                    <Button
+                      size="sm"
+                      disabled={isSaving || !customApiCanSubmit || !canManageProviders}
+                      onClick={() => void handleSaveCustomEndpoint()}
+                    >
+                      {isSaving ? gt("Adding...") : gt("Add instance")}
                     </Button>
                   ) : wizardStep === 0 && supportsGuidedSignIn ? (
                     <>

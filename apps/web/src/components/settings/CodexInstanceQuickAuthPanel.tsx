@@ -60,6 +60,17 @@ function isAccountBoundToCurrentInstance(
 ): boolean {
   const entry = settings.providerInstances?.[instanceId];
   const config = isRecord(entry?.config) ? entry.config : undefined;
+  const accountConfig = isRecord(account.instanceConfig.config)
+    ? account.instanceConfig.config
+    : undefined;
+  const migratedApiBaseUrl = normalizePathText(accountConfig?.apiBaseUrl);
+  if (migratedApiBaseUrl) {
+    const currentApiBaseUrl = normalizePathText(config?.apiBaseUrl);
+    return (
+      currentApiBaseUrl !== undefined &&
+      currentApiBaseUrl.toLowerCase() === migratedApiBaseUrl.toLowerCase()
+    );
+  }
   const shadowHome = normalizePathText(config?.shadowHomePath);
   const homePath = normalizePathText(config?.homePath);
   const accountDisplay = normalizePathText(account.displayPath);
@@ -97,17 +108,42 @@ function buildBoundCodexInstanceConfig(
   provider: ServerProvider | undefined,
 ): ProviderInstanceConfig {
   const existingConfig = isRecord(existingInstance?.config) ? existingInstance.config : {};
+  const accountConfig = isRecord(account.instanceConfig.config)
+    ? account.instanceConfig.config
+    : undefined;
+  const migratedApiBaseUrl = normalizePathText(accountConfig?.apiBaseUrl);
   const nextConfig: Record<string, unknown> = { ...existingConfig };
-  // Clear any stale shadowHomePath so Codex CLI reads auth directly from the bound local home.
+  // Clear any stale shadowHomePath so Codex CLI reads auth directly from the bound/isolated home.
   delete nextConfig.shadowHomePath;
   nextConfig.enabled = true;
   nextConfig.setupMode = "existing";
-  nextConfig.homePath = account.displayPath;
 
   const displayName =
     existingInstance?.displayName?.trim() ||
     provider?.displayName?.trim() ||
     account.suggestedLabel;
+
+  if (migratedApiBaseUrl) {
+    nextConfig.apiBaseUrl = migratedApiBaseUrl;
+    const incomingEnv = account.instanceConfig.environment ?? [];
+    const incomingNames = new Set(incomingEnv.map((variable) => variable.name));
+    const mergedEnv = [
+      ...(existingInstance?.environment ?? []).filter(
+        (variable) => !incomingNames.has(variable.name),
+      ),
+      ...incomingEnv,
+    ];
+    return {
+      ...(existingInstance ?? { driver: CODEX_DRIVER }),
+      driver: CODEX_DRIVER,
+      displayName,
+      enabled: true,
+      config: nextConfig,
+      ...(mergedEnv.length > 0 ? { environment: mergedEnv } : {}),
+    };
+  }
+
+  nextConfig.homePath = account.displayPath;
 
   return {
     ...(existingInstance ?? { driver: CODEX_DRIVER }),

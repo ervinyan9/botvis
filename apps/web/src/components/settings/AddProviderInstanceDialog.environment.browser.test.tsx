@@ -674,4 +674,84 @@ describe("AddProviderInstanceDialog environment routing", () => {
       expect(button("Import selected (2)").disabled).toBe(false);
     });
   });
+
+  it("lets users manually configure a custom API key and base URL for Codex and Claude without official sign-in", async () => {
+    setup();
+    await using _screen = await render(dialog());
+
+    // Codex -> API key tab
+    const apiKeyTab = [...document.querySelectorAll("button")].find((element) =>
+      element.textContent?.includes("API key"),
+    );
+    expect(apiKeyTab).toBeDefined();
+    await act(async () => apiKeyTab!.click());
+    expect(button("Add instance").disabled).toBe(true);
+
+    await type("#custom-api-name-codex", "GetToken Codex");
+    await type("#custom-api-base-url-codex", "http://127.0.0.1:57331/v1");
+    await type("#custom-api-key-codex", "sk-codex-relay-123");
+    expect(button("Add instance").disabled).toBe(false);
+
+    await click("Add instance");
+    await vi.waitFor(() => {
+      expect(settingsHooks.mutate).toHaveBeenCalledTimes(1);
+    });
+    expect(settingsHooks.mutate).toHaveBeenCalledWith({
+      operation: "create",
+      instanceId: "codex_gettoken_codex",
+      instance: {
+        driver: "codex",
+        enabled: true,
+        displayName: "GetToken Codex",
+        config: {
+          setupMode: "existing",
+          apiBaseUrl: "http://127.0.0.1:57331/v1",
+        },
+        environment: [{ name: "OPENAI_API_KEY", value: "sk-codex-relay-123", sensitive: true }],
+      },
+    });
+    expect(signInStep()).toBeNull();
+    expect(actions.onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it("lets users manually configure a custom API key and base URL for Claude", async () => {
+    setup();
+    await using _screen = await render(dialog());
+
+    const claudeRadio = radio("Claude");
+    expect(claudeRadio).toBeDefined();
+    await act(async () => claudeRadio!.click());
+
+    const apiKeyTab = [...document.querySelectorAll("button")].find((element) =>
+      element.textContent?.includes("API key"),
+    );
+    expect(apiKeyTab).toBeDefined();
+    await act(async () => apiKeyTab!.click());
+
+    await type("#custom-api-name-claudeAgent", "GetToken Claude");
+    await type("#custom-api-base-url-claudeAgent", "http://127.0.0.1:57331");
+    await type("#custom-api-key-claudeAgent", "sk-claude-relay-456");
+
+    await click("Add instance");
+    await vi.waitFor(() => {
+      expect(settingsHooks.mutate).toHaveBeenCalledTimes(1);
+    });
+    expect(settingsHooks.mutate).toHaveBeenCalledWith({
+      operation: "create",
+      instanceId: "claudeAgent_gettoken_claude",
+      instance: {
+        driver: "claudeAgent",
+        enabled: true,
+        displayName: "GetToken Claude",
+        config: {
+          apiBaseUrl: "http://127.0.0.1:57331",
+        },
+        environment: [
+          { name: "ANTHROPIC_AUTH_TOKEN", value: "sk-claude-relay-456", sensitive: true },
+        ],
+      },
+    });
+    expect(signInStep()).toBeNull();
+    expect(actions.onOpenChange).toHaveBeenCalledWith(false);
+  });
 });

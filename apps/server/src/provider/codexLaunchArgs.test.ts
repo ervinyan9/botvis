@@ -4,8 +4,10 @@ import { describe, it } from "vite-plus/test";
 
 import {
   codexAppServerArgs,
+  codexCustomEndpointLaunchArgs,
   codexExecLaunchArgs,
   codexMcpListLaunchArgs,
+  normalizeCodexApiBaseUrl,
 } from "./codexLaunchArgs.ts";
 
 describe("codexAppServerArgs", () => {
@@ -94,6 +96,60 @@ describe.each(["", "="])("codex exec and mcp list launch args with -p%swork", (s
       "-c=model_provider=ollama",
       "--enable",
       "foo",
+    ]);
+  });
+});
+
+describe("codexCustomEndpointLaunchArgs", () => {
+  it("normalizes http(s) URLs and ignores empty or invalid values", () => {
+    NodeAssert.strictEqual(
+      normalizeCodexApiBaseUrl("  http://127.0.0.1:57331/v1/// "),
+      "http://127.0.0.1:57331/v1",
+    );
+    NodeAssert.strictEqual(normalizeCodexApiBaseUrl(""), undefined);
+    NodeAssert.strictEqual(normalizeCodexApiBaseUrl("ftp://example.com"), undefined);
+    NodeAssert.strictEqual(codexCustomEndpointLaunchArgs("", "--strict-config"), "--strict-config");
+  });
+
+  it("prepends inline custom provider overrides before user launch args for both app-server and exec", () => {
+    const combined = codexCustomEndpointLaunchArgs(
+      "http://127.0.0.1:57331/v1/",
+      "-c model_providers.botvis_custom.supports_websockets=true",
+    );
+    NodeAssert.deepStrictEqual(codexAppServerArgs(combined), [
+      "app-server",
+      "-c",
+      "thread_unload_delay_secs=0",
+      "-c",
+      'model_provider="botvis_custom"',
+      "-c",
+      'model_providers.botvis_custom.name="Custom API"',
+      "-c",
+      'model_providers.botvis_custom.base_url="http://127.0.0.1:57331/v1"',
+      "-c",
+      'model_providers.botvis_custom.wire_api="responses"',
+      "-c",
+      'model_providers.botvis_custom.env_key="OPENAI_API_KEY"',
+      "-c",
+      "model_providers.botvis_custom.requires_openai_auth=false",
+      "-c",
+      "model_providers.botvis_custom.supports_websockets=true",
+    ]);
+    NodeAssert.deepStrictEqual(codexExecLaunchArgs(combined), [
+      "-c",
+      'model_provider="botvis_custom"',
+      "-c",
+      'model_providers.botvis_custom.name="Custom API"',
+      "-c",
+      'model_providers.botvis_custom.base_url="http://127.0.0.1:57331/v1"',
+      "-c",
+      'model_providers.botvis_custom.wire_api="responses"',
+      "-c",
+      'model_providers.botvis_custom.env_key="OPENAI_API_KEY"',
+      "-c",
+      "model_providers.botvis_custom.requires_openai_auth=false",
+      "-c",
+      "model_providers.botvis_custom.supports_websockets=true",
     ]);
   });
 });

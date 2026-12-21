@@ -95,6 +95,11 @@ it("resolves candidate URLs and ignores native OpenAI routes", () => {
     ["http://127.0.0.1:8317/v1/models"],
   );
 
+  assert.deepStrictEqual(
+    resolveCodexCustomEndpointConfig(undefined, undefined, "http://127.0.0.1:57331/v1")?.urls,
+    ["http://127.0.0.1:57331/v1/models"],
+  );
+
   assert.isUndefined(resolveCodexCustomEndpointConfig({}));
   assert.isUndefined(
     resolveCodexCustomEndpointConfig({ openai_base_url: "https://api.openai.com/v1" }),
@@ -444,6 +449,55 @@ it.layer(NodeServices.layer)("discoverCodexCustomEndpointModels", (it) => {
           ["china/deepseek-v4.1-flash", "claude-opus-5-5", "gpt-6.2-sol"],
         );
         assert.strictEqual(status.models.find((model) => model.isDefault)?.slug, "gpt-6.2-sol");
+      }),
+  );
+
+  it.effect(
+    "marks env-key custom endpoints (requiresOpenaiAuth: false) as authenticated customEndpoint and discovers OpenAI /v1/models",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const codexHome = yield* fs.makeTempDirectoryScoped({ prefix: "codex-env-custom-" });
+        const status = yield* checkCodexProviderStatus(
+          yield* decodeCodexSettings({
+            homePath: codexHome,
+            apiBaseUrl: "http://127.0.0.1:57331/v1",
+          }),
+          () =>
+            Effect.succeed({
+              account: { account: null, requiresOpenaiAuth: false },
+              endpoint: "http://127.0.0.1:57331",
+              nativeUsage: false,
+              version: "0.179.0",
+              models: [
+                {
+                  slug: "china/deepseek-v4.1-flash",
+                  name: "China/deepseek v4.1 Flash",
+                  isCustom: false,
+                  capabilities: nativeFallbackCapabilities,
+                },
+              ],
+              skills: [],
+            }),
+          { OPENAI_API_KEY: "sk-custom-relay" },
+        ).pipe(
+          Effect.provideService(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make(() => Effect.die("spawner unused")),
+          ),
+        );
+
+        assert.strictEqual(status.status, "ready");
+        assert.deepStrictEqual(status.auth, {
+          status: "authenticated",
+          type: "customEndpoint",
+          label: "Custom API endpoint",
+          endpoint: "http://127.0.0.1:57331",
+        });
+        assert.deepStrictEqual(
+          status.models.map((model) => model.slug),
+          ["china/deepseek-v4.1-flash"],
+        );
       }),
   );
 });

@@ -85,6 +85,7 @@ function buildEndpointUrl(
 export function resolveCodexCustomEndpointConfig(
   config: unknown,
   environment?: NodeJS.ProcessEnv,
+  fallbackBaseUrl?: string,
 ): CodexCustomEndpointConfig | undefined {
   const record = isRecord(config) ? config : undefined;
   const providerId = nonEmptyString(record?.model_provider) ?? "openai";
@@ -96,8 +97,10 @@ export function resolveCodexCustomEndpointConfig(
 
   const baseUrlRaw =
     providerId === "openai"
-      ? (nonEmptyString(record?.openai_base_url) ?? nonEmptyString(environment?.OPENAI_BASE_URL))
-      : nonEmptyString(provider?.base_url);
+      ? (nonEmptyString(record?.openai_base_url) ??
+        nonEmptyString(environment?.OPENAI_BASE_URL) ??
+        nonEmptyString(fallbackBaseUrl))
+      : (nonEmptyString(provider?.base_url) ?? nonEmptyString(fallbackBaseUrl));
   const modelCatalogUrlRaw =
     providerId === "openai" ? undefined : nonEmptyString(provider?.model_catalog_url);
 
@@ -371,6 +374,7 @@ export const discoverCodexCustomEndpointModels = Effect.fn("discoverCodexCustomE
     readonly config: unknown;
     readonly codexHome?: string | undefined;
     readonly environment?: NodeJS.ProcessEnv | undefined;
+    readonly fallbackBaseUrl?: string | undefined;
     readonly nativeModels: ReadonlyArray<ServerProviderModel>;
     readonly mapCapabilities: MapCodexCapabilities;
     readonly timeoutMs?: number;
@@ -379,7 +383,11 @@ export const discoverCodexCustomEndpointModels = Effect.fn("discoverCodexCustomE
     never,
     FileSystem.FileSystem | Path.Path
   > {
-    const endpoint = resolveCodexCustomEndpointConfig(input.config, input.environment);
+    const endpoint = resolveCodexCustomEndpointConfig(
+      input.config,
+      input.environment,
+      input.fallbackBaseUrl,
+    );
     if (!endpoint) return undefined;
 
     const httpOption = yield* Effect.serviceOption(HttpClient.HttpClient);

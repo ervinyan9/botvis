@@ -1,0 +1,211 @@
+import type { ModelCapabilities, ServerProviderModel } from "@t3tools/contracts";
+import { createModelCapabilities, formatModelSlugName } from "@t3tools/shared/model";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import { HttpClient, HttpClientRequest } from "effect/http";
+
+import { customClaudeApiEndpointHost } from "./Drivers/ClaudeSkills.ts";
+
+const CLAUDE_CUSTOM_ENDPOINT_MODELS_TIMEOUT_MS = 5_000;
+const ANTHROPIC_VERSION_HEADER = "2023-06-01";
+const DEFAULT_CUSTOM_MODEL_CAPABILITIES: ModelCapabilities = createModelCapabilities({
+  optionDescriptors: [],
+});
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function buildUrlWithSuffix(base: URL, suffix: string): string {
+  const url = new URL(base.toString());
+  const normalizedPath = url.pathname.replace(/\/+$/, "");
+  if (suffix) {
+    url.pathname = `${normalizedPath}${suffix}`;
+  } else if (normalizedPath.length > 0) {
+    url.pathname = normalizedPath;
+  }
+  return url.toString();
+}
+
+export function resolveClaudeCustomEndpointModelUrls(
+  baseUrl: string | undefined,
+): ReadonlyArray<string> {
+  const trimmed = nonEmptyString(baseUrl);
+  if (!trimmed || customClaudeApiEndpointHost(trimmed) === undefined) {
+    return [];
+  }
+  const parsed = URL.parse(trimmed);
+  if (!parsed || !/^https?:$/.test(parsed.protocol)) {
+    return [];
+  }
+
+  const urls: string[] = [];
+  const pushUnique = (candidate: string) => {
+    if (!urls.includes(candidate)) {
+      urls.push(candidate);
+    }
+  };
+
+  const normalizedPath = parsed.pathname.replace(/\/+$/, "");
+  if (/\/models$/i.test(normalizedPath)) {
+    pushUnique(buildUrlWithSuffix(parsed, ""));
+  } else if (/\/v\d+$/i.test(normalizedPath)) {
+    pushUnique(buildUrlWithSuffix(parsed, "/models"));
+  } else {
+    // Prefer standard OpenAI / Anthropic /v1/models first, then fall back to /models.
+    pushUnique(buildUrlWithSuffix(parsed, "/v1/models"));
+    pushUnique(buildUrlWithSuffix(parsed, "/models"));
+  }
+
+  return urls;
+}
+
+function buildBuiltInLookup(
+  builtInModels: ReadonlyArray<ServerProviderModel>,
+): ReadonlyMap<string, ServerProviderModel> {
+  const map = new Map<string, ServerProviderModel>();
+  for (const model of builtInModels) {
+    map.set(model.slug.toLowerCase(), model);
+    for (const alias of model.aliases ?? []) {
+      const key = alias.toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, model);
+      }
+    }
+  }
+  return map;
+}
+
+function formatEndpointModelName(
+  slug: string,
+  displayName: string | undefined,
+  builtInName: string | undefined,
+): string {
+  const trimmed = nonEmptyString(displayName);
+  if (trimmed && trimmed !== slug) {
+    return trimmed;
+  }
+  return builtInName ?? formatModelSlugName(slug);
+}
+
+export function parseClaudeCustomEndpointModelsResponse(
+  payload: unknown,
+  builtInModels: ReadonlyArray<ServerProviderModel>,
+): ReadonlyArray<ServerProviderModel> | undefined {
+  if (!isRecord(payload)) return undefined;
+  const rawItems = Array.isArray(payload.data)
+    ? payload.data
+    : Array.isArray(payload.models)
+      ? payload.models
+      : undefined;
+  if (!rawItems) return undefined;
+
+  const builtInByKey = buildBuiltInLookup(builtInModels);
+  const models: ServerProviderModel[] = [];
+  const seen = new Set<string>();
+
+  for (const item of rawItems) {
+    if (!isRecord(item)) continue;
+    const slug = nonEmptyString(item.id) ?? nonEmptyString(item.slug);
+    if (!slug || seen.has(slug)) continue;
+
+    const visibility = nonEmptyString(item.visibility);
+    if (visibility !== undefined && visibility !== "list") continue;
+
+    seen.add(slug);
+    const builtIn = builtInByKey.get(slug.toLowerCase());
+    const displayName = nonEmptyString(item.display_name) ?? nonEmptyString(item.name);
+    const name = formatEndpointModelName(slug, displayName, builtIn?.name);
+
+    models.push({
+      slug,
+      name,
+      isCustom: false,
+      ...(builtIn?.isDefault ? { isDefault: true } : {}),
+      capabilities: builtIn?.capabilities ?? DEFAULT_CUSTOM_MODEL_CAPABILITIES,
+    });
+  }
+
+  return models.length > 0 ? models : undefined;
+}
+
+export const discoverClaudeCustomEndpointModels = Effect.fn("discoverClaudeCustomEndpointModels")(
+  function* (input: {
+    readonly baseUrl?: string | undefined;
+    readonly authToken?: string | undefined;
+    readonly apiKey?: string | undefined;
+    readonly builtInModels: ReadonlyArray<ServerProviderModel>;
+    readonly timeoutMs?: number;
+  }): Effect.fn.Return<ReadonlyArray<ServerProviderModel> | undefined, never, never> {
+    const urls = resolveClaudeCustomEndpointModelUrls(input.baseUrl);
+    if (urls.length === 0) return undefined;
+
+    const httpOption = yield* Effect.serviceOption(HttpClient.HttpClient);
+    if (Option.isNone(httpOption)) return undefined;
+    const http = httpOption.value;
+
+    const totalTimeoutMs = Math.max(
+      0,
+      Math.min(
+        input.timeoutMs ?? CLAUDE_CUSTOM_ENDPOINT_MODELS_TIMEOUT_MS,
+        CLAUDE_CUSTOM_ENDPOINT_MODELS_TIMEOUT_MS,
+      ),
+    );
+    if (totalTimeoutMs <= 0) return undefined;
+
+    const authToken = nonEmptyString(input.authToken);
+    const apiKey = nonEmptyString(input.apiKey);
+    const credential = authToken ?? apiKey;
+
+    const headers: Record<string, string> = {
+      accept: "application/json",
+      "anthropic-version": ANTHROPIC_VERSION_HEADER,
+      ...(credential ? { authorization: `Bearer ${credential}` } : {}),
+      ...((apiKey ?? authToken) ? { "x-api-key": (apiKey ?? authToken)! } : {}),
+    };
+
+    const fetchModels = Effect.gen(function* () {
+      for (const url of urls) {
+        let request = HttpClientRequest.get(url);
+        for (const [key, value] of Object.entries(headers)) {
+          request = HttpClientRequest.setHeader(request, key, value);
+        }
+
+        const models = yield* http.execute(request).pipe(
+          Effect.flatMap((response) =>
+            response.status === 200
+              ? response.json.pipe(
+                  Effect.map((payload) =>
+                    parseClaudeCustomEndpointModelsResponse(payload, input.builtInModels),
+                  ),
+                )
+              : Effect.undefined,
+          ),
+          Effect.catch((cause) =>
+            Effect.logDebug("Claude custom endpoint model discovery request failed.", {
+              url,
+              cause,
+            }).pipe(Effect.as(undefined)),
+          ),
+        );
+
+        if (models && models.length > 0) {
+          return models;
+        }
+      }
+      return undefined;
+    });
+
+    return yield* fetchModels.pipe(
+      Effect.timeoutOption(Duration.millis(totalTimeoutMs)),
+      Effect.map(Option.getOrUndefined),
+    );
+  },
+);

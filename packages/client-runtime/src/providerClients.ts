@@ -1,3 +1,4 @@
+import { msg } from "gt-i18n";
 import {
   AntigravitySettings,
   ClaudeSettings,
@@ -34,6 +35,15 @@ export const providerClients = makeProviderClientRegistry([
     modelFamilies: ["GPT-", "GPT "],
     acpRegistryAgentIds: ["codex-acp"],
     settingsSchema: CodexSettings,
+    environmentFields: [
+      {
+        name: "OPENAI_API_KEY",
+        label: msg("API key"),
+        description: msg("Optional. Used for custom API endpoints or direct OpenAI API key auth."),
+        placeholder: "sk-...",
+        sensitive: true,
+      },
+    ],
   },
   {
     driverKind: ProviderDriverKind.make("claudeAgent"),
@@ -41,6 +51,22 @@ export const providerClients = makeProviderClientRegistry([
     modelFamilies: ["Claude "],
     acpRegistryAgentIds: ["claude-acp"],
     settingsSchema: ClaudeSettings,
+    environmentFields: [
+      {
+        name: "ANTHROPIC_AUTH_TOKEN",
+        label: msg("Auth token"),
+        description: msg("Optional. Bearer token used by third-party Claude gateways and relays."),
+        placeholder: "sk-...",
+        sensitive: true,
+      },
+      {
+        name: "ANTHROPIC_API_KEY",
+        label: msg("API key"),
+        description: msg("Optional. Direct Anthropic API key (x-api-key header)."),
+        placeholder: "sk-ant-...",
+        sensitive: true,
+      },
+    ],
   },
   cursorClient,
   grokClient,

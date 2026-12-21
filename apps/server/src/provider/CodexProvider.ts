@@ -102,19 +102,25 @@ const decodeCodexCyberAccessConfig = Schema.decodeUnknownOption(CodexCyberAccess
 function codexRouteBaseUrl(
   config: unknown,
   environment?: NodeJS.ProcessEnv,
+  fallbackBaseUrl?: string,
 ): string | null | undefined {
   const envBaseUrl = environment?.OPENAI_BASE_URL?.trim() || undefined;
+  const fallback = fallbackBaseUrl?.trim() || undefined;
   const decoded = decodeCodexRoutingConfig(config);
-  if (Option.isNone(decoded)) return envBaseUrl ?? undefined;
+  if (Option.isNone(decoded)) return envBaseUrl ?? fallback ?? undefined;
   const routing = decoded.value;
   const providerId = routing.model_provider ?? "openai";
-  if (providerId === "openai") return routing.openai_base_url || envBaseUrl || null;
+  if (providerId === "openai") return routing.openai_base_url || envBaseUrl || fallback || null;
   const provider = routing.model_providers?.[providerId];
-  return provider ? (provider.base_url ?? null) : undefined;
+  return provider ? (provider.base_url ?? fallback ?? null) : fallback;
 }
 
-function routesToNativeOpenai(config: unknown, environment?: NodeJS.ProcessEnv): boolean {
-  const baseUrl = codexRouteBaseUrl(config, environment);
+function routesToNativeOpenai(
+  config: unknown,
+  environment?: NodeJS.ProcessEnv,
+  fallbackBaseUrl?: string,
+): boolean {
+  const baseUrl = codexRouteBaseUrl(config, environment, fallbackBaseUrl);
   if (baseUrl === undefined) return false;
   if (baseUrl === null) return true;
   if (!URL.canParse(baseUrl)) return false;
@@ -129,10 +135,13 @@ function routesToNativeOpenai(config: unknown, environment?: NodeJS.ProcessEnv):
 export function codexCustomEndpoint(
   config: unknown,
   environment?: NodeJS.ProcessEnv,
+  fallbackBaseUrl?: string,
 ): string | undefined {
-  const baseUrl = codexRouteBaseUrl(config, environment);
+  const baseUrl = codexRouteBaseUrl(config, environment, fallbackBaseUrl);
   const url = baseUrl ? URL.parse(baseUrl) : null;
-  return url && /^https?:$/.test(url.protocol) && !routesToNativeOpenai(config, environment)
+  return url &&
+    /^https?:$/.test(url.protocol) &&
+    !routesToNativeOpenai(config, environment, fallbackBaseUrl)
     ? url.origin
     : undefined;
 }
@@ -754,6 +763,7 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
   readonly probeTimeoutMs: number;
   readonly binaryPath: string;
   readonly homePath?: string;
+  readonly apiBaseUrl?: string;
   readonly launchArgs?: string;
   readonly cwd: string;
   readonly environment?: NodeJS.ProcessEnv;
@@ -840,6 +850,7 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
           config,
           codexHome: resolvedCodexHome,
           environment: input.environment,
+          fallbackBaseUrl: input.apiBaseUrl,
           nativeModels: models ?? [],
           mapCapabilities: mapCodexModelCapabilities,
           timeoutMs: remainingDiscoveryMs,
@@ -850,7 +861,7 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
   const cyberAccess = Option.getOrUndefined(decodeCodexCyberAccessConfig(config));
   return {
     account: accountResponse,
-    endpoint: codexCustomEndpoint(config, input.environment),
+    endpoint: codexCustomEndpoint(config, input.environment, input.apiBaseUrl),
     nativeUsage,
     ...(rateLimits ? { rateLimits } : {}),
     version,
@@ -996,8 +1007,9 @@ const makePendingCodexProvider = Effect.fn("CodexProvider.makePendingCodexProvid
 const quotePath = Schema.encodeSync(Schema.fromJsonString(Schema.String));
 
 function accountProbeStatus(
-  { account, rateLimits }: CodexAppServerProviderSnapshot,
+  { account, endpoint, rateLimits }: CodexAppServerProviderSnapshot,
   codexHome: string | undefined,
+  configuredApiBaseUrl: string | undefined,
 ): {
   readonly status: Exclude<ServerProviderState, "disabled">;
   readonly auth: ServerProvider["auth"];
@@ -1029,6 +1041,29 @@ function accountProbeStatus(
       message: codexHome
         ? `Codex isn't signed in. Run \`codex login\` in a terminal with CODEX_HOME set to ${quotePath(codexHome)}, then refresh.`
         : "Codex isn't signed in. Run `codex login` in a terminal, or sign in from the Welcome page.",
+    };
+  }
+
+  if (endpoint) {
+    return {
+      status: "ready",
+      auth: {
+        status: "authenticated",
+        type: "customEndpoint",
+        label: "Custom API endpoint",
+        endpoint,
+      },
+    };
+  }
+
+  if (configuredApiBaseUrl?.trim()) {
+    return {
+      status: "ready",
+      auth: {
+        status: "authenticated",
+        type: "apiKey",
+        label: "OpenAI API Key",
+      },
     };
   }
 
@@ -1150,6 +1185,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     readonly probeTimeoutMs: number;
     readonly binaryPath: string;
     readonly homePath?: string;
+    readonly apiBaseUrl?: string;
     readonly launchArgs?: string;
     readonly cwd: string;
     readonly environment?: NodeJS.ProcessEnv;
@@ -1195,6 +1231,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
       probeTimeoutMs,
       binaryPath: codexSettings.binaryPath,
       homePath: codexSettings.homePath,
+      apiBaseUrl: codexSettings.apiBaseUrl,
       launchArgs: resolveCodexLaunchArgs(codexSettings.launchArgs, resolvedEnvironment),
       cwd: process.cwd(),
       environment: resolvedEnvironment,
@@ -1266,6 +1303,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     codexSettings.homePath
       ? expandHomePath(codexSettings.homePath, yield* HostProcess.HomeDirectory)
       : undefined,
+    codexSettings.apiBaseUrl,
   );
   // Sign-in guidance still applies when Codex itself says it needs an OpenAI login.
   const usageLimits =

@@ -495,6 +495,142 @@ describe("LocalProviderAccountDiscovery", () => {
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect(
+    "discovers GetTokenSwitch Codex and Claude configs and migrates them into isolated custom endpoint configs",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: "botvis-gettokenswitch-" });
+
+        const codexHome = path.join(home, ".gettokenswitch", "instances", "codex-test", "home");
+        yield* makeJson(path.join(home, ".gettokenswitch", "codex-instance.json"), {
+          codexHome,
+          helperPort: 57331,
+        });
+        yield* makeJson(path.join(codexHome, "auth.json"), {
+          OPENAI_API_KEY: "sk-gts-codex-1234567890abcd",
+        });
+        yield* fs.writeFileString(
+          path.join(codexHome, "config.toml"),
+          [
+            'model_provider = "get-token"',
+            "",
+            "[model_providers.get-token]",
+            'base_url = "http://127.0.0.1:57331/v1"',
+            "supports_websockets = true",
+          ].join("\n"),
+        );
+
+        yield* makeJson(path.join(home, ".gettokenswitch", "claude", "runtime-connection.json"), {
+          version: 1,
+          native: {
+            inferenceGatewayBaseUrl: "http://127.0.0.1:57331",
+            inferenceGatewayApiKey: "gettoken-claude-99887766",
+            inferenceGatewayAuthScheme: "bearer",
+            deploymentDisplayName: "GetTokenSwitch",
+          },
+        });
+
+        const initial = yield* discoverLocalProviderAccounts({}, undefined).pipe(
+          Effect.provideService(HostProcess.HomeDirectory, home),
+          Effect.provideService(AntigravityCliKeyring, () => Effect.undefined),
+        );
+
+        const gtsCodex = initial.accounts.find(
+          (account) => account.driver === "codex" && account.source === "GetTokenSwitch",
+        );
+        const gtsClaude = initial.accounts.find(
+          (account) => account.driver === "claudeAgent" && account.source === "GetTokenSwitch",
+        );
+
+        expect(gtsCodex).toMatchObject({
+          driver: "codex",
+          source: "GetTokenSwitch",
+          apiBaseUrl: "http://127.0.0.1:57331/v1",
+          authKind: "apiKey",
+          alreadyConfigured: false,
+          instanceConfig: {
+            driver: "codex",
+            enabled: true,
+            config: {
+              enabled: true,
+              setupMode: "existing",
+              apiBaseUrl: "http://127.0.0.1:57331/v1",
+            },
+            environment: [
+              {
+                name: "OPENAI_API_KEY",
+                value: "sk-gts-codex-1234567890abcd",
+                sensitive: true,
+              },
+            ],
+          },
+        });
+        expect(
+          (gtsCodex?.instanceConfig.config as Record<string, unknown>)?.homePath,
+        ).toBeUndefined();
+
+        expect(gtsClaude).toMatchObject({
+          driver: "claudeAgent",
+          source: "GetTokenSwitch",
+          apiBaseUrl: "http://127.0.0.1:57331",
+          authKind: "apiKey",
+          alreadyConfigured: false,
+          instanceConfig: {
+            driver: "claudeAgent",
+            enabled: true,
+            config: {
+              enabled: true,
+              apiBaseUrl: "http://127.0.0.1:57331",
+            },
+            environment: [
+              {
+                name: "ANTHROPIC_AUTH_TOKEN",
+                value: "gettoken-claude-99887766",
+                sensitive: true,
+              },
+            ],
+          },
+        });
+        expect(
+          (gtsClaude?.instanceConfig.config as Record<string, unknown>)?.homePath,
+        ).toBeUndefined();
+
+        // Once migrated into Botvis instances with isolated homePaths, discovery marks them Added.
+        const migratedExisting: ProviderInstanceConfigMap = {
+          [ProviderInstanceId.make("codex_gts")]: {
+            ...gtsCodex!.instanceConfig,
+            config: {
+              ...(gtsCodex!.instanceConfig.config as Record<string, unknown>),
+              homePath: "~/.codex-gts",
+            },
+          },
+          [ProviderInstanceId.make("claude_gts")]: {
+            ...gtsClaude!.instanceConfig,
+            config: {
+              ...(gtsClaude!.instanceConfig.config as Record<string, unknown>),
+              homePath: "~/.claude-gts",
+            },
+          },
+        };
+        const afterImport = yield* discoverLocalProviderAccounts({}, migratedExisting).pipe(
+          Effect.provideService(HostProcess.HomeDirectory, home),
+          Effect.provideService(AntigravityCliKeyring, () => Effect.undefined),
+        );
+        expect(
+          afterImport.accounts.find(
+            (account) => account.driver === "codex" && account.source === "GetTokenSwitch",
+          )?.alreadyConfigured,
+        ).toBe(true);
+        expect(
+          afterImport.accounts.find(
+            (account) => account.driver === "claudeAgent" && account.source === "GetTokenSwitch",
+          )?.alreadyConfigured,
+        ).toBe(true);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it("decodes AntigravitySettings homePath with default empty string", () => {
     const decode = Schema.decodeSync(AntigravitySettings);
     expect(decode({}).homePath).toBe("");

@@ -233,6 +233,54 @@ const readJsonRecord = Effect.fn("LocalProviderAccountDiscovery.readJsonRecord")
   return isRecord(parsed) ? parsed : undefined;
 });
 
+function normalizeEndpointKey(rawUrl: string | undefined): string | undefined {
+  const value = nonEmptyString(rawUrl);
+  if (!value) return undefined;
+  return value.replace(/\/+$/, "").toLowerCase();
+}
+
+function collectConfiguredEndpoints(
+  existingInstances: ProviderInstanceConfigMap | undefined,
+): ReadonlyMap<string, ProviderInstanceId> {
+  const configured = new Map<string, ProviderInstanceId>();
+  const register = (
+    driver: ProviderDriverKind,
+    rawUrl: string | undefined,
+    instanceId: ProviderInstanceId,
+  ) => {
+    const normalized = normalizeEndpointKey(rawUrl);
+    if (!normalized) return;
+    const key = `${driver}\0${normalized}`;
+    if (!configured.has(key)) {
+      configured.set(key, instanceId);
+    }
+  };
+
+  for (const [rawId, entry] of Object.entries(existingInstances ?? {})) {
+    const instanceId = ProviderInstanceId.make(rawId);
+    const config = isRecord(entry.config) ? entry.config : undefined;
+    if (entry.driver === CODEX_DRIVER) {
+      register(CODEX_DRIVER, nonEmptyString(config?.apiBaseUrl), instanceId);
+      const envUrl = entry.environment?.find(
+        (variable) => variable.name === "OPENAI_BASE_URL" && typeof variable.value === "string",
+      );
+      if (envUrl && typeof envUrl.value === "string") {
+        register(CODEX_DRIVER, envUrl.value, instanceId);
+      }
+    } else if (entry.driver === CLAUDE_DRIVER) {
+      register(CLAUDE_DRIVER, nonEmptyString(config?.apiBaseUrl), instanceId);
+      const envUrl = entry.environment?.find(
+        (variable) => variable.name === "ANTHROPIC_BASE_URL" && typeof variable.value === "string",
+      );
+      if (envUrl && typeof envUrl.value === "string") {
+        register(CLAUDE_DRIVER, envUrl.value, instanceId);
+      }
+    }
+  }
+
+  return configured;
+}
+
 function collectConfiguredHomes(
   path: Path.Path,
   homeDirectory: string,
@@ -829,6 +877,159 @@ const scanPaseoAccounts = Effect.fn("LocalProviderAccountDiscovery.scanPaseoAcco
   return results;
 });
 
+const scanGetTokenSwitchAccounts = Effect.fn(
+  "LocalProviderAccountDiscovery.scanGetTokenSwitchAccounts",
+)(function* (homeDirectory: string, driverFilter: ProviderDriverKind | undefined) {
+  const path = yield* Path.Path;
+  const gtsRoot = path.join(homeDirectory, ".gettokenswitch");
+  if (!(yield* isDirectory(gtsRoot))) {
+    return [] as Array<{
+      readonly fullPath: string;
+      readonly idSeed: string;
+      readonly match: InspectedAccount;
+    }>;
+  }
+
+  const results: Array<{
+    readonly fullPath: string;
+    readonly idSeed: string;
+    readonly match: InspectedAccount;
+  }> = [];
+
+  if (!driverFilter || driverFilter === CODEX_DRIVER) {
+    const codexCandidateDirs: Array<{ readonly dir: string; readonly name: string }> = [];
+    const seenDirs = new Set<string>();
+    const addCodexCandidate = (dir: string, name: string) => {
+      const resolved = path.resolve(dir);
+      if (seenDirs.has(resolved)) return;
+      seenDirs.add(resolved);
+      codexCandidateDirs.push({ dir: resolved, name });
+    };
+
+    const codexInstanceDoc = yield* readJsonRecord(path.join(gtsRoot, "codex-instance.json"));
+    const primaryCodexHome = nonEmptyString(codexInstanceDoc?.codexHome);
+    if (primaryCodexHome) {
+      const resolvedPrimary = path.resolve(expandHomePath(primaryCodexHome, homeDirectory));
+      const parentName = path.basename(path.dirname(resolvedPrimary));
+      addCodexCandidate(resolvedPrimary, parentName || "codex");
+    }
+
+    const instancesRoot = path.join(gtsRoot, "instances");
+    for (const entry of yield* readDirectoryEntries(instancesRoot)) {
+      const candidateHome = path.join(instancesRoot, entry, "home");
+      if (yield* isDirectory(candidateHome)) {
+        addCodexCandidate(candidateHome, entry);
+      }
+    }
+
+    for (const { dir, name } of codexCandidateDirs) {
+      if (!(yield* isDirectory(dir))) continue;
+      const authPath = path.join(dir, "auth.json");
+      const configTomlPath = path.join(dir, "config.toml");
+      const auth = yield* readJsonRecord(authPath);
+      const configToml = yield* readTextFile(configTomlPath);
+      const apiBaseUrl = configToml
+        ? parseCodexConfigBaseUrl(configToml)?.replace(/\/+$/, "")
+        : undefined;
+      const apiKey = auth ? nonEmptyString(auth.OPENAI_API_KEY) : undefined;
+      if (!apiBaseUrl || !apiKey) continue;
+
+      const maskedCredential = maskSecret(apiKey);
+      const freshnessMs = Math.max(
+        yield* readFileMtimeMs(authPath),
+        yield* readFileMtimeMs(configTomlPath),
+      );
+      const suggestedLabel = `Codex - GetTokenSwitch (${name})`;
+
+      results.push({
+        fullPath: dir,
+        idSeed: `gettokenswitch_${name}`,
+        match: {
+          driver: CODEX_DRIVER,
+          source: "GetTokenSwitch",
+          suggestedLabel,
+          apiBaseUrl,
+          ...(maskedCredential ? { maskedCredential } : {}),
+          authKind: "apiKey",
+          isDefaultHome: false,
+          freshnessMs,
+          // Migrate into a clean isolated Botvis instance instead of sharing GetTokenSwitch's home.
+          buildConfig: (): ProviderInstanceConfig => ({
+            driver: CODEX_DRIVER,
+            displayName: suggestedLabel,
+            enabled: true,
+            config: {
+              enabled: true,
+              setupMode: "existing",
+              apiBaseUrl,
+            },
+            environment: [
+              {
+                name: "OPENAI_API_KEY",
+                value: apiKey,
+                sensitive: true,
+              },
+            ],
+          }),
+        },
+      });
+    }
+  }
+
+  if (!driverFilter || driverFilter === CLAUDE_DRIVER) {
+    const runtimeConnectionPath = path.join(gtsRoot, "claude", "runtime-connection.json");
+    const runtimeConnection = yield* readJsonRecord(runtimeConnectionPath);
+    const native = isRecord(runtimeConnection?.native) ? runtimeConnection.native : undefined;
+    const baseUrl = nonEmptyString(native?.inferenceGatewayBaseUrl)?.replace(/\/+$/, "");
+    const apiKey = nonEmptyString(native?.inferenceGatewayApiKey);
+    if (baseUrl && apiKey) {
+      const authScheme = nonEmptyString(native?.inferenceGatewayAuthScheme)?.toLowerCase();
+      const envVarName =
+        authScheme === "api-key" || authScheme === "x-api-key"
+          ? "ANTHROPIC_API_KEY"
+          : "ANTHROPIC_AUTH_TOKEN";
+      const deploymentName = nonEmptyString(native?.deploymentDisplayName) ?? "GetTokenSwitch";
+      const suggestedLabel = `Claude - ${deploymentName}`;
+      const maskedCredential = maskSecret(apiKey);
+      const freshnessMs = yield* readFileMtimeMs(runtimeConnectionPath);
+
+      results.push({
+        fullPath: path.resolve(path.join(gtsRoot, "claude")),
+        idSeed: "gettokenswitch",
+        match: {
+          driver: CLAUDE_DRIVER,
+          source: "GetTokenSwitch",
+          suggestedLabel,
+          apiBaseUrl: baseUrl,
+          ...(maskedCredential ? { maskedCredential } : {}),
+          authKind: "apiKey",
+          isDefaultHome: false,
+          freshnessMs,
+          // Migrate into a clean isolated Botvis instance instead of sharing GetTokenSwitch's files.
+          buildConfig: (): ProviderInstanceConfig => ({
+            driver: CLAUDE_DRIVER,
+            displayName: suggestedLabel,
+            enabled: true,
+            config: {
+              enabled: true,
+              apiBaseUrl: baseUrl,
+            },
+            environment: [
+              {
+                name: envVarName,
+                value: apiKey,
+                sensitive: true,
+              },
+            ],
+          }),
+        },
+      });
+    }
+  }
+
+  return results;
+});
+
 const SIBLING_T3_PLATFORMS = [
   { dirName: ".t3", label: "T3 Code", slug: "t3" },
   { dirName: ".upcomputer", label: "Up.computer", slug: "upcomputer" },
@@ -932,6 +1133,7 @@ export const discoverLocalProviderAccounts = Effect.fn("LocalProviderAccountDisc
     const sortedEntries = yield* readDirectoryEntries(homeDirectory);
     const driverFilter = input.driver;
     const configuredHomes = collectConfiguredHomes(path, homeDirectory, existingInstances);
+    const configuredEndpoints = collectConfiguredEndpoints(existingInstances);
     const usedIds = new Set<string>([
       "codex",
       "claudeAgent",
@@ -950,11 +1152,17 @@ export const discoverLocalProviderAccounts = Effect.fn("LocalProviderAccountDisc
       const pathKey = `${match.driver}\0${fullPath}`;
       if (seenPathKeys.has(pathKey)) return;
       seenPathKeys.add(pathKey);
+      const normalizedEndpoint = normalizeEndpointKey(match.apiBaseUrl);
+      const existingByHome = configuredHomes.get(pathKey);
+      const existingByEndpoint =
+        normalizedEndpoint && match.source === "GetTokenSwitch"
+          ? configuredEndpoints.get(`${match.driver}\0${normalizedEndpoint}`)
+          : undefined;
       rawCandidates.push({
         fullPath,
         displayPath: toDisplayPath(path, homeDirectory, fullPath),
         idSeed,
-        existingInstanceId: configuredHomes.get(pathKey),
+        existingInstanceId: existingByHome ?? existingByEndpoint,
         match,
       });
     };
@@ -989,6 +1197,7 @@ export const discoverLocalProviderAccounts = Effect.fn("LocalProviderAccountDisc
     }
 
     for (const external of [
+      ...(yield* scanGetTokenSwitchAccounts(homeDirectory, driverFilter)),
       ...(yield* scanMirasimAccounts(homeDirectory, driverFilter)),
       ...(yield* scanPaseoAccounts(homeDirectory, driverFilter)),
       ...(yield* scanSiblingT3Platforms(homeDirectory, driverFilter, currentStateDir)),

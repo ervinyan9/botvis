@@ -33,7 +33,7 @@ import {
   reconcileCodexProbeSnapshot,
   withCodexAppServerClient,
 } from "../CodexProvider.ts";
-import { resolveCodexLaunchArgs } from "../codexLaunchArgs.ts";
+import { codexCustomEndpointLaunchArgs, resolveCodexLaunchArgs } from "../codexLaunchArgs.ts";
 import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 import { applyCodexModelCatalog } from "../codexModelCatalog.ts";
@@ -220,7 +220,10 @@ export const CodexDriver: ProviderDriver<
       enabled,
       binaryPath: expandHomePath(config.binaryPath, homeDirectory),
       homePath: homeLayout.effectiveHomePath ?? "",
-      launchArgs: codexHomeLaunchArgs(pathService, homeLayout, config.launchArgs),
+      launchArgs: codexCustomEndpointLaunchArgs(
+        config.apiBaseUrl,
+        codexHomeLaunchArgs(pathService, homeLayout, config.launchArgs),
+      ),
     } satisfies CodexSettings;
     const configuredBinary = effectiveConfig.binaryPath.trim();
     const usesCustomBinary = configuredBinary.length > 0 && configuredBinary !== "codex";

@@ -98,6 +98,7 @@ const layerBackgroundPolicyAlwaysRun = Layer.mock(BackgroundPolicy.BackgroundPol
 const makeCodexConfig = (overrides: Partial<CodexSettings>): CodexSettings => ({
   enabled: false,
   binaryPath: "codex",
+  apiBaseUrl: "",
   homePath: "",
   shadowHomePath: "",
   launchArgs: "",
@@ -108,6 +109,7 @@ const makeCodexConfig = (overrides: Partial<CodexSettings>): CodexSettings => ({
 const makeClaudeConfig = (overrides: Partial<ClaudeSettings>): ClaudeSettings => ({
   enabled: false,
   binaryPath: "claude",
+  apiBaseUrl: "",
   homePath: "",
   customModels: [],
   launchArgs: "",

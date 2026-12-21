@@ -58,6 +58,7 @@ import {
   discoverClaudeSkills,
   readClaudeSettingsEnv,
 } from "./Drivers/ClaudeSkills.ts";
+import { discoverClaudeCustomEndpointModels } from "./ClaudeCustomEndpointModels.ts";
 import type { ProviderWorkspaceSnapshot } from "@t3tools/provider-core/server/driver";
 import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageLimits";
 import {
@@ -781,6 +782,25 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
   const updateRequiredModels = resolveClaudeUpdateRequiredModels(modelCatalog, parsedVersion);
   const versionUpgradeMessage = formatClaudeVersionUpgradeMessage(modelCatalog, parsedVersion);
 
+  const settingsEnv = yield* readClaudeSettingsEnv(claudeSettings, cwd, resolvedEnvironment);
+  // First-party account fields cannot verify custom endpoint credentials.
+  const baseUrl =
+    settingsEnv.ANTHROPIC_BASE_URL ??
+    resolvedEnvironment.ANTHROPIC_BASE_URL ??
+    (claudeSettings.apiBaseUrl.trim() || undefined);
+  const customApiEndpoint = customClaudeApiEndpointHost(baseUrl) !== undefined;
+  const endpoint = customApiEndpoint ? URL.parse(baseUrl?.trim() ?? "")?.origin : undefined;
+
+  const builtInVersionModels = resolveClaudeModelsForVersion(modelCatalog, parsedVersion);
+  const customEndpointModels = customApiEndpoint
+    ? yield* discoverClaudeCustomEndpointModels({
+        baseUrl,
+        authToken: settingsEnv.ANTHROPIC_AUTH_TOKEN ?? resolvedEnvironment.ANTHROPIC_AUTH_TOKEN,
+        apiKey: settingsEnv.ANTHROPIC_API_KEY ?? resolvedEnvironment.ANTHROPIC_API_KEY,
+        builtInModels: builtInVersionModels,
+      })
+    : undefined;
+
   const probeResult = resolveCapabilities
     ? yield* resolveCapabilities(claudeSettings).pipe(Effect.result)
     : undefined;
@@ -791,10 +811,16 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
   const models = capClaudeCatalogEffort(
     modelCatalog,
     claudeProviderModels(
-      [
-        ...resolveClaudeModelsForVersion(modelCatalog, parsedVersion),
-        ...claudeReportedModels(modelCatalog, claudeSettings.customModels, capabilities?.models),
-      ],
+      customEndpointModels && customEndpointModels.length > 0
+        ? customEndpointModels
+        : [
+            ...builtInVersionModels,
+            ...claudeReportedModels(
+              modelCatalog,
+              claudeSettings.customModels,
+              capabilities?.models,
+            ),
+          ],
       claudeSettings.customModels,
     ),
     capabilities?.effortCapSources ?? [],
@@ -804,6 +830,29 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
   const dedupedSlashCommands = dedupeSlashCommands(slashCommands);
 
   if (!capabilities) {
+    if (customApiEndpoint && customEndpointModels && customEndpointModels.length > 0) {
+      return buildServerProvider({
+        presentation: CLAUDE_PRESENTATION,
+        enabled: claudeSettings.enabled,
+        checkedAt,
+        models,
+        updateRequiredModels,
+        slashCommands: dedupedSlashCommands,
+        skills,
+        probe: {
+          installed: true,
+          version: parsedVersion,
+          status: "ready",
+          auth: {
+            status: "authenticated",
+            type: "customEndpoint",
+            label: "Custom API endpoint",
+            ...(endpoint ? { endpoint } : {}),
+          },
+          ...(versionUpgradeMessage ? { message: versionUpgradeMessage } : {}),
+        },
+      });
+    }
     return buildServerProvider({
       presentation: CLAUDE_PRESENTATION,
       enabled: claudeSettings.enabled,
@@ -825,12 +874,6 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     });
   }
 
-  // First-party account fields cannot verify custom endpoint credentials.
-  const baseUrl =
-    (yield* readClaudeSettingsEnv(claudeSettings, cwd, resolvedEnvironment)).ANTHROPIC_BASE_URL ??
-    resolvedEnvironment.ANTHROPIC_BASE_URL;
-  const customApiEndpoint = customClaudeApiEndpointHost(baseUrl) !== undefined;
-  const endpoint = customApiEndpoint ? URL.parse(baseUrl?.trim() ?? "")?.origin : undefined;
   if (!customApiEndpoint && claudeAuthStatus(capabilities) === "unauthenticated") {
     const path = yield* Path.Path;
     const configDir = (yield* makeClaudeEnvironment(claudeSettings, resolvedEnvironment))
