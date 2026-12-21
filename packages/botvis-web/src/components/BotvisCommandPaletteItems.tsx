@@ -326,12 +326,14 @@ export function buildBotvisCommandPaletteItems(
       id: "botvis:action:all-sessions",
       groupId: "botvis:features",
       groupLabel: t("Botvis", "Botvis 功能"),
-      title: t("All Sessions", "全部会话"),
+      title: t("Recent Sessions", "最近会话"),
       description: t(
         "View unread, processing, and recent sessions across Bots, projects, and scheduled tasks",
         "弹窗查看所有 Bot、项目与定时任务的未读、处理中与最近会话",
       ),
       searchTerms: [
+        "recent sessions",
+        "最近会话",
         "all sessions",
         "sessions",
         "conversations",

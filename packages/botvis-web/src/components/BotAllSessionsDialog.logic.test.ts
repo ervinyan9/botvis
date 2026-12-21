@@ -11,6 +11,7 @@ import {
   ALL_SESSIONS_READ_LIMIT,
   buildAllBotSessionsModel,
   resolveAllSessionsPinnedStatus,
+  resolveRecentSessionRows,
 } from "./BotAllSessionsDialog.logic.ts";
 import type { SidebarTaskRunItem } from "./BotvisTasksSidebarSection.logic.ts";
 
@@ -249,6 +250,31 @@ describe("buildAllBotSessionsModel", () => {
     ]);
     expect(model.readItems.map((item) => item.conversationId)).toEqual(["conv-read"]);
     expect(model.badgeCount).toBe(5);
+
+    const initial = resolveRecentSessionRows(model, []);
+    expect(initial).toEqual([...model.unreadItems, ...model.processingItems]);
+    const opened = {
+      ...initial[1]!,
+      status: "idle" as const,
+      bucket: "read" as const,
+      isCurrent: true,
+    };
+    const incoming = { ...initial[0]!, id: "new" };
+    const refreshed = {
+      unreadItems: [incoming, initial[2]!, initial[0]!],
+      processingItems: [initial[4]!],
+      recentReadItems: [...model.recentReadItems, opened],
+    };
+    expect(
+      resolveRecentSessionRows(
+        refreshed,
+        initial.map((row) => row.id),
+      ),
+    ).toEqual([initial[0], opened, initial[2], initial[4], incoming]);
+    expect(resolveRecentSessionRows(refreshed, [])).toEqual([
+      ...refreshed.unreadItems,
+      ...refreshed.processingItems,
+    ]);
 
     const runningItem = model.processingItems[0]!;
     expect(runningItem.latestReplyText).toBe("Running integration tests...");

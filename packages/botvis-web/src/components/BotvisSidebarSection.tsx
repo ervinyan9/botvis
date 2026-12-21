@@ -18,7 +18,6 @@ import {
   FolderIcon,
   FolderOpenIcon,
   Loader2Icon,
-  MessagesSquareIcon,
   PanelLeftOpenIcon,
   PinIcon,
   PinOffIcon,
@@ -103,7 +102,6 @@ import {
   bumpBotvisEventVersion,
   markBotvisBotReadOptimistic,
   markBotvisBotUnreadOptimistic,
-  openBotvisAllSessionsDialog,
   openBotvisAttentionDrawer,
   openBotvisBotSettings,
   openBotvisCreateDialog,
@@ -120,6 +118,7 @@ import { useBotvisText } from "../i18n.ts";
 import { conversationIdForHostThread } from "../scheduledTasksAdapter.ts";
 import { getSilentScheduleConversationIds } from "@t3tools/client-runtime/state/task-run-badges";
 import { resolveActiveConversationForBot } from "./botLiveStatus.logic.ts";
+import { RecentSessions } from "./RecentSessions.tsx";
 import { useAllUnifiedSessions } from "./useAllUnifiedSessions.ts";
 import { useLiveBotRoster } from "./useLiveBotRoster.ts";
 
@@ -228,7 +227,6 @@ function BotvisBotsSidebarSection() {
   const pathname = useLocation({ select: (location) => location.pathname });
   const compact = useSidebarCompact();
   const {
-    allSessionsDialogOpen,
     botSettingsOpen,
     eventVersion,
     localBotReadState,
@@ -237,7 +235,15 @@ function BotvisBotsSidebarSection() {
     workspaceMode,
   } = useBotvisStore();
   const { bots, conversations, threads } = useLiveBotRoster();
-  const { model: allSessionsModel, pinnedStatus: allSessionsStatus } = useAllUnifiedSessions();
+  const { model, pinnedStatus, selectSession } = useAllUnifiedSessions("sidebar");
+  const recentSessions = (
+    <RecentSessions
+      compact={compact}
+      model={model}
+      pinnedStatus={pinnedStatus}
+      onSelect={(item) => void selectSession(item)}
+    />
+  );
   const threadLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
   const gt = useGT();
   const t = useBotvisText();
@@ -1004,10 +1010,6 @@ function BotvisBotsSidebarSection() {
       );
     };
 
-    const allSessionsCompactLabel = allSessionsStatus.fullLabel
-      ? `${t("All Sessions", "全部会话")} · ${allSessionsStatus.fullLabel}`
-      : t("All Sessions", "全部会话");
-
     return (
       <div
         className="flex min-h-0 flex-1 flex-col overflow-hidden"
@@ -1048,41 +1050,7 @@ function BotvisBotsSidebarSection() {
                 <SearchIcon className="size-3.5" />
               </button>
             </SidebarCompactTooltip>
-            <SidebarCompactTooltip label={allSessionsCompactLabel}>
-              <button
-                type="button"
-                aria-label={allSessionsCompactLabel}
-                data-botvis-all-sessions-trigger=""
-                data-track="sidebar.botvis.all_sessions"
-                data-bot-status={allSessionsStatus.kind}
-                data-active={allSessionsDialogOpen ? "true" : undefined}
-                onClick={openBotvisAllSessionsDialog}
-                className={cn(
-                  "relative inline-flex h-8 w-full cursor-pointer items-center justify-center rounded-lg border transition-[background-color,border-color,color,transform] duration-150 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:scale-95",
-                  allSessionsDialogOpen
-                    ? "border-sidebar-foreground/25 bg-foreground/[0.09] text-sidebar-foreground dark:bg-white/[0.12]"
-                    : "border-sidebar-border/60 bg-sidebar-row-hover/35 text-sidebar-muted-foreground hover:border-sidebar-border hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
-                )}
-              >
-                <MessagesSquareIcon className="size-3.5" />
-                {allSessionsStatus.kind === "running" || allSessionsStatus.kind === "waiting" ? (
-                  <BotActivityDot
-                    kind={allSessionsStatus.kind}
-                    className="absolute top-1 right-1 rounded-full ring-2 ring-sidebar"
-                  />
-                ) : allSessionsStatus.kind === "attention" ? (
-                  <span
-                    aria-hidden="true"
-                    className="absolute top-1 right-1 size-1.5 rounded-full bg-[var(--botvis-signal,#e54826)] ring-2 ring-sidebar"
-                  />
-                ) : allSessionsStatus.kind === "unread" ? (
-                  <span
-                    aria-hidden="true"
-                    className="absolute top-1 right-1 size-1.5 rounded-full bg-emerald-500 ring-2 ring-sidebar"
-                  />
-                ) : null}
-              </button>
-            </SidebarCompactTooltip>
+            {recentSessions}
             <SidebarInboxButton variant="compact-tile" />
           </div>
         </div>
@@ -1648,98 +1616,12 @@ function BotvisBotsSidebarSection() {
           </div>
         </div>
 
-        {/* Standalone top menu item: Unified "All Sessions" (Bots + Projects + Scheduled Tasks) */}
-        <div className="px-2.5 pt-0.5 pb-1">
-          {(() => {
-            const label = t("All Sessions", "全部会话");
-            const accessibleLabel = allSessionsStatus.fullLabel
-              ? `${label} · ${allSessionsStatus.fullLabel}`
-              : label;
-            const menuButton = (
-              <button
-                type="button"
-                aria-label={accessibleLabel}
-                data-botvis-all-sessions-trigger=""
-                data-track="sidebar.botvis.all_sessions"
-                data-bot-status={allSessionsStatus.kind}
-                data-bot-interactive=""
-                data-active={allSessionsDialogOpen ? "true" : undefined}
-                onClick={openBotvisAllSessionsDialog}
-                className={`flex w-full cursor-pointer select-none items-center gap-2 rounded-xl border px-2.5 py-1.5 text-left transition-[background-color,border-color,color] duration-150 outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-                  allSessionsDialogOpen
-                    ? "border-sidebar-border/80 bg-foreground/[0.09] text-sidebar-foreground dark:bg-white/[0.11]"
-                    : "border-sidebar-border/60 bg-sidebar-row-hover/40 text-sidebar-foreground/90 hover:border-sidebar-border/90 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-                }`}
-              >
-                <MessagesSquareIcon className="size-4 shrink-0 text-sidebar-muted-foreground" />
-                <span
-                  className={`min-w-0 flex-1 truncate text-[13px] leading-snug ${
-                    allSessionsDialogOpen ||
-                    allSessionsStatus.kind === "unread" ||
-                    allSessionsStatus.kind === "attention"
-                      ? "font-semibold text-sidebar-foreground"
-                      : "font-medium"
-                  }`}
-                >
-                  {label}
-                </span>
-                <span className="flex shrink-0 items-center gap-1">
-                  {allSessionsStatus.kind === "attention" ? (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-[var(--botvis-signal,#e54826)]/12 px-1.5 py-0.5 text-[10px] leading-none font-medium text-[var(--botvis-signal,#e54826)]">
-                      <span
-                        aria-hidden="true"
-                        className="size-1.5 shrink-0 rounded-full bg-[var(--botvis-signal,#e54826)]"
-                      />
-                      <span className="tabular-nums">{allSessionsStatus.compactLabel}</span>
-                    </span>
-                  ) : allSessionsStatus.kind === "unread" ? (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-1.5 py-0.5 text-[10px] leading-none font-medium text-emerald-700 dark:text-emerald-400">
-                      <span
-                        aria-hidden="true"
-                        className="size-1.5 shrink-0 rounded-full bg-emerald-500"
-                      />
-                      <span className="tabular-nums">{allSessionsStatus.compactLabel}</span>
-                    </span>
-                  ) : allSessionsStatus.kind === "running" ? (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/12 px-1.5 py-0.5 text-[10px] leading-none font-medium text-sky-700 dark:text-sky-400">
-                      <span
-                        aria-hidden="true"
-                        className="size-1.5 shrink-0 rounded-full bg-sky-500 motion-safe:animate-pulse"
-                      />
-                      <span className="tabular-nums">{allSessionsStatus.compactLabel}</span>
-                    </span>
-                  ) : allSessionsStatus.kind === "waiting" ? (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-muted px-1.5 py-0.5 text-[10px] leading-none font-medium text-muted-foreground">
-                      <span
-                        aria-hidden="true"
-                        className="size-1.5 shrink-0 rounded-full bg-muted-foreground"
-                      />
-                      <span className="tabular-nums">{allSessionsStatus.compactLabel}</span>
-                    </span>
-                  ) : allSessionsModel.items.length > 0 ? (
-                    <span className="font-mono text-[10px] text-sidebar-muted-foreground/75 tabular-nums">
-                      {allSessionsModel.items.length}
-                    </span>
-                  ) : null}
-                </span>
-              </button>
-            );
-
-            return allSessionsStatus.fullLabel ? (
-              <Tooltip>
-                <TooltipTrigger render={menuButton} />
-                <TooltipPopup side="right">{allSessionsStatus.fullLabel}</TooltipPopup>
-              </Tooltip>
-            ) : (
-              menuButton
-            );
-          })()}
-        </div>
+        {recentSessions}
 
         {/* Adaptive Pinned Bots Grid (auto-fills columns by sidebar width, fixed above the scrollable bot list) */}
         {pinnedBots.length > 0 ? (
           <div
-            className="grid grid-cols-[repeat(auto-fill,minmax(4.5rem,1fr))] gap-x-1 gap-y-1.5 px-2.5 pt-1 pb-2"
+            className="grid max-h-[30dvh] grid-cols-[repeat(auto-fill,minmax(4.5rem,1fr))] overflow-y-auto gap-x-1 gap-y-1.5 px-2.5 pt-1 pb-2"
             data-botvis-pinned-grid=""
           >
             {pinnedBots.map((bot) => {

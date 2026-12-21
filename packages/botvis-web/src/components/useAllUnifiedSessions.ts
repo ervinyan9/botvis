@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { minuteTick } from "@t3tools/client-runtime/clock";
 import { peekEnvironmentThreadProjection } from "@t3tools/client-runtime/state/threads";
@@ -71,7 +71,8 @@ function parseActiveThreadKeyFromPathname(pathname: string): string | null {
   }
 }
 
-export function useAllUnifiedSessions() {
+export function useAllUnifiedSessions(source: "sidebar" | "dialog") {
+  const selection = useRef(0);
   const api = useBotvisApi();
   const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
@@ -212,7 +213,8 @@ export function useAllUnifiedSessions() {
 
   const selectSession = useCallback(
     async (item: AllBotSessionItem) => {
-      closeBotvisAllSessionsDialog();
+      const request = ++selection.current;
+      if (source === "dialog") closeBotvisAllSessionsDialog();
 
       if (item.taskRun) {
         markRunRead(item.taskRun);
@@ -220,7 +222,6 @@ export function useAllUnifiedSessions() {
 
       const isScheduleSession = item.sourceKind === "schedule" || item.isScheduled;
 
-      // 1. Bot conversation (regular Bot chat -> Bots view; Bot scheduled task -> Tasks view).
       if (item.conversationId && item.botId) {
         const bot = item.bot;
         if (bot) {
@@ -240,7 +241,7 @@ export function useAllUnifiedSessions() {
               .catch(() => {});
           }
         }
-        setSidebarViewMode(isScheduleSession ? "tasks" : "bots");
+        if (source === "dialog") setSidebarViewMode(isScheduleSession ? "tasks" : "bots");
         setBotvisDraftConversation(item.botId, false);
         selectBotvisBot(item.botId);
         selectBotvisConversation(item.botId, item.conversationId);
@@ -252,11 +253,10 @@ export function useAllUnifiedSessions() {
         return;
       }
 
-      // 2. Project thread (regular project -> Projects view & locate project; scheduled -> Tasks view).
       if (item.thread) {
-        if (isScheduleSession) {
+        if (source === "dialog" && isScheduleSession) {
           setSidebarViewMode("tasks");
-        } else {
+        } else if (source === "dialog") {
           const projectRef = resolveTrayThreadProjectRef(
             {
               kind: "thread",
@@ -282,10 +282,9 @@ export function useAllUnifiedSessions() {
         return;
       }
 
-      // 3. Standalone scheduled task run -> always locate Tasks view and open its execution session.
       if (item.taskRun) {
         const run = item.taskRun;
-        setSidebarViewMode("tasks");
+        if (source === "dialog") setSidebarViewMode("tasks");
         if (run.threadId && run.environmentId) {
           void navigate({
             to: "/$environmentId/$threadId",
@@ -299,6 +298,7 @@ export function useAllUnifiedSessions() {
         if (run.occurrenceId) {
           try {
             const ensured = await api.ensureScheduleOccurrenceSession(run.occurrenceId);
+            if (request !== selection.current) return;
             upsertBotvisConversation(ensured.conversation);
             bumpBotvisEventVersion();
             setBotvisSettingsOpen(false);
@@ -311,7 +311,7 @@ export function useAllUnifiedSessions() {
             }
             return;
           } catch {
-            // Fall through to schedule drawer below.
+            if (request !== selection.current) return;
           }
         }
         if (run.source === "host" && run.environmentId) {
@@ -321,7 +321,17 @@ export function useAllUnifiedSessions() {
         openBotvisScheduleDrawer(run.scheduleId);
       }
     },
-    [api, localBotReadState, markRunRead, model.unreadItems, navigate, pathname, projects, threads],
+    [
+      api,
+      localBotReadState,
+      markRunRead,
+      model.unreadItems,
+      navigate,
+      pathname,
+      projects,
+      source,
+      threads,
+    ],
   );
 
   const viewMore = useCallback(() => {

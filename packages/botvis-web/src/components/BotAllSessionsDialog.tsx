@@ -142,7 +142,7 @@ function SessionStatusBadge({
   );
 }
 
-function SessionOwnerAvatar({ item }: { readonly item: AllBotSessionItem }) {
+export function SessionOwnerAvatar({ item }: { readonly item: AllBotSessionItem }) {
   return (
     <div className="relative mt-0.5 shrink-0">
       {item.bot ? (
@@ -472,12 +472,12 @@ export function BotAllSessionsDialog({
         <DialogHeader>
           <div className="flex items-center gap-2 pr-6">
             <MessagesSquareIcon className="size-4 text-muted-foreground" />
-            <DialogTitle>{t("All Sessions", "全部会话")}</DialogTitle>
+            <DialogTitle>{t("Recent Sessions", "最近会话")}</DialogTitle>
           </div>
           <DialogDescription>
             {t(
               "Unified recent sessions across Bots, projects, and scheduled tasks: unread first, processing next, then up to 7 recently read.",
-              "统一汇总所有 Bot、项目与定时任务会话：已处理未读优先，其次处理中，最后展示最近 7 条已读会话。",
+              "汇总 Bot、项目与定时任务的待处理、未读和进行中会话，以及最近 7 条已读会话。",
             )}
           </DialogDescription>
           {activeSourceTypesCount > 1 ? (
@@ -611,7 +611,7 @@ export function BotAllSessionsDialog({
 
 export function BotAllSessionsDialogHost() {
   const { allSessionsDialogOpen } = useBotvisStore();
-  const { model, selectSession, viewMore } = useAllUnifiedSessions();
+  const { model, selectSession, viewMore } = useAllUnifiedSessions("dialog");
 
   return (
     <BotAllSessionsDialog

@@ -88,6 +88,29 @@ export interface AllBotSessionsModel {
   readonly sourceCounts: AllSessionsSourceCounts;
 }
 
+// Keep rows under the pointer while replies arrive or a visit marks a session read.
+export function resolveRecentSessionRows(
+  model: Pick<AllBotSessionsModel, "unreadItems" | "processingItems" | "recentReadItems">,
+  previousIds: readonly string[],
+): AllBotSessionItem[] {
+  const active = [...model.unreadItems, ...model.processingItems];
+  if (previousIds.length === 0) return active;
+  const byId = new Map(active.map((item) => [item.id, item]));
+  const previous = new Set(previousIds);
+  for (const item of model.recentReadItems) {
+    if (previous.has(item.id)) byId.set(item.id, item);
+  }
+  const rows: AllBotSessionItem[] = [];
+  for (const id of previousIds) {
+    const item = byId.get(id);
+    if (item) rows.push(item);
+  }
+  for (const item of active) {
+    if (!previous.has(item.id)) rows.push(item);
+  }
+  return rows;
+}
+
 export interface HydratedSessionReply {
   readonly text: string;
   readonly role: "assistant" | "user" | "system" | null;
@@ -652,7 +675,7 @@ function compareSessionsWithinBucket(a: AllBotSessionItem, b: AllBotSessionItem)
 }
 
 /**
- * Builds the unified "All Sessions" model across Bots, Projects, and Scheduled Tasks:
+ * Builds the unified "Recent Sessions" model across Bots, Projects, and Scheduled Tasks:
  * 1. Unread / needs-attention sessions first.
  * 2. Processing (running / waiting) sessions second.
  * 3. Recently read sessions last, constrained to the recent time window and capped at 7 items.
@@ -1268,7 +1291,7 @@ export function buildAllBotSessionsModel(
 }
 
 /**
- * Resolves the pinned sidebar tile status and count for "All Sessions",
+ * Resolves the pinned sidebar tile status and count for "Recent Sessions",
  * matching the visual priority and label style of pinned Bot tiles.
  */
 export function resolveAllSessionsPinnedStatus(
