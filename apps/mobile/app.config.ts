@@ -282,6 +282,8 @@ const config: ExpoConfig = {
       "keychain-access-groups": [`$(AppIdentifierPrefix)${variant.iosBundleIdentifier}`],
     },
     infoPlist: {
+      // Declare shipped app locales (gt.config.json) so iOS Settings and the App Store list Simplified Chinese and all supported languages.
+      CFBundleLocalizations: ["en", "zh-Hans", "es", "pt-BR", "fr", "de", "ja", "ko", "ru", "sv"],
       UISupportedInterfaceOrientations: [
         "UIInterfaceOrientationPortrait",
         "UIInterfaceOrientationLandscapeLeft",
