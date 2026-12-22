@@ -151,6 +151,31 @@ describe("tasksBotSync", () => {
     }
   });
 
+  it("keeps user deletions across snapshot replay and restart without blocking new or pruned bots", () => {
+    const dataDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-delete-sync-"));
+    let cp = new BotvisControlPlane({ dataDir });
+    try {
+      const removed = makeExternalBot({ id: "bot:old", name: "Ops", enabled: false });
+      const pruned = makeExternalBot({ id: "bot:other", name: "Other" });
+      const replacement = makeExternalBot({ id: "bot:new", name: removed.name });
+      syncExternalBotsToBotvis(cp, [removed, pruned]);
+      cp.deleteBot(removed.id);
+      syncExternalBotsToBotvis(cp, [removed, replacement]);
+      expect(cp.store.getBot(removed.id)).toBeNull();
+      expect(cp.store.getBot(pruned.id)).toBeNull();
+      expect(cp.store.getBot(replacement.id)?.name).toBe("Ops");
+
+      cp.close();
+      cp = new BotvisControlPlane({ dataDir });
+      syncExternalBotsToBotvis(cp, [{ ...removed, enabled: true }, pruned, replacement]);
+      expect(cp.store.getBot(removed.id)).toBeNull();
+      expect(cp.store.getBot(pruned.id)?.name).toBe("Other");
+    } finally {
+      cp.close();
+      NodeFS.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
   it("refuses to mass-delete multiple synced bots when a default-only snapshot arrives", () => {
     const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-tasks-bot-guard-"));
     const cp = new BotvisControlPlane({ dataDir: tmpDir });
