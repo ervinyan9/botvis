@@ -34,12 +34,14 @@ describe("shouldHandleAppLink", () => {
     expect(shouldHandleAppLink(url, true)).toBe(true);
   });
 
-  it.each(["t3code://expo-development-client/?url=x", "t3code://expo-sharing/anything"])(
-    "ignores lifecycle URL %s",
-    (url) => {
-      expect(shouldHandleAppLink(url, true)).toBe(false);
-    },
-  );
+  it.each([
+    "t3code://expo-development-client/?url=x",
+    "t3code://expo-sharing/anything",
+    "file:///var/mobile/Containers/Data/Application/123/Documents/Inbox/diagnostics.zip",
+    "content://com.tencent.mm.external.fileprovider/attachment/diagnostics.zip",
+  ])("ignores lifecycle and open-file URL %s", (url) => {
+    expect(shouldHandleAppLink(url, true)).toBe(false);
+  });
 });
 
 describe("cloud-only deep links", () => {

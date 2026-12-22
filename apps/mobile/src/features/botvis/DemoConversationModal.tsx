@@ -1,6 +1,6 @@
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   KeyboardAvoidingView,
   Modal,
@@ -48,13 +48,6 @@ function DemoConversationContent(props: {
   const [draft, setDraft] = useState("");
   const scrollRef = useRef<ScrollViewInstance>(null);
 
-  useEffect(() => {
-    if (props.botId) {
-      setMessages(getDemoMessagesForBot(props.botId));
-      setDraft("");
-    }
-  }, [props.botId]);
-
   const handleSend = () => {
     const trimmed = draft.trim();
     if (!trimmed || !props.botId) return;
@@ -91,7 +84,11 @@ function DemoConversationContent(props: {
               <BotvisMobileBotAvatar botId={props.botId} size={30} state="idle" />
             ) : null}
             <View className="min-w-0 flex-1">
-              <Text textRole="footnote" numberOfLines={1} className="font-t3-medium text-foreground">
+              <Text
+                textRole="footnote"
+                numberOfLines={1}
+                className="font-t3-medium text-foreground"
+              >
                 {t("Demo Workspace · Offline preview", "演示空间 · 离线预览")}
               </Text>
               <Text textRole="caption" numberOfLines={1} className="text-foreground-muted">
@@ -120,9 +117,7 @@ function DemoConversationContent(props: {
               key={msg.id}
               className={cn(
                 "max-w-[85%] rounded-[18px] px-3.5 py-2.5",
-                isUser
-                  ? "self-end bg-[#e54826]"
-                  : "self-start border border-border-subtle bg-card",
+                isUser ? "self-end bg-[#e54826]" : "self-start border border-border-subtle bg-card",
               )}
             >
               {msg.badge ? (
@@ -236,6 +231,7 @@ export function DemoConversationRouteScreen({
       />
       <ScreenContent surface="screen">
         <DemoConversationContent
+          key={bot?.id ?? botId}
           botId={bot?.id ?? botId}
           botName={title}
           bottomInset={insets.bottom}
@@ -263,40 +259,47 @@ export function DemoConversationModal(props: {
       presentationStyle="pageSheet"
       onRequestClose={props.onClose}
     >
-      <View className="flex-1 bg-screen">
-        <SafeAreaView style={{ flex: 1 }} edges={["top", "bottom"]}>
-          <View className="flex-row items-center justify-between border-b border-border-subtle px-4 py-3">
-            <View className="min-w-0 flex-1 pr-3">
-              <Text textRole="headline" numberOfLines={1} className="font-t3-bold text-foreground">
-                {props.title}
-              </Text>
-              <Text textRole="caption" numberOfLines={1} className="text-foreground-muted">
-                {props.subtitle ?? t("Demo Workspace · Offline preview", "演示空间 · 离线预览")}
-              </Text>
+      {props.visible ? (
+        <View className="flex-1 bg-screen">
+          <SafeAreaView style={{ flex: 1 }} edges={["top", "bottom"]}>
+            <View className="flex-row items-center justify-between border-b border-border-subtle px-4 py-3">
+              <View className="min-w-0 flex-1 pr-3">
+                <Text
+                  textRole="headline"
+                  numberOfLines={1}
+                  className="font-t3-bold text-foreground"
+                >
+                  {props.title}
+                </Text>
+                <Text textRole="caption" numberOfLines={1} className="text-foreground-muted">
+                  {props.subtitle ?? t("Demo Workspace · Offline preview", "演示空间 · 离线预览")}
+                </Text>
+              </View>
+              <Pressable
+                onPress={props.onClose}
+                accessibilityRole="button"
+                accessibilityLabel={t("Close", "关闭")}
+                className="size-8 items-center justify-center rounded-full bg-surface-subtle"
+              >
+                <SymbolView
+                  name={{ ios: "xmark", android: "close" }}
+                  size={14}
+                  tintColor="#8e8e93"
+                />
+              </Pressable>
             </View>
-            <Pressable
-              onPress={props.onClose}
-              accessibilityRole="button"
-              accessibilityLabel={t("Close", "关闭")}
-              className="size-8 items-center justify-center rounded-full bg-surface-subtle"
-            >
-              <SymbolView
-                name={{ ios: "xmark", android: "close" }}
-                size={14}
-                tintColor="#8e8e93"
-              />
-            </Pressable>
-          </View>
-          <DemoConversationContent
-            botId={props.botId}
-            botName={props.title}
-            onConnectHost={() => {
-              props.onClose();
-              props.onConnectHost();
-            }}
-          />
-        </SafeAreaView>
-      </View>
+            <DemoConversationContent
+              key={props.botId ?? "empty"}
+              botId={props.botId}
+              botName={props.title}
+              onConnectHost={() => {
+                props.onClose();
+                props.onConnectHost();
+              }}
+            />
+          </SafeAreaView>
+        </View>
+      ) : null}
     </Modal>
   );
 }

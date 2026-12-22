@@ -298,6 +298,30 @@ const config: ExpoConfig = {
       UIViewControllerBasedStatusBarAppearance: true,
       NSPhotoLibraryAddUsageDescription: "Allow Botvis to save images to your photo library.",
       ITSAppUsesNonExemptEncryption: false,
+      LSSupportsOpeningDocumentsInPlace: false,
+      CFBundleDocumentTypes: [
+        {
+          CFBundleTypeName: "Botvis Common Files",
+          LSHandlerRank: "Alternate",
+          LSItemContentTypes: [
+            "public.zip-archive",
+            "public.archive",
+            "com.adobe.pdf",
+            "public.text",
+            "public.source-code",
+            "public.json",
+            "public.xml",
+            "public.comma-separated-values-text",
+            "org.openxmlformats.wordprocessingml.document",
+            "org.openxmlformats.spreadsheetml.sheet",
+            "org.openxmlformats.presentationml.presentation",
+            "com.microsoft.word.doc",
+            "com.microsoft.excel.xls",
+            "com.microsoft.powerpoint.ppt",
+            "public.data",
+          ],
+        },
+      ],
       // Capture builds disable multitasking because iPadOS otherwise ignores orientation requests.
       ...(process.env.T3_SHOWCASE_CAPTURE_BUILD === "1"
         ? {
@@ -516,6 +540,7 @@ const config: ExpoConfig = {
     "./plugins/withAndroidModernAlertDialog.cjs",
     "./plugins/withAndroidPredictiveBackCompat.cjs",
     // MainActivity mods run in reverse order; extend the tablet-orientation override.
+    "./plugins/withAndroidOpenFileIntent.cjs",
     "./plugins/withAndroidWindowDisplayMetrics.cjs",
     "./plugins/withAndroidTabletOrientation.cjs",
     ...(updatesEnabled ? ["./plugins/withDynamicUpdatesUrl.cjs"] : []),

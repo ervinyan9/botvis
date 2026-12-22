@@ -53,6 +53,7 @@ import {
 } from "~/components/ui/dialog";
 import { Input } from "~/components/ui/input";
 import { ScrollArea } from "~/components/ui/scroll-area";
+import { useSidebar } from "~/components/ui/sidebar";
 import { SidebarInboxButton, SidebarVersionBadge } from "~/components/sidebar/SidebarVersionBadge";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { isElectron } from "~/env";
@@ -226,6 +227,7 @@ function BotvisBotsSidebarSection() {
   const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
   const compact = useSidebarCompact();
+  const { isMobile, setOpenMobile } = useSidebar();
   const {
     botSettingsOpen,
     eventVersion,
@@ -524,6 +526,9 @@ function BotvisBotsSidebarSection() {
   };
 
   const createBot = () => {
+    if (isMobile) {
+      setOpenMobile(false);
+    }
     openBotvisCreateDialog();
     if (pathname !== "/botvis") {
       void navigate({ to: "/$", params: { _splat: "botvis" } });

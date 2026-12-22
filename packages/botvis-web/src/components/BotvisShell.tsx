@@ -1,11 +1,12 @@
 import type { ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { BellRingIcon, NetworkIcon, PlusIcon } from "lucide-react";
+import { BellRingIcon, FolderArchiveIcon, NetworkIcon, PlusIcon } from "lucide-react";
 
 import { Button } from "~/components/ui/button";
 import { SidebarInset } from "~/components/ui/sidebar";
 import { WorkspacePageHeader } from "~/components/WorkspacePageHeader";
 import { isElectron } from "~/env";
+import { useSidebarAssetHubEnabled } from "~/sidebarViewMode/sidebarViewMode";
 
 import {
   openBotvisAttentionDrawer,
@@ -24,6 +25,7 @@ export type BotvisSectionId =
   | "schedules"
   | "approvals"
   | "vault"
+  | "asset-hub"
   | "ontology";
 
 export function BotvisShell({
@@ -50,6 +52,7 @@ export function BotvisShell({
   const navigate = useNavigate();
   useBotvisLiveSync();
   const { sseStatus, badges } = useBotvisStore();
+  const assetHubEnabled = useSidebarAssetHubEnabled();
   const t = useBotvisText();
   const isRunning = running ?? badges.runningTasks > 0;
   const attentionCount = badges.pendingApprovals + badges.needsActionTasks;
@@ -120,6 +123,18 @@ export function BotvisShell({
             <div className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">
               {actions}
               <BotvisDocsHelpLink topic={section} />
+              {assetHubEnabled && section !== "asset-hub" && section !== "hub" ? (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => {
+                    void navigate({ to: "/$", params: { _splat: "asset-hub" } });
+                  }}
+                >
+                  <FolderArchiveIcon className="size-3.5" />
+                  <span className="hidden sm:inline">{t("Asset Hub", "资产库")}</span>
+                </Button>
+              ) : null}
               {section !== "ontology" && section !== "hub" ? (
                 <Button
                   size="xs"

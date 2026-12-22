@@ -764,6 +764,8 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
   readonly binaryPath: string;
   readonly homePath?: string;
   readonly apiBaseUrl?: string;
+  readonly customEndpointModelFilter?: CodexSettings["customEndpointModelFilter"];
+  readonly relayProvider?: string | undefined;
   readonly launchArgs?: string;
   readonly cwd: string;
   readonly environment?: NodeJS.ProcessEnv;
@@ -851,6 +853,8 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
           codexHome: resolvedCodexHome,
           environment: input.environment,
           fallbackBaseUrl: input.apiBaseUrl,
+          modelFilter: input.customEndpointModelFilter,
+          relayProvider: input.relayProvider,
           nativeModels: models ?? [],
           mapCapabilities: mapCodexModelCapabilities,
           timeoutMs: remainingDiscoveryMs,
@@ -1186,6 +1190,8 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     readonly binaryPath: string;
     readonly homePath?: string;
     readonly apiBaseUrl?: string;
+    readonly customEndpointModelFilter?: CodexSettings["customEndpointModelFilter"];
+    readonly relayProvider?: string | undefined;
     readonly launchArgs?: string;
     readonly cwd: string;
     readonly environment?: NodeJS.ProcessEnv;
@@ -1232,6 +1238,8 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
       binaryPath: codexSettings.binaryPath,
       homePath: codexSettings.homePath,
       apiBaseUrl: codexSettings.apiBaseUrl,
+      customEndpointModelFilter: codexSettings.customEndpointModelFilter,
+      relayProvider: codexSettings.relayProvider,
       launchArgs: resolveCodexLaunchArgs(codexSettings.launchArgs, resolvedEnvironment),
       cwd: process.cwd(),
       environment: resolvedEnvironment,

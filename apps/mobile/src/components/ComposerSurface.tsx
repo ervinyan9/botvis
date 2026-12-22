@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { I18nManager, Platform, type ViewStyle } from "react-native";
+import { I18nManager, Platform, useWindowDimensions, type ViewStyle } from "react-native";
 import Animated, {
   FadeIn,
   type LayoutAnimationFunction,
@@ -15,7 +15,10 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAdaptiveWorkspaceLayout } from "../features/layout/AdaptiveWorkspaceLayout";
 import { useSidebarWorkspaceTabs } from "../features/layout/workspace/useSystemWorkspaceTabBar";
 import { useAndroidFloatingTabs } from "../features/settings/appearance/AppearancePreferencesProvider";
-import { compactEditorInsets } from "../features/threads/compactEditorInsets";
+import {
+  compactEditorInsets,
+  resolveCompactComposerHeight,
+} from "../features/threads/compactEditorInsets";
 import {
   useDeviceType,
   useDuoBottomBarInset,
@@ -51,8 +54,10 @@ export function useCompactComposerEditor(
   options?: { readonly alwaysExpanded?: boolean },
 ) {
   const alwaysExpanded = options?.alwaysExpanded === true;
+  const { height: windowHeight } = useWindowDimensions();
   const [contentSize, setContentSize] = useState({ width: 0, height: 0 });
   const [compactWidth, setCompactWidth] = useState(0);
+  const [expandedWidth, setExpandedWidth] = useState(0);
   const contentHeight = contentSize.height;
   const rowWidth = useSharedValue(0);
   const editorX = useSharedValue(0);
@@ -60,16 +65,22 @@ export function useCompactComposerEditor(
   const inset =
     Platform.OS === "android" ? COLLAPSED_EDITOR_DEFAULT_INSET : collapsedEditorInset(text);
   const minimum = Math.max(INLINE_EDITOR_HEIGHT, Math.ceil(text.lineHeight) + 2 * inset);
-  const height = Math.max(
-    minimum,
-    Math.min(text.lineHeight * 4 + 2 * inset, contentHeight + 2 * inset),
-  );
+  const { height, maxContentHeight, effectiveContentHeight } = resolveCompactComposerHeight({
+    value,
+    fontSize: text.fontSize,
+    lineHeight: text.lineHeight,
+    inset,
+    minimumHeight: minimum,
+    measuredContentHeight: contentHeight,
+    availableWidth: expandedWidth,
+    windowHeight,
+  });
   // A line that fits the expanded editor may still overflow its compact slot.
   // Compare its measured width too so widening cannot trigger a collapse loop.
   const isExpanded =
     alwaysExpanded ||
     (value.length > 0 &&
-      (contentHeight > text.lineHeight * 1.5 ||
+      (effectiveContentHeight > text.lineHeight * 1.5 ||
         (compactWidth > 0 && contentSize.width > compactWidth)));
   const compactRowHeight = Math.max(44, minimum);
   const compactBottom = (compactRowHeight - minimum) / 2;
@@ -123,7 +134,12 @@ export function useCompactComposerEditor(
         : undefined,
     editorStyle,
     onRowLayout: (event: { nativeEvent: { layout: { width: number } } }) => {
-      rowWidth.set(event.nativeEvent.layout.width);
+      const nextRowWidth = event.nativeEvent.layout.width;
+      rowWidth.set(nextRowWidth);
+      const nextExpandedWidth = Math.max(0, Math.round(nextRowWidth - 2 * EXPANDED_EDITOR_INSET));
+      setExpandedWidth((current) =>
+        Math.abs(current - nextExpandedWidth) <= 1 ? current : nextExpandedWidth,
+      );
     },
     onEditorLayout: (event: { nativeEvent: { layout: { x: number; width: number } } }) => {
       // The expanded toolbar gives this slot to the model control. Keep the
@@ -136,7 +152,7 @@ export function useCompactComposerEditor(
     },
     editorProps: {
       singleLineCentered: !isExpanded,
-      scrollEnabled: Platform.OS === "android" || contentHeight >= text.lineHeight * 4,
+      scrollEnabled: Platform.OS === "android" || effectiveContentHeight >= maxContentHeight,
       contentInsetVertical: inset,
       onContentSizeChange: (size: { width: number; height: number }) => {
         setContentSize(size);

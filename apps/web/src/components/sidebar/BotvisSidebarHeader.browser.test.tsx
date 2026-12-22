@@ -1,12 +1,13 @@
 import "~/index.css";
 
 import { describe, expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
+import { useBotvisStore } from "@botvis/web";
 import { render } from "../../../test/render";
 import { ProductSidebarSections } from "../../product/ProductSlots";
 import { resetSidebarViewModeForTest } from "../../sidebarViewMode/sidebarViewMode";
-import { SidebarProvider } from "../ui/sidebar";
+import { SidebarProvider, useSidebar } from "../ui/sidebar";
 
 const mockEnvState = vi.hoisted(() => ({
   isElectron: true,
@@ -162,5 +163,50 @@ describe("Botvis sidebar header responsive wrapping", () => {
       expect(Math.abs(searchCenter - badgeCenter)).toBeLessThan(8);
     });
     assertNoPairwiseOverlap([versionTrigger, inboxEl, searchEl, schedulesEl]);
+  });
+
+  it("closes the mobile sidebar sheet and opens Create Bot dialog when tapping + on mobile viewport", async () => {
+    const previousViewport = { width: window.innerWidth, height: window.innerHeight };
+    await page.viewport(390, 844);
+    await using _viewport = {
+      [Symbol.asyncDispose]: () => page.viewport(previousViewport.width, previousViewport.height),
+    };
+    using _env = setup({ isElectron: false, viewMode: "bots" });
+
+    function MobileSidebarHarness() {
+      const { openMobile, setOpenMobile } = useSidebar();
+      const { createBotDialogOpen } = useBotvisStore();
+      return (
+        <div>
+          <button
+            type="button"
+            data-testid="open-mobile-sidebar"
+            onClick={() => setOpenMobile(true)}
+          >
+            Open
+          </button>
+          <span data-testid="mobile-sidebar-state">{openMobile ? "open" : "closed"}</span>
+          <span data-testid="create-bot-dialog-state">
+            {createBotDialogOpen ? "open" : "closed"}
+          </span>
+          <div className="flex h-screen flex-col" style={{ width: 320 }}>
+            <ProductSidebarSections />
+          </div>
+        </div>
+      );
+    }
+
+    await using screen = await render(
+      <SidebarProvider>
+        <MobileSidebarHarness />
+      </SidebarProvider>,
+    );
+
+    await userEvent.click(screen.getByTestId("open-mobile-sidebar"));
+    await expect.element(screen.getByTestId("mobile-sidebar-state")).toHaveTextContent("open");
+
+    await userEvent.click(screen.getByTestId("botvis-sidebar-new-bot"));
+    await expect.element(screen.getByTestId("mobile-sidebar-state")).toHaveTextContent("closed");
+    await expect.element(screen.getByTestId("create-bot-dialog-state")).toHaveTextContent("open");
   });
 });

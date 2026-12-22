@@ -726,4 +726,42 @@ describe("buildAllBotSessionsModel", () => {
     expect(model.unreadItems[0]?.status).toBe("attention");
     expect(model.unreadItems[0]?.needsConfirmation).toBe(true);
   });
+
+  it("hides silent conversations outside taskRuns when conversation.silent is true", () => {
+    const bot = makeBot("bot-ops", "服务器监控", {
+      lastReadAt: "2026-12-16T00:00:00.000Z",
+      hasUnreadCompletion: false,
+    });
+    const oldSilentConv = makeConversation(
+      "conv_sched_task-old-silent",
+      "bot-ops",
+      "7 台服务器巡检 · 12-16 22:05",
+      {
+        silent: true,
+        updatedAt: "2026-12-16T14:07:00.000Z",
+      },
+    );
+    const oldSilentThread = makeThread(oldSilentConv.id, {
+      title: "7 台服务器巡检",
+      lastVisitedAt: "2026-12-16T00:00:00.000Z",
+      latestRun: {
+        id: "run-old-silent",
+        status: "completed",
+        completedAt: "2026-12-16T14:07:00.000Z",
+      } as never,
+      updatedAt: "2026-12-16T14:07:00.000Z",
+    });
+
+    const model = buildAllBotSessionsModel({
+      bots: [bot],
+      conversations: [oldSilentConv],
+      threads: [oldSilentThread],
+      projects: [],
+      taskRuns: [],
+      nowMs: NOW_MS,
+    });
+
+    expect(model.items).toEqual([]);
+    expect(model.unreadItems).toEqual([]);
+  });
 });

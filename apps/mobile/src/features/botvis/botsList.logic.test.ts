@@ -9,6 +9,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   DEFAULT_BOT_ID,
   EMPTY_BOT_SIDEBAR_LAYOUT,
+  collectSilentScheduleConversationIds,
   createBotGroup,
   deleteBotGroup,
   extractLatestThreadMessagePreview,
@@ -806,5 +807,109 @@ describe("selectPreferredBotConversation & findCachedHostThreadForConversation",
     });
     expect(selected?.conversation.id).toBe(forkId);
     expect(selected?.cachedThread?.id).toBe(forkId);
+  });
+
+  it("suppresses silent scheduled threads in mergeBotsWithLiveThreads and selectPreferredBotConversation unless attention/failed", () => {
+    const silentIds = collectSilentScheduleConversationIds({
+      conversations: [
+        { id: "conv_sched_task_prev_day", silent: true },
+        { id: "conv_sched_task_unsilenced", silent: true },
+      ],
+      occurrences: [
+        { id: "occ-today", rootTaskId: "task_today", status: "completed", silent: true },
+        { id: "occ-unsilenced", rootTaskId: "task_unsilenced", status: "completed", silent: false },
+        { id: "occ-failed", rootTaskId: "task_failed", status: "failed", silent: true },
+      ],
+    });
+    expect(silentIds.has("conv_sched_task_prev_day")).toBe(true);
+    expect(silentIds.has("conv_sched_task_today")).toBe(true);
+    expect(silentIds.has("conv_sched_task_unsilenced")).toBe(false);
+    expect(silentIds.has("conv_sched_task_failed")).toBe(false);
+
+    const bot = makeBot({
+      id: "bot-ops",
+      name: "服务器监控",
+      lastCompletedAt: "2026-12-20T09:00:00.000Z",
+      lastReadAt: "2026-12-20T10:00:00.000Z",
+      hasUnreadCompletion: false,
+      lastMessagePreview: "Normal status",
+    });
+    const mainConv = {
+      id: "conv-main",
+      botId: "bot-ops",
+      title: "服务器监控",
+      updatedAt: "2026-12-20T09:00:00.000Z",
+      createdAt: "2026-12-19T09:00:00.000Z",
+    };
+    const silentConv = {
+      id: "conv_sched_task_prev_day",
+      botId: "bot-ops",
+      title: "7台服务器巡检",
+      silent: true,
+      updatedAt: "2026-12-21T14:07:00.000Z",
+      createdAt: "2026-12-21T14:05:00.000Z",
+    };
+    const silentThread = makeBotThread({
+      id: "botvis:conv:conv_sched_task_prev_day",
+      title: "7台服务器巡检",
+      updatedAt: "2026-12-21T14:07:00.000Z",
+      latestRun: {
+        status: "completed",
+        completedAt: "2026-12-21T14:07:00.000Z",
+      } as EnvironmentThreadShell["latestRun"],
+      source: {
+        latestVisibleMessage: {
+          id: "msg-silent",
+          role: "assistant",
+          text: "[SILENT]",
+          updatedAt: DateTime.makeUnsafe("2026-12-21T14:07:00.000Z"),
+        },
+      } as EnvironmentThreadShell["source"],
+    });
+    const mainThread = makeBotThread({
+      id: "botvis:conv:conv-main",
+      title: "服务器监控",
+      updatedAt: "2026-12-20T09:00:00.000Z",
+    });
+
+    const merged = mergeBotsWithLiveThreads({
+      bots: [bot],
+      conversations: [mainConv, silentConv],
+      threads: [mainThread, silentThread],
+      environmentId: envId,
+      silentConversationIds: silentIds,
+    });
+    expect(merged[0]?.hasUnreadCompletion).toBe(false);
+    expect(merged[0]?.lastMessagePreview).toBe("Normal status");
+    expect(merged[0]?.running).toBe(0);
+
+    const selected = selectPreferredBotConversation({
+      environmentId: envId,
+      conversations: [silentConv, mainConv],
+      threads: [silentThread, mainThread],
+      silentConversationIds: silentIds,
+    });
+    expect(selected?.conversation.id).toBe("conv-main");
+
+    // Pending approval on a silent scheduled thread must still surface.
+    const approvalThread = makeBotThread({
+      ...silentThread,
+      hasPendingApprovals: true,
+    });
+    const mergedWithApproval = mergeBotsWithLiveThreads({
+      bots: [bot],
+      conversations: [mainConv, silentConv],
+      threads: [mainThread, approvalThread],
+      environmentId: envId,
+      silentConversationIds: silentIds,
+    });
+    expect(mergedWithApproval[0]?.approvals).toBe(1);
+    const selectedWithApproval = selectPreferredBotConversation({
+      environmentId: envId,
+      conversations: [silentConv, mainConv],
+      threads: [approvalThread, mainThread],
+      silentConversationIds: silentIds,
+    });
+    expect(selectedWithApproval?.conversation.id).toBe("conv_sched_task_prev_day");
   });
 });

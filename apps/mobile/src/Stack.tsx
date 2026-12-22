@@ -24,6 +24,7 @@ import { WorkspaceConnectionStatusProvider } from "./features/home/WorkspaceConn
 import { WorkspaceRootScreen } from "./features/layout/workspace/WorkspaceRootScreen";
 import { DemoConversationRouteScreen } from "./features/botvis/DemoConversationModal";
 import { ScheduleDetailRouteScreen } from "./features/botvis/ScheduleDetailRouteScreen";
+import { IncomingShareTargetScreen } from "./features/sharing/IncomingShareTargetScreen";
 import {
   recordHomeFocus,
   recordHomeTransitionEnd,
@@ -687,6 +688,10 @@ const RootStackConfig = createWorkspaceStackNavigator({
       screen: lazyScreen(() => ScheduleDetailRouteScreen),
       linking: "schedules/:environmentId/:kind/:scheduleId",
       options: pageRoute({ itemStyle: "standard" }),
+    }),
+    IncomingShareTarget: createNativeStackScreen({
+      screen: lazyScreen(() => IncomingShareTargetScreen),
+      options: pageRoute(),
     }),
     NewTaskProject: createNativeStackScreen({
       screen: lazyScreen(() => NewTaskRouteScreen),

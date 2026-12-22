@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-untranslated-copy -- offline sample demo workspace fixtures */
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useSyncExternalStore } from "react";
 
@@ -591,10 +592,13 @@ export function getDemoBots(): BotRosterItem[] {
 
 export function createDemoBot(input: {
   readonly name: string;
+  readonly avatar?: string | undefined;
   readonly customRoleLabel?: string | undefined;
   readonly description?: string | undefined;
   readonly instructions?: string | undefined;
   readonly projectScope?: BotRosterItem["projectScope"] | undefined;
+  readonly defaultProvider?: string | undefined;
+  readonly defaultModel?: string | undefined;
 }): BotRosterItem {
   const now = new Date().toISOString();
   const id = `demo-bot-${Date.now()}`;
@@ -605,11 +609,16 @@ export function createDemoBot(input: {
     id,
     name: trimmedName,
     enabled: true,
+    avatar: input.avatar?.trim() || null,
     description: trimmedDesc,
     instructions: input.instructions?.trim() || undefined,
     customRoleLabel: trimmedRole,
     role: "domain",
     projectScope: input.projectScope ?? { mode: "all" },
+    defaultProvider: input.defaultProvider?.trim() || undefined,
+    defaultModel: input.defaultModel?.trim() || undefined,
+    provider: input.defaultProvider?.trim() || undefined,
+    model: input.defaultModel?.trim() || undefined,
     unread: 0,
     needsAction: 0,
     approvals: 0,

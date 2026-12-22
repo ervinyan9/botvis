@@ -1,5 +1,6 @@
 import type { HttpRouteContribution } from "../../../apps/server/src/extensionApi.ts";
 import { BOTVIS_ACCOUNT_ROUTES } from "./routes-accounts.ts";
+import { BOTVIS_ASSET_HUB_ROUTES } from "./routes-asset-hub.ts";
 import { BOTVIS_DISCOVERY_ROUTES } from "./routes-discovery.ts";
 import { BOTVIS_GOVERNANCE_ROUTES } from "./routes-governance.ts";
 import { BOTVIS_ONTOLOGY_ROUTES } from "./routes-ontology.ts";
@@ -13,6 +14,7 @@ export { BOTVIS_DISCOVERY_ROUTES } from "./routes-discovery.ts";
 export { BOTVIS_TASK_ROUTES } from "./routes-tasks.ts";
 export { BOTVIS_RUN_SCHEDULE_ROUTES } from "./routes-runs-schedules.ts";
 export { BOTVIS_ACCOUNT_ROUTES } from "./routes-accounts.ts";
+export { BOTVIS_ASSET_HUB_ROUTES } from "./routes-asset-hub.ts";
 export { BOTVIS_GOVERNANCE_ROUTES } from "./routes-governance.ts";
 export { BOTVIS_ONTOLOGY_ROUTES } from "./routes-ontology.ts";
 export { BOTVIS_QUICK_COMMAND_ROUTES } from "./routes-quick-commands.ts";
@@ -24,6 +26,7 @@ export const BOTVIS_HTTP_ROUTE_CONTRIBUTIONS: ReadonlyArray<HttpRouteContributio
   ...BOTVIS_TASK_ROUTES,
   ...BOTVIS_RUN_SCHEDULE_ROUTES,
   ...BOTVIS_ACCOUNT_ROUTES,
+  ...BOTVIS_ASSET_HUB_ROUTES,
   ...BOTVIS_GOVERNANCE_ROUTES,
   ...BOTVIS_ONTOLOGY_ROUTES,
   ...BOTVIS_QUICK_COMMAND_ROUTES,

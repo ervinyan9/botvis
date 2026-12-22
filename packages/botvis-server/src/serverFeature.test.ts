@@ -1714,4 +1714,65 @@ describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
       (compactedConvRes.json.conversation as { compactedSummary?: string }).compactedSummary,
     ).toContain("Old schedule run succeeded");
   });
+
+  it("tags silent schedule child conversations on GET /conversations and omits silent for failed runs", async () => {
+    const botRes = await api(BOTVIS_HTTP_ROUTES.bots, {
+      method: "POST",
+      body: { name: "Silent Conv Route Bot" },
+    });
+    expect(botRes.status).toBe(201);
+    const botId = (botRes.json.bot as { id: string }).id;
+
+    const schedRes = await api(BOTVIS_HTTP_ROUTES.schedules, {
+      method: "POST",
+      body: {
+        botId,
+        name: "Silent Probe",
+        promptTemplate: "Check health",
+        cron: "0 * * * *",
+        notifyPolicy: "on_report",
+      },
+    });
+    expect(schedRes.status).toBe(201);
+    const scheduleId = (schedRes.json.schedule as { id: string }).id;
+
+    const seedCp = new BotvisControlPlane({ dbPath });
+    try {
+      const silentRun = seedCp.store.schedules.triggerSchedule(scheduleId, {
+        scheduledAt: "2026-12-21T14:05:00.000Z",
+        dedupeKey: "silent-route-ok",
+      });
+      seedCp.store.schedules.updateOccurrenceStatus(silentRun.occurrence.id, "completed", null, {
+        silent: true,
+      });
+      seedCp.store.inbox.createConversation({
+        id: `conv_sched_${silentRun.rootTask!.id}`,
+        botId,
+        title: "Silent Probe · 12-21 22:05",
+        scope: "bot",
+      });
+
+      const failedRun = seedCp.store.schedules.triggerSchedule(scheduleId, {
+        scheduledAt: "2026-12-21T15:05:00.000Z",
+        dedupeKey: "silent-route-failed",
+      });
+      seedCp.store.schedules.updateOccurrenceStatus(failedRun.occurrence.id, "failed", "boom");
+      seedCp.store.inbox.createConversation({
+        id: `conv_sched_${failedRun.rootTask!.id}`,
+        botId,
+        title: "Silent Probe · 12-21 23:05",
+        scope: "bot",
+      });
+
+      const listRes = await api(`${BOTVIS_HTTP_ROUTES.conversations}?botId=${botId}`);
+      expect(listRes.status).toBe(200);
+      const convs = listRes.json.conversations as Array<{ id: string; silent?: boolean }>;
+      const silentConv = convs.find((c) => c.id === `conv_sched_${silentRun.rootTask!.id}`);
+      const failedConv = convs.find((c) => c.id === `conv_sched_${failedRun.rootTask!.id}`);
+      expect(silentConv?.silent).toBe(true);
+      expect(failedConv?.silent).toBeUndefined();
+    } finally {
+      seedCp.close();
+    }
+  });
 });

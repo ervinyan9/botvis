@@ -526,6 +526,17 @@ function buildBotVaultGuidance(): string {
   ].join("\n");
 }
 
+function buildLocalAssetHubGuidance(cp: BotvisControlPlane): string {
+  if (!cp.assetHub.isEnabled()) return "";
+  const status = cp.assetHub.getStatus();
+  return [
+    "[Botvis Local Asset Hub]",
+    `Built-in local Asset Hub is ENABLED (storage: ${status.effectiveStorageDir}, local API: ${status.localApiUrl}).`,
+    "Tools: `botvis_asset_hub_list_projects`, `botvis_asset_hub_upsert_project`, `botvis_asset_hub_save_asset`, `botvis_asset_hub_search_assets`, `botvis_asset_hub_save_package`, `botvis_asset_hub_list_packages`, `botvis_asset_hub_record_publish`.",
+    'When the user asks to save to, update, browse, or publish from "资产库" / "asset hub" without specifying another remote asset hub, ALWAYS default to this built-in Local Asset Hub via `botvis_asset_hub_*` tools.',
+  ].join("\n");
+}
+
 const MAX_INLINE_VAULT_SECRETS = 25;
 const TRUNCATED_VAULT_SECRETS_PREVIEW = 20;
 
@@ -924,6 +935,10 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
     } else {
       stableSections.push(buildBotVaultGuidance());
     }
+    const assetHubGuidance = buildLocalAssetHubGuidance(cp);
+    if (assetHubGuidance) {
+      stableSections.push(assetHubGuidance);
+    }
 
     if (rendered.stableText) stableSections.push(rendered.stableText);
     if (rendered.dynamicText) dynamicSections.push(rendered.dynamicText);
@@ -1005,7 +1020,13 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
     workspaceRoot: target.workspaceRoot,
   });
 
-  const stableText = [baseText, buildProjectDispatchGuidance(), fleetGuidance, rendered.stableText]
+  const stableText = [
+    baseText,
+    buildProjectDispatchGuidance(),
+    fleetGuidance,
+    buildLocalAssetHubGuidance(cp),
+    rendered.stableText,
+  ]
     .filter(Boolean)
     .join("\n\n");
   if (rendered.dynamicText) dynamicSections.push(rendered.dynamicText);

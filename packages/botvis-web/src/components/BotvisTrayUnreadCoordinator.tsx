@@ -109,8 +109,23 @@ function BotvisTrayUnreadCoordinatorActive() {
     const threadKeys = new Set<string>();
     const taskIds = new Set<string>();
     const occurrenceIds = new Set<string>();
+    for (const conv of conversations) {
+      if (conv.silent !== true) continue;
+      conversationIds.add(conv.id);
+      if (activeEnvironmentId) {
+        threadKeys.add(`${activeEnvironmentId}:botvis:conv:${conv.id}`);
+      }
+    }
     for (const run of taskRunsModel.allRuns) {
-      if (!isTaskRunSilenced(run)) continue;
+      if (!isTaskRunSilenced(run)) {
+        if (run.conversationId) conversationIds.delete(run.conversationId);
+        if (run.rootTaskId) conversationIds.delete(`conv_sched_${run.rootTaskId}`);
+        if (run.occurrenceId) conversationIds.delete(`conv_sched_occ_${run.occurrenceId}`);
+        if (run.threadId && run.environmentId) {
+          threadKeys.delete(`${run.environmentId}:${run.threadId}`);
+        }
+        continue;
+      }
       if (run.conversationId) {
         conversationIds.add(run.conversationId);
       }
@@ -127,7 +142,7 @@ function BotvisTrayUnreadCoordinatorActive() {
       }
     }
     return { conversationIds, threadKeys, taskIds, occurrenceIds };
-  }, [taskRunsModel.allRuns]);
+  }, [activeEnvironmentId, conversations, taskRunsModel.allRuns]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- shares silent schedule targets with Bot roster and desktop notification suppression
   useEffect(() => {

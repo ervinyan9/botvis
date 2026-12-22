@@ -155,6 +155,10 @@ describe("botConversations.logic", () => {
   });
 
   it("derives compact meta tags and clean previews for Bot conversations", () => {
+    expect(resolveBotConversationMetaTag(makeConversation("conv_sched_task_1"), t)).toEqual({
+      icon: "clock",
+      label: "Scheduled",
+    });
     expect(resolveBotConversationMetaTag(makeConversation("schedrun:abc"), t)).toEqual({
       icon: "clock",
       label: "Scheduled",
@@ -181,5 +185,59 @@ describe("botConversations.logic", () => {
         }),
       ),
     ).toBe("Renamed thread title");
+  });
+
+  it("hides silent schedule conversations unless abnormal or currently open", () => {
+    const normalConv = makeConversation("conv-main", { updatedAt: "2026-12-09T10:00:00.000Z" });
+    const silentUnreadConv = makeConversation("conv_sched_silent_1", {
+      silent: true,
+      updatedAt: "2026-12-09T11:30:00.000Z",
+    });
+    const silentApprovalConv = makeConversation("conv_sched_silent_2", {
+      silent: true,
+      updatedAt: "2026-12-09T11:35:00.000Z",
+    });
+
+    const threads = [
+      makeBotThread("conv-main", { updatedAt: "2026-12-09T10:00:00.000Z" }),
+      makeBotThread("conv_sched_silent_1", {
+        latestRun: {
+          runId: "run-silent",
+          status: "completed",
+          completedAt: "2026-12-09T11:30:00.000Z",
+        } as EnvironmentThreadShell["latestRun"],
+        lastVisitedAt: "2026-12-09T11:00:00.000Z",
+      }),
+      makeBotThread("conv_sched_silent_2", {
+        hasPendingApprovals: true,
+      }),
+    ];
+
+    const summary = buildBotConversationsSummary({
+      environmentId: ENV_ID,
+      conversations: [normalConv, silentUnreadConv, silentApprovalConv],
+      threads,
+      now: NOW,
+    });
+
+    expect(summary.sortedItems.map((item) => item.conversation.id)).toEqual([
+      "conv_sched_silent_2",
+      "conv-main",
+    ]);
+    expect(summary.unreadCount).toBe(0);
+    expect(summary.abnormalCount).toBe(1);
+
+    const summaryWhileViewingSilent = buildBotConversationsSummary({
+      environmentId: ENV_ID,
+      conversations: [normalConv, silentUnreadConv],
+      threads,
+      currentConversationId: "conv_sched_silent_1",
+      now: NOW,
+    });
+    expect(summaryWhileViewingSilent.sortedItems.map((item) => item.conversation.id)).toEqual([
+      "conv_sched_silent_1",
+      "conv-main",
+    ]);
+    expect(summaryWhileViewingSilent.unreadCount).toBe(0);
   });
 });

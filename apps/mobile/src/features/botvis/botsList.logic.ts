@@ -14,6 +14,7 @@ import type {
   BotSidebarLayout,
   BotSidebarPreferences,
   Conversation,
+  ScheduleOccurrence,
 } from "./types";
 
 export type BotLocalReadOverride =
@@ -298,15 +299,44 @@ export function extractLatestThreadMessagePreview(
   return extractLatestThreadMessagePreviewEntry(messages)?.text ?? null;
 }
 
+export function collectSilentScheduleConversationIds(input: {
+  readonly conversations?: ReadonlyArray<Pick<Conversation, "id" | "silent">> | undefined;
+  readonly occurrences?:
+    | ReadonlyArray<Pick<ScheduleOccurrence, "id" | "rootTaskId" | "status" | "silent">>
+    | undefined;
+}): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const conv of input.conversations ?? []) {
+    if (conv.silent === true) {
+      ids.add(conv.id);
+    }
+  }
+  for (const occ of input.occurrences ?? []) {
+    const rootTaskId = occ.rootTaskId?.trim() || "";
+    const occId = occ.id?.trim() || "";
+    const isSilent = occ.silent === true && occ.status !== "failed";
+    if (isSilent) {
+      if (rootTaskId) ids.add(`conv_sched_${rootTaskId}`);
+      if (occId) ids.add(`conv_sched_occ_${occId}`);
+    } else {
+      // Fresh occurrence updates (un-silenced report or failure) override stale conversation flags.
+      if (rootTaskId) ids.delete(`conv_sched_${rootTaskId}`);
+      if (occId) ids.delete(`conv_sched_occ_${occId}`);
+    }
+  }
+  return ids;
+}
+
 export interface MergeBotsWithLiveThreadsInput {
   readonly bots: ReadonlyArray<BotRosterItem>;
-  readonly conversations: ReadonlyArray<Pick<Conversation, "id" | "botId" | "title">>;
+  readonly conversations: ReadonlyArray<Pick<Conversation, "id" | "botId" | "title" | "silent">>;
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
   readonly environmentId?: EnvironmentId | null | undefined;
   readonly livePreviewByThreadKey?: Readonly<Record<string, string | null>> | undefined;
   readonly cachedMessagePreviewByThreadKey?:
     | Readonly<Record<string, CachedThreadMessagePreview | string | null>>
     | undefined;
+  readonly silentConversationIds?: ReadonlySet<string> | undefined;
 }
 
 interface LiveBotThreadAggregate {
@@ -337,15 +367,20 @@ export function mergeBotsWithLiveThreads(
     environmentId,
     livePreviewByThreadKey,
     cachedMessagePreviewByThreadKey,
+    silentConversationIds,
   } = input;
   if (bots.length === 0 || threads.length === 0) {
     return bots;
   }
 
   const botIdByConvId = new Map<string, string>();
+  const effectiveSilentIds = new Set<string>(silentConversationIds ?? []);
   for (const conv of conversations) {
     if (conv.botId) {
       botIdByConvId.set(conv.id, conv.botId);
+    }
+    if (conv.silent === true) {
+      effectiveSilentIds.add(conv.id);
     }
   }
   if (botIdByConvId.size === 0) {
@@ -388,9 +423,14 @@ export function mergeBotsWithLiveThreads(
     const botId = botIdByConvId.get(convId);
     if (!botId) continue;
 
-    const agg = getOrCreate(botId);
     const runtimeStatus = thread.runtime?.status ?? null;
     const attention = isThreadPendingApprovalOrInput(thread);
+    const failed = runtimeStatus === "failed" || thread.latestRun?.status === "failed";
+    if (!attention && !failed && effectiveSilentIds.has(convId)) {
+      continue;
+    }
+
+    const agg = getOrCreate(botId);
     const running = !attention && isThreadStatusRunning(runtimeStatus);
     const waiting = !attention && !running && isThreadStatusWaiting(runtimeStatus);
 
@@ -1171,12 +1211,13 @@ export function findCachedHostThreadForConversation(input: {
   return best;
 }
 
-type BotConversationSummary = Pick<Conversation, "id" | "updatedAt" | "createdAt">;
+type BotConversationSummary = Pick<Conversation, "id" | "updatedAt" | "createdAt" | "silent">;
 
 interface BotConversationInput<T extends BotConversationSummary> {
   readonly environmentId: EnvironmentId;
   readonly conversations: ReadonlyArray<T>;
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly silentConversationIds?: ReadonlySet<string> | undefined;
 }
 
 function conversationActivityAt(
@@ -1225,7 +1266,26 @@ export function selectPreferredBotConversation<T extends BotConversationSummary>
   input: BotConversationInput<T>,
 ) {
   const sorted = botConversationsByActivity(input);
-  const newest = sorted[0];
+  if (sorted.length === 0) return null;
+  const isSilencedEntry = (entry: (typeof sorted)[number]): boolean => {
+    const isSilent =
+      entry.conversation.silent === true ||
+      input.silentConversationIds?.has(entry.conversation.id) === true;
+    if (!isSilent) return false;
+    const thread = entry.cachedThread;
+    if (
+      thread &&
+      (isThreadPendingApprovalOrInput(thread) ||
+        thread.runtime?.status === "failed" ||
+        thread.latestRun?.status === "failed")
+    ) {
+      return false;
+    }
+    return true;
+  };
+  const visible = sorted.filter((entry) => !isSilencedEntry(entry));
+  const candidates = visible.length > 0 ? visible : sorted;
+  const newest = candidates[0];
   if (!newest) return null;
   const thread = newest.cachedThread;
   if (
@@ -1235,10 +1295,10 @@ export function selectPreferredBotConversation<T extends BotConversationSummary>
     return newest;
   }
   return (
-    sorted.find(
+    candidates.find(
       ({ cachedThread }) => cachedThread?.hasPendingApprovals || cachedThread?.hasPendingUserInput,
     ) ??
-    sorted.find(({ cachedThread }) => isThreadStatusRunning(cachedThread?.runtime?.status)) ??
+    candidates.find(({ cachedThread }) => isThreadStatusRunning(cachedThread?.runtime?.status)) ??
     newest
   );
 }

@@ -584,6 +584,7 @@ export interface Conversation {
   archivedAt?: string | null | undefined;
   compactedAt?: string | null | undefined;
   compactedSummary?: string | null | undefined;
+  silent?: boolean | undefined;
   createdAt: string;
   updatedAt: string;
 }

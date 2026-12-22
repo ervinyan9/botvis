@@ -11,6 +11,7 @@ export type BotvisDocsTopic =
   | "schedules"
   | "approvals"
   | "vault"
+  | "asset-hub"
   | "ontology"
   | "accounts"
   | "ssh"
@@ -65,6 +66,11 @@ const DOCS_TOPIC_META: Record<BotvisDocsTopic, DocsTopicMeta> = {
     enLabel: "Encrypted Secret Vault docs",
     zhLabel: "查看本地加密密钥库文档",
   },
+  "asset-hub": {
+    slug: "data-privacy-and-backup",
+    enLabel: "Local Asset Hub docs",
+    zhLabel: "查看本地资产库文档",
+  },
   ontology: {
     slug: "memory-and-ontology",
     enLabel: "5-layer memory & Knowledge Ontology docs",
@@ -97,19 +103,13 @@ const DOCS_TOPIC_META: Record<BotvisDocsTopic, DocsTopicMeta> = {
   },
 };
 
-export function resolveBotvisDocsUrl(
-  topic: BotvisDocsTopic,
-  locale: BotvisLocale,
-): string {
+export function resolveBotvisDocsUrl(topic: BotvisDocsTopic, locale: BotvisLocale): string {
   const { slug } = DOCS_TOPIC_META[topic];
   const prefix = locale === "zh" ? "/zh-CN/docs" : "/docs";
   return `${BOTVIS_DOCS_ORIGIN}${prefix}/${slug}`;
 }
 
-export function resolveBotvisDocsLabel(
-  topic: BotvisDocsTopic,
-  locale: BotvisLocale,
-): string {
+export function resolveBotvisDocsLabel(topic: BotvisDocsTopic, locale: BotvisLocale): string {
   const meta = DOCS_TOPIC_META[topic];
   return locale === "zh" ? meta.zhLabel : meta.enLabel;
 }

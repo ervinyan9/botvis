@@ -14,6 +14,7 @@ export const BOTVIS_WEB_FEATURE_META = {
     { id: "botvis.approvals", path: "/approvals" as const },
     { id: "botvis.vault", path: "/vault" as const },
     { id: "botvis.ontology", path: "/ontology" as const },
+    { id: "botvis.asset-hub", path: "/asset-hub" as const },
   ],
   navigation: [] as const,
   settings: [
@@ -28,6 +29,12 @@ export const BOTVIS_WEB_FEATURE_META = {
       label: "Vault & Migration",
       path: "/settings/botvis-vault" as const,
       order: 52,
+    },
+    {
+      id: "botvis.asset-hub",
+      label: "Asset Hub",
+      path: "/settings/botvis-asset-hub" as const,
+      order: 54,
     },
   ],
   rightPanelSurfaces: [

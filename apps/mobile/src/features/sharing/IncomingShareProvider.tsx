@@ -3,7 +3,12 @@ import * as Dialog from "../../components/ui/Dialog";
 import { m } from "../../i18n/messages";
 import Constants from "expo-constants";
 import * as Crypto from "expo-crypto";
-import { EnvironmentId, PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts";
+import * as Linking from "expo-linking";
+import {
+  EnvironmentId,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  type ThreadId,
+} from "@t3tools/contracts";
 import {
   clearSharedPayloads,
   getResolvedSharedPayloadsAsync,
@@ -14,11 +19,13 @@ import {
 import { msg } from "gt-react-native";
 import { useSyncExternalStore } from "react";
 import { Platform } from "react-native";
-import { CommonActions } from "@react-navigation/native";
+import { CommonActions, StackActions } from "@react-navigation/native";
 
+import { isIncomingOpenFileUrl, sharePayloadFromOpenFileUrl } from "./incoming-file-url";
 import {
   buildIncomingShareDraft,
   isShareFileUriUnderOwnedRoots,
+  selectIncomingShareAttachments,
   selectIncomingShareAttachmentsForServer,
   type IncomingShareDestination,
   type IncomingShareDraft,
@@ -29,6 +36,7 @@ import { persistComposerAttachmentFile } from "../../lib/composerImages";
 import { subscribeAppActive } from "../../lib/appState";
 import { coalescedRun } from "../../lib/coalescedRun";
 import { rootNavigationRef } from "../../lib/rootNavigation";
+import { scopedThreadKey } from "../../lib/scopedEntities";
 import { selectWorkspaceDetail } from "../layout/workspace/workspace-detail-selection";
 import { isDraftThreadRoute } from "../threads/thread-route-state";
 import { makeIncomingShareImports } from "../threads/incomingShareImport";
@@ -61,10 +69,39 @@ function receiveSharingEnabled(): boolean {
   return Constants.expoConfig?.extra?.iosPersonalTeamBuild !== true;
 }
 
-const getIncomingSharePayloads = createIncomingSharePayloadReader({
+const readNativeSharedPayloads = createIncomingSharePayloadReader({
   platform: Platform.OS,
   readPayloads: getSharedPayloads,
 });
+
+// Holds file:// URLs delivered via OS "Open with" (primarily iOS Documents/Inbox handoffs).
+let pendingOpenFilePayloads: SharePayload[] = [];
+
+function enqueueOpenFileUrl(url: string): boolean {
+  const payload = sharePayloadFromOpenFileUrl(url);
+  if (!payload) {
+    return false;
+  }
+  if (!pendingOpenFilePayloads.some((item) => item.value === payload.value)) {
+    pendingOpenFilePayloads = [...pendingOpenFilePayloads, payload];
+  }
+  return true;
+}
+
+function getIncomingSharePayloads(): ReadonlyArray<SharePayload> {
+  if (pendingOpenFilePayloads.length > 0) {
+    return pendingOpenFilePayloads;
+  }
+  return readNativeSharedPayloads();
+}
+
+function clearIncomingSharePayloads(): void {
+  if (pendingOpenFilePayloads.length > 0) {
+    pendingOpenFilePayloads = [];
+    return;
+  }
+  clearSharedPayloads();
+}
 
 async function resolvedPayloadsForFiles(): Promise<ReadonlyArray<ResolvedSharePayload>> {
   try {
@@ -151,7 +188,7 @@ const incomingShareInbox = new IncomingShareInbox({
   writeDraft: writeIncomingShareDraft,
   removeDraft: removeIncomingShareDraft,
   getPayloads: getIncomingSharePayloads,
-  clearPayloads: clearSharedPayloads,
+  clearPayloads: clearIncomingSharePayloads,
   buildDraft: async ({ payloads, id, createdAt }) => {
     const cleanupUris = new Set<string>();
     const persistedUris = new Set<string>();
@@ -258,38 +295,171 @@ const refreshIncomingShares = coalescedRun(async () => {
   }
 });
 
+function isIncomingShareFlowRoute(
+  route:
+    | {
+        readonly name: string;
+        readonly params?: object;
+      }
+    | undefined,
+): boolean {
+  if (!route) return false;
+  if (route.name === "IncomingShareTarget") return true;
+  if (route.name === "NewTaskProject") {
+    return Boolean((route.params as { incomingShareId?: unknown } | undefined)?.incomingShareId);
+  }
+  return isDraftThreadRoute(route);
+}
+
 /**
- * Opens the oldest pending share as a new-task draft unless the user already
- * dismissed it. Runs whenever the inbox or the root navigation state changes.
+ * Opens the oldest pending share in the destination chooser (or resumes its
+ * reserved draft) unless the user already dismissed it. Runs whenever the inbox
+ * or the root navigation state changes.
  */
 export function presentPendingIncomingShare(): void {
   if (!rootNavigationRef.isReady()) return;
   const state = rootNavigationRef.getRootState();
   if (!state) return;
+  const pendingShare = snapshot.drafts[0] ?? null;
   const transition = transitionIncomingSharePresentation(presentation, {
-    isShareSheetPresented: isDraftThreadRoute(state.routes[state.index]),
-    pendingShareId: snapshot.drafts[0]?.id ?? null,
+    isShareSheetPresented: isIncomingShareFlowRoute(state.routes[state.index]),
+    pendingShareId: pendingShare?.id ?? null,
   });
   presentation = transition.state;
   if (!transition.shareIdToPresent) return;
+  if (pendingShare?.destination) {
+    rootNavigationRef.dispatch(
+      selectWorkspaceDetail({
+        name: "Thread",
+        params: {
+          draft: {
+            environmentId: pendingShare.destination.environmentId,
+            projectId: pendingShare.destination.projectId,
+            incomingShareId: transition.shareIdToPresent,
+          },
+        },
+      }),
+    );
+    return;
+  }
   rootNavigationRef.dispatch(
-    selectWorkspaceDetail({
-      name: "Thread",
-      params: { draft: { incomingShareId: transition.shareIdToPresent } },
+    StackActions.push("IncomingShareTarget", {
+      incomingShareId: transition.shareIdToPresent,
     }),
   );
 }
 
-/** App-lifetime: loads the inbox and re-ingests native handoffs on every resume. */
+/** App-lifetime: loads the inbox and re-ingests native handoffs on resume and open-file URLs. */
 export function startIncomingShareInbox(): () => void {
-  void refreshIncomingShares();
-  return receiveSharingEnabled()
-    ? subscribeAppActive(() => void refreshIncomingShares())
-    : () => {};
+  const enabled = receiveSharingEnabled();
+  if (enabled) {
+    void Linking.getInitialURL()
+      .then((initialUrl) => {
+        if (initialUrl && isIncomingOpenFileUrl(initialUrl) && enqueueOpenFileUrl(initialUrl)) {
+          return refreshIncomingShares();
+        }
+        return refreshIncomingShares();
+      })
+      .catch(() => void refreshIncomingShares());
+  } else {
+    void refreshIncomingShares();
+  }
+
+  if (!enabled) {
+    return () => {};
+  }
+
+  const unsubscribeActive = subscribeAppActive(() => void refreshIncomingShares());
+  const urlSubscription = Linking.addEventListener("url", ({ url }) => {
+    if (isIncomingOpenFileUrl(url) && enqueueOpenFileUrl(url)) {
+      void refreshIncomingShares();
+      return;
+    }
+    if (url.includes("://expo-sharing")) {
+      void refreshIncomingShares();
+    }
+  });
+
+  return () => {
+    unsubscribeActive();
+    urlSubscription.remove();
+  };
 }
 
 async function consumeShare(shareId: string) {
   publish(await incomingShareInbox.consume(shareId));
+}
+
+/** Discards an unchosen incoming share and sweeps any temporary files it owned. */
+export async function discardIncomingShare(shareId: string): Promise<void> {
+  const existing = snapshot.drafts.find((draft) => draft.id === shareId) ?? null;
+  try {
+    await consumeShare(shareId);
+  } catch (error) {
+    console.warn("[incoming-share] could not discard share", error);
+  }
+  if (existing && existing.attachments.length > 0) {
+    scheduleUnusedComposerAttachmentCleanup(existing.attachments);
+  }
+}
+
+/**
+ * Merges a pending incoming share into an existing thread (such as a Bot
+ * conversation), consumes it from the inbox, and cleans up skipped files.
+ */
+export async function deliverIncomingShareToThread(input: {
+  readonly shareId: string;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+}): Promise<void> {
+  const share = snapshot.drafts.find((draft) => draft.id === input.shareId) ?? null;
+  if (!share) {
+    throw new Error(m(msg("The shared content is no longer in the inbox.")));
+  }
+  const serverConfig = appAtomRegistry.get(serverEnvironment.configValueAtom(input.environmentId));
+  const selected =
+    serverConfig !== null
+      ? selectIncomingShareAttachmentsForServer({
+          attachments: share.attachments,
+          serverConfig,
+        })
+      : {
+          status: "ready" as const,
+          ...selectIncomingShareAttachments({
+            attachments: share.attachments,
+            maxFileAttachmentBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+          }),
+        };
+  if (selected.status !== "ready") {
+    throw new Error(m(msg("Server attachment support is still loading.")));
+  }
+  const draftKey = scopedThreadKey(input.environmentId, input.threadId);
+  const { skippedAttachmentCount } = await mergeComposerDraftContent(draftKey, {
+    text: share.text,
+    attachments: selected.attachments,
+    sourceShareId: share.id,
+  });
+  await consumeShare(share.id);
+  const retainedIds = new Set(
+    getComposerDraftSnapshot(draftKey).attachments.map((attachment) => attachment.id),
+  );
+  scheduleUnusedComposerAttachmentCleanup(
+    share.attachments.filter((attachment) => !retainedIds.has(attachment.id)),
+  );
+  const warnings = [...share.warnings, ...selected.warnings];
+  if (skippedAttachmentCount > 0) {
+    warnings.push(
+      m(
+        msg(
+          "{count, plural, one {{count} shared file was skipped because this draft reached the attachment limit.} other {{count} shared files were skipped because this draft reached the attachment limit.}}",
+          { count: skippedAttachmentCount },
+        ),
+      ),
+    );
+  }
+  if (warnings.length > 0) {
+    Dialog.alert(m(msg("Some shared content was skipped")), warnings.join("\n"));
+  }
 }
 
 async function reserveShare(shareId: string, destination: IncomingShareDestination) {

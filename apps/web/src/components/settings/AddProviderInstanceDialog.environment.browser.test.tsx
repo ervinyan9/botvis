@@ -5,6 +5,9 @@ import {
   ProviderInstanceId,
   type AcpRegistrySearchAgent,
   type DiscoveredLocalProviderAccount,
+  type GetTokenConnectImportResult,
+  type GetTokenConnectPollResult,
+  type GetTokenConnectStartResult,
   type ProviderImportCodexAccountsResult,
 } from "@t3tools/contracts";
 import { userEvent } from "vite-plus/test/browser";
@@ -41,6 +44,72 @@ const settingsHooks = vi.hoisted(() => {
       }),
     ),
     refreshProviders: vi.fn(async () => ({ _tag: "Success" as const, value: { providers: [] } })),
+    startGetTokenConnect: vi.fn(
+      async (): Promise<{ _tag: "Success"; value: GetTokenConnectStartResult }> => ({
+        _tag: "Success" as const,
+        value: {
+          flowId: "gt-flow-1",
+          authorizeUrl: "https://gettoken.dev/auth/client-connect?session=sess-1",
+          expiresAt: "2099-01-01T00:00:00.000Z",
+          pollIntervalMs: NonNegativeInt.make(50),
+        },
+      }),
+    ),
+    pollGetTokenConnect: vi.fn(
+      async (): Promise<{ _tag: "Success"; value: GetTokenConnectPollResult }> => ({
+        _tag: "Success" as const,
+        value: {
+          status: "approved",
+          account: {
+            userName: "Yang",
+            userEmail: "yang@gettoken.dev",
+            gatewayBaseUrl: "https://api.clawto.link",
+            apiKeys: [
+              {
+                id: NonNegativeInt.make(10),
+                name: "Codex++",
+                masked: "sk-gt••••1234",
+                isDefault: true,
+              },
+            ],
+            selectedApiKeyId: NonNegativeInt.make(10),
+            codexModels: [
+              { slug: "gpt-5.4", name: "GPT-5.4", isDefaultChannel: true, platform: "openai" },
+              {
+                slug: "fast/gpt-5.4",
+                name: "GPT-5.4 · Fast",
+                channel: "Fast",
+                isDefaultChannel: false,
+                platform: "openai",
+              },
+            ],
+            claudeModels: [
+              {
+                slug: "claude-sonnet-4-6",
+                name: "Claude Sonnet 4.6",
+                isDefaultChannel: true,
+                platform: "anthropic",
+              },
+            ],
+          },
+        },
+      }),
+    ),
+    importGetTokenProviders: vi.fn(
+      async (): Promise<{ _tag: "Success"; value: GetTokenConnectImportResult }> => ({
+        _tag: "Success" as const,
+        value: {
+          codexInstanceId: ProviderInstanceId.make("codex_gettoken"),
+          claudeInstanceId: ProviderInstanceId.make("claudeAgent_gettoken"),
+          codexModelCount: NonNegativeInt.make(2),
+          claudeModelCount: NonNegativeInt.make(1),
+        },
+      }),
+    ),
+    cancelGetTokenConnect: vi.fn(async () => ({
+      _tag: "Success" as const,
+      value: { cancelled: true },
+    })),
   };
   return state;
 });
@@ -77,6 +146,18 @@ vi.mock(import("../../state/use-atom-command"), async (original) => {
       }
       if (command === serverEnvironment.refreshProviders) {
         return settingsHooks.refreshProviders;
+      }
+      if (command === serverEnvironment.startGetTokenConnect) {
+        return settingsHooks.startGetTokenConnect;
+      }
+      if (command === serverEnvironment.pollGetTokenConnect) {
+        return settingsHooks.pollGetTokenConnect;
+      }
+      if (command === serverEnvironment.importGetTokenProviders) {
+        return settingsHooks.importGetTokenProviders;
+      }
+      if (command === serverEnvironment.cancelGetTokenConnect) {
+        return settingsHooks.cancelGetTokenConnect;
       }
       if (
         command === serverEnvironment.discoverLocalProviderAccounts &&
@@ -752,6 +833,61 @@ describe("AddProviderInstanceDialog environment routing", () => {
       },
     });
     expect(signInStep()).toBeNull();
+    expect(actions.onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it("lets users sign in to GetToken under Third-party relays and import Codex and Claude Code", async () => {
+    setup();
+    settingsHooks.startGetTokenConnect.mockClear();
+    settingsHooks.pollGetTokenConnect.mockClear();
+    settingsHooks.importGetTokenProviders.mockClear();
+    const onCreated = vi.fn();
+
+    const remoteEnvironmentId = EnvironmentId.make("remote-device");
+
+    await using _screen = await render(
+      <AddProviderInstanceDialog
+        open
+        environmentId={remoteEnvironmentId}
+        environmentLabel="Remote Box"
+        onOpenChange={actions.onOpenChange}
+        onCreated={onCreated}
+      />,
+    );
+
+    const getTokenCard = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(
+      (element) => element.textContent?.includes("GetToken"),
+    );
+    expect(getTokenCard).toBeDefined();
+    await act(async () => getTokenCard!.click());
+
+    await click("Sign in with GetToken");
+    await vi.waitFor(() => {
+      expect(settingsHooks.startGetTokenConnect).toHaveBeenCalledTimes(1);
+    });
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("yang@gettoken.dev");
+      expect(document.body.textContent).toContain("gpt-5.4");
+      expect(document.body.textContent).toContain("fast/gpt-5.4");
+      expect(document.body.textContent).toContain("claude-sonnet-4-6");
+    });
+
+    await click("Import providers");
+    await vi.waitFor(() => {
+      expect(settingsHooks.importGetTokenProviders).toHaveBeenCalledWith({
+        environmentId: remoteEnvironmentId,
+        input: {
+          flowId: "gt-flow-1",
+          apiKeyId: 10,
+          importCodex: true,
+          importClaude: true,
+          codexDisplayName: "GetToken",
+          claudeDisplayName: "GetToken",
+        },
+      });
+    });
+    expect(onCreated).toHaveBeenCalledWith("codex_gettoken", "codex");
+    expect(onCreated).toHaveBeenCalledWith("claudeAgent_gettoken", "claudeAgent");
     expect(actions.onOpenChange).toHaveBeenCalledWith(false);
   });
 });

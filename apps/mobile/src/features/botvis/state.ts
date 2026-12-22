@@ -19,10 +19,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { m } from "../../i18n/messages";
 import { isAppActive, subscribeAppActive } from "../../lib/appState";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
+import { appAtomRegistry } from "../../state/atom-registry";
 import { useEnvironmentServerConfig, useProjects, useThreadShells } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
-import { startOpeningEnvironmentThread } from "../../state/threads";
+import { environmentThreadShells, startOpeningEnvironmentThread } from "../../state/threads";
 import { setComposerDraftText } from "../../state/use-composer-drafts";
 import { useWorkspaceConnectionState, useWorkspaceEnvironments } from "../../state/workspace";
 import { useThreadListNow } from "../threads/use-thread-list-now";
@@ -36,6 +37,7 @@ import {
 import {
   type BotLocalReadOverride,
   DEFAULT_BOT_SIDEBAR_PREFERENCES,
+  collectSilentScheduleConversationIds,
   findCachedHostThreadForConversation,
   isThreadStatusRunning,
   normalizeBotSidebarPreferences,
@@ -306,6 +308,14 @@ export function markBotvisMobileBotReadOptimistic(
 ): string {
   const readAt = resolveMarkReadTimestamp(lastCompletedAt);
   const current = localReadStateByEnv.get(environmentId) ?? EMPTY_LOCAL_READ_STATE;
+  const existing = current[botId];
+  if (
+    existing?.mode === "read" &&
+    existing.readAt &&
+    Date.parse(existing.readAt) >= Date.parse(readAt)
+  ) {
+    return existing.readAt;
+  }
   localReadStateByEnv.set(environmentId, {
     ...current,
     [botId]: { mode: "read", readAt },
@@ -1613,6 +1623,14 @@ export function useWorkspaceTabStatusBadges(): WorkspaceTabStatusBadges {
     environmentId ? serverEnvironment.scheduledTasksLive({ environmentId, input: {} }) : null,
   ).data?.tasks;
 
+  const silentConversationIds = useMemo(
+    () =>
+      collectSilentScheduleConversationIds({
+        conversations,
+        occurrences,
+      }),
+    [conversations, occurrences],
+  );
   const botCounts = useMemo(
     () =>
       computeBotsTabStatusCounts({
@@ -1620,8 +1638,9 @@ export function useWorkspaceTabStatusBadges(): WorkspaceTabStatusBadges {
         conversations,
         threads,
         localReadState,
+        silentConversationIds,
       }),
-    [bots, conversations, threads, localReadState],
+    [bots, conversations, threads, localReadState, silentConversationIds],
   );
   const projectCounts = useMemo(
     () => countProjectBadges({ projects, threads, nowMs: Date.parse(now) }),
@@ -2102,10 +2121,15 @@ async function performOpenLatestOrCreateBotConversation(
   const cachedBotConversations = cachedSnapshot
     ? cachedSnapshot.conversations.filter((conv) => conv.botId === bot.id)
     : [];
+  const cachedSilentConversationIds = collectSilentScheduleConversationIds({
+    conversations: cachedBotConversations,
+    occurrences: cachedSnapshot?.occurrences,
+  });
   const cachedSelection = selectPreferredBotConversation({
     environmentId,
     conversations: cachedBotConversations,
     threads,
+    silentConversationIds: cachedSilentConversationIds,
   });
 
   let conversation: Conversation;
@@ -2120,10 +2144,15 @@ async function performOpenLatestOrCreateBotConversation(
       botId: bot.id,
       limit: 50,
     });
+    const existingSilentConversationIds = collectSilentScheduleConversationIds({
+      conversations: existing,
+      occurrences: cachedSnapshot?.occurrences,
+    });
     const preferred = selectPreferredBotConversation({
       environmentId,
       conversations: existing,
       threads,
+      silentConversationIds: existingSilentConversationIds,
     });
     if (preferred) {
       conversation = preferred.conversation;
@@ -2209,20 +2238,13 @@ function seedInitialDraftPrompt(
 export function useOpenBotConversation(): OpenBotConversationController {
   const { environmentId } = usePrimaryBotvisEnvironment();
   const locale = useBotvisMobileLocale();
-  const threadShells = useThreadShells();
   const localeRef = useRef<BotvisMobileLocale>("en");
-  const threadShellsRef = useRef<ReadonlyArray<EnvironmentThreadShell>>(threadShells);
   const [openingBotId, setOpeningBotId] = useState<string | null>(null);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep active locale available inside async navigation callbacks
   useEffect(() => {
     localeRef.current = locale;
   }, [locale]);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep latest thread shells available for fast-path cached conversation opening
-  useEffect(() => {
-    threadShellsRef.current = threadShells;
-  }, [threadShells]);
 
   const startNewBotConversation = useCallback(
     async (
@@ -2250,15 +2272,35 @@ export function useOpenBotConversation(): OpenBotConversationController {
       if (environmentId === null) {
         return null;
       }
-      setOpeningBotId(bot.id);
+      const threads = appAtomRegistry.get(environmentThreadShells.threadShellsAtom);
+      const cachedSnapshot = snapshotCacheByEnv.get(environmentId);
+      const cachedBotConversations = cachedSnapshot
+        ? cachedSnapshot.conversations.filter((conv) => conv.botId === bot.id)
+        : [];
+      const cachedSilentConversationIds = collectSilentScheduleConversationIds({
+        conversations: cachedBotConversations,
+        occurrences: cachedSnapshot?.occurrences,
+      });
+      const cachedSelection = selectPreferredBotConversation({
+        environmentId,
+        conversations: cachedBotConversations,
+        threads,
+        silentConversationIds: cachedSilentConversationIds,
+      });
+      const hasCachedFastPath = cachedSelection !== null && cachedSelection.cachedThread !== null;
+      if (!hasCachedFastPath) {
+        setOpeningBotId(bot.id);
+      }
       return performOpenLatestOrCreateBotConversation(
         environmentId,
         bot,
         localeRef.current,
-        threadShellsRef.current,
+        threads,
         opts,
       ).finally(() => {
-        setOpeningBotId((current) => (current === bot.id ? null : current));
+        if (!hasCachedFastPath) {
+          setOpeningBotId((current) => (current === bot.id ? null : current));
+        }
       });
     },
     [environmentId],
@@ -2269,14 +2311,20 @@ export function useOpenBotConversation(): OpenBotConversationController {
       if (environmentId === null) {
         return null;
       }
-      const busyKey = conversation.botId ?? conversation.id;
-      setOpeningBotId(busyKey);
-      return performOpenExistingConversation(
+      const threads = appAtomRegistry.get(environmentThreadShells.threadShellsAtom);
+      const cachedThread = findCachedHostThreadForConversation({
         environmentId,
-        conversation,
-        threadShellsRef.current,
-      ).finally(() => {
-        setOpeningBotId((current) => (current === busyKey ? null : current));
+        conversationId: conversation.id,
+        threads,
+      });
+      const busyKey = conversation.botId ?? conversation.id;
+      if (cachedThread === null) {
+        setOpeningBotId(busyKey);
+      }
+      return performOpenExistingConversation(environmentId, conversation, threads).finally(() => {
+        if (cachedThread === null) {
+          setOpeningBotId((current) => (current === busyKey ? null : current));
+        }
       });
     },
     [environmentId],

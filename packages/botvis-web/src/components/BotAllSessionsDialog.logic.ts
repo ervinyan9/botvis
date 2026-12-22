@@ -727,6 +727,11 @@ export function buildAllBotSessionsModel(
   const supersededScheduleConvIds = new Set<string>();
   const supersededScheduleThreadKeys = new Set<string>();
   const skippedScheduleConvIds = new Set<string>();
+  for (const conv of conversations) {
+    if (conv.silent === true) {
+      skippedScheduleConvIds.add(conv.id);
+    }
+  }
 
   for (const run of taskRuns) {
     if (
@@ -735,6 +740,9 @@ export function buildAllBotSessionsModel(
       run.needsApproval ||
       run.needsInput
     ) {
+      if (run.conversationId) skippedScheduleConvIds.delete(run.conversationId);
+      if (run.rootTaskId) skippedScheduleConvIds.delete(`conv_sched_${run.rootTaskId}`);
+      if (run.occurrenceId) skippedScheduleConvIds.delete(`conv_sched_occ_${run.occurrenceId}`);
       activeOrLatestTaskRuns.push(run);
       keptTaskRunKeys.add(run.key);
       continue;
@@ -748,6 +756,9 @@ export function buildAllBotSessionsModel(
       }
       continue;
     }
+    if (run.conversationId) skippedScheduleConvIds.delete(run.conversationId);
+    if (run.rootTaskId) skippedScheduleConvIds.delete(`conv_sched_${run.rootTaskId}`);
+    if (run.occurrenceId) skippedScheduleConvIds.delete(`conv_sched_occ_${run.occurrenceId}`);
     const scheduleKey = `${run.source}:${run.environmentId ?? ""}:${run.scheduleId}`;
     const activityMs = parseTimestampMs(getTaskRunActivityAt(run));
     const normalizedMs = Number.isFinite(activityMs) ? activityMs : 0;
@@ -886,6 +897,7 @@ export function buildAllBotSessionsModel(
   const hasLiveStatusByBotId = new Map<string, Set<BotSidebarStatusKind>>();
   for (const [convId, entry] of bestThreadByConvId) {
     if (entry.status === "idle") continue;
+    if (entry.status !== "attention" && skippedScheduleConvIds.has(convId)) continue;
     const conv = convById.get(convId);
     if (!conv?.botId) continue;
     let statuses = hasLiveStatusByBotId.get(conv.botId);

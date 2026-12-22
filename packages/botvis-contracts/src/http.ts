@@ -154,6 +154,23 @@ export const BOTVIS_HTTP_ROUTES = {
   sshHostById: `${BOTVIS_HTTP_BASE_PATH}/ssh-hosts/:hostId`,
   sshHostTest: `${BOTVIS_HTTP_BASE_PATH}/ssh-hosts/:hostId/test`,
   sshHostExec: `${BOTVIS_HTTP_BASE_PATH}/ssh-hosts/:hostId/exec`,
+
+  // Built-in Local Asset Hub (PAH-compatible)
+  assetHubStatus: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/status`,
+  assetHubSettings: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/settings`,
+  assetHubProjects: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/projects`,
+  assetHubProjectSync: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/projects/sync-botvis`,
+  assetHubProjectById: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/projects/:projectId`,
+  assetHubPlatforms: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/platforms`,
+  assetHubAssets: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/assets`,
+  assetHubAssetImportPath: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/assets/import-path`,
+  assetHubAssetById: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/assets/:assetId`,
+  assetHubPackages: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/packages`,
+  assetHubPackageById: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/packages/:packageId`,
+  assetHubPackageReview: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/packages/:packageId/review`,
+  assetHubPublishRecords: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/publish-records`,
+  assetHubPublishRecordById: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/publish-records/:recordId`,
+  assetHubMedia: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/media/*`,
 } as const;
 
 export type BotvisHttpRoute = (typeof BOTVIS_HTTP_ROUTES)[keyof typeof BOTVIS_HTTP_ROUTES];

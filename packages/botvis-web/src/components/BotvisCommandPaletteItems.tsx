@@ -3,6 +3,7 @@ import {
   BrainCircuitIcon,
   CalendarClockIcon,
   CheckCheckIcon,
+  FolderArchiveIcon,
   FolderKanbanIcon,
   InboxIcon,
   KeyRoundIcon,
@@ -14,8 +15,10 @@ import {
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import {
+  getSidebarAssetHubEnabled,
   getSidebarViewUnreadCounts,
   setSidebarViewMode,
+  subscribeSidebarAssetHubEnabled,
   subscribeSidebarViewUnreadCounts,
 } from "~/sidebarViewMode/sidebarViewMode";
 import { environmentThreadShells } from "~/state/threads";
@@ -473,6 +476,21 @@ export function buildBotvisCommandPaletteItems(
         await navigate({ to: "/$", params: { _splat: "vault" } });
       },
     },
+    ...(getSidebarAssetHubEnabled()
+      ? [
+          {
+            id: "botvis:page:asset-hub",
+            groupId: "botvis:features",
+            groupLabel: t("Botvis", "Botvis 功能"),
+            title: t("Open Asset Hub", "打开本地资产库"),
+            searchTerms: ["asset", "hub", "pah", "media", "packages", "资产库", "素材", "内容包"],
+            icon: <FolderArchiveIcon className={ICON_CLASS} />,
+            run: async ({ navigate }) => {
+              await navigate({ to: "/$", params: { _splat: "asset-hub" } });
+            },
+          } satisfies ExperimentalWebCommandPaletteItem,
+        ]
+      : []),
     {
       id: "botvis:page:ontology",
       groupId: "botvis:features",
@@ -497,6 +515,7 @@ export function subscribeBotvisCommandPaletteItems(
   const unsubscribeStore = subscribeBotvisStore(onChange);
   const unsubscribeTaskReadState = subscribeTaskRunReadState(onChange);
   const unsubscribeSidebarUnread = subscribeSidebarViewUnreadCounts(onChange);
+  const unsubscribeAssetHubEnabled = subscribeSidebarAssetHubEnabled(onChange);
   const unsubscribeSilentSchedules = subscribeSilentScheduleTargets(onChange);
   remoteDataListeners.add(onChange);
   refreshRemoteData(baseUrl);
@@ -504,6 +523,7 @@ export function subscribeBotvisCommandPaletteItems(
     unsubscribeStore();
     unsubscribeTaskReadState();
     unsubscribeSidebarUnread();
+    unsubscribeAssetHubEnabled();
     unsubscribeSilentSchedules();
     remoteDataListeners.delete(onChange);
   };

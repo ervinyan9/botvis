@@ -53,7 +53,7 @@ import {
   useComposerDraftResetGeneration,
 } from "../../state/use-composer-drafts";
 import type { ComposerDocumentAttachment } from "../../lib/composerContext";
-import { useProject, useVisibleThreadShells } from "../../state/entities";
+import { useProject, useVisibleThreadShellsWhen } from "../../state/entities";
 import { useMentionableEnvironments } from "../../state/environments";
 import { useLinkedEnvironments } from "../../state/peerLinks";
 import { useEnvironmentScopeDenied } from "../../state/session";
@@ -431,12 +431,17 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   };
 
   const tBotvis = useBotvisMobileText();
+  const hasAtMentionInDraft = draftMessage.includes("@");
   const botvisComposerRecipients = useMobileBotvisComposerRecipients({
     environmentId: props.environmentId,
     threadId: props.selectedThread.id,
     currentProjectId: project?.id ?? null,
     currentProjectWorkspaceRoot: props.projectCwd,
+    includeRecipients: hasAtMentionInDraft,
   });
+  const composerThreadShells = useVisibleThreadShellsWhen(
+    !botvisComposerRecipients.isBotMode && hasAtMentionInDraft,
+  );
   const mentionableEnvironments = useMentionableEnvironments();
   // Mentions name any model for the agent, so they aren't limited to models this thread can switch to.
   const mentionModelOptions = buildModelOptions(
@@ -449,7 +454,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     draftMessage: draftMessage,
     ownerKey: composerDraftKey,
     environmentId: props.environmentId,
-    threadShells: useVisibleThreadShells(),
+    threadShells: composerThreadShells,
     environments: mentionableEnvironments,
     linkedEnvironments: useLinkedEnvironments(props.environmentId),
     currentThreadId: props.selectedThread.id,

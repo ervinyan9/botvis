@@ -205,6 +205,10 @@ function normalizeBotRosterItem(raw: Record<string, unknown>, idx = 0): BotRoste
       ? roleCandidate
       : undefined;
 
+  const defaultInstanceId =
+    typeof raw.defaultInstanceId === "string" && raw.defaultInstanceId.trim()
+      ? raw.defaultInstanceId.trim()
+      : null;
   const defaultProvider =
     typeof raw.defaultProvider === "string"
       ? raw.defaultProvider
@@ -217,6 +221,17 @@ function normalizeBotRosterItem(raw: Record<string, unknown>, idx = 0): BotRoste
       : typeof raw.model === "string"
         ? raw.model
         : undefined;
+  const defaultModelOptions = Array.isArray(raw.defaultModelOptions)
+    ? raw.defaultModelOptions
+        .filter(
+          (item): item is { readonly id: string; readonly value: string | boolean } =>
+            Boolean(item && typeof item === "object") &&
+            typeof (item as Record<string, unknown>).id === "string" &&
+            (typeof (item as Record<string, unknown>).value === "string" ||
+              typeof (item as Record<string, unknown>).value === "boolean"),
+        )
+        .map((item) => ({ id: item.id, value: item.value }))
+    : undefined;
 
   return {
     id: String(raw.id ?? `bot-${idx}`),
@@ -233,8 +248,10 @@ function normalizeBotRosterItem(raw: Record<string, unknown>, idx = 0): BotRoste
     projectScope: normalizeProjectScope(raw.projectScope),
     skillIds: Array.isArray(raw.skillIds) ? raw.skillIds.map(String) : [],
     memoryPolicy: normalizeMemoryPolicy(raw.memoryPolicy),
+    defaultInstanceId,
     defaultProvider,
     defaultModel,
+    defaultModelOptions,
     provider: defaultProvider,
     model: defaultModel,
     toolWhitelist: Array.isArray(raw.toolWhitelist) ? raw.toolWhitelist.map(String) : undefined,
@@ -322,12 +339,17 @@ function normalizeApprovalRequest(item: Record<string, unknown>): BotApprovalReq
 
 export interface CreateBotInput {
   readonly name: string;
+  readonly avatar?: string | undefined;
   readonly customRoleLabel?: string | undefined;
   readonly description?: string | undefined;
   readonly instructions?: string | undefined;
   readonly projectScope?: BotProjectScope | undefined;
+  readonly defaultInstanceId?: string | undefined;
   readonly defaultProvider?: string | undefined;
   readonly defaultModel?: string | undefined;
+  readonly defaultModelOptions?:
+    | ReadonlyArray<{ readonly id: string; readonly value: string | boolean }>
+    | undefined;
   readonly autoOnboard?: boolean | undefined;
   readonly locale?: "zh" | "en" | undefined;
 }
@@ -454,16 +476,22 @@ export const botvisMobileApi = {
     if (isBotvisDemoEnvironmentId(environmentId)) {
       return createDemoBot({
         name: trimmedName,
+        avatar: input.avatar,
         customRoleLabel: input.customRoleLabel,
         description: input.description,
         instructions: input.instructions,
         projectScope: input.projectScope,
+        defaultProvider: input.defaultProvider,
+        defaultModel: input.defaultModel,
       });
     }
     const body: Record<string, unknown> = {
       name: trimmedName,
       enabled: true,
     };
+    if (input.avatar?.trim()) {
+      body.avatar = input.avatar.trim();
+    }
     if (input.customRoleLabel?.trim()) {
       body.customRoleLabel = input.customRoleLabel.trim();
     }
@@ -476,11 +504,22 @@ export const botvisMobileApi = {
     if (input.projectScope) {
       body.projectScope = input.projectScope;
     }
+    if (input.defaultInstanceId?.trim()) {
+      body.defaultInstanceId = input.defaultInstanceId.trim();
+    }
     if (input.defaultProvider?.trim()) {
       body.defaultProvider = input.defaultProvider.trim();
+      body.provider = input.defaultProvider.trim();
     }
     if (input.defaultModel?.trim()) {
       body.defaultModel = input.defaultModel.trim();
+      body.model = input.defaultModel.trim();
+    }
+    if (input.defaultModelOptions && input.defaultModelOptions.length > 0) {
+      body.defaultModelOptions = input.defaultModelOptions.map((item) => ({
+        id: item.id,
+        value: item.value,
+      }));
     }
     if (input.autoOnboard !== undefined) {
       body.autoOnboard = input.autoOnboard;

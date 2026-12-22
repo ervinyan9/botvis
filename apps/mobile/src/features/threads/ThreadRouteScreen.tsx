@@ -1597,7 +1597,9 @@ function ThreadRouteContent(
           offersSideChat={composer.sideChatUnavailableReason === null}
           botPreselectProjects={firstRouteParam(props.route.params?.preselectProjects) ?? undefined}
           botMentionPicker={firstRouteParam(props.route.params?.mentionPicker) ?? undefined}
-          renderAssistantMessageFooter={renderAssistantMessageFooter}
+          renderAssistantMessageFooter={
+            hasInteractiveMessageCards ? renderAssistantMessageFooter : undefined
+          }
           assistantMessageFooterVersion={assistantMessageFooterVersion}
           botPendingActions={
             <>

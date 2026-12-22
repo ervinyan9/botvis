@@ -1,4 +1,8 @@
-import type { ModelCapabilities, ServerProviderModel } from "@t3tools/contracts";
+import type {
+  CustomEndpointModelFilter,
+  ModelCapabilities,
+  ServerProviderModel,
+} from "@t3tools/contracts";
 import { createModelCapabilities, formatModelSlugName } from "@t3tools/shared/model";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -6,6 +10,12 @@ import * as Option from "effect/Option";
 import { HttpClient, HttpClientRequest } from "effect/http";
 
 import { customClaudeApiEndpointHost } from "./Drivers/ClaudeSkills.ts";
+import {
+  matchesCustomEndpointModelFilter,
+  parseGetTokenModelChannelsPayload,
+  resolveGetTokenModelChannelsUrl,
+  stripModelChannelPrefix,
+} from "./GetTokenModelCatalog.ts";
 
 const CLAUDE_CUSTOM_ENDPOINT_MODELS_TIMEOUT_MS = 5_000;
 const ANTHROPIC_VERSION_HEADER = "2023-06-01";
@@ -98,6 +108,7 @@ function formatEndpointModelName(
 export function parseClaudeCustomEndpointModelsResponse(
   payload: unknown,
   builtInModels: ReadonlyArray<ServerProviderModel>,
+  modelFilter?: CustomEndpointModelFilter | undefined,
 ): ReadonlyArray<ServerProviderModel> | undefined {
   if (!isRecord(payload)) return undefined;
   const rawItems = Array.isArray(payload.data)
@@ -119,8 +130,13 @@ export function parseClaudeCustomEndpointModelsResponse(
     const visibility = nonEmptyString(item.visibility);
     if (visibility !== undefined && visibility !== "list") continue;
 
+    const platform = nonEmptyString(item.platform);
+    if (!matchesCustomEndpointModelFilter(slug, modelFilter, platform)) continue;
+
     seen.add(slug);
-    const builtIn = builtInByKey.get(slug.toLowerCase());
+    const baseModel = stripModelChannelPrefix(slug);
+    const builtIn =
+      builtInByKey.get(slug.toLowerCase()) ?? builtInByKey.get(baseModel.toLowerCase());
     const displayName = nonEmptyString(item.display_name) ?? nonEmptyString(item.name);
     const name = formatEndpointModelName(slug, displayName, builtIn?.name);
 
@@ -128,11 +144,38 @@ export function parseClaudeCustomEndpointModelsResponse(
       slug,
       name,
       isCustom: false,
-      ...(builtIn?.isDefault ? { isDefault: true } : {}),
+      ...(builtIn?.isDefault && baseModel === slug ? { isDefault: true } : {}),
       capabilities: builtIn?.capabilities ?? DEFAULT_CUSTOM_MODEL_CAPABILITIES,
     });
   }
 
+  return models.length > 0 ? models : undefined;
+}
+
+function parseClaudeGetTokenModelChannelsResponse(
+  payload: unknown,
+  builtInModels: ReadonlyArray<ServerProviderModel>,
+  modelFilter?: CustomEndpointModelFilter | undefined,
+): ReadonlyArray<ServerProviderModel> | undefined {
+  const parsed = parseGetTokenModelChannelsPayload(payload);
+  if (!parsed) return undefined;
+  const builtInByKey = buildBuiltInLookup(builtInModels);
+  const models: ServerProviderModel[] = [];
+
+  for (const item of parsed) {
+    if (!matchesCustomEndpointModelFilter(item.slug, modelFilter, item.platform)) {
+      continue;
+    }
+    const builtIn =
+      builtInByKey.get(item.slug.toLowerCase()) ?? builtInByKey.get(item.baseModel.toLowerCase());
+    models.push({
+      slug: item.slug,
+      name: item.isDefaultChannel ? (builtIn?.name ?? item.name) : item.name,
+      isCustom: false,
+      ...(item.isDefaultChannel && builtIn?.isDefault ? { isDefault: true } : {}),
+      capabilities: builtIn?.capabilities ?? DEFAULT_CUSTOM_MODEL_CAPABILITIES,
+    });
+  }
   return models.length > 0 ? models : undefined;
 }
 
@@ -141,6 +184,8 @@ export const discoverClaudeCustomEndpointModels = Effect.fn("discoverClaudeCusto
     readonly baseUrl?: string | undefined;
     readonly authToken?: string | undefined;
     readonly apiKey?: string | undefined;
+    readonly modelFilter?: CustomEndpointModelFilter | undefined;
+    readonly relayProvider?: string | undefined;
     readonly builtInModels: ReadonlyArray<ServerProviderModel>;
     readonly timeoutMs?: number;
   }): Effect.fn.Return<ReadonlyArray<ServerProviderModel> | undefined, never, never> {
@@ -171,7 +216,43 @@ export const discoverClaudeCustomEndpointModels = Effect.fn("discoverClaudeCusto
       ...((apiKey ?? authToken) ? { "x-api-key": (apiKey ?? authToken)! } : {}),
     };
 
+    const isGetTokenRelay = input.relayProvider?.trim().toLowerCase() === "gettoken";
+    const getTokenChannelsUrl = isGetTokenRelay
+      ? resolveGetTokenModelChannelsUrl(input.baseUrl)
+      : undefined;
+
     const fetchModels = Effect.gen(function* () {
+      if (getTokenChannelsUrl) {
+        let request = HttpClientRequest.get(getTokenChannelsUrl);
+        for (const [key, value] of Object.entries(headers)) {
+          request = HttpClientRequest.setHeader(request, key, value);
+        }
+        const channelModels = yield* http.execute(request).pipe(
+          Effect.flatMap((response) =>
+            response.status === 200
+              ? response.json.pipe(
+                  Effect.map((payload) =>
+                    parseClaudeGetTokenModelChannelsResponse(
+                      payload,
+                      input.builtInModels,
+                      input.modelFilter,
+                    ),
+                  ),
+                )
+              : Effect.undefined,
+          ),
+          Effect.catch((cause) =>
+            Effect.logDebug("Claude GetToken model-channels discovery failed.", {
+              url: getTokenChannelsUrl,
+              cause,
+            }).pipe(Effect.as(undefined)),
+          ),
+        );
+        if (channelModels && channelModels.length > 0) {
+          return channelModels;
+        }
+      }
+
       for (const url of urls) {
         let request = HttpClientRequest.get(url);
         for (const [key, value] of Object.entries(headers)) {
@@ -183,7 +264,11 @@ export const discoverClaudeCustomEndpointModels = Effect.fn("discoverClaudeCusto
             response.status === 200
               ? response.json.pipe(
                   Effect.map((payload) =>
-                    parseClaudeCustomEndpointModelsResponse(payload, input.builtInModels),
+                    parseClaudeCustomEndpointModelsResponse(
+                      payload,
+                      input.builtInModels,
+                      input.modelFilter,
+                    ),
                   ),
                 )
               : Effect.undefined,

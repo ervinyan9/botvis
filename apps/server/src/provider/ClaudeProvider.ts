@@ -797,6 +797,8 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
         baseUrl,
         authToken: settingsEnv.ANTHROPIC_AUTH_TOKEN ?? resolvedEnvironment.ANTHROPIC_AUTH_TOKEN,
         apiKey: settingsEnv.ANTHROPIC_API_KEY ?? resolvedEnvironment.ANTHROPIC_API_KEY,
+        modelFilter: claudeSettings.customEndpointModelFilter,
+        relayProvider: claudeSettings.relayProvider,
         builtInModels: builtInVersionModels,
       })
     : undefined;

@@ -11,16 +11,20 @@ import { useBotvisMobileLocale } from "./i18n";
 import { extractBotConversationIdFromThreadId } from "./projectIdentity";
 import { useBotManagedProjects, useBotvisWorkspaceSnapshotView } from "./state";
 
+const EMPTY_RECIPIENTS: ReadonlyArray<MobileComposerRecipient> = Object.freeze([]);
+
 export function useMobileBotvisComposerRecipients(input: {
   readonly environmentId: EnvironmentId | null;
   readonly threadId: ThreadId | string | null;
   readonly currentProjectId?: string | null | undefined;
   readonly currentProjectWorkspaceRoot?: string | null | undefined;
+  readonly includeRecipients?: boolean | undefined;
 }): {
   readonly isBotMode: boolean;
   readonly recipients: ReadonlyArray<MobileComposerRecipient>;
   readonly refreshIfStale: () => void;
 } {
+  const includeRecipients = input.includeRecipients ?? true;
   const locale = useBotvisMobileLocale();
   const [now] = useState(() => Date.now());
   const rawThreadId = input.threadId ? String(input.threadId) : null;
@@ -41,37 +45,37 @@ export function useMobileBotvisComposerRecipients(input: {
   const allWorkspaceProjects = useProjects();
   const environmentWorkspaceProjects = useMemo(
     () =>
-      input.environmentId === null
+      !includeRecipients || input.environmentId === null
         ? []
         : allWorkspaceProjects.filter((project) => project.environmentId === input.environmentId),
-    [allWorkspaceProjects, input.environmentId],
+    [allWorkspaceProjects, includeRecipients, input.environmentId],
   );
 
   const resolvedBot = useMemo(() => {
-    if (!isBotMode || !rawThreadId) return null;
+    if (!includeRecipients || !isBotMode || !rawThreadId) return null;
     const draftBotId = rawThreadId.startsWith("botvis:draft:")
       ? rawThreadId.slice("botvis:draft:".length).trim()
       : null;
     const effectiveBotId = draftBotId || matchedConv?.botId || null;
     if (!effectiveBotId) return null;
     return snapshot.bots.find((bot) => bot.id === effectiveBotId) ?? null;
-  }, [isBotMode, matchedConv?.botId, rawThreadId, snapshot.bots]);
+  }, [includeRecipients, isBotMode, matchedConv?.botId, rawThreadId, snapshot.bots]);
 
   const { projects: managedProjects } = useBotManagedProjects(
-    isBotMode ? input.environmentId : null,
+    includeRecipients && isBotMode ? input.environmentId : null,
     resolvedBot,
     snapshot.projects,
   );
 
   const managedProjectIds = useMemo(() => {
-    if (!isBotMode || !resolvedBot) return null;
+    if (!includeRecipients || !isBotMode || !resolvedBot) return null;
     return new Set(managedProjects.map((project) => project.id));
-  }, [isBotMode, managedProjects, resolvedBot]);
+  }, [includeRecipients, isBotMode, managedProjects, resolvedBot]);
 
   const recipients = useMemo(
     () =>
-      input.environmentId === null
-        ? []
+      !includeRecipients || input.environmentId === null
+        ? EMPTY_RECIPIENTS
         : buildMobileBotvisComposerRecipients({
             threadId: rawThreadId,
             isBotMode,
@@ -88,6 +92,7 @@ export function useMobileBotvisComposerRecipients(input: {
           }),
     [
       environmentWorkspaceProjects,
+      includeRecipients,
       input.currentProjectId,
       input.currentProjectWorkspaceRoot,
       input.environmentId,

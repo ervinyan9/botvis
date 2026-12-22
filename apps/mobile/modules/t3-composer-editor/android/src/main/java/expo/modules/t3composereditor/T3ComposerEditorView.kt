@@ -70,6 +70,7 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
   private var desiredLineHeightPx = 0
   private var lastContentHeight = 0
   private var lastContentWidth = 0
+  private var contentSizeCheckPosted = false
   private var contentInsetVertical = 0
   private var tokensJson = "[]"
   private var tokens: List<ComposerToken> = emptyList()
@@ -208,13 +209,13 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
               "resetGeneration" to resetGeneration,
             ),
           )
-          emitContentSizeIfNeeded()
+          scheduleContentSizeEmission()
         }
       },
     )
     editor.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
       if (right - left != oldRight - oldLeft) applyTokenSpans()
-      emitContentSizeIfNeeded()
+      scheduleContentSizeEmission()
     }
     addView(
       editor,
@@ -272,7 +273,7 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
     } finally {
       applyingNativeValue = false
     }
-    emitContentSizeIfNeeded()
+    scheduleContentSizeEmission()
   }
 
   fun setThemeJson(themeJson: String) {
@@ -332,7 +333,7 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
     this.contentInsetVertical =
       max(0, (contentInsetVertical * resources.displayMetrics.density).toInt())
     editor.setPadding(0, this.contentInsetVertical, 0, this.contentInsetVertical)
-    emitContentSizeIfNeeded()
+    scheduleContentSizeEmission()
   }
 
   fun setEditable(editable: Boolean) {
@@ -467,13 +468,23 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
     )
   }
 
+  private fun scheduleContentSizeEmission() {
+    emitContentSizeIfNeeded()
+    if (contentSizeCheckPosted) return
+    contentSizeCheckPosted = true
+    editor.post {
+      contentSizeCheckPosted = false
+      emitContentSizeIfNeeded()
+    }
+  }
+
   private fun emitContentSizeIfNeeded() {
     // The laid-out text without insets. A one-line draft reports its natural width, so
     // JS can tell whether it fits a narrower row than the one it is laid out in; past
     // one line only the height matters. Trailing whitespace hangs past a line without
     // wrapping it, so getLineMax leaves it out.
-    val layout = editor.layout
-    val contentHeight = layout?.height ?: editor.measuredHeight
+    val layout = editor.layout ?: return
+    val contentHeight = layout.height
     val contentWidth = singleLineContentWidth(layout)
     if (contentHeight == lastContentHeight && contentWidth == lastContentWidth) return
     lastContentHeight = contentHeight

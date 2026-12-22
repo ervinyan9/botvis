@@ -501,6 +501,14 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         conversations = conversations.slice(0, limit);
       }
       const activeIds = conversations.filter((conv) => !conv.archivedAt).map((conv) => conv.id);
+      const hasScheduleConversation = conversations.some((conv) =>
+        conv.id.startsWith("conv_sched_"),
+      );
+      const silentScheduleConvIds =
+        hasScheduleConversation &&
+        typeof cp.store.schedules?.listSilentOccurrenceConversationIds === "function"
+          ? cp.store.schedules.listSilentOccurrenceConversationIds()
+          : null;
       const latestPreviewMap =
         typeof cp.store.inbox.getLatestConversationMessagePreviews === "function"
           ? (() => {
@@ -512,12 +520,20 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
             })()
           : null;
       const enrichedConversations = conversations.map((conv) => {
-        if (conv.archivedAt) return conv;
+        const silentField = silentScheduleConvIds?.has(conv.id)
+          ? ({ silent: true } as const)
+          : null;
+        if (conv.archivedAt) {
+          return silentField ? { ...conv, ...silentField } : conv;
+        }
         if (latestPreviewMap !== null) {
           const preview = latestPreviewMap.get(conv.id);
-          if (!preview) return conv;
+          if (!preview) {
+            return silentField ? { ...conv, ...silentField } : conv;
+          }
           return {
             ...conv,
+            ...silentField,
             lastMessagePreview: preview.preview,
             lastMessageRole: preview.role,
             lastMessageAt: preview.createdAt,
@@ -542,6 +558,7 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
                   : "assistant";
             return {
               ...conv,
+              ...silentField,
               lastMessagePreview: text.length > 220 ? `${text.slice(0, 220)}…` : text,
               lastMessageRole: role,
               lastMessageAt: msg.createdAt,
@@ -550,7 +567,7 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         } catch {
           // Best-effort preview enrichment; never fail conversation listing.
         }
-        return conv;
+        return silentField ? { ...conv, ...silentField } : conv;
       });
       return jsonResponse({
         conversations: enrichedConversations,

@@ -2,6 +2,7 @@ import { lazy, Suspense } from "react";
 import {
   ArrowLeftRightIcon,
   CalendarClockIcon,
+  FolderArchiveIcon,
   KeyRoundIcon,
   ListTodoIcon,
   ShieldCheckIcon,
@@ -308,6 +309,7 @@ export const BOTVIS_WEB_FEATURE = defineExperimentalWebFeature({
     { ...BOTVIS_WEB_FEATURE_META.routes[4], load: () => import("./views/BotvisApprovalsView.tsx") },
     { ...BOTVIS_WEB_FEATURE_META.routes[5], load: () => import("./views/BotvisVaultView.tsx") },
     { ...BOTVIS_WEB_FEATURE_META.routes[6], load: () => import("./views/BotvisOntologyView.tsx") },
+    { ...BOTVIS_WEB_FEATURE_META.routes[7], load: () => import("./views/BotvisAssetHubView.tsx") },
   ],
   navigation: [],
   settings: [
@@ -327,6 +329,15 @@ export const BOTVIS_WEB_FEATURE = defineExperimentalWebFeature({
       load: () =>
         import("./views/BotvisVaultView.tsx").then((module) => ({
           default: module.BotvisVaultSettingsPage,
+        })),
+    },
+    {
+      ...BOTVIS_WEB_FEATURE_META.settings[2],
+      label: msg("Asset Hub"),
+      icon: FolderArchiveIcon,
+      load: () =>
+        import("./views/BotvisAssetHubView.tsx").then((module) => ({
+          default: module.BotvisAssetHubSettingsPage,
         })),
     },
   ],

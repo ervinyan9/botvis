@@ -744,6 +744,17 @@ const CodexSetupMode = Schema.Literals(["managed", "existing"]).pipe(
   ),
 );
 
+export const CustomEndpointModelFilter = Schema.Literals(["all", "claude-only", "non-claude"]);
+export type CustomEndpointModelFilter = typeof CustomEndpointModelFilter.Type;
+
+const CustomEndpointModelFilterSetting = Schema.optionalKey(CustomEndpointModelFilter).pipe(
+  Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
+);
+
+const CustomEndpointRelayProviderSetting = Schema.optionalKey(TrimmedString).pipe(
+  Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
+);
+
 export const CodexSettings = makeProviderSettingsSchema(
   {
     setupMode: Schema.optionalKey(CodexSetupMode).pipe(
@@ -806,6 +817,8 @@ export const CodexSettings = makeProviderSettingsSchema(
       Schema.withDecodingDefault(Effect.succeed([])),
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
     ),
+    customEndpointModelFilter: CustomEndpointModelFilterSetting,
+    relayProvider: CustomEndpointRelayProviderSetting,
   },
   {
     order: ["apiBaseUrl", "binaryPath", "homePath", "shadowHomePath", "launchArgs"],
@@ -873,6 +886,8 @@ export const ClaudeSettings = makeProviderSettingsSchema(
       Schema.withDecodingDefault(Effect.succeed([])),
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
     ),
+    customEndpointModelFilter: CustomEndpointModelFilterSetting,
+    relayProvider: CustomEndpointRelayProviderSetting,
     launchArgs: Schema.String.pipe(
       Schema.withDecodingDefault(Effect.succeed("")),
       Schema.annotateKey({

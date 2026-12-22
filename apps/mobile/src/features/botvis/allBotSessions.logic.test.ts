@@ -325,4 +325,99 @@ describe("buildMobileAllBotSessionsModel", () => {
     expect(pinnedStatus.kind).toBe("unread");
     expect(pinnedStatus.count).toBe(1);
   });
+
+  it("hides prior-day silent schedule conversations even when scheduleRuns only includes today and collapses conv_sched_ duplicates", () => {
+    const bot = makeBot("bot-ops", "服务器监控", {
+      lastReadAt: "2026-12-16T00:00:00.000Z",
+      hasUnreadCompletion: false,
+    });
+    const yesterdaySilentConv = makeConversation(
+      "conv_sched_task-yesterday",
+      "bot-ops",
+      "7台服务器巡检 · 12-16 22:05",
+      {
+        silent: true,
+        updatedAt: "2026-12-16T14:07:00.000Z",
+        createdAt: "2026-12-16T14:05:00.000Z",
+      },
+    );
+    const todaySilentRunningConv = makeConversation(
+      "conv_sched_task-today-run",
+      "bot-ops",
+      "7台服务器巡检 · 12-17 11:05",
+      {
+        silent: true,
+        updatedAt: "2026-12-17T11:05:10.000Z",
+        createdAt: "2026-12-17T11:05:00.000Z",
+      },
+    );
+    const oldNormalSchedConv = makeConversation("conv_sched_task-normal-1", "bot-ops", "日报汇总", {
+      updatedAt: "2026-12-16T10:00:00.000Z",
+      createdAt: "2026-12-16T09:55:00.000Z",
+    });
+    const latestNormalSchedConv = makeConversation(
+      "conv_sched_task-normal-2",
+      "bot-ops",
+      "日报汇总",
+      {
+        updatedAt: "2026-12-17T10:00:00.000Z",
+        createdAt: "2026-12-17T09:55:00.000Z",
+      },
+    );
+    const yesterdaySilentThread = makeThread(yesterdaySilentConv.id, {
+      updatedAt: "2026-12-16T14:07:00.000Z",
+      lastVisitedAt: "2026-12-16T00:00:00.000Z",
+      latestRun: {
+        runId: "r-silent-prev" as NonNullable<EnvironmentThreadShell["latestRun"]>["runId"],
+        status: "completed",
+        completedAt: "2026-12-16T14:07:00.000Z",
+      } as NonNullable<EnvironmentThreadShell["latestRun"]>,
+    });
+    const todaySilentRunningThread = makeThread(todaySilentRunningConv.id, {
+      updatedAt: "2026-12-17T11:05:10.000Z",
+      runtime: { status: "running" } as EnvironmentThreadShell["runtime"],
+    });
+    const oldNormalThread = makeThread(oldNormalSchedConv.id, {
+      updatedAt: "2026-12-16T10:00:00.000Z",
+      lastVisitedAt: "2026-12-16T00:00:00.000Z",
+      latestRun: {
+        runId: "r-norm-1" as NonNullable<EnvironmentThreadShell["latestRun"]>["runId"],
+        status: "completed",
+        completedAt: "2026-12-16T10:00:00.000Z",
+      } as NonNullable<EnvironmentThreadShell["latestRun"]>,
+    });
+    const latestNormalThread = makeThread(latestNormalSchedConv.id, {
+      updatedAt: "2026-12-17T10:00:00.000Z",
+      lastVisitedAt: "2026-12-16T00:00:00.000Z",
+      latestRun: {
+        runId: "r-norm-2" as NonNullable<EnvironmentThreadShell["latestRun"]>["runId"],
+        status: "completed",
+        completedAt: "2026-12-17T10:00:00.000Z",
+      } as NonNullable<EnvironmentThreadShell["latestRun"]>,
+    });
+
+    const model = buildMobileAllBotSessionsModel({
+      bots: [bot],
+      conversations: [
+        yesterdaySilentConv,
+        todaySilentRunningConv,
+        oldNormalSchedConv,
+        latestNormalSchedConv,
+      ],
+      threads: [
+        yesterdaySilentThread,
+        todaySilentRunningThread,
+        oldNormalThread,
+        latestNormalThread,
+      ],
+      scheduleRuns: [],
+      environmentId: "env-1" as EnvironmentId,
+      nowMs: NOW_MS,
+    });
+
+    expect(model.items.map((item) => item.conversationId)).toEqual(["conv_sched_task-normal-2"]);
+    expect(model.unreadItems).toHaveLength(1);
+    expect(model.processingItems).toHaveLength(0);
+    expect(model.items[0]?.isScheduled).toBe(true);
+  });
 });

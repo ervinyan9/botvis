@@ -3,6 +3,19 @@ import type {
   AccountLease,
   AgentAccount,
   ApprovalRequest,
+  AssetHubAsset,
+  AssetHubAssetCategory,
+  AssetHubAssetStatus,
+  AssetHubContentPackage,
+  AssetHubMediaType,
+  AssetHubPackageAssetRole,
+  AssetHubPackageStatus,
+  AssetHubPlatform,
+  AssetHubProject,
+  AssetHubProjectType,
+  AssetHubPublishRecord,
+  AssetHubReviewDecision,
+  AssetHubScope,
   AssembledBotContext,
   AuditRecord,
   BackupBundle,
@@ -33,6 +46,8 @@ import type {
   DomainEvent,
   DynamicExecutorSpec,
   ExternalDataDirStatus,
+  LocalAssetHubStatus,
+  UpdateLocalAssetHubSettingsInput,
   HandoffRecord,
   InboxTask,
   InboxTaskPriority,
@@ -3299,6 +3314,280 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         body: {},
         ...(idempotencyKey ? { idempotencyKey } : {}),
       });
+    },
+
+    async getAssetHubStatus(): Promise<LocalAssetHubStatus> {
+      const raw = await request<Record<string, unknown>>(BOTVIS_HTTP_ROUTES.assetHubStatus);
+      return (raw.status ?? raw) as LocalAssetHubStatus;
+    },
+
+    async updateAssetHubSettings(
+      patch: UpdateLocalAssetHubSettingsInput,
+    ): Promise<LocalAssetHubStatus> {
+      const raw = await request<Record<string, unknown>>(BOTVIS_HTTP_ROUTES.assetHubSettings, {
+        method: "PATCH",
+        body: patch,
+      });
+      return (raw.status ?? raw) as LocalAssetHubStatus;
+    },
+
+    async listAssetHubPlatforms(includeInactive = false): Promise<AssetHubPlatform[]> {
+      const qs = toQueryString({ includeInactive: includeInactive ? "true" : undefined });
+      const raw = await request<unknown>(`${BOTVIS_HTTP_ROUTES.assetHubPlatforms}${qs}`);
+      return unwrapArray<AssetHubPlatform>(raw, "platforms");
+    },
+
+    async listAssetHubProjects(options?: {
+      readonly includeInactive?: boolean | undefined;
+      readonly query?: string | undefined;
+    }): Promise<AssetHubProject[]> {
+      const qs = toQueryString({
+        includeInactive: options?.includeInactive ? "true" : undefined,
+        query: options?.query?.trim() || undefined,
+      });
+      const raw = await request<unknown>(`${BOTVIS_HTTP_ROUTES.assetHubProjects}${qs}`);
+      return unwrapArray<AssetHubProject>(raw, "projects");
+    },
+
+    async createAssetHubProject(input: {
+      readonly name: string;
+      readonly slug?: string | undefined;
+      readonly project_type?: AssetHubProjectType | undefined;
+      readonly category?: string | null | undefined;
+      readonly description?: string | null | undefined;
+      readonly logo_url?: string | null | undefined;
+    }): Promise<AssetHubProject> {
+      const raw = await request<Record<string, unknown>>(BOTVIS_HTTP_ROUTES.assetHubProjects, {
+        method: "POST",
+        body: input,
+      });
+      return (raw.project ?? raw) as AssetHubProject;
+    },
+
+    async syncBotvisProjectsToAssetHub(): Promise<{
+      createdCount: number;
+      projects: AssetHubProject[];
+    }> {
+      return request<{ createdCount: number; projects: AssetHubProject[] }>(
+        BOTVIS_HTTP_ROUTES.assetHubProjectSync,
+        { method: "POST", body: {} },
+      );
+    },
+
+    async updateAssetHubProject(
+      projectId: string,
+      patch: {
+        readonly name?: string | undefined;
+        readonly project_type?: AssetHubProjectType | undefined;
+        readonly category?: string | null | undefined;
+        readonly description?: string | null | undefined;
+        readonly is_active?: boolean | undefined;
+      },
+    ): Promise<AssetHubProject> {
+      const raw = await request<Record<string, unknown>>(
+        fillRoute(BOTVIS_HTTP_ROUTES.assetHubProjectById, { projectId }),
+        { method: "PATCH", body: patch },
+      );
+      return (raw.project ?? raw) as AssetHubProject;
+    },
+
+    async deleteAssetHubProject(projectId: string): Promise<{ ok: boolean; deletedId: string }> {
+      return request<{ ok: boolean; deletedId: string }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.assetHubProjectById, { projectId }),
+        { method: "DELETE" },
+      );
+    },
+
+    async listAssetHubAssets(options?: {
+      readonly projectId?: string | undefined;
+      readonly scope?: AssetHubScope | "all" | undefined;
+      readonly mediaType?: AssetHubMediaType | undefined;
+      readonly category?: AssetHubAssetCategory | undefined;
+      readonly status?: AssetHubAssetStatus | undefined;
+      readonly query?: string | undefined;
+      readonly limit?: number | undefined;
+    }): Promise<AssetHubAsset[]> {
+      const qs = toQueryString({
+        projectId: options?.projectId,
+        scope: options?.scope,
+        mediaType: options?.mediaType,
+        category: options?.category,
+        status: options?.status,
+        query: options?.query?.trim() || undefined,
+        limit: options?.limit,
+      });
+      const raw = await request<unknown>(`${BOTVIS_HTTP_ROUTES.assetHubAssets}${qs}`);
+      return unwrapArray<AssetHubAsset>(raw, "assets");
+    },
+
+    async createAssetHubAsset(input: {
+      readonly project_id?: string | null | undefined;
+      readonly scope?: AssetHubScope | undefined;
+      readonly title: string;
+      readonly description?: string | null | undefined;
+      readonly asset_category?: AssetHubAssetCategory | undefined;
+      readonly media_type?: AssetHubMediaType | undefined;
+      readonly mime_type?: string | null | undefined;
+      readonly original_filename?: string | null | undefined;
+      readonly source_file_path?: string | undefined;
+      readonly content_base64?: string | undefined;
+      readonly content_text?: string | undefined;
+      readonly tags?: string[] | undefined;
+      readonly status?: AssetHubAssetStatus | undefined;
+      readonly is_public_shared?: boolean | undefined;
+    }): Promise<AssetHubAsset> {
+      const raw = await request<Record<string, unknown>>(BOTVIS_HTTP_ROUTES.assetHubAssets, {
+        method: "POST",
+        body: input,
+      });
+      return (raw.asset ?? raw) as AssetHubAsset;
+    },
+
+    async updateAssetHubAsset(
+      assetId: string,
+      patch: {
+        readonly project_id?: string | null | undefined;
+        readonly scope?: AssetHubScope | undefined;
+        readonly title?: string | undefined;
+        readonly description?: string | null | undefined;
+        readonly asset_category?: AssetHubAssetCategory | undefined;
+        readonly tags?: string[] | undefined;
+        readonly status?: AssetHubAssetStatus | undefined;
+        readonly is_public_shared?: boolean | undefined;
+      },
+    ): Promise<AssetHubAsset> {
+      const raw = await request<Record<string, unknown>>(
+        fillRoute(BOTVIS_HTTP_ROUTES.assetHubAssetById, { assetId }),
+        { method: "PATCH", body: patch },
+      );
+      return (raw.asset ?? raw) as AssetHubAsset;
+    },
+
+    async deleteAssetHubAsset(assetId: string): Promise<{ ok: boolean; deletedId: string }> {
+      return request<{ ok: boolean; deletedId: string }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.assetHubAssetById, { assetId }),
+        { method: "DELETE" },
+      );
+    },
+
+    async listAssetHubPackages(options?: {
+      readonly projectId?: string | undefined;
+      readonly platform?: string | undefined;
+      readonly status?: string | undefined;
+      readonly query?: string | undefined;
+      readonly limit?: number | undefined;
+    }): Promise<AssetHubContentPackage[]> {
+      const qs = toQueryString({
+        projectId: options?.projectId,
+        platform: options?.platform,
+        status: options?.status,
+        query: options?.query?.trim() || undefined,
+        limit: options?.limit,
+      });
+      const raw = await request<unknown>(`${BOTVIS_HTTP_ROUTES.assetHubPackages}${qs}`);
+      return unwrapArray<AssetHubContentPackage>(raw, "packages");
+    },
+
+    async createAssetHubPackage(input: {
+      readonly project_id?: string | undefined;
+      readonly platform: string;
+      readonly target_platforms?: string[] | undefined;
+      readonly title?: string | null | undefined;
+      readonly body_text?: string | undefined;
+      readonly first_comment?: string | null | undefined;
+      readonly hashtags?: string[] | undefined;
+      readonly status?: AssetHubPackageStatus | undefined;
+      readonly attached_assets?:
+        | ReadonlyArray<{
+            readonly asset_id: string;
+            readonly role_in_package?: AssetHubPackageAssetRole | undefined;
+            readonly sort_order?: number | undefined;
+          }>
+        | undefined;
+    }): Promise<AssetHubContentPackage> {
+      const raw = await request<Record<string, unknown>>(BOTVIS_HTTP_ROUTES.assetHubPackages, {
+        method: "POST",
+        body: input,
+      });
+      return (raw.package ?? raw) as AssetHubContentPackage;
+    },
+
+    async updateAssetHubPackage(
+      packageId: string,
+      patch: {
+        readonly project_id?: string | undefined;
+        readonly platform?: string | undefined;
+        readonly target_platforms?: string[] | undefined;
+        readonly title?: string | null | undefined;
+        readonly body_text?: string | undefined;
+        readonly first_comment?: string | null | undefined;
+        readonly hashtags?: string[] | undefined;
+        readonly status?: AssetHubPackageStatus | undefined;
+        readonly attached_assets?:
+          | ReadonlyArray<{
+              readonly asset_id: string;
+              readonly role_in_package?: AssetHubPackageAssetRole | undefined;
+              readonly sort_order?: number | undefined;
+            }>
+          | undefined;
+      },
+    ): Promise<AssetHubContentPackage> {
+      const raw = await request<Record<string, unknown>>(
+        fillRoute(BOTVIS_HTTP_ROUTES.assetHubPackageById, { packageId }),
+        { method: "PATCH", body: patch },
+      );
+      return (raw.package ?? raw) as AssetHubContentPackage;
+    },
+
+    async reviewAssetHubPackage(
+      packageId: string,
+      decision: AssetHubReviewDecision,
+      feedback = "",
+    ): Promise<{ package: AssetHubContentPackage; queued_task_id?: string }> {
+      return request<{ package: AssetHubContentPackage; queued_task_id?: string }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.assetHubPackageReview, { packageId }),
+        { method: "POST", body: { decision, feedback } },
+      );
+    },
+
+    async deleteAssetHubPackage(packageId: string): Promise<{ ok: boolean; deletedId: string }> {
+      return request<{ ok: boolean; deletedId: string }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.assetHubPackageById, { packageId }),
+        { method: "DELETE" },
+      );
+    },
+
+    async createAssetHubPublishRecord(input: {
+      readonly package_id: string;
+      readonly platform?: string | undefined;
+      readonly post_url?: string | null | undefined;
+      readonly published_at?: string | undefined;
+      readonly status?: "published" | "failed" | "captcha_blocked" | undefined;
+    }): Promise<AssetHubPublishRecord> {
+      const raw = await request<Record<string, unknown>>(
+        BOTVIS_HTTP_ROUTES.assetHubPublishRecords,
+        { method: "POST", body: input },
+      );
+      return (raw.publish_record ?? raw) as AssetHubPublishRecord;
+    },
+
+    async deleteAssetHubPublishRecord(
+      recordId: string,
+    ): Promise<{ ok: boolean; deletedId: string }> {
+      return request<{ ok: boolean; deletedId: string }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.assetHubPublishRecordById, { recordId }),
+        { method: "DELETE" },
+      );
+    },
+
+    resolveAssetHubMediaUrl(r2Key: string): string {
+      const encoded = r2Key
+        .replace(/^\/+/, "")
+        .split("/")
+        .map((seg) => encodeURIComponent(seg))
+        .join("/");
+      const prefix = BOTVIS_HTTP_ROUTES.assetHubMedia.replace(/\*$/, "");
+      return `${baseUrl}${prefix}${encoded}`;
     },
 
     async importMigrationBundle(

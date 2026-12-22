@@ -66,12 +66,12 @@ func WithClock(now func() time.Time) Option {
 
 // Service implements domain.InboxService backed by *store.Store.
 type Service struct {
-	st            *store.Store
-	mu            sync.RWMutex
-	idemMu        sync.Mutex
-	router        domain.RouterService
-	execution     domain.ExecutionService
-	governance    domain.GovernanceService
+	st                    *store.Store
+	mu                    sync.RWMutex
+	idemMu                sync.Mutex
+	router                domain.RouterService
+	execution             domain.ExecutionService
+	governance            domain.GovernanceService
 	autoStartRuns         bool
 	now                   func() time.Time
 	lastMaintenanceReport *domain.ConversationMaintenanceReport
@@ -261,14 +261,55 @@ func (s *Service) ListConversations(ctx context.Context, filter domain.Conversat
 	defer rows.Close()
 
 	out := []domain.Conversation{}
+	hasSchedConv := false
 	for rows.Next() {
 		c, err := scanConversationRow(rows)
 		if err != nil {
 			return nil, fmt.Errorf("scan conversation: %w", err)
 		}
+		if strings.HasPrefix(c.ID, "conv_sched_") {
+			hasSchedConv = true
+		}
 		out = append(out, c)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if hasSchedConv {
+		if silentSet, sErr := s.loadSilentScheduleConversationIDs(ctx); sErr == nil && len(silentSet) > 0 {
+			for i := range out {
+				if _, ok := silentSet[out[i].ID]; ok {
+					out[i].Silent = true
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) loadSilentScheduleConversationIDs(ctx context.Context) (map[string]struct{}, error) {
+	silentSet := map[string]struct{}{}
+	rows, err := s.st.DB().QueryContext(
+		ctx,
+		`SELECT id, root_task_id FROM schedule_occurrences WHERE silent = 1 AND status != 'failed'`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var occID, rootTaskID sql.NullString
+		if err := rows.Scan(&occID, &rootTaskID); err != nil {
+			return nil, err
+		}
+		if occID.Valid && strings.TrimSpace(occID.String) != "" {
+			silentSet["conv_sched_occ_"+strings.TrimSpace(occID.String)] = struct{}{}
+		}
+		if rootTaskID.Valid && strings.TrimSpace(rootTaskID.String) != "" {
+			silentSet["conv_sched_"+strings.TrimSpace(rootTaskID.String)] = struct{}{}
+		}
+	}
+	return silentSet, rows.Err()
 }
 
 // CreateConversation creates or updates a conversation thread.

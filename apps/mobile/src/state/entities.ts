@@ -51,6 +51,9 @@ const EMPTY_SERVER_CONFIG_ATOM = Atom.make<ServerConfig | null>(null).pipe(
 const EMPTY_THREAD_ATOM = Atom.make<EnvironmentThread | null>(null).pipe(
   Atom.withLabel("mobile-thread:empty"),
 );
+const EMPTY_VISIBLE_THREAD_SHELLS_ATOM = Atom.make<ReadonlyArray<EnvironmentThreadShell>>(
+  Object.freeze([]),
+).pipe(Atom.withLabel("mobile-visible-thread-shells:empty"));
 /** Stands for the localized fallback title, resolved where the link renders. */
 const FALLBACK_THREAD_TITLE = Symbol("fallback-thread-title");
 type ThreadLinkTitle = string | typeof FALLBACK_THREAD_TITLE;
@@ -204,6 +207,15 @@ export function useThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
 /** Thread shells minus those the tag filter hides, for lists that show threads to the user. */
 export function useVisibleThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
   return useAtomValue(environmentThreadShells.visibleThreadShellsAtom);
+}
+
+/** Subscribes to visible thread shells only while `enabled` is true. */
+export function useVisibleThreadShellsWhen(
+  enabled: boolean,
+): ReadonlyArray<EnvironmentThreadShell> {
+  return useAtomValue(
+    enabled ? environmentThreadShells.visibleThreadShellsAtom : EMPTY_VISIBLE_THREAD_SHELLS_ATOM,
+  );
 }
 
 /** Tasks linked environments run for a listed thread, by thread key; lists show them under it. */

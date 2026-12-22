@@ -1539,6 +1539,22 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:provider:import-codex-accounts",
       tag: WS_METHODS.providerImportCodexAccounts,
     }),
+    startGetTokenConnect: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:provider:gettoken-connect-start",
+      tag: WS_METHODS.providerGetTokenConnectStart,
+    }),
+    pollGetTokenConnect: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:provider:gettoken-connect-poll",
+      tag: WS_METHODS.providerGetTokenConnectPoll,
+    }),
+    importGetTokenProviders: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:provider:gettoken-connect-import",
+      tag: WS_METHODS.providerGetTokenConnectImport,
+    }),
+    cancelGetTokenConnect: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:provider:gettoken-connect-cancel",
+      tag: WS_METHODS.providerGetTokenConnectCancel,
+    }),
     providerInstallState: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:provider:install-state",
       tag: WS_METHODS.providerInstallSubscribe,

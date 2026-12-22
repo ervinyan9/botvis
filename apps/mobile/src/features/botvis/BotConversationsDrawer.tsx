@@ -31,7 +31,7 @@ import {
   resolveBotConversationStatusTone,
   resolveBotConversationTitlePresentation,
 } from "./botConversations.logic";
-import { resolveBotRowStatus } from "./botsList.logic";
+import { collectSilentScheduleConversationIds, resolveBotRowStatus } from "./botsList.logic";
 import { BotvisMobileBotAvatar } from "./BotvisMobileBotAvatar";
 import { formatRelativeTime, useBotvisMobileLocale, useBotvisMobileText } from "./i18n";
 import { useBotvisWorkspaceSnapshotView } from "./state";
@@ -216,16 +216,25 @@ function BotConversationsDrawerContent(
     for (const conv of fetchedConversations ?? []) {
       if (conv.botId === props.botId) byId.set(conv.id, conv);
     }
+    const mergedConversations = [...byId.values()];
+    const silentConversationIds = collectSilentScheduleConversationIds({
+      conversations: mergedConversations,
+      occurrences: snapshot.occurrences,
+    });
     return buildBotConversationsSummary({
       environmentId: props.environmentId,
-      conversations: [...byId.values()],
+      conversations: mergedConversations,
       threads: threadShells,
+      silentConversationIds,
+      currentConversationId: props.currentConversationId,
     });
   }, [
     fetchedConversations,
     props.botId,
+    props.currentConversationId,
     props.environmentId,
     snapshot.conversations,
+    snapshot.occurrences,
     threadShells,
   ]);
 

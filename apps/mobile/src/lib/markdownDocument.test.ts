@@ -8,6 +8,7 @@ import {
   markdownWithInlineFileLinks,
   prepareNativeMarkdownCached,
 } from "./markdownDocument";
+import { markdownImageSources } from "./markdownImageSources";
 
 describe("markdownDocument", () => {
   it("skips linking URLs inside unclosed HTML tags while linking normal prose URLs", () => {
@@ -64,5 +65,17 @@ describe("markdownDocument", () => {
     ]);
     // Second call returns the cached output identically.
     expect(prepareNativeMarkdownCached(raw, ENRICHED_INLINE_FILE_LINK_REGEX)).toBe(prepared);
+  });
+
+  it("caches parsed markdown image sources and returns a shared empty array when absent", () => {
+    const plain = "No images in this message.";
+    expect(markdownImageSources(plain)).toEqual([]);
+    expect(markdownImageSources(plain)).toBe(markdownImageSources("Another plain message"));
+
+    const withImages =
+      "![a](https://example.com/a.png)\n![b](https://example.com/a.png)\n![c](./b.png)";
+    const first = markdownImageSources(withImages);
+    expect(first).toEqual(["https://example.com/a.png", "./b.png"]);
+    expect(markdownImageSources(withImages)).toBe(first);
   });
 });

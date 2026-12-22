@@ -1,5 +1,6 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m as resolveMessage } from "~/i18n/messages";
+import { GetTokenIcon } from "../Icons";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 
 import { Radio as RadioPrimitive } from "@base-ui/react/radio";
@@ -88,6 +89,10 @@ import {
   isValidCustomApiBaseUrl,
   type CustomApiEndpointDraft,
 } from "./CustomApiEndpointSection";
+import {
+  GetTokenRelayConnectSection,
+  useGetTokenRelayConnect,
+} from "./GetTokenRelayConnectSection";
 
 const DEFAULT_DRIVER_KIND = ProviderDriverKind.make("codex");
 const ACP_REGISTRY_DRIVER_KIND = ProviderDriverKind.make("acpRegistry");
@@ -118,7 +123,7 @@ function ProviderOptionGrid({
   ...labelProps
 }: {
   readonly options: ReadonlyArray<ProviderClientDefinition>;
-  readonly value: ProviderDriverKind;
+  readonly value: ProviderDriverKind | "";
   readonly disabled: boolean;
   readonly onValueChange: (value: string) => void;
   readonly "aria-label"?: string;
@@ -199,6 +204,7 @@ export function AddProviderInstanceDialog({
   });
 
   const [wizardStep, setWizardStep] = useState(0);
+  const [selectedRelay, setSelectedRelay] = useState<"gettoken" | null>(null);
   const [addMode, setAddMode] = useState<"local" | "json" | "custom" | "new">("local");
   const [customEndpointDraft, setCustomEndpointDraft] = useState<CustomApiEndpointDraft>(
     DEFAULT_CUSTOM_API_ENDPOINT_DRAFT,
@@ -220,6 +226,12 @@ export function AddProviderInstanceDialog({
     isManagedDriverAllowed(managedPolicy, option.driverKind),
   );
   const acpRegistryAllowed = isManagedDriverAllowed(managedPolicy, ACP_REGISTRY_DRIVER_KIND);
+  const codexAllowed = isManagedDriverAllowed(managedPolicy, ProviderDriverKind.make("codex"));
+  const claudeAllowed = isManagedDriverAllowed(
+    managedPolicy,
+    ProviderDriverKind.make("claudeAgent"),
+  );
+  const getTokenRelayAllowed = codexAllowed || claudeAllowed;
   const [driver, setDriver] = useState<ProviderDriverKind>(() => {
     if (
       initialDriver !== undefined &&
@@ -297,7 +309,28 @@ export function AddProviderInstanceDialog({
       return next;
     });
   };
+  const getTokenRelay = useGetTokenRelayConnect({
+    environmentId,
+    active: open && wizardStep === 0 && selectedRelay === "gettoken",
+    codexAllowed,
+    claudeAllowed,
+    onImported: (result) => {
+      if (result.codexInstanceId) {
+        onCreated?.(result.codexInstanceId, ProviderDriverKind.make("codex"));
+      }
+      if (result.claudeInstanceId) {
+        onCreated?.(result.claudeInstanceId, ProviderDriverKind.make("claudeAgent"));
+      }
+      onOpenChange(false);
+    },
+  });
+  const isGetTokenRelaySelected = wizardStep === 0 && selectedRelay === "gettoken";
+
   const selectDriver = (value: string) => {
+    if (selectedRelay !== null) {
+      getTokenRelay.reset();
+    }
+    setSelectedRelay(null);
     setDriver(ProviderDriverKind.make(value));
     setAddMode("local");
     setCustomEndpointDraft(DEFAULT_CUSTOM_API_ENDPOINT_DRAFT);
@@ -616,6 +649,7 @@ export function AddProviderInstanceDialog({
     (driver === "antigravity" && !antigravityUsesApiCredentials) ||
     driver === "cursor";
   const showWizardSteps =
+    !isGetTokenRelaySelected &&
     !isImportingLocal &&
     !isImportingJson &&
     !isConfiguringCustom &&
@@ -784,9 +818,12 @@ export function AddProviderInstanceDialog({
                 </div>
                 <ProviderOptionGrid
                   options={featuredDriverOptions}
-                  value={driver}
+                  value={isGetTokenRelaySelected ? "" : driver}
                   disabled={
-                    isPreparingRegistryAgent || localAccounts.isAdding || isImportingJsonAccounts
+                    isPreparingRegistryAgent ||
+                    localAccounts.isAdding ||
+                    isImportingJsonAccounts ||
+                    getTokenRelay.isImporting
                   }
                   onValueChange={selectDriver}
                   aria-labelledby="add-instance-driver-label"
@@ -809,11 +846,12 @@ export function AddProviderInstanceDialog({
                     <div className="space-y-4 pt-4">
                       <ProviderOptionGrid
                         options={moreDriverOptions}
-                        value={driver}
+                        value={isGetTokenRelaySelected ? "" : driver}
                         disabled={
                           isPreparingRegistryAgent ||
                           localAccounts.isAdding ||
-                          isImportingJsonAccounts
+                          isImportingJsonAccounts ||
+                          getTokenRelay.isImporting
                         }
                         onValueChange={selectDriver}
                         aria-label={gt("More providers")}
@@ -897,7 +935,73 @@ export function AddProviderInstanceDialog({
                 </Collapsible>
               ) : null}
 
+              {wizardStep === 0 && getTokenRelayAllowed ? (
+                <div className="grid gap-2 pt-3">
+                  <div
+                    id="add-instance-relay-label"
+                    className="text-sm font-medium text-foreground"
+                  >
+                    {gt("Third-party relays")}
+                  </div>
+                  <div
+                    role="radiogroup"
+                    aria-labelledby="add-instance-relay-label"
+                    className="grid grid-cols-1 sm:grid-cols-2"
+                  >
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={isGetTokenRelaySelected}
+                      disabled={
+                        isPreparingRegistryAgent ||
+                        localAccounts.isAdding ||
+                        isImportingJsonAccounts ||
+                        getTokenRelay.isImporting
+                      }
+                      onClick={() => {
+                        setSelectedRelay("gettoken");
+                        setHasAttemptedSubmit(false);
+                      }}
+                      data-checked={isGetTokenRelaySelected ? "" : undefined}
+                      className="relative flex cursor-pointer items-center gap-3 rounded-lg bg-card px-3 py-2.5 text-left text-muted-foreground outline-none ring-1 ring-black/5 hover:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-checked:bg-primary/8 data-checked:text-foreground data-checked:ring-2 data-checked:ring-inset data-checked:ring-primary data-checked:hover:bg-primary/8 dark:bg-white/3 dark:ring-white/5 dark:hover:bg-white/5 dark:data-checked:bg-primary/15 dark:data-checked:ring-primary dark:data-checked:hover:bg-primary/15"
+                    >
+                      <span className="inline-flex size-5 shrink-0 items-center justify-center text-foreground">
+                        <GetTokenIcon className="size-4" />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium text-foreground">
+                          GetToken
+                        </span>
+                        <span className="block truncate text-2xs text-muted-foreground">
+                          <T>Sign in to import Codex &amp; Claude Code</T>
+                        </span>
+                      </span>
+                      {isGetTokenRelaySelected ? (
+                        <span
+                          className="grid size-5 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground"
+                          aria-hidden
+                        >
+                          <CheckIcon className="size-3.5 shrink-0" />
+                        </span>
+                      ) : null}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              {isGetTokenRelaySelected ? (
+                <div className="pt-3">
+                  <GetTokenRelayConnectSection
+                    controller={getTokenRelay}
+                    codexAllowed={codexAllowed}
+                    claudeAllowed={claudeAllowed}
+                    disabled={!canManageProviders || getTokenRelay.isImporting}
+                  />
+                </div>
+              ) : null}
+
               {wizardStep === 0 &&
+              !isGetTokenRelaySelected &&
               (hasReadyLocalAccounts || canImportCodexJson || canConfigureCustomApi) ? (
                 <div className="grid min-w-0 gap-3 pt-4">
                   <ToggleGroup
@@ -1099,7 +1203,11 @@ export function AddProviderInstanceDialog({
 
             <WizardFooter
               leading={
-                isImportingLocal ? (
+                isGetTokenRelaySelected ? (
+                  <span className="text-xs text-muted-foreground">
+                    <T>Creates isolated Codex and Claude Code profiles via GetToken.</T>
+                  </span>
+                ) : isImportingLocal ? (
                   <span className="text-xs text-muted-foreground">
                     <T>Reuses existing local sign-ins without logging in again.</T>
                   </span>
@@ -1144,7 +1252,28 @@ export function AddProviderInstanceDialog({
                   >
                     {wizardStep === 0 ? gt("Cancel") : gt("Back")}
                   </Button>
-                  {isImportingLocal ? (
+                  {isGetTokenRelaySelected ? (
+                    getTokenRelay.phase.kind === "approved" ? (
+                      <Button
+                        size="sm"
+                        disabled={!getTokenRelay.canImport || !canManageProviders}
+                        onClick={() => void getTokenRelay.submitImport()}
+                      >
+                        {getTokenRelay.isImporting ? gt("Importing…") : gt("Import providers")}
+                      </Button>
+                    ) : getTokenRelay.phase.kind === "idle" ||
+                      getTokenRelay.phase.kind === "denied" ||
+                      getTokenRelay.phase.kind === "expired" ||
+                      getTokenRelay.phase.kind === "error" ? (
+                      <Button
+                        size="sm"
+                        disabled={!canManageProviders}
+                        onClick={() => void getTokenRelay.startLogin()}
+                      >
+                        {gt("Sign in with GetToken")}
+                      </Button>
+                    ) : null
+                  ) : isImportingLocal ? (
                     <Button
                       size="sm"
                       disabled={

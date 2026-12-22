@@ -67,6 +67,7 @@ import { BotConversationsSheet } from "./BotConversationsSheet";
 import { BotsHeaderControls } from "./BotsHeaderControls";
 import {
   DEFAULT_BOT_ID,
+  collectSilentScheduleConversationIds,
   createBotGroup,
   deleteBotGroup,
   extractLatestThreadMessagePreviewEntry,
@@ -87,6 +88,7 @@ import {
 } from "./botsList.logic";
 import { BotvisMobileBotAvatar } from "./BotvisMobileBotAvatar";
 import { CreateBotSheet } from "./CreateBotSheet";
+import { applyCreatedBotGroupSelection } from "./createBot.logic";
 import { DemoConversationModal } from "./DemoConversationModal";
 import { useAfterModalDismiss } from "./useAfterModalDismiss";
 import {
@@ -946,177 +948,179 @@ function BotActionSheetModal(props: {
       onRequestClose={props.onClose}
       onDismiss={props.onDismiss}
     >
-      <View className="flex-1 justify-end bg-backdrop">
-        <Pressable className="flex-1" onPress={props.onClose} />
-        <View className="rounded-t-[26px] border-t border-border bg-sheet">
-          <SafeAreaView edges={["bottom", "left", "right"]}>
-            <View className="px-4 pt-3 pb-4">
-              {bot && entry ? (
-                <View className="gap-2">
-                  <View className="flex-row items-center gap-2.5 px-2 pb-1.5">
-                    <BotvisMobileBotAvatar
-                      avatar={bot.avatar}
-                      botId={bot.id}
-                      size={32}
-                      state={entry.rowStatus.characterState}
-                    />
-                    <View className="min-w-0 flex-1">
-                      <Text
-                        textRole="body"
-                        numberOfLines={1}
-                        className="font-t3-bold text-foreground"
-                      >
-                        {bot.name}
-                      </Text>
-                    </View>
-                  </View>
-
-                  <View className="overflow-hidden rounded-2xl border border-border-subtle bg-card">
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => {
-                        props.onClose();
-                        props.onNewConversation(bot);
-                      }}
-                      className="flex-row items-center gap-3 px-4 py-3.5 active:bg-subtle"
-                    >
-                      <SymbolView name="plus.bubble" size={18} tintColorClassName="accent-icon" />
-                      <Text textRole="body" className="font-t3-medium text-foreground">
-                        {t("New Chat", "新建对话")}
-                      </Text>
-                    </Pressable>
-
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => {
-                        props.onClose();
-                        props.onOpenHistory(bot);
-                      }}
-                      className="flex-row items-center gap-3 border-t border-border-subtle px-4 py-3.5 active:bg-subtle"
-                    >
-                      <SymbolView
-                        name="bubble.left.and.bubble.right"
-                        size={18}
-                        tintColorClassName="accent-icon"
+      {entry !== null ? (
+        <View className="flex-1 justify-end bg-backdrop">
+          <Pressable className="flex-1" onPress={props.onClose} />
+          <View className="rounded-t-[26px] border-t border-border bg-sheet">
+            <SafeAreaView edges={["bottom", "left", "right"]}>
+              <View className="px-4 pt-3 pb-4">
+                {bot && entry ? (
+                  <View className="gap-2">
+                    <View className="flex-row items-center gap-2.5 px-2 pb-1.5">
+                      <BotvisMobileBotAvatar
+                        avatar={bot.avatar}
+                        botId={bot.id}
+                        size={32}
+                        state={entry.rowStatus.characterState}
                       />
-                      <Text textRole="body" className="font-t3-medium text-foreground">
-                        {t("History ({count})", "历史会话 ({count})").replace(
-                          "{count}",
-                          String(entry.conversations.length),
-                        )}
+                      <View className="min-w-0 flex-1">
+                        <Text
+                          textRole="body"
+                          numberOfLines={1}
+                          className="font-t3-bold text-foreground"
+                        >
+                          {bot.name}
+                        </Text>
+                      </View>
+                    </View>
+
+                    <View className="overflow-hidden rounded-2xl border border-border-subtle bg-card">
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => {
+                          props.onClose();
+                          props.onNewConversation(bot);
+                        }}
+                        className="flex-row items-center gap-3 px-4 py-3.5 active:bg-subtle"
+                      >
+                        <SymbolView name="plus.bubble" size={18} tintColorClassName="accent-icon" />
+                        <Text textRole="body" className="font-t3-medium text-foreground">
+                          {t("New Chat", "新建对话")}
+                        </Text>
+                      </Pressable>
+
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => {
+                          props.onClose();
+                          props.onOpenHistory(bot);
+                        }}
+                        className="flex-row items-center gap-3 border-t border-border-subtle px-4 py-3.5 active:bg-subtle"
+                      >
+                        <SymbolView
+                          name="bubble.left.and.bubble.right"
+                          size={18}
+                          tintColorClassName="accent-icon"
+                        />
+                        <Text textRole="body" className="font-t3-medium text-foreground">
+                          {t("History ({count})", "历史会话 ({count})").replace(
+                            "{count}",
+                            String(entry.conversations.length),
+                          )}
+                        </Text>
+                      </Pressable>
+
+                      {!props.isDefaultBot ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => {
+                            props.onClose();
+                            props.onTogglePin(bot);
+                          }}
+                          className="flex-row items-center gap-3 border-t border-border-subtle px-4 py-3.5 active:bg-subtle"
+                        >
+                          <SymbolView
+                            name={props.isPinned ? "pin.slash" : "pin"}
+                            size={18}
+                            tintColorClassName="accent-icon"
+                          />
+                          <Text textRole="body" className="font-t3-medium text-foreground">
+                            {props.isPinned ? t("Unpin Bot", "取消置顶") : t("Pin Bot", "置顶 Bot")}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+
+                      {!props.isPinned && props.hasGroups ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => {
+                            props.onClose();
+                            props.onMoveToGroup(bot);
+                          }}
+                          className="flex-row items-center gap-3 border-t border-border-subtle px-4 py-3.5 active:bg-subtle"
+                        >
+                          <SymbolView name="folder" size={18} tintColorClassName="accent-icon" />
+                          <Text textRole="body" className="font-t3-medium text-foreground">
+                            {t("Move to Group...", "移至分组...")}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+
+                      {!props.isPinned && props.inGroup ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => {
+                            props.onClose();
+                            props.onRemoveFromGroup(bot);
+                          }}
+                          className="flex-row items-center gap-3 border-t border-border-subtle px-4 py-3.5 active:bg-subtle"
+                        >
+                          <SymbolView
+                            name="folder"
+                            size={18}
+                            tintColorClassName="accent-icon-muted"
+                          />
+                          <Text textRole="body" className="font-t3-medium text-foreground">
+                            {t("Remove from Group", "移出分组")}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+
+                      {canMarkRead ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => {
+                            props.onClose();
+                            props.onMarkRead(bot);
+                          }}
+                          className="flex-row items-center gap-3 border-t border-border-subtle px-4 py-3.5 active:bg-subtle"
+                        >
+                          <SymbolView
+                            name="checkmark.circle"
+                            size={18}
+                            tintColorClassName="accent-icon"
+                          />
+                          <Text textRole="body" className="font-t3-medium text-foreground">
+                            {t("Mark as Read", "标为已读")}
+                          </Text>
+                        </Pressable>
+                      ) : canMarkUnread ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => {
+                            props.onClose();
+                            props.onMarkUnread(bot);
+                          }}
+                          className="flex-row items-center gap-3 border-t border-border-subtle px-4 py-3.5 active:bg-subtle"
+                        >
+                          <SymbolView
+                            name="circle.fill"
+                            size={14}
+                            tintColorClassName="accent-sky-500"
+                          />
+                          <Text textRole="body" className="font-t3-medium text-foreground">
+                            {t("Mark as Unread", "标为未读")}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={props.onClose}
+                      className="items-center rounded-2xl border border-border-subtle bg-card py-3.5 active:bg-subtle"
+                    >
+                      <Text textRole="body" className="font-t3-medium text-foreground-muted">
+                        {t("Cancel", "取消")}
                       </Text>
                     </Pressable>
-
-                    {!props.isDefaultBot ? (
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={() => {
-                          props.onClose();
-                          props.onTogglePin(bot);
-                        }}
-                        className="flex-row items-center gap-3 border-t border-border-subtle px-4 py-3.5 active:bg-subtle"
-                      >
-                        <SymbolView
-                          name={props.isPinned ? "pin.slash" : "pin"}
-                          size={18}
-                          tintColorClassName="accent-icon"
-                        />
-                        <Text textRole="body" className="font-t3-medium text-foreground">
-                          {props.isPinned ? t("Unpin Bot", "取消置顶") : t("Pin Bot", "置顶 Bot")}
-                        </Text>
-                      </Pressable>
-                    ) : null}
-
-                    {!props.isPinned && props.hasGroups ? (
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={() => {
-                          props.onClose();
-                          props.onMoveToGroup(bot);
-                        }}
-                        className="flex-row items-center gap-3 border-t border-border-subtle px-4 py-3.5 active:bg-subtle"
-                      >
-                        <SymbolView name="folder" size={18} tintColorClassName="accent-icon" />
-                        <Text textRole="body" className="font-t3-medium text-foreground">
-                          {t("Move to Group...", "移至分组...")}
-                        </Text>
-                      </Pressable>
-                    ) : null}
-
-                    {!props.isPinned && props.inGroup ? (
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={() => {
-                          props.onClose();
-                          props.onRemoveFromGroup(bot);
-                        }}
-                        className="flex-row items-center gap-3 border-t border-border-subtle px-4 py-3.5 active:bg-subtle"
-                      >
-                        <SymbolView
-                          name="folder"
-                          size={18}
-                          tintColorClassName="accent-icon-muted"
-                        />
-                        <Text textRole="body" className="font-t3-medium text-foreground">
-                          {t("Remove from Group", "移出分组")}
-                        </Text>
-                      </Pressable>
-                    ) : null}
-
-                    {canMarkRead ? (
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={() => {
-                          props.onClose();
-                          props.onMarkRead(bot);
-                        }}
-                        className="flex-row items-center gap-3 border-t border-border-subtle px-4 py-3.5 active:bg-subtle"
-                      >
-                        <SymbolView
-                          name="checkmark.circle"
-                          size={18}
-                          tintColorClassName="accent-icon"
-                        />
-                        <Text textRole="body" className="font-t3-medium text-foreground">
-                          {t("Mark as Read", "标为已读")}
-                        </Text>
-                      </Pressable>
-                    ) : canMarkUnread ? (
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={() => {
-                          props.onClose();
-                          props.onMarkUnread(bot);
-                        }}
-                        className="flex-row items-center gap-3 border-t border-border-subtle px-4 py-3.5 active:bg-subtle"
-                      >
-                        <SymbolView
-                          name="circle.fill"
-                          size={14}
-                          tintColorClassName="accent-sky-500"
-                        />
-                        <Text textRole="body" className="font-t3-medium text-foreground">
-                          {t("Mark as Unread", "标为未读")}
-                        </Text>
-                      </Pressable>
-                    ) : null}
                   </View>
-
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={props.onClose}
-                    className="items-center rounded-2xl border border-border-subtle bg-card py-3.5 active:bg-subtle"
-                  >
-                    <Text textRole="body" className="font-t3-medium text-foreground-muted">
-                      {t("Cancel", "取消")}
-                    </Text>
-                  </Pressable>
-                </View>
-              ) : null}
-            </View>
-          </SafeAreaView>
+                ) : null}
+              </View>
+            </SafeAreaView>
+          </View>
         </View>
-      </View>
+      ) : null}
     </Modal>
   );
 }
@@ -1142,112 +1146,114 @@ function GroupActionSheetModal(props: {
       onRequestClose={props.onClose}
       onDismiss={props.onDismiss}
     >
-      <View className="flex-1 justify-end bg-backdrop">
-        <Pressable className="flex-1" onPress={props.onClose} />
-        <View className="rounded-t-[26px] border-t border-border bg-sheet">
-          <SafeAreaView edges={["bottom", "left", "right"]}>
-            <View className="px-4 pt-3 pb-4">
-              {group ? (
-                <View className="gap-2">
-                  <View className="flex-row items-center gap-2 px-2 pb-1.5">
-                    <SymbolView name="folder.fill" size={18} tintColorClassName="accent-icon" />
-                    <Text
-                      textRole="body"
-                      numberOfLines={1}
-                      className="font-t3-bold text-foreground"
-                    >
-                      {group.name}
-                    </Text>
-                  </View>
+      {group !== null ? (
+        <View className="flex-1 justify-end bg-backdrop">
+          <Pressable className="flex-1" onPress={props.onClose} />
+          <View className="rounded-t-[26px] border-t border-border bg-sheet">
+            <SafeAreaView edges={["bottom", "left", "right"]}>
+              <View className="px-4 pt-3 pb-4">
+                {group ? (
+                  <View className="gap-2">
+                    <View className="flex-row items-center gap-2 px-2 pb-1.5">
+                      <SymbolView name="folder.fill" size={18} tintColorClassName="accent-icon" />
+                      <Text
+                        textRole="body"
+                        numberOfLines={1}
+                        className="font-t3-bold text-foreground"
+                      >
+                        {group.name}
+                      </Text>
+                    </View>
 
-                  <View className="overflow-hidden rounded-2xl border border-border-subtle bg-card">
-                    {props.depth === 1 ? (
+                    <View className="overflow-hidden rounded-2xl border border-border-subtle bg-card">
+                      {props.depth === 1 ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => {
+                            props.onClose();
+                            props.onNewSubgroup(group);
+                          }}
+                          className="flex-row items-center gap-3 px-4 py-3.5 active:bg-subtle"
+                        >
+                          <SymbolView
+                            name="folder.badge.plus"
+                            size={18}
+                            tintColorClassName="accent-icon"
+                          />
+                          <Text textRole="body" className="font-t3-medium text-foreground">
+                            {t("New Subgroup", "新建子分组")}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+
                       <Pressable
                         accessibilityRole="button"
                         onPress={() => {
                           props.onClose();
-                          props.onNewSubgroup(group);
+                          props.onRename(group);
                         }}
-                        className="flex-row items-center gap-3 px-4 py-3.5 active:bg-subtle"
+                        className={cn(
+                          "flex-row items-center gap-3 px-4 py-3.5 active:bg-subtle",
+                          props.depth === 1 && "border-t border-border-subtle",
+                        )}
+                      >
+                        <SymbolView name="pencil" size={18} tintColorClassName="accent-icon" />
+                        <Text textRole="body" className="font-t3-medium text-foreground">
+                          {t("Rename Group", "重命名分组")}
+                        </Text>
+                      </Pressable>
+
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => {
+                          props.onClose();
+                          props.onToggleCollapse(group);
+                        }}
+                        className="flex-row items-center gap-3 border-t border-border-subtle px-4 py-3.5 active:bg-subtle"
                       >
                         <SymbolView
-                          name="folder.badge.plus"
-                          size={18}
+                          name={group.collapsed ? "chevron.down" : "chevron.right"}
+                          size={16}
                           tintColorClassName="accent-icon"
                         />
                         <Text textRole="body" className="font-t3-medium text-foreground">
-                          {t("New Subgroup", "新建子分组")}
+                          {group.collapsed
+                            ? t("Expand Group", "展开分组")
+                            : t("Collapse Group", "收起分组")}
                         </Text>
                       </Pressable>
-                    ) : null}
+
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => {
+                          props.onClose();
+                          props.onDelete(group);
+                        }}
+                        className="flex-row items-center gap-3 border-t border-border-subtle px-4 py-3.5 active:bg-subtle"
+                      >
+                        <SymbolView name="trash" size={18} tintColor="#e54826" />
+                        <Text textRole="body" className="font-t3-medium text-[#e54826]">
+                          {t("Delete Group", "删除分组")}
+                        </Text>
+                      </Pressable>
+                    </View>
 
                     <Pressable
                       accessibilityRole="button"
-                      onPress={() => {
-                        props.onClose();
-                        props.onRename(group);
-                      }}
-                      className={cn(
-                        "flex-row items-center gap-3 px-4 py-3.5 active:bg-subtle",
-                        props.depth === 1 && "border-t border-border-subtle",
-                      )}
+                      onPress={props.onClose}
+                      className="items-center rounded-2xl border border-border-subtle bg-card py-3.5 active:bg-subtle"
                     >
-                      <SymbolView name="pencil" size={18} tintColorClassName="accent-icon" />
-                      <Text textRole="body" className="font-t3-medium text-foreground">
-                        {t("Rename Group", "重命名分组")}
-                      </Text>
-                    </Pressable>
-
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => {
-                        props.onClose();
-                        props.onToggleCollapse(group);
-                      }}
-                      className="flex-row items-center gap-3 border-t border-border-subtle px-4 py-3.5 active:bg-subtle"
-                    >
-                      <SymbolView
-                        name={group.collapsed ? "chevron.down" : "chevron.right"}
-                        size={16}
-                        tintColorClassName="accent-icon"
-                      />
-                      <Text textRole="body" className="font-t3-medium text-foreground">
-                        {group.collapsed
-                          ? t("Expand Group", "展开分组")
-                          : t("Collapse Group", "收起分组")}
-                      </Text>
-                    </Pressable>
-
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => {
-                        props.onClose();
-                        props.onDelete(group);
-                      }}
-                      className="flex-row items-center gap-3 border-t border-border-subtle px-4 py-3.5 active:bg-subtle"
-                    >
-                      <SymbolView name="trash" size={18} tintColor="#e54826" />
-                      <Text textRole="body" className="font-t3-medium text-[#e54826]">
-                        {t("Delete Group", "删除分组")}
+                      <Text textRole="body" className="font-t3-medium text-foreground-muted">
+                        {t("Cancel", "取消")}
                       </Text>
                     </Pressable>
                   </View>
-
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={props.onClose}
-                    className="items-center rounded-2xl border border-border-subtle bg-card py-3.5 active:bg-subtle"
-                  >
-                    <Text textRole="body" className="font-t3-medium text-foreground-muted">
-                      {t("Cancel", "取消")}
-                    </Text>
-                  </Pressable>
-                </View>
-              ) : null}
-            </View>
-          </SafeAreaView>
+                ) : null}
+              </View>
+            </SafeAreaView>
+          </View>
         </View>
-      </View>
+      ) : null}
     </Modal>
   );
 }
@@ -1270,67 +1276,69 @@ function GroupNameModal(props: {
       animationType="fade"
       onRequestClose={props.onClose}
     >
-      <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
-        className="flex-1 justify-end bg-backdrop"
-      >
-        <Pressable className="flex-1" onPress={props.onClose} />
-        <View className="rounded-t-[26px] border-t border-border bg-sheet">
-          <SafeAreaView edges={["bottom", "left", "right"]}>
-            <View className="gap-3 px-4 pt-4 pb-4">
-              <View className="gap-1 px-1">
-                <Text textRole="headline" className="font-t3-bold text-foreground">
-                  {dialog?.mode === "rename"
-                    ? t("Rename Group", "重命名分组")
-                    : dialog?.parentId
-                      ? t("New Subgroup", "新建子分组")
-                      : t("New Group", "新建分组")}
-                </Text>
-                <Text textRole="footnote" className="text-foreground-muted">
-                  {dialog?.mode === "rename"
-                    ? t("Enter a new name for this group.", "输入该分组的新名称。")
-                    : dialog?.parentId && dialog.parentName
-                      ? t(
-                          'Create a subgroup inside "{name}".',
-                          "在「{name}」下新建二级子分组。",
-                        ).replace("{name}", dialog.parentName)
-                      : t(
-                          "Organize your Bots into groups (up to 2 levels).",
-                          "使用目录分组管理你的 Bot（最多支持 2 层）。",
-                        )}
-                </Text>
-              </View>
-
-              <TextInput
-                autoFocus
-                value={value}
-                onChangeText={props.onChangeText}
-                placeholder={t("Group name", "分组名称")}
-                maxLength={40}
-                returnKeyType="done"
-                onSubmitEditing={() => {
-                  if (canSubmit) props.onSubmit();
-                }}
-                className="rounded-xl border border-border bg-card px-3.5 py-3 text-[15px] text-foreground"
-              />
-
-              <View className="flex-row items-center gap-2.5 pt-1">
-                <View className="flex-1">
-                  <Button tone="secondary" label={t("Cancel", "取消")} onPress={props.onClose} />
+      {dialog !== null ? (
+        <KeyboardAvoidingView
+          behavior={Platform.OS === "ios" ? "padding" : undefined}
+          className="flex-1 justify-end bg-backdrop"
+        >
+          <Pressable className="flex-1" onPress={props.onClose} />
+          <View className="rounded-t-[26px] border-t border-border bg-sheet">
+            <SafeAreaView edges={["bottom", "left", "right"]}>
+              <View className="gap-3 px-4 pt-4 pb-4">
+                <View className="gap-1 px-1">
+                  <Text textRole="headline" className="font-t3-bold text-foreground">
+                    {dialog?.mode === "rename"
+                      ? t("Rename Group", "重命名分组")
+                      : dialog?.parentId
+                        ? t("New Subgroup", "新建子分组")
+                        : t("New Group", "新建分组")}
+                  </Text>
+                  <Text textRole="footnote" className="text-foreground-muted">
+                    {dialog?.mode === "rename"
+                      ? t("Enter a new name for this group.", "输入该分组的新名称。")
+                      : dialog?.parentId && dialog.parentName
+                        ? t(
+                            'Create a subgroup inside "{name}".',
+                            "在「{name}」下新建二级子分组。",
+                          ).replace("{name}", dialog.parentName)
+                        : t(
+                            "Organize your Bots into groups (up to 2 levels).",
+                            "使用目录分组管理你的 Bot（最多支持 2 层）。",
+                          )}
+                  </Text>
                 </View>
-                <View className="flex-1">
-                  <Button
-                    tone="primary"
-                    disabled={!canSubmit}
-                    label={dialog?.mode === "rename" ? t("Save", "保存") : t("Create", "创建")}
-                    onPress={props.onSubmit}
-                  />
+
+                <TextInput
+                  autoFocus
+                  value={value}
+                  onChangeText={props.onChangeText}
+                  placeholder={t("Group name", "分组名称")}
+                  maxLength={40}
+                  returnKeyType="done"
+                  onSubmitEditing={() => {
+                    if (canSubmit) props.onSubmit();
+                  }}
+                  className="rounded-xl border border-border bg-card px-3.5 py-3 text-[15px] text-foreground"
+                />
+
+                <View className="flex-row items-center gap-2.5 pt-1">
+                  <View className="flex-1">
+                    <Button tone="secondary" label={t("Cancel", "取消")} onPress={props.onClose} />
+                  </View>
+                  <View className="flex-1">
+                    <Button
+                      tone="primary"
+                      disabled={!canSubmit}
+                      label={dialog?.mode === "rename" ? t("Save", "保存") : t("Create", "创建")}
+                      onPress={props.onSubmit}
+                    />
+                  </View>
                 </View>
               </View>
-            </View>
-          </SafeAreaView>
-        </View>
-      </KeyboardAvoidingView>
+            </SafeAreaView>
+          </View>
+        </KeyboardAvoidingView>
+      ) : null}
     </Modal>
   );
 }
@@ -1353,99 +1361,74 @@ function MoveBotToGroupModal(props: {
       animationType="fade"
       onRequestClose={props.onClose}
     >
-      <View className="flex-1 justify-end bg-backdrop">
-        <Pressable className="flex-1" onPress={props.onClose} />
-        <View className="rounded-t-[26px] border-t border-border bg-sheet">
-          <SafeAreaView edges={["bottom", "left", "right"]}>
-            <View className="gap-2.5 px-4 pt-4 pb-4">
-              <View className="gap-0.5 px-1">
-                <Text
-                  textRole="headline"
-                  numberOfLines={1}
-                  className="font-t3-bold text-foreground"
-                >
-                  {t('Move "{name}" to Group', "将「{name}」移至分组").replace(
-                    "{name}",
-                    targetBot?.name ?? "",
-                  )}
-                </Text>
-                <Text textRole="footnote" className="text-foreground-muted">
-                  {t("Choose a destination group for this Bot.", "选择该 Bot 所属的目录分组。")}
-                </Text>
-              </View>
-
-              <ScrollView
-                bounces={false}
-                style={{ maxHeight: 320 }}
-                className="overflow-hidden rounded-2xl border border-border-subtle bg-card"
-              >
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => props.onSelectGroup(null)}
-                  className="flex-row items-center justify-between px-4 py-3.5 active:bg-subtle"
-                >
-                  <Text textRole="body" className="text-foreground-muted">
-                    {t("Ungrouped", "未分组")}
+      {targetBot !== null ? (
+        <View className="flex-1 justify-end bg-backdrop">
+          <Pressable className="flex-1" onPress={props.onClose} />
+          <View className="rounded-t-[26px] border-t border-border bg-sheet">
+            <SafeAreaView edges={["bottom", "left", "right"]}>
+              <View className="gap-2.5 px-4 pt-4 pb-4">
+                <View className="gap-0.5 px-1">
+                  <Text
+                    textRole="headline"
+                    numberOfLines={1}
+                    className="font-t3-bold text-foreground"
+                  >
+                    {t('Move "{name}" to Group', "将「{name}」移至分组").replace(
+                      "{name}",
+                      targetBot?.name ?? "",
+                    )}
                   </Text>
-                  {currentGroupId === null ? (
-                    <SymbolView
-                      name="checkmark"
-                      size={15}
-                      tintColorClassName="accent-primary-text"
-                    />
-                  ) : null}
-                </Pressable>
+                  <Text textRole="footnote" className="text-foreground-muted">
+                    {t("Choose a destination group for this Bot.", "选择该 Bot 所属的目录分组。")}
+                  </Text>
+                </View>
 
-                {level1Groups.map((group) => {
-                  const children = childGroupsByParent.get(group.id) ?? [];
-                  return (
-                    <View key={group.id}>
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={() => props.onSelectGroup(group.id)}
-                        className="flex-row items-center justify-between border-t border-border-subtle px-4 py-3.5 active:bg-subtle"
-                      >
-                        <View className="min-w-0 flex-1 flex-row items-center gap-2.5 pr-2">
-                          <SymbolView
-                            name="folder"
-                            size={16}
-                            tintColorClassName="accent-icon-muted"
-                          />
-                          <Text
-                            textRole="body"
-                            numberOfLines={1}
-                            className="font-t3-medium text-foreground"
-                          >
-                            {group.name}
-                          </Text>
-                        </View>
-                        {currentGroupId === group.id ? (
-                          <SymbolView
-                            name="checkmark"
-                            size={15}
-                            tintColorClassName="accent-primary-text"
-                          />
-                        ) : null}
-                      </Pressable>
+                <ScrollView
+                  bounces={false}
+                  style={{ maxHeight: 320 }}
+                  className="overflow-hidden rounded-2xl border border-border-subtle bg-card"
+                >
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => props.onSelectGroup(null)}
+                    className="flex-row items-center justify-between px-4 py-3.5 active:bg-subtle"
+                  >
+                    <Text textRole="body" className="text-foreground-muted">
+                      {t("Ungrouped", "未分组")}
+                    </Text>
+                    {currentGroupId === null ? (
+                      <SymbolView
+                        name="checkmark"
+                        size={15}
+                        tintColorClassName="accent-primary-text"
+                      />
+                    ) : null}
+                  </Pressable>
 
-                      {children.map((child) => (
+                  {level1Groups.map((group) => {
+                    const children = childGroupsByParent.get(group.id) ?? [];
+                    return (
+                      <View key={group.id}>
                         <Pressable
-                          key={child.id}
                           accessibilityRole="button"
-                          onPress={() => props.onSelectGroup(child.id)}
-                          className="flex-row items-center justify-between border-t border-border-subtle py-3 pr-4 pl-9 active:bg-subtle"
+                          onPress={() => props.onSelectGroup(group.id)}
+                          className="flex-row items-center justify-between border-t border-border-subtle px-4 py-3.5 active:bg-subtle"
                         >
-                          <View className="min-w-0 flex-1 flex-row items-center gap-2 pr-2">
+                          <View className="min-w-0 flex-1 flex-row items-center gap-2.5 pr-2">
                             <SymbolView
                               name="folder"
-                              size={15}
+                              size={16}
                               tintColorClassName="accent-icon-muted"
                             />
-                            <Text textRole="footnote" numberOfLines={1} className="text-foreground">
-                              {child.name}
+                            <Text
+                              textRole="body"
+                              numberOfLines={1}
+                              className="font-t3-medium text-foreground"
+                            >
+                              {group.name}
                             </Text>
                           </View>
-                          {currentGroupId === child.id ? (
+                          {currentGroupId === group.id ? (
                             <SymbolView
                               name="checkmark"
                               size={15}
@@ -1453,25 +1436,56 @@ function MoveBotToGroupModal(props: {
                             />
                           ) : null}
                         </Pressable>
-                      ))}
-                    </View>
-                  );
-                })}
-              </ScrollView>
 
-              <Pressable
-                accessibilityRole="button"
-                onPress={props.onClose}
-                className="items-center rounded-2xl border border-border-subtle bg-card py-3.5 active:bg-subtle"
-              >
-                <Text textRole="body" className="font-t3-medium text-foreground-muted">
-                  {t("Cancel", "取消")}
-                </Text>
-              </Pressable>
-            </View>
-          </SafeAreaView>
+                        {children.map((child) => (
+                          <Pressable
+                            key={child.id}
+                            accessibilityRole="button"
+                            onPress={() => props.onSelectGroup(child.id)}
+                            className="flex-row items-center justify-between border-t border-border-subtle py-3 pr-4 pl-9 active:bg-subtle"
+                          >
+                            <View className="min-w-0 flex-1 flex-row items-center gap-2 pr-2">
+                              <SymbolView
+                                name="folder"
+                                size={15}
+                                tintColorClassName="accent-icon-muted"
+                              />
+                              <Text
+                                textRole="footnote"
+                                numberOfLines={1}
+                                className="text-foreground"
+                              >
+                                {child.name}
+                              </Text>
+                            </View>
+                            {currentGroupId === child.id ? (
+                              <SymbolView
+                                name="checkmark"
+                                size={15}
+                                tintColorClassName="accent-primary-text"
+                              />
+                            ) : null}
+                          </Pressable>
+                        ))}
+                      </View>
+                    );
+                  })}
+                </ScrollView>
+
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={props.onClose}
+                  className="items-center rounded-2xl border border-border-subtle bg-card py-3.5 active:bg-subtle"
+                >
+                  <Text textRole="body" className="font-t3-medium text-foreground-muted">
+                    {t("Cancel", "取消")}
+                  </Text>
+                </Pressable>
+              </View>
+            </SafeAreaView>
+          </View>
         </View>
-      </View>
+      ) : null}
     </Modal>
   );
 }
@@ -1527,6 +1541,7 @@ export function BotsTabScreen(
   const [moveBotTarget, setMoveBotTarget] = useState<BotRosterItem | null>(null);
   const [demoModalBot, setDemoModalBot] = useState<BotRosterItem | null>(null);
   const [createBotSheetOpen, setCreateBotSheetOpen] = useState(false);
+  const createBotSheetDismiss = useAfterModalDismiss();
   const botActionSheetDismiss = useAfterModalDismiss();
   const groupActionSheetDismiss = useAfterModalDismiss();
   const conversationsSheetDismiss = useAfterModalDismiss();
@@ -1570,6 +1585,15 @@ export function BotsTabScreen(
     }, [silentRefresh]),
   );
 
+  const silentConversationIds = useMemo(
+    () =>
+      collectSilentScheduleConversationIds({
+        conversations: snapshot.conversations,
+        occurrences: snapshot.occurrences,
+      }),
+    [snapshot.conversations, snapshot.occurrences],
+  );
+
   const liveBotState = useMemo(() => {
     const livePreviewByThreadKey: Record<string, string | null> = {};
     const cachedMessagePreviewByThreadKey: Record<string, CachedThreadMessagePreview | null> = {};
@@ -1610,6 +1634,7 @@ export function BotsTabScreen(
       environmentId: primaryEnv.environmentId,
       livePreviewByThreadKey,
       cachedMessagePreviewByThreadKey,
+      silentConversationIds,
     });
 
     return {
@@ -1617,12 +1642,18 @@ export function BotsTabScreen(
       livePreviewByThreadKey,
       cachedMessagePreviewByThreadKey,
     };
-  }, [primaryEnv.environmentId, snapshot.bots, snapshot.conversations, threadShells]);
+  }, [
+    primaryEnv.environmentId,
+    silentConversationIds,
+    snapshot.bots,
+    snapshot.conversations,
+    threadShells,
+  ]);
 
   const botEntries = useMemo<EnrichedBotEntry[]>(() => {
     const convsByBot = new Map<string, Conversation[]>();
     for (const conv of snapshot.conversations) {
-      if (!conv.botId) continue;
+      if (!conv.botId || silentConversationIds.has(conv.id)) continue;
       const bucket = convsByBot.get(conv.botId);
       if (bucket) bucket.push(conv);
       else convsByBot.set(conv.botId, [conv]);
@@ -1689,7 +1720,7 @@ export function BotsTabScreen(
       if (timeA !== timeB) return timeB.localeCompare(timeA);
       return a.bot.name.localeCompare(b.bot.name);
     });
-  }, [liveBotState.mergedBots, localReadState, snapshot.conversations, t]);
+  }, [liveBotState.mergedBots, localReadState, silentConversationIds, snapshot.conversations, t]);
 
   const mobileScheduleRuns = useMemo(() => {
     const envId = primaryEnv.environmentId;
@@ -1752,6 +1783,7 @@ export function BotsTabScreen(
         livePreviewByThreadKey: liveBotState.livePreviewByThreadKey,
         cachedMessagePreviewByThreadKey: liveBotState.cachedMessagePreviewByThreadKey,
         localBotReadState: localReadState,
+        silentConversationIds,
         searchQuery,
         unreadOnly: unreadFilterOnly,
       }),
@@ -1765,6 +1797,7 @@ export function BotsTabScreen(
       primaryEnv.environmentId,
       projects,
       searchQuery,
+      silentConversationIds,
       snapshot.conversations,
       threadShells,
       unreadFilterOnly,
@@ -1926,9 +1959,6 @@ export function BotsTabScreen(
     const fallbackMessage = t("Request failed", "请求失败");
     try {
       void Haptics.selectionAsync();
-      if (primaryEnv.environmentId) {
-        markBotvisMobileBotReadOptimistic(primaryEnv.environmentId, bot.id, bot.lastCompletedAt);
-      }
       const res = await openLatestOrCreateBotConversation(bot);
       if (res) {
         navigateToThread(res.environmentId, String(res.threadId));
@@ -2115,6 +2145,16 @@ export function BotsTabScreen(
                 selected: unreadFilterOnly,
                 onPress: () => setBotvisUnreadFilterOnly(true),
               },
+              ...(canCreateBot
+                ? [
+                    {
+                      id: "bots-action:create-bot",
+                      title: t("Create Bot", "创建 Bot"),
+                      icon: "plus" as const,
+                      onPress: handleOpenCreateBot,
+                    },
+                  ]
+                : []),
               {
                 id: "bots-action:new-group",
                 title: t("New Group", "新建分组"),
@@ -2750,12 +2790,27 @@ export function BotsTabScreen(
         visible={createBotSheetOpen}
         environmentId={primaryEnv.environmentId}
         projects={snapshot.projects}
+        groups={sidebarPreferences.layout.groups}
         onClose={() => setCreateBotSheetOpen(false)}
-        onCreated={async (createdBot) => {
+        onDismiss={createBotSheetDismiss.onDismiss}
+        onCreated={async (createdBot, groupSelection) => {
+          if (primaryEnv.environmentId && groupSelection.kind !== "none") {
+            updateBotvisMobileSidebarPreferences(primaryEnv.environmentId, (prev) => {
+              const nextLayout = applyCreatedBotGroupSelection(
+                prev.layout,
+                createdBot.id,
+                groupSelection,
+                createGroupId,
+              );
+              return nextLayout ? { layout: nextLayout } : {};
+            });
+          }
           setCreateBotSheetOpen(false);
           bumpBotvisMobileRefresh();
-          await snapshot.refresh();
-          await handleOpenLatest(createdBot);
+          void snapshot.refresh();
+          createBotSheetDismiss.schedule(() => {
+            void handleOpenLatest(createdBot);
+          });
         }}
       />
 

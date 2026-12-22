@@ -53,7 +53,11 @@ function parseMs(iso: string | null | undefined): number {
 }
 
 export function isScheduleChildConversationId(conversationId: string): boolean {
-  return conversationId.startsWith("schedrun:") || conversationId.startsWith("sched-");
+  return (
+    conversationId.startsWith("conv_sched_") ||
+    conversationId.startsWith("schedrun:") ||
+    conversationId.startsWith("sched-")
+  );
 }
 
 export function classifyBotConversation(
@@ -114,6 +118,8 @@ export function buildBotConversationsSummary(input: {
   readonly environmentId: EnvironmentId;
   readonly conversations: ReadonlyArray<Conversation>;
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly silentConversationIds?: ReadonlySet<string> | undefined;
+  readonly currentConversationId?: string | null | undefined;
   readonly now?: string;
 }): BotConversationsSummary {
   const byActivity = botConversationsByActivity({
@@ -127,22 +133,33 @@ export function buildBotConversationsSummary(input: {
   let abnormalCount = 0;
   let unreadCount = 0;
 
-  const items: BotConversationListItem[] = byActivity.map((entry) => {
+  const items: BotConversationListItem[] = [];
+  for (const entry of byActivity) {
     const category = classifyBotConversation(entry.cachedThread, options);
-    if (category === "running") {
+    const isSilent =
+      entry.conversation.silent === true ||
+      input.silentConversationIds?.has(entry.conversation.id) === true;
+    const isCurrent =
+      input.currentConversationId != null && entry.conversation.id === input.currentConversationId;
+    if (isSilent && category !== "abnormal" && !isCurrent) {
+      continue;
+    }
+    const effectiveCategory: ProjectSessionCategory =
+      isSilent && category !== "abnormal" ? "idle" : category;
+    if (effectiveCategory === "running") {
       activeCount += 1;
-    } else if (category === "abnormal") {
+    } else if (effectiveCategory === "abnormal") {
       abnormalCount += 1;
-    } else if (category === "unread") {
+    } else if (effectiveCategory === "unread") {
       unreadCount += 1;
     }
-    return {
+    items.push({
       conversation: entry.conversation,
       cachedThread: entry.cachedThread,
       activityAt: entry.activityAt,
-      category,
-    };
-  });
+      category: effectiveCategory,
+    });
+  }
 
   items.sort((left, right) => {
     const rankDiff = categoryRank(left.category) - categoryRank(right.category);

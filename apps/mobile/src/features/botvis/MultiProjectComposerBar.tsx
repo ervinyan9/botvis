@@ -279,41 +279,10 @@ export function MultiProjectComposerBar(props: MultiProjectComposerBarProps) {
   const t = useBotvisMobileText();
   const threadKey = scopedThreadKey(props.environmentId, props.threadId);
   const selectedProjectNames = useSelectedProjectMentions(threadKey);
-  const draft = useComposerDraft(threadKey);
   const snapshot = useBotvisWorkspaceSnapshotView(props.environmentId);
-  const allWorkspaceProjects = useProjects();
-  const workspaceProjectByRoot = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        readonly workspaceRoot: string;
-        readonly faviconPath?: string | null | undefined;
-        readonly projectIcon?: ProjectIconOverride | null | undefined;
-      }
-    >();
-    for (const wp of allWorkspaceProjects) {
-      if (wp.environmentId !== props.environmentId) continue;
-      const key = normalizeProjectRootPath(wp.workspaceRoot);
-      if (key) map.set(key, wp);
-    }
-    return map;
-  }, [allWorkspaceProjects, props.environmentId]);
-  const resolveWorkspaceProjectMeta = (project: ProjectInstance) =>
-    workspaceProjectByRoot.get(normalizeProjectRootPath(project.workspaceRoot)) ??
-    workspaceProjectByRoot.get(normalizeProjectRootPath(project.realPath)) ??
-    null;
 
   const [pickerVisible, setPickerVisible] = useState(props.mentionPicker === "1");
-  const [activeTab, setActiveTab] = useState<MentionPickerTab>("projects");
-  const [pickerQuery, setPickerQuery] = useState("");
-  const searchInputRef = useRef<TextInputInstance>(null);
-
-  const { silentRefresh: refreshMentionSnapshot } = snapshot;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refresh Botvis bots/projects/schedules whenever the mobile @ mention picker opens
-  useEffect(() => {
-    if (!pickerVisible) return;
-    void refreshMentionSnapshot({ maxAgeMs: 1_000 });
-  }, [pickerVisible, refreshMentionSnapshot]);
+  const [initialPickerTab, setInitialPickerTab] = useState<MentionPickerTab>("projects");
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- apply deep-link preselected @project chips from route query params
   useEffect(() => {
@@ -347,8 +316,7 @@ export function MultiProjectComposerBar(props: MultiProjectComposerBarProps) {
         }
       }
       if (parsed.mentionPicker === "1") {
-        setActiveTab("projects");
-        setPickerQuery("");
+        setInitialPickerTab("projects");
         setPickerVisible(true);
       } else if (parsed.mentionPicker === "0") {
         setPickerVisible(false);
@@ -402,52 +370,10 @@ export function MultiProjectComposerBar(props: MultiProjectComposerBarProps) {
       .slice(0, 4);
   }, [props.hasMessages, resolvedBot]);
 
-  const selectedNameKeys = useMemo(
-    () => new Set(selectedProjectNames.map((name) => name.trim().toLowerCase())),
-    [selectedProjectNames],
-  );
-
-  const filteredManagedProjects = useMemo(
-    () => filterProjectsByQuery(partitionedManaged, pickerQuery),
-    [partitionedManaged, pickerQuery],
-  );
-  const filteredUnmanagedProjects = useMemo(
-    () => filterProjectsByQuery(partitionedUnmanaged, pickerQuery),
-    [partitionedUnmanaged, pickerQuery],
-  );
-  const mentionableEnvironments = useMentionableEnvironments();
-  const remoteComputers = useMemo(
-    () => mentionableEnvironments.filter((env) => env.environmentId !== props.environmentId),
-    [mentionableEnvironments, props.environmentId],
-  );
-  const filteredRemoteComputers = useMemo(() => {
-    const q = pickerQuery.trim().toLowerCase();
-    if (!q) return remoteComputers;
-    return remoteComputers.filter(
-      (env) =>
-        env.label.toLowerCase().includes(q) || String(env.environmentId).toLowerCase().includes(q),
-    );
-  }, [pickerQuery, remoteComputers]);
-  const filteredBots = useMemo(
-    () =>
-      filterBotsByQuery(snapshot.bots, pickerQuery, {
-        excludeBotId: resolvedBot?.id ?? null,
-      }),
-    [pickerQuery, resolvedBot?.id, snapshot.bots],
-  );
-  const filteredSchedules = useMemo(
-    () =>
-      filterSchedulesByQuery(snapshot.schedules, pickerQuery, {
-        currentBotId: resolvedBot?.id ?? null,
-      }),
-    [pickerQuery, resolvedBot?.id, snapshot.schedules],
-  );
-
-  const openPicker = (initialTab: MentionPickerTab = "projects") => {
+  const openPicker = (tab: MentionPickerTab = "projects") => {
     if (props.disabled) return;
     void Haptics.selectionAsync();
-    setActiveTab(initialTab);
-    setPickerQuery("");
+    setInitialPickerTab(tab);
     setPickerVisible(true);
   };
 
@@ -457,48 +383,6 @@ export function MultiProjectComposerBar(props: MultiProjectComposerBarProps) {
     toggleProjectMention(threadKey, projectName);
   };
 
-  const handleSelectInlineMention = (targetName: string) => {
-    if (props.disabled) return;
-    void Haptics.selectionAsync();
-    const nextPrompt = addInlineMention(draft.text, targetName);
-    props.onInsertPrompt(nextPrompt);
-    setPickerVisible(false);
-  };
-
-  const handleSelectRemoteComputer = (computer: ComposerEnvironmentCandidate) => {
-    if (props.disabled) return;
-    void Haptics.selectionAsync();
-    const record = environmentComposerContext(computer.environmentId, computer.label);
-    const currentDraft = getComposerDraftSnapshot(threadKey);
-    const existing = currentDraft.context?.records ?? [];
-    const alreadyAttached = existing.some((entry) => entry.contextId === record.contextId);
-    if (!alreadyAttached && existing.length < COMPOSER_CONTEXT_MAX_RECORDS) {
-      setComposerDraftContext(threadKey, {
-        version: 1,
-        records: [...existing, record],
-      });
-    }
-    const refToken = formatComposerContextReference(record);
-    const trimmed = currentDraft.text.trimEnd();
-    const nextPrompt = trimmed.length === 0 ? `${refToken} ` : `${trimmed} ${refToken} `;
-    props.onInsertPrompt(nextPrompt);
-    setPickerVisible(false);
-  };
-
-  const handleSelectAllManaged = () => {
-    void Haptics.selectionAsync();
-    setSelectedProjectMentions(
-      threadKey,
-      partitionedManaged.map((project) => project.name),
-    );
-  };
-
-  const handleClearProjects = () => {
-    void Haptics.selectionAsync();
-    clearSelectedProjectMentions(threadKey);
-  };
-
-  const hasAnyProjects = partitionedManaged.length > 0 || partitionedUnmanaged.length > 0;
   const pickerBadgeText =
     selectedProjectNames.length > 0
       ? t("@Projects ({count})", "@项目 ({count})").replace(
@@ -634,276 +518,436 @@ export function MultiProjectComposerBar(props: MultiProjectComposerBarProps) {
         presentationStyle="pageSheet"
         onRequestClose={() => setPickerVisible(false)}
       >
-        <SafeAreaProvider style={{ flex: 1 }}>
-          <View className="flex-1 bg-sheet">
-            <SafeAreaView style={{ flex: 1 }} edges={["top", "bottom", "left", "right"]}>
-              <SheetHeader
-                presentation="inline"
-                title={t("@Projects & Collaboration", "@项目 / 协作")}
-                subtitle={resolvedBot?.name}
-                onClose={() => setPickerVisible(false)}
-                confirm={{
-                  label: t("Done", "完成"),
-                  onPress: () => setPickerVisible(false),
-                }}
+        {pickerVisible ? (
+          <MentionPickerModalContent
+            environmentId={props.environmentId}
+            threadKey={threadKey}
+            initialTab={initialPickerTab}
+            disabled={props.disabled}
+            resolvedBot={resolvedBot}
+            selectedProjectNames={selectedProjectNames}
+            partitionedManaged={partitionedManaged}
+            partitionedUnmanaged={partitionedUnmanaged}
+            bots={snapshot.bots}
+            schedules={snapshot.schedules}
+            refreshMentionSnapshot={snapshot.silentRefresh}
+            onToggleProject={handleToggleProject}
+            onInsertPrompt={props.onInsertPrompt}
+            onClose={() => setPickerVisible(false)}
+          />
+        ) : null}
+      </Modal>
+    </View>
+  );
+}
+
+function MentionPickerModalContent(props: {
+  readonly environmentId: EnvironmentId;
+  readonly threadKey: string;
+  readonly initialTab: MentionPickerTab;
+  readonly disabled?: boolean | undefined;
+  readonly resolvedBot: BotRosterItem | null;
+  readonly selectedProjectNames: ReadonlyArray<string>;
+  readonly partitionedManaged: ReadonlyArray<ProjectInstance>;
+  readonly partitionedUnmanaged: ReadonlyArray<ProjectInstance>;
+  readonly bots: ReadonlyArray<BotRosterItem>;
+  readonly schedules: ReadonlyArray<Schedule>;
+  readonly refreshMentionSnapshot: (options?: {
+    readonly maxAgeMs?: number | undefined;
+  }) => Promise<void>;
+  readonly onToggleProject: (projectName: string) => void;
+  readonly onInsertPrompt: (prompt: string) => void;
+  readonly onClose: () => void;
+}) {
+  const t = useBotvisMobileText();
+  const {
+    environmentId,
+    threadKey,
+    resolvedBot,
+    selectedProjectNames,
+    partitionedManaged,
+    partitionedUnmanaged,
+    bots,
+    schedules,
+    refreshMentionSnapshot,
+    onToggleProject,
+    onInsertPrompt,
+    onClose,
+  } = props;
+  const draft = useComposerDraft(threadKey);
+  const allWorkspaceProjects = useProjects();
+  const workspaceProjectByRoot = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        readonly workspaceRoot: string;
+        readonly faviconPath?: string | null | undefined;
+        readonly projectIcon?: ProjectIconOverride | null | undefined;
+      }
+    >();
+    for (const wp of allWorkspaceProjects) {
+      if (wp.environmentId !== environmentId) continue;
+      const key = normalizeProjectRootPath(wp.workspaceRoot);
+      if (key) map.set(key, wp);
+    }
+    return map;
+  }, [allWorkspaceProjects, environmentId]);
+  const resolveWorkspaceProjectMeta = (project: ProjectInstance) =>
+    workspaceProjectByRoot.get(normalizeProjectRootPath(project.workspaceRoot)) ??
+    workspaceProjectByRoot.get(normalizeProjectRootPath(project.realPath)) ??
+    null;
+
+  const [activeTab, setActiveTab] = useState<MentionPickerTab>(props.initialTab);
+  const [pickerQuery, setPickerQuery] = useState("");
+  const searchInputRef = useRef<TextInputInstance>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refresh Botvis bots/projects/schedules whenever the mobile @ mention picker opens
+  useEffect(() => {
+    void refreshMentionSnapshot({ maxAgeMs: 1_000 });
+  }, [refreshMentionSnapshot]);
+
+  const selectedNameKeys = useMemo(
+    () => new Set(selectedProjectNames.map((name) => name.trim().toLowerCase())),
+    [selectedProjectNames],
+  );
+
+  const filteredManagedProjects = useMemo(
+    () => filterProjectsByQuery(partitionedManaged, pickerQuery),
+    [partitionedManaged, pickerQuery],
+  );
+  const filteredUnmanagedProjects = useMemo(
+    () => filterProjectsByQuery(partitionedUnmanaged, pickerQuery),
+    [partitionedUnmanaged, pickerQuery],
+  );
+  const mentionableEnvironments = useMentionableEnvironments();
+  const remoteComputers = useMemo(
+    () => mentionableEnvironments.filter((env) => env.environmentId !== environmentId),
+    [mentionableEnvironments, environmentId],
+  );
+  const filteredRemoteComputers = useMemo(() => {
+    const q = pickerQuery.trim().toLowerCase();
+    if (!q) return remoteComputers;
+    return remoteComputers.filter(
+      (env) =>
+        env.label.toLowerCase().includes(q) || String(env.environmentId).toLowerCase().includes(q),
+    );
+  }, [pickerQuery, remoteComputers]);
+  const filteredBots = useMemo(
+    () =>
+      filterBotsByQuery(bots, pickerQuery, {
+        excludeBotId: resolvedBot?.id ?? null,
+      }),
+    [pickerQuery, resolvedBot?.id, bots],
+  );
+  const filteredSchedules = useMemo(
+    () =>
+      filterSchedulesByQuery(schedules, pickerQuery, {
+        currentBotId: resolvedBot?.id ?? null,
+      }),
+    [pickerQuery, resolvedBot?.id, schedules],
+  );
+
+  const handleSelectInlineMention = (targetName: string) => {
+    if (props.disabled) return;
+    void Haptics.selectionAsync();
+    const nextPrompt = addInlineMention(draft.text, targetName);
+    onInsertPrompt(nextPrompt);
+    onClose();
+  };
+
+  const handleSelectRemoteComputer = (computer: ComposerEnvironmentCandidate) => {
+    if (props.disabled) return;
+    void Haptics.selectionAsync();
+    const record = environmentComposerContext(computer.environmentId, computer.label);
+    const currentDraft = getComposerDraftSnapshot(threadKey);
+    const existing = currentDraft.context?.records ?? [];
+    const alreadyAttached = existing.some((entry) => entry.contextId === record.contextId);
+    if (!alreadyAttached && existing.length < COMPOSER_CONTEXT_MAX_RECORDS) {
+      setComposerDraftContext(threadKey, {
+        version: 1,
+        records: [...existing, record],
+      });
+    }
+    const refToken = formatComposerContextReference(record);
+    const trimmed = currentDraft.text.trimEnd();
+    const nextPrompt = trimmed.length === 0 ? `${refToken} ` : `${trimmed} ${refToken} `;
+    onInsertPrompt(nextPrompt);
+    onClose();
+  };
+
+  const handleSelectAllManaged = () => {
+    void Haptics.selectionAsync();
+    setSelectedProjectMentions(
+      threadKey,
+      partitionedManaged.map((project) => project.name),
+    );
+  };
+
+  const handleClearProjects = () => {
+    void Haptics.selectionAsync();
+    clearSelectedProjectMentions(threadKey);
+  };
+
+  const hasAnyProjects = partitionedManaged.length > 0 || partitionedUnmanaged.length > 0;
+
+  return (
+    <SafeAreaProvider style={{ flex: 1 }}>
+      <View className="flex-1 bg-sheet">
+        <SafeAreaView style={{ flex: 1 }} edges={["top", "bottom", "left", "right"]}>
+          <SheetHeader
+            presentation="inline"
+            title={t("@Projects & Collaboration", "@项目 / 协作")}
+            subtitle={resolvedBot?.name}
+            onClose={onClose}
+            confirm={{
+              label: t("Done", "完成"),
+              onPress: onClose,
+            }}
+          />
+
+          <View className="gap-3 px-4 pb-3">
+            <SegmentedControl<MentionPickerTab>
+              variant="card"
+              selected={activeTab}
+              onSelect={(tab) => {
+                void Haptics.selectionAsync();
+                setActiveTab(tab);
+              }}
+              options={[
+                { value: "projects", label: t("Projects", "项目") },
+                { value: "bots", label: t("Bots", "Bot") },
+                { value: "computers", label: t("Computers", "远程电脑") },
+                { value: "schedules", label: t("Schedules", "定时") },
+              ]}
+            />
+
+            <View className="flex-row items-center">
+              <SearchField
+                autoFocus={false}
+                inputRef={searchInputRef}
+                value={pickerQuery}
+                onChangeText={setPickerQuery}
+                placeholder={
+                  activeTab === "projects"
+                    ? t("Search projects, paths, or tags", "搜索项目、路径或技术栈")
+                    : activeTab === "bots"
+                      ? t("Search Bots by name or role", "搜索 Bot 名称或角色")
+                      : activeTab === "computers"
+                        ? t("Search connected remote computers", "搜索已连接的远程电脑")
+                        : t("Search schedules or cron", "搜索定时任务或 Cron")
+                }
+                accessibilityLabel={t("Search mentions", "搜索可提及对象")}
+                clearAccessibilityLabel={t("Clear search", "清空搜索")}
               />
+            </View>
 
-              <View className="gap-3 px-4 pb-3">
-                <SegmentedControl<MentionPickerTab>
-                  variant="card"
-                  selected={activeTab}
-                  onSelect={(tab) => {
-                    void Haptics.selectionAsync();
-                    setActiveTab(tab);
-                  }}
-                  options={[
-                    { value: "projects", label: t("Projects", "项目") },
-                    { value: "bots", label: t("Bots", "Bot") },
-                    { value: "computers", label: t("Computers", "远程电脑") },
-                    { value: "schedules", label: t("Schedules", "定时") },
-                  ]}
-                />
-
-                <View className="flex-row items-center">
-                  <SearchField
-                    autoFocus={false}
-                    inputRef={searchInputRef}
-                    value={pickerQuery}
-                    onChangeText={setPickerQuery}
-                    placeholder={
-                      activeTab === "projects"
-                        ? t("Search projects, paths, or tags", "搜索项目、路径或技术栈")
-                        : activeTab === "bots"
-                          ? t("Search Bots by name or role", "搜索 Bot 名称或角色")
-                          : activeTab === "computers"
-                            ? t("Search connected remote computers", "搜索已连接的远程电脑")
-                            : t("Search schedules or cron", "搜索定时任务或 Cron")
-                    }
-                    accessibilityLabel={t("Search mentions", "搜索可提及对象")}
-                    clearAccessibilityLabel={t("Clear search", "清空搜索")}
-                  />
-                </View>
-
-                {activeTab === "projects" && hasAnyProjects ? (
-                  <View className="flex-row items-center justify-between">
-                    <Text textRole="caption" className="text-foreground-muted">
-                      {selectedProjectNames.length > 0
-                        ? t("{count} selected", "已选 {count} 个项目").replace(
-                            "{count}",
-                            String(selectedProjectNames.length),
-                          )
-                        : t("Tap projects to attach @mentions", "点击项目即可附带 @项目")}
-                    </Text>
-                    <View className="flex-row items-center gap-2">
-                      {partitionedManaged.length > 0 ? (
-                        <ActionPillButton
-                          tone="secondary"
-                          label={t("Select managed", "全选管辖项目")}
-                          onPress={handleSelectAllManaged}
-                        />
-                      ) : null}
-                      {selectedProjectNames.length > 0 ? (
-                        <ActionPillButton
-                          tone="secondary"
-                          label={t("Clear", "清空")}
-                          onPress={handleClearProjects}
-                        />
-                      ) : null}
-                    </View>
-                  </View>
-                ) : null}
-              </View>
-
-              <ScrollView
-                className="flex-1"
-                keyboardShouldPersistTaps="handled"
-                contentContainerClassName="gap-2.5 px-4 pb-8 pt-1"
-              >
-                {activeTab === "projects" ? (
-                  filteredManagedProjects.length === 0 && filteredUnmanagedProjects.length === 0 ? (
-                    <EmptyState
-                      title={t("No matching projects", "未找到匹配项目")}
-                      detail={t(
-                        "Try a different search keyword or sync workspace projects.",
-                        "请尝试其他搜索关键词或先同步工作区项目。",
-                      )}
+            {activeTab === "projects" && hasAnyProjects ? (
+              <View className="flex-row items-center justify-between">
+                <Text textRole="caption" className="text-foreground-muted">
+                  {selectedProjectNames.length > 0
+                    ? t("{count} selected", "已选 {count} 个项目").replace(
+                        "{count}",
+                        String(selectedProjectNames.length),
+                      )
+                    : t("Tap projects to attach @mentions", "点击项目即可附带 @项目")}
+                </Text>
+                <View className="flex-row items-center gap-2">
+                  {partitionedManaged.length > 0 ? (
+                    <ActionPillButton
+                      tone="secondary"
+                      label={t("Select managed", "全选管辖项目")}
+                      onPress={handleSelectAllManaged}
                     />
-                  ) : (
+                  ) : null}
+                  {selectedProjectNames.length > 0 ? (
+                    <ActionPillButton
+                      tone="secondary"
+                      label={t("Clear", "清空")}
+                      onPress={handleClearProjects}
+                    />
+                  ) : null}
+                </View>
+              </View>
+            ) : null}
+          </View>
+
+          <ScrollView
+            className="flex-1"
+            keyboardShouldPersistTaps="handled"
+            contentContainerClassName="gap-2.5 px-4 pb-8 pt-1"
+          >
+            {activeTab === "projects" ? (
+              filteredManagedProjects.length === 0 && filteredUnmanagedProjects.length === 0 ? (
+                <EmptyState
+                  title={t("No matching projects", "未找到匹配项目")}
+                  detail={t(
+                    "Try a different search keyword or sync workspace projects.",
+                    "请尝试其他搜索关键词或先同步工作区项目。",
+                  )}
+                />
+              ) : (
+                <>
+                  {filteredManagedProjects.map((project) => {
+                    const meta = resolveWorkspaceProjectMeta(project);
+                    return (
+                      <PickerProjectRow
+                        key={project.id}
+                        environmentId={environmentId}
+                        project={project}
+                        workspaceRoot={meta?.workspaceRoot}
+                        faviconPath={meta?.faviconPath}
+                        projectIcon={meta?.projectIcon}
+                        managed
+                        selected={selectedNameKeys.has(project.name.trim().toLowerCase())}
+                        onToggle={() => onToggleProject(project.name)}
+                      />
+                    );
+                  })}
+
+                  {filteredUnmanagedProjects.length > 0 ? (
                     <>
-                      {filteredManagedProjects.map((project) => {
+                      <Text textRole="caption" className="pt-2 font-t3-bold text-foreground-muted">
+                        {t("Other Workspace Projects", "其他工作区项目")}
+                      </Text>
+                      {filteredUnmanagedProjects.map((project) => {
                         const meta = resolveWorkspaceProjectMeta(project);
                         return (
                           <PickerProjectRow
                             key={project.id}
-                            environmentId={props.environmentId}
+                            environmentId={environmentId}
                             project={project}
                             workspaceRoot={meta?.workspaceRoot}
                             faviconPath={meta?.faviconPath}
                             projectIcon={meta?.projectIcon}
-                            managed
+                            managed={false}
                             selected={selectedNameKeys.has(project.name.trim().toLowerCase())}
-                            onToggle={() => handleToggleProject(project.name)}
+                            onToggle={() => onToggleProject(project.name)}
                           />
                         );
                       })}
-
-                      {filteredUnmanagedProjects.length > 0 ? (
-                        <>
-                          <Text
-                            textRole="caption"
-                            className="pt-2 font-t3-bold text-foreground-muted"
-                          >
-                            {t("Other Workspace Projects", "其他工作区项目")}
-                          </Text>
-                          {filteredUnmanagedProjects.map((project) => {
-                            const meta = resolveWorkspaceProjectMeta(project);
-                            return (
-                              <PickerProjectRow
-                                key={project.id}
-                                environmentId={props.environmentId}
-                                project={project}
-                                workspaceRoot={meta?.workspaceRoot}
-                                faviconPath={meta?.faviconPath}
-                                projectIcon={meta?.projectIcon}
-                                managed={false}
-                                selected={selectedNameKeys.has(project.name.trim().toLowerCase())}
-                                onToggle={() => handleToggleProject(project.name)}
-                              />
-                            );
-                          })}
-                        </>
-                      ) : null}
                     </>
-                  )
-                ) : activeTab === "bots" ? (
-                  filteredBots.length === 0 ? (
-                    <EmptyState
-                      title={t("No collaborator Bots found", "暂无匹配的协作 Bot")}
-                      detail={t(
-                        "Other enabled Bots on this host will appear here for @mentioning.",
-                        "当前主机中已启用的其他 Bot 将显示在这里，点击即可在对话中 @ 协作。",
-                      )}
-                    />
-                  ) : (
-                    filteredBots.map((bot) => (
-                      <PickerBotRow
-                        key={bot.id}
-                        bot={bot}
-                        mentioned={hasInlineMention(draft.text, bot.name)}
-                        onSelect={() => handleSelectInlineMention(bot.name)}
-                      />
-                    ))
-                  )
-                ) : activeTab === "computers" ? (
-                  filteredRemoteComputers.length === 0 ? (
-                    <EmptyState
-                      title={t("No remote computers found", "暂无已连接的远程电脑")}
-                      detail={t(
-                        "Connect another computer in Settings to @mention it here.",
-                        "在设置中添加并连接其他电脑后，可在此快速 @ 远程电脑。",
-                      )}
-                    />
-                  ) : (
-                    filteredRemoteComputers.map((computer) => {
-                      const record = environmentComposerContext(
-                        computer.environmentId,
-                        computer.label,
-                      );
-                      const attached = (draft.context?.records ?? []).some(
-                        (entry) => entry.contextId === record.contextId,
-                      );
-                      return (
-                        <Pressable
-                          key={computer.environmentId}
-                          accessibilityRole="button"
-                          accessibilityLabel={`@${computer.label}`}
-                          onPress={() => handleSelectRemoteComputer(computer)}
-                          className={cn(
-                            "flex-row items-center gap-3 rounded-2xl border p-3.5 active:opacity-80",
-                            attached
-                              ? "border-primary bg-primary/10"
-                              : "border-border-subtle bg-grouped-card",
-                          )}
-                        >
-                          <SymbolView
-                            name={ENVIRONMENT_MACHINE_SYMBOLS[computer.machine]}
-                            size={18}
-                            tintColorClassName={
-                              attached ? "accent-primary-text" : "accent-icon-muted"
-                            }
-                          />
-                          <View className="min-w-0 flex-1 gap-0.5">
-                            <Text
-                              textRole="footnote"
-                              numberOfLines={1}
-                              className="font-t3-bold text-foreground"
-                            >
-                              {computer.label}
-                            </Text>
-                            <Text
-                              textRole="caption"
-                              numberOfLines={1}
-                              className="text-foreground-muted"
-                            >
-                              {t("Remote computer", "远程电脑")}
-                            </Text>
-                          </View>
-                          {attached ? (
-                            <StatusPill
-                              label={t("Added", "已附带")}
-                              pillClassName="bg-primary/15"
-                              textClassName="text-primary-text"
-                            />
-                          ) : null}
-                        </Pressable>
-                      );
-                    })
-                  )
-                ) : filteredSchedules.owned.length === 0 && filteredSchedules.other.length === 0 ? (
-                  <EmptyState
-                    title={t("No matching schedules", "暂无匹配的定时任务")}
-                    detail={t(
-                      "Schedules configured for your Bots can be referenced directly via @ScheduleName.",
-                      "为 Bot 配置的定时任务会显示在这里，点击即可插入 @定时任务名称。",
-                    )}
+                  ) : null}
+                </>
+              )
+            ) : activeTab === "bots" ? (
+              filteredBots.length === 0 ? (
+                <EmptyState
+                  title={t("No collaborator Bots found", "暂无匹配的协作 Bot")}
+                  detail={t(
+                    "Other enabled Bots on this host will appear here for @mentioning.",
+                    "当前主机中已启用的其他 Bot 将显示在这里，点击即可在对话中 @ 协作。",
+                  )}
+                />
+              ) : (
+                filteredBots.map((bot) => (
+                  <PickerBotRow
+                    key={bot.id}
+                    bot={bot}
+                    mentioned={hasInlineMention(draft.text, bot.name)}
+                    onSelect={() => handleSelectInlineMention(bot.name)}
                   />
-                ) : (
+                ))
+              )
+            ) : activeTab === "computers" ? (
+              filteredRemoteComputers.length === 0 ? (
+                <EmptyState
+                  title={t("No remote computers found", "暂无已连接的远程电脑")}
+                  detail={t(
+                    "Connect another computer in Settings to @mention it here.",
+                    "在设置中添加并连接其他电脑后，可在此快速 @ 远程电脑。",
+                  )}
+                />
+              ) : (
+                filteredRemoteComputers.map((computer) => {
+                  const record = environmentComposerContext(computer.environmentId, computer.label);
+                  const attached = (draft.context?.records ?? []).some(
+                    (entry) => entry.contextId === record.contextId,
+                  );
+                  return (
+                    <Pressable
+                      key={computer.environmentId}
+                      accessibilityRole="button"
+                      accessibilityLabel={`@${computer.label}`}
+                      onPress={() => handleSelectRemoteComputer(computer)}
+                      className={cn(
+                        "flex-row items-center gap-3 rounded-2xl border p-3.5 active:opacity-80",
+                        attached
+                          ? "border-primary bg-primary/10"
+                          : "border-border-subtle bg-grouped-card",
+                      )}
+                    >
+                      <SymbolView
+                        name={ENVIRONMENT_MACHINE_SYMBOLS[computer.machine]}
+                        size={18}
+                        tintColorClassName={attached ? "accent-primary-text" : "accent-icon-muted"}
+                      />
+                      <View className="min-w-0 flex-1 gap-0.5">
+                        <Text
+                          textRole="footnote"
+                          numberOfLines={1}
+                          className="font-t3-bold text-foreground"
+                        >
+                          {computer.label}
+                        </Text>
+                        <Text
+                          textRole="caption"
+                          numberOfLines={1}
+                          className="text-foreground-muted"
+                        >
+                          {t("Remote computer", "远程电脑")}
+                        </Text>
+                      </View>
+                      {attached ? (
+                        <StatusPill
+                          label={t("Added", "已附带")}
+                          pillClassName="bg-primary/15"
+                          textClassName="text-primary-text"
+                        />
+                      ) : null}
+                    </Pressable>
+                  );
+                })
+              )
+            ) : filteredSchedules.owned.length === 0 && filteredSchedules.other.length === 0 ? (
+              <EmptyState
+                title={t("No matching schedules", "暂无匹配的定时任务")}
+                detail={t(
+                  "Schedules configured for your Bots can be referenced directly via @ScheduleName.",
+                  "为 Bot 配置的定时任务会显示在这里，点击即可插入 @定时任务名称。",
+                )}
+              />
+            ) : (
+              <>
+                {filteredSchedules.owned.map((schedule) => (
+                  <PickerScheduleRow
+                    key={schedule.id}
+                    schedule={schedule}
+                    owned
+                    mentioned={hasInlineMention(draft.text, schedule.name)}
+                    onSelect={() => handleSelectInlineMention(schedule.name)}
+                  />
+                ))}
+                {filteredSchedules.other.length > 0 ? (
                   <>
-                    {filteredSchedules.owned.map((schedule) => (
+                    <Text textRole="caption" className="pt-2 font-t3-bold text-foreground-muted">
+                      {t("Other Bot Schedules", "其他 Bot 定时任务")}
+                    </Text>
+                    {filteredSchedules.other.map((schedule) => (
                       <PickerScheduleRow
                         key={schedule.id}
                         schedule={schedule}
-                        owned
+                        owned={false}
                         mentioned={hasInlineMention(draft.text, schedule.name)}
                         onSelect={() => handleSelectInlineMention(schedule.name)}
                       />
                     ))}
-                    {filteredSchedules.other.length > 0 ? (
-                      <>
-                        <Text
-                          textRole="caption"
-                          className="pt-2 font-t3-bold text-foreground-muted"
-                        >
-                          {t("Other Bot Schedules", "其他 Bot 定时任务")}
-                        </Text>
-                        {filteredSchedules.other.map((schedule) => (
-                          <PickerScheduleRow
-                            key={schedule.id}
-                            schedule={schedule}
-                            owned={false}
-                            mentioned={hasInlineMention(draft.text, schedule.name)}
-                            onSelect={() => handleSelectInlineMention(schedule.name)}
-                          />
-                        ))}
-                      </>
-                    ) : null}
                   </>
-                )}
-              </ScrollView>
-            </SafeAreaView>
-          </View>
-        </SafeAreaProvider>
-      </Modal>
-    </View>
+                ) : null}
+              </>
+            )}
+          </ScrollView>
+        </SafeAreaView>
+      </View>
+    </SafeAreaProvider>
   );
 }

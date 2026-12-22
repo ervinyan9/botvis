@@ -92,6 +92,7 @@ export interface BuildMobileAllBotSessionsModelInput {
     | Readonly<Record<string, CachedThreadMessagePreview | string | null>>
     | undefined;
   readonly localBotReadState?: Readonly<Record<string, BotLocalReadOverride>> | undefined;
+  readonly silentConversationIds?: ReadonlySet<string> | undefined;
   readonly searchQuery?: string | undefined;
   readonly unreadOnly?: boolean | undefined;
   readonly nowMs?: number | undefined;
@@ -631,6 +632,7 @@ export function buildMobileAllBotSessionsModel(
     livePreviewByThreadKey,
     cachedMessagePreviewByThreadKey,
     localBotReadState,
+    silentConversationIds,
     searchQuery = "",
     unreadOnly = false,
     readLimit = MOBILE_ALL_SESSIONS_READ_LIMIT,
@@ -655,7 +657,12 @@ export function buildMobileAllBotSessionsModel(
   const keptRunKeys = new Set<string>();
   const supersededScheduleConvIds = new Set<string>();
   const supersededScheduleThreadKeys = new Set<string>();
-  const skippedScheduleConvIds = new Set<string>();
+  const skippedScheduleConvIds = new Set<string>(silentConversationIds ?? []);
+  for (const conv of conversations) {
+    if (conv.silent === true) {
+      skippedScheduleConvIds.add(conv.id);
+    }
+  }
 
   for (const run of scheduleRuns) {
     if (environmentId !== null && run.environmentId !== environmentId) continue;
@@ -666,6 +673,10 @@ export function buildMobileAllBotSessionsModel(
       if (run.threadId) supersededScheduleThreadKeys.add(`${run.environmentId}:${run.threadId}`);
       continue;
     }
+    // Fresh non-silent schedule runs (report / failure / approval / input) override stale conversation flags.
+    if (run.conversationId) skippedScheduleConvIds.delete(run.conversationId);
+    if (run.rootTaskId) skippedScheduleConvIds.delete(`conv_sched_${run.rootTaskId}`);
+    if (run.occurrenceId) skippedScheduleConvIds.delete(`conv_sched_occ_${run.occurrenceId}`);
     if (
       run.status === "running" ||
       run.status === "pending" ||
@@ -796,6 +807,7 @@ export function buildMobileAllBotSessionsModel(
   const hasLiveStatusByBotId = new Map<string, Set<BotRowStatusKind>>();
   for (const [convId, entry] of bestThreadByConvId) {
     if (entry.status === "idle") continue;
+    if (entry.status !== "attention" && skippedScheduleConvIds.has(convId)) continue;
     const conv = convById.get(convId);
     if (!conv?.botId) continue;
     let statuses = hasLiveStatusByBotId.get(conv.botId);
@@ -852,12 +864,20 @@ export function buildMobileAllBotSessionsModel(
     const matchedThread = bestThreadByConvId.get(conv.id) ?? null;
     const thread = matchedThread?.thread ?? null;
     const threadKey = thread ? `${thread.environmentId}:${thread.id}` : null;
+    const matchedRun =
+      runByConvId.get(conv.id) ?? (threadKey ? runByThreadKey.get(threadKey) : null) ?? null;
+    const runLiveActive =
+      matchedRun !== null &&
+      (matchedRun.status === "running" ||
+        matchedRun.status === "pending" ||
+        matchedRun.needsApproval ||
+        matchedRun.needsInput);
     const threadLiveActive =
-      matchedThread?.status === "running" ||
-      matchedThread?.status === "waiting" ||
-      matchedThread?.status === "attention";
+      matchedThread?.status === "attention" ||
+      (!skippedScheduleConvIds.has(conv.id) &&
+        (matchedThread?.status === "running" || matchedThread?.status === "waiting"));
 
-    if (!threadLiveActive) {
+    if (!threadLiveActive && !runLiveActive) {
       if (skippedScheduleConvIds.has(conv.id) || supersededScheduleConvIds.has(conv.id)) {
         continue;
       }
@@ -870,8 +890,6 @@ export function buildMobileAllBotSessionsModel(
       }
     }
 
-    const matchedRun =
-      runByConvId.get(conv.id) ?? (threadKey ? runByThreadKey.get(threadKey) : null) ?? null;
     if (matchedRun) {
       consumedRunKeys.add(matchedRun.key);
     }

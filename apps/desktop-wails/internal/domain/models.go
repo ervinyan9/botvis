@@ -306,6 +306,7 @@ type Conversation struct {
 	ArchivedAt       *string `json:"archivedAt,omitempty"`
 	CompactedAt      *string `json:"compactedAt,omitempty"`
 	CompactedSummary *string `json:"compactedSummary,omitempty"`
+	Silent           bool    `json:"silent,omitempty"`
 	CreatedAt        string  `json:"createdAt"`
 	UpdatedAt        string  `json:"updatedAt"`
 }

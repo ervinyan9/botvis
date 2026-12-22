@@ -3,6 +3,7 @@ import {
   ArrowRightIcon,
   CalendarClockIcon,
   ChartNoAxesColumnIcon,
+  FolderArchiveIcon,
   NetworkIcon,
   SettingsIcon,
 } from "lucide-react";
@@ -58,6 +59,7 @@ import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { APP_BASE_NAME } from "~/branding";
 import { observeResize } from "~/lib/observeResize";
 import { hasBotvisFeature, ProductSidebarFooterNavigation } from "~/product/ProductSlots";
+import { useSidebarAssetHubEnabled } from "~/sidebarViewMode/sidebarViewMode";
 import { SidebarViewModeToggle } from "~/sidebarViewMode/SidebarViewModeToggle";
 import {
   observeSidebarFooterHeight,
@@ -323,6 +325,13 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     void navigate({ to: "/settings/usage" });
   };
 
+  const assetHubEnabled = useSidebarAssetHubEnabled();
+
+  const handleAssetHubClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/$", params: { _splat: "asset-hub" } });
+  };
+
   const handleOntologyClick = () => {
     closeMobileSidebar();
     void navigate({ to: "/$", params: { _splat: "ontology" } });
@@ -340,6 +349,22 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
 
   const renderBotvisMoreMenuHeader = (close: () => void) => (
     <div className="mb-2 flex flex-col gap-0.5 border-b border-foreground/7 pb-2">
+      {assetHubEnabled ? (
+        <button
+          type="button"
+          data-track="sidebar.more.asset_hub"
+          onClick={() => {
+            close();
+            handleAssetHubClick();
+          }}
+          className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs font-medium text-foreground transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <FolderArchiveIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+          <span className="truncate">
+            <T>Asset Hub</T>
+          </span>
+        </button>
+      ) : null}
       <button
         type="button"
         data-track="sidebar.more.ontology"

@@ -304,4 +304,30 @@ describe("tabStatus.logic", () => {
     });
     expect(counts).toEqual({ running: 1, pendingApproval: 0, unread: 0 });
   });
+
+  it("ignores silent scheduled conversation completions in Bots tab unread badge count", () => {
+    const counts = computeBotsTabStatusCounts({
+      environmentId: "env-1" as EnvironmentId,
+      bots: [
+        makeBot({
+          id: "bot-1",
+          lastReadAt: "2026-04-02T09:00:00.000Z",
+          lastCompletedAt: "2026-04-02T08:00:00.000Z",
+          hasUnreadCompletion: false,
+        }),
+      ],
+      conversations: [{ id: "conv_sched_silent_1", botId: "bot-1", title: "巡检", silent: true }],
+      threads: [
+        makeThread({
+          id: "botvis:conv:conv_sched_silent_1" as ThreadId,
+          latestRun: {
+            status: "completed",
+            completedAt: "2026-04-02T10:00:00.000Z",
+          } as EnvironmentThreadShell["latestRun"],
+        }),
+      ],
+      localReadState: {},
+    });
+    expect(counts).toEqual({ running: 0, pendingApproval: 0, unread: 0 });
+  });
 });

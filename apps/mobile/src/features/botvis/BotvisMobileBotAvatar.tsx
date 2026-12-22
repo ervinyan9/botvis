@@ -80,7 +80,7 @@ interface BotColorSpec {
   readonly darkBody: boolean;
 }
 
-const BOT_SHAPES: ReadonlyArray<BotShapeSpec> = [
+export const BOT_MOBILE_SHAPES: ReadonlyArray<BotShapeSpec> = [
   {
     id: "drop",
     centerY: 70,
@@ -155,7 +155,7 @@ const BOT_SHAPES: ReadonlyArray<BotShapeSpec> = [
   },
 ];
 
-const BOT_COLORS: ReadonlyArray<BotColorSpec> = [
+export const BOT_MOBILE_COLORS: ReadonlyArray<BotColorSpec> = [
   { id: "gray", fill: "#A1AAB8", shade: "#7E8898", darkBody: false },
   { id: "blue", fill: "#389BFF", shade: "#1878F0", darkBody: false },
   { id: "orange", fill: "#FF8424", shade: "#EB5E00", darkBody: false },
@@ -170,13 +170,13 @@ const BOT_COLORS: ReadonlyArray<BotColorSpec> = [
   { id: "navy", fill: "#4667B0", shade: "#2F4A8A", darkBody: true },
 ];
 
-const SHAPE_IDS = new Set<string>(BOT_SHAPES.map((item) => item.id));
-const COLOR_IDS = new Set<string>(BOT_COLORS.map((item) => item.id));
+const SHAPE_IDS = new Set<string>(BOT_MOBILE_SHAPES.map((item) => item.id));
+const COLOR_IDS = new Set<string>(BOT_MOBILE_COLORS.map((item) => item.id));
 const SHAPE_BY_ID = new Map<BotMobileShape, BotShapeSpec>(
-  BOT_SHAPES.map((item) => [item.id, item]),
+  BOT_MOBILE_SHAPES.map((item) => [item.id, item]),
 );
 const COLOR_BY_ID = new Map<BotMobileColor, BotColorSpec>(
-  BOT_COLORS.map((item) => [item.id, item]),
+  BOT_MOBILE_COLORS.map((item) => [item.id, item]),
 );
 
 const DEFAULT_SHAPE: BotMobileShape = "cloud";
@@ -184,6 +184,23 @@ const DEFAULT_COLOR: BotMobileColor = "red";
 const BRAND_BODY_CENTER_Y = 74;
 
 export const BOTVIS_BRAND_AVATAR = "brand:botvis" as const;
+
+export function encodeBotMobileAvatar(shape: BotMobileShape, color: BotMobileColor): string {
+  return `${shape}:${color}`;
+}
+
+export function getDefaultNewBotMobileAvatar(): BotMobileAppearance {
+  return { shape: DEFAULT_SHAPE, color: DEFAULT_COLOR };
+}
+
+export function getRandomBotMobileAvatar(random: () => number = Math.random): BotMobileAppearance {
+  const shapeIndex = Math.floor(random() * BOT_MOBILE_SHAPES.length) % BOT_MOBILE_SHAPES.length;
+  const colorIndex = Math.floor(random() * BOT_MOBILE_COLORS.length) % BOT_MOBILE_COLORS.length;
+  return {
+    shape: BOT_MOBILE_SHAPES[shapeIndex]?.id ?? DEFAULT_SHAPE,
+    color: BOT_MOBILE_COLORS[colorIndex]?.id ?? DEFAULT_COLOR,
+  };
+}
 
 export function isBotvisBrandAvatar(avatar: string | null | undefined, seed: string): boolean {
   if (avatar === BOTVIS_BRAND_AVATAR) return true;
@@ -217,8 +234,8 @@ export function resolveBotAppearance(
   }
 
   const h = hashString(seed || "bot");
-  const shape = BOT_SHAPES[h % BOT_SHAPES.length]?.id ?? DEFAULT_SHAPE;
-  const color = BOT_COLORS[(h >>> 3) % BOT_COLORS.length]?.id ?? DEFAULT_COLOR;
+  const shape = BOT_MOBILE_SHAPES[h % BOT_MOBILE_SHAPES.length]?.id ?? DEFAULT_SHAPE;
+  const color = BOT_MOBILE_COLORS[(h >>> 3) % BOT_MOBILE_COLORS.length]?.id ?? DEFAULT_COLOR;
   return { shape, color };
 }
 
@@ -818,8 +835,8 @@ function ConfigurableMobileBotCharacter(props: {
 }) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const id = `mb-cfg-${uid}`;
-  const shape = SHAPE_BY_ID.get(props.appearance.shape) ?? BOT_SHAPES[4]!;
-  const color = COLOR_BY_ID.get(props.appearance.color) ?? BOT_COLORS[4]!;
+  const shape = SHAPE_BY_ID.get(props.appearance.shape) ?? BOT_MOBILE_SHAPES[4]!;
+  const color = COLOR_BY_ID.get(props.appearance.color) ?? BOT_MOBILE_COLORS[4]!;
   const pixels = Number.isFinite(props.size) ? Math.max(20, props.size) : 44;
   const framesBody = pixels < 40 && props.state !== "limited";
   const viewBoxY = framesBody ? shape.centerY - 64 : 0;

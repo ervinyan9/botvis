@@ -6,6 +6,7 @@ import {
   defineExperimentalServerFeature,
   eraseExperimentalServerLayer,
   forkParked,
+  registerToolSearchFilter,
   ServerSettingsService,
   ThreadManagementService,
 } from "../../../apps/server/src/extensionApi.ts";
@@ -33,6 +34,11 @@ const BotvisTurnContextFeatureLive = BotvisTurnContextLive.pipe(
 const BotvisHostThreadWatcherLive = Layer.effectDiscard(
   Effect.gen(function* () {
     const cp = yield* BotvisControlPlaneService;
+    yield* registerToolSearchFilter((toolName) =>
+      Effect.sync(() =>
+        toolName.startsWith("botvis_asset_hub_") ? cp.assetHub.isEnabled() : true,
+      ),
+    );
     const schedules = yield* Effect.serviceOption(ScheduledTaskService);
     if (schedules._tag === "Some" && schedules.value.registerBotWebhooks) {
       const context = yield* Effect.context<never>();

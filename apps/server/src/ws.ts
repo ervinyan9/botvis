@@ -192,8 +192,15 @@ import * as AcpRegistryRuntimeCoordinator from "@t3tools/provider-acp-registry/s
 import * as ProviderMaintenanceRunner from "./provider/providerMaintenanceRunner.ts";
 import * as ProviderAuthService from "./provider/ProviderAuthService.ts";
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
+import { FetchHttpClient } from "effect/http";
 import { discoverLocalProviderAccounts } from "./provider/LocalProviderAccountDiscovery.ts";
 import { importCodexAccounts } from "./provider/CodexAccountImportService.ts";
+import {
+  cancelGetTokenConnect,
+  importGetTokenProviders,
+  pollGetTokenConnect,
+  startGetTokenConnect,
+} from "./provider/GetTokenConnectService.ts";
 import { discoverExternalProjects } from "./project/ExternalProjectDiscovery.ts";
 import { pickProjectDirectory } from "./project/ProjectDirectoryPicker.ts";
 import { scanProjectDirectory } from "./project/ProjectDirectoryScanner.ts";
@@ -2911,6 +2918,35 @@ export const layerWsRpc = (
               yield* providerRegistry.refreshInstance(instanceId).pipe(Effect.ignore);
             }
             return result;
+          }),
+        [WS_METHODS.providerGetTokenConnectStart]:
+          /* Request instrumentation already owns the span; keep this handler thin. */
+          Effect.fnUntraced(function* (input) {
+            return yield* startGetTokenConnect(input).pipe(Effect.provide(FetchHttpClient.layer));
+          }),
+        [WS_METHODS.providerGetTokenConnectPoll]:
+          /* Request instrumentation already owns the span; keep this handler thin. */
+          Effect.fnUntraced(function* (input) {
+            return yield* pollGetTokenConnect(input).pipe(Effect.provide(FetchHttpClient.layer));
+          }),
+        [WS_METHODS.providerGetTokenConnectImport]:
+          /* Request instrumentation already owns the span; keep this handler thin. */
+          Effect.fnUntraced(function* (input) {
+            const result = yield* importGetTokenProviders(input, { serverSettings }).pipe(
+              Effect.provide(FetchHttpClient.layer),
+            );
+            const createdIds = [result.codexInstanceId, result.claudeInstanceId].filter(
+              (id): id is NonNullable<typeof id> => id !== undefined,
+            );
+            for (const instanceId of createdIds) {
+              yield* providerRegistry.refreshInstance(instanceId).pipe(Effect.ignore);
+            }
+            return result;
+          }),
+        [WS_METHODS.providerGetTokenConnectCancel]:
+          /* Request instrumentation already owns the span; keep this handler thin. */
+          Effect.fnUntraced(function* (input) {
+            return yield* cancelGetTokenConnect(input);
           }),
         [WS_METHODS.serverUpdateServer]: (input) => serverSelfUpdate.update(input),
         [WS_METHODS.serverGetNpmRelease]: (input) => npmRelease.get(input),

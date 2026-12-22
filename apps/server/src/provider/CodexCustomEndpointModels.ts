@@ -1,4 +1,8 @@
-import type { ModelCapabilities, ServerProviderModel } from "@t3tools/contracts";
+import type {
+  CustomEndpointModelFilter,
+  ModelCapabilities,
+  ServerProviderModel,
+} from "@t3tools/contracts";
 import { formatCodexModelName, formatModelSlugName } from "@t3tools/shared/model";
 import type * as CodexSchema from "effect-codex-app-server/schema";
 import * as Duration from "effect/Duration";
@@ -8,6 +12,12 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { HttpClient, HttpClientRequest } from "effect/http";
+
+import {
+  matchesCustomEndpointModelFilter,
+  parseGetTokenModelChannelsPayload,
+  resolveGetTokenModelChannelsUrl,
+} from "./GetTokenModelCatalog.ts";
 
 const CODEX_CUSTOM_ENDPOINT_MODELS_TIMEOUT_MS = 5_000;
 
@@ -369,12 +379,57 @@ const resolveCustomEndpointHeaders = Effect.fn("resolveCustomEndpointHeaders")(f
   return headers;
 });
 
+function filterCodexDiscoveredModels(
+  models: ReadonlyArray<ServerProviderModel> | undefined,
+  modelFilter: CustomEndpointModelFilter | undefined,
+): ReadonlyArray<ServerProviderModel> | undefined {
+  if (!models) return undefined;
+  if (!modelFilter || modelFilter === "all") return models;
+  const filtered = models.filter((model) =>
+    matchesCustomEndpointModelFilter(model.slug, modelFilter),
+  );
+  return filtered.length > 0 ? filtered : undefined;
+}
+
+function parseCodexGetTokenModelChannelsResponse(
+  payload: unknown,
+  nativeModels: ReadonlyArray<ServerProviderModel>,
+  modelFilter: CustomEndpointModelFilter | undefined,
+): ReadonlyArray<ServerProviderModel> | undefined {
+  const parsed = parseGetTokenModelChannelsPayload(payload);
+  if (!parsed) return undefined;
+  const nativeBySlug = new Map(
+    nativeModels.map((model) => [model.slug.toLowerCase(), model] as const),
+  );
+  const fallbackCapabilities =
+    nativeModels.find((model) => model.capabilities)?.capabilities ?? null;
+
+  const models: ServerProviderModel[] = [];
+  for (const item of parsed) {
+    if (!matchesCustomEndpointModelFilter(item.slug, modelFilter, item.platform)) {
+      continue;
+    }
+    const native =
+      nativeBySlug.get(item.slug.toLowerCase()) ?? nativeBySlug.get(item.baseModel.toLowerCase());
+    models.push({
+      slug: item.slug,
+      name: item.isDefaultChannel ? (native?.name ?? item.name) : item.name,
+      isCustom: false,
+      ...(item.isDefaultChannel && native?.isDefault ? { isDefault: true } : {}),
+      capabilities: native?.capabilities ?? fallbackCapabilities,
+    });
+  }
+  return models.length > 0 ? models : undefined;
+}
+
 export const discoverCodexCustomEndpointModels = Effect.fn("discoverCodexCustomEndpointModels")(
   function* (input: {
     readonly config: unknown;
     readonly codexHome?: string | undefined;
     readonly environment?: NodeJS.ProcessEnv | undefined;
     readonly fallbackBaseUrl?: string | undefined;
+    readonly modelFilter?: CustomEndpointModelFilter | undefined;
+    readonly relayProvider?: string | undefined;
     readonly nativeModels: ReadonlyArray<ServerProviderModel>;
     readonly mapCapabilities: MapCodexCapabilities;
     readonly timeoutMs?: number;
@@ -409,7 +464,43 @@ export const discoverCodexCustomEndpointModels = Effect.fn("discoverCodexCustomE
       environment: input.environment,
     });
 
+    const isGetTokenRelay = input.relayProvider?.trim().toLowerCase() === "gettoken";
+    const getTokenChannelsUrl = isGetTokenRelay
+      ? resolveGetTokenModelChannelsUrl(input.fallbackBaseUrl ?? endpoint.urls[0])
+      : undefined;
+
     const fetchModels = Effect.gen(function* () {
+      if (getTokenChannelsUrl) {
+        let request = HttpClientRequest.get(getTokenChannelsUrl);
+        for (const [key, value] of Object.entries(headers)) {
+          request = HttpClientRequest.setHeader(request, key, value);
+        }
+        const channelModels = yield* http.execute(request).pipe(
+          Effect.flatMap((response) =>
+            response.status === 200
+              ? response.json.pipe(
+                  Effect.map((payload) =>
+                    parseCodexGetTokenModelChannelsResponse(
+                      payload,
+                      input.nativeModels,
+                      input.modelFilter,
+                    ),
+                  ),
+                )
+              : Effect.undefined,
+          ),
+          Effect.catch((cause) =>
+            Effect.logDebug("Codex GetToken model-channels discovery failed.", {
+              url: getTokenChannelsUrl,
+              cause,
+            }).pipe(Effect.as(undefined)),
+          ),
+        );
+        if (channelModels && channelModels.length > 0) {
+          return channelModels;
+        }
+      }
+
       for (const url of endpoint.urls) {
         let request = HttpClientRequest.get(url);
         for (const [key, value] of Object.entries(headers)) {
@@ -421,10 +512,13 @@ export const discoverCodexCustomEndpointModels = Effect.fn("discoverCodexCustomE
             response.status === 200
               ? response.json.pipe(
                   Effect.map((payload) =>
-                    parseCodexCustomEndpointModelsResponse(
-                      payload,
-                      input.nativeModels,
-                      input.mapCapabilities,
+                    filterCodexDiscoveredModels(
+                      parseCodexCustomEndpointModelsResponse(
+                        payload,
+                        input.nativeModels,
+                        input.mapCapabilities,
+                      ),
+                      input.modelFilter,
                     ),
                   ),
                 )

@@ -802,4 +802,75 @@ func TestConversationArchiveAndMaintenance(t *testing.T) {
 	}
 }
 
+func TestListConversationsMarksSilentScheduleConversations(t *testing.T) {
+	ctx := context.Background()
+	st := openInboxTestStore(t)
+	now := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
+	svc := NewService(st, WithClock(func() time.Time { return now }))
+
+	botID := "bot-silent-conv-test"
+	if _, err := svc.CreateConversation(ctx, domain.CreateConversationInput{
+		ID:    "conv_sched_task_silent_ok",
+		BotID: &botID,
+		Title: "Silent Check",
+	}); err != nil {
+		t.Fatalf("create silent conv: %v", err)
+	}
+	if _, err := svc.CreateConversation(ctx, domain.CreateConversationInput{
+		ID:    "conv_sched_task_silent_failed",
+		BotID: &botID,
+		Title: "Failed Check",
+	}); err != nil {
+		t.Fatalf("create failed conv: %v", err)
+	}
+	if _, err := svc.CreateConversation(ctx, domain.CreateConversationInput{
+		ID:    "conv-normal",
+		BotID: &botID,
+		Title: "Normal Chat",
+	}); err != nil {
+		t.Fatalf("create normal conv: %v", err)
+	}
+
+	nowISO := now.Format(time.RFC3339Nano)
+	_, err := st.DB().ExecContext(
+		ctx,
+		`INSERT INTO schedules (id, name, prompt_template, cron, timezone, enabled, target_scope, project_scope_mode, filter_tags, target_project_ids, bot_id, notify_policy, concurrency_policy, misfire_policy, max_active_occurrences, created_at, updated_at)
+		 VALUES ('sched_1', 'Silent Probe', 'Check health', '0 * * * *', 'UTC', 1, 'portfolio', 'inherit_bot', '[]', '[]', ?, 'on_report', 'skip', 'run_once', 1, ?, ?)`,
+		botID, nowISO, nowISO,
+	)
+	if err != nil {
+		t.Fatalf("insert schedule: %v", err)
+	}
+	_, err = st.DB().ExecContext(
+		ctx,
+		`INSERT INTO schedule_occurrences (id, schedule_id, bot_id, dedupe_key, root_task_id, resolved_project_ids, context_summary, scheduled_at, started_at, completed_at, status, error, silent)
+		 VALUES
+		   ('occ_silent_ok', 'sched_1', ?, 'k1', 'task_silent_ok', '[]', '', ?, ?, ?, 'completed', NULL, 1),
+		   ('occ_silent_failed', 'sched_1', ?, 'k2', 'task_silent_failed', '[]', '', ?, ?, ?, 'failed', 'boom', 1)`,
+		botID, nowISO, nowISO, nowISO,
+		botID, nowISO, nowISO, nowISO,
+	)
+	if err != nil {
+		t.Fatalf("insert occurrences: %v", err)
+	}
+
+	list, err := svc.ListConversations(ctx, domain.ConversationFilter{BotID: botID})
+	if err != nil {
+		t.Fatalf("ListConversations: %v", err)
+	}
+	byID := map[string]domain.Conversation{}
+	for _, c := range list {
+		byID[c.ID] = c
+	}
+	if !byID["conv_sched_task_silent_ok"].Silent {
+		t.Fatalf("expected silent completed schedule conversation to have Silent=true: %+v", byID["conv_sched_task_silent_ok"])
+	}
+	if byID["conv_sched_task_silent_failed"].Silent {
+		t.Fatalf("expected failed schedule conversation to have Silent=false: %+v", byID["conv_sched_task_silent_failed"])
+	}
+	if byID["conv-normal"].Silent {
+		t.Fatalf("expected regular conversation to have Silent=false: %+v", byID["conv-normal"])
+	}
+}
+
 func strPtr(s string) *string { return &s }

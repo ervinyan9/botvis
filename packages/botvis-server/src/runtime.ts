@@ -118,6 +118,7 @@ import {
   dispatchConversationMessage,
   executeTaskHandoff,
 } from "./runtime-routing.ts";
+import { LocalAssetHubManager } from "./assetHubServer.ts";
 import { BOT_TEMPLATES, DEFAULT_BOT_ID, seedControlPlaneDefaults } from "./seed.ts";
 
 const VALID_QUICK_COMMAND_CATEGORIES = new Set<QuickCommandCategory>([
@@ -148,6 +149,8 @@ export interface BotvisControlPlaneOptions {
   readonly vaultMasterKey?: Buffer | string | undefined;
   readonly now?: (() => Date) | undefined;
   readonly skipSeed?: boolean | undefined;
+  readonly disableAssetHubServer?: boolean | undefined;
+  readonly assetHubPort?: number | undefined;
 }
 
 export class BotvisControlPlane {
@@ -158,6 +161,7 @@ export class BotvisControlPlane {
   readonly memoryHistory: ReturnType<typeof makeMemoryHistory>;
   readonly quickCommandRunner: QuickCommandRunner;
   readonly assetMirror: AssetFileMirror;
+  readonly assetHub: LocalAssetHubManager;
   private readonly stopMemoryMirror: () => void;
   readonly vault: SecretVaultService;
   readonly contextAssembler: BotContextAssembler;
@@ -214,6 +218,17 @@ export class BotvisControlPlane {
     this.store.quickCommands.markStaleRunsStopped();
     this.assetMirror = new AssetFileMirror(this.dataDirLayout);
     this.stopMemoryMirror = this.assetMirror.bindMemoryStore(this.store);
+    this.assetHub = new LocalAssetHubManager({
+      botvisDataDir: this.dataDirLayout.dataDir,
+      disableHttpServer: options.disableAssetHubServer ?? Boolean(process.env.VITEST),
+      initialPort: options.assetHubPort,
+      defaultStorageDir: process.env.VITEST
+        ? NodePath.join(this.dataDirLayout.dataDir, "asset-hub")
+        : undefined,
+      onMutated: (eventName, payload) => {
+        this.publishDomainEvent("system", "asset-hub", eventName, payload ?? {});
+      },
+    });
     this.vault = new SecretVaultService({
       database: this.store.database,
       vaultFilePath,
@@ -2129,6 +2144,7 @@ export class BotvisControlPlane {
   }
 
   close(): void {
+    this.assetHub.close();
     this.quickCommandRunner.close();
     for (const controller of this.activeScans.values()) controller.abort();
     this.activeScans.clear();

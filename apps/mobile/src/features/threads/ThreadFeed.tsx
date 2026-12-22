@@ -3975,8 +3975,15 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     if (
       settling &&
       ready &&
-      (state.distanceFromEnd <= 2 || !state.isFollowingEnd || props.jumpToMessageId)
+      (state.distanceFromEnd <= 2 ||
+        (state.isAtEnd && state.distanceFromEnd <= 24) ||
+        !state.isFollowingEnd ||
+        props.jumpToMessageId)
     ) {
+      if (landingFallback.current !== null) {
+        clearTimeout(landingFallback.current);
+        landingFallback.current = null;
+      }
       setLandedListKey(feedThreadKey);
     }
     // Offset 0 before the first positioning, and the gaps while rows measure in, are not the
@@ -4013,12 +4020,13 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     },
     [],
   );
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- ensures a populated feed never stays hidden at opacity 0 if LegendList.onReady stalls
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- ensures a populated feed never stays hidden at opacity 0 if LegendList.onReady or end-follow stalls
   useEffect(() => {
     if (!settling) return;
-    const timer = setTimeout(() => setLandedListKey(feedThreadKey), 1500);
+    const timeoutMs = loadedListKey === feedThreadKey ? 250 : 500;
+    const timer = setTimeout(() => setLandedListKey(feedThreadKey), timeoutMs);
     return () => clearTimeout(timer);
-  }, [settling, feedThreadKey]);
+  }, [settling, loadedListKey, feedThreadKey]);
   const [workGroupScrollPositions] = useState(
     () => new Map<string, ThreadWorkGroupScrollPosition>(),
   );
@@ -4575,7 +4583,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
               reportMetrics(true);
               // Never leave the feed hidden if end following stalls short of the end.
               if (landingFallback.current !== null) clearTimeout(landingFallback.current);
-              landingFallback.current = setTimeout(() => setLandedListKey(feedThreadKey), 1000);
+              landingFallback.current = setTimeout(() => setLandedListKey(feedThreadKey), 250);
             }}
             onLayout={handleMetricsChange}
             onItemSizeChanged={handleItemSizeChanged}

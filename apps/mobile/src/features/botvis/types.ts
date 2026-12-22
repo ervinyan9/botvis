@@ -122,8 +122,12 @@ export interface BotProfile {
   projectScope?: BotProjectScope | undefined;
   skillIds?: string[] | undefined;
   memoryPolicy?: BotMemoryPolicy | undefined;
+  defaultInstanceId?: string | null | undefined;
   defaultProvider?: string | undefined;
   defaultModel?: string | undefined;
+  defaultModelOptions?:
+    | ReadonlyArray<{ readonly id: string; readonly value: string | boolean }>
+    | undefined;
   policyRef?: string | null | undefined;
   tags?: string[] | undefined;
   capabilities?: string[] | undefined;
@@ -189,6 +193,7 @@ export interface Conversation {
   lastMessageRole?: "assistant" | "user" | "system" | null | undefined;
   lastMessageAt?: string | null | undefined;
   archivedAt?: string | null | undefined;
+  silent?: boolean | undefined;
   createdAt: string;
   updatedAt: string;
 }

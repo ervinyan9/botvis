@@ -166,6 +166,17 @@ import {
   ProviderDiscoverLocalAccountsResult,
 } from "./providerDiscovery.ts";
 import {
+  GetTokenConnectCancelInput,
+  GetTokenConnectCancelResult,
+  GetTokenConnectError,
+  GetTokenConnectImportInput,
+  GetTokenConnectImportResult,
+  GetTokenConnectPollInput,
+  GetTokenConnectPollResult,
+  GetTokenConnectStartInput,
+  GetTokenConnectStartResult,
+} from "./gettokenRelay.ts";
+import {
   ProviderImportCodexAccountsInput,
   ProviderImportCodexAccountsResult,
 } from "./codexAccountImport.ts";
@@ -506,6 +517,10 @@ export const WS_METHODS = {
   providerInstallRemove: "provider.install.remove",
   providerDiscoverLocalAccounts: "provider.discoverLocalAccounts",
   providerImportCodexAccounts: "provider.importCodexAccounts",
+  providerGetTokenConnectStart: "provider.gettoken.connectStart",
+  providerGetTokenConnectPoll: "provider.gettoken.connectPoll",
+  providerGetTokenConnectImport: "provider.gettoken.connectImport",
+  providerGetTokenConnectCancel: "provider.gettoken.connectCancel",
 
   vcsPull: "vcs.pull",
   vcsRefreshStatus: "vcs.refreshStatus",
@@ -957,6 +972,30 @@ const WsProviderImportCodexAccountsRpc = Rpc.make(WS_METHODS.providerImportCodex
   payload: ProviderImportCodexAccountsInput,
   success: ProviderImportCodexAccountsResult,
   error: Schema.Union([ServerSettingsError, EnvironmentAuthorizationError]),
+});
+
+const WsProviderGetTokenConnectStartRpc = Rpc.make(WS_METHODS.providerGetTokenConnectStart, {
+  payload: GetTokenConnectStartInput,
+  success: GetTokenConnectStartResult,
+  error: Schema.Union([GetTokenConnectError, ServerSettingsError, EnvironmentAuthorizationError]),
+});
+
+const WsProviderGetTokenConnectPollRpc = Rpc.make(WS_METHODS.providerGetTokenConnectPoll, {
+  payload: GetTokenConnectPollInput,
+  success: GetTokenConnectPollResult,
+  error: Schema.Union([GetTokenConnectError, ServerSettingsError, EnvironmentAuthorizationError]),
+});
+
+const WsProviderGetTokenConnectImportRpc = Rpc.make(WS_METHODS.providerGetTokenConnectImport, {
+  payload: GetTokenConnectImportInput,
+  success: GetTokenConnectImportResult,
+  error: Schema.Union([GetTokenConnectError, ServerSettingsError, EnvironmentAuthorizationError]),
+});
+
+const WsProviderGetTokenConnectCancelRpc = Rpc.make(WS_METHODS.providerGetTokenConnectCancel, {
+  payload: GetTokenConnectCancelInput,
+  success: GetTokenConnectCancelResult,
+  error: Schema.Union([GetTokenConnectError, ServerSettingsError, EnvironmentAuthorizationError]),
 });
 
 const WsServerCheckSecretSourceRpc = Rpc.make(WS_METHODS.serverCheckSecretSource, {
@@ -2402,6 +2441,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerDiscoverSourceControlRpc,
   WsProviderDiscoverLocalAccountsRpc,
   WsProviderImportCodexAccountsRpc,
+  WsProviderGetTokenConnectStartRpc,
+  WsProviderGetTokenConnectPollRpc,
+  WsProviderGetTokenConnectImportRpc,
+  WsProviderGetTokenConnectCancelRpc,
   WsServerCheckSecretSourceRpc,
   WsServerSearchAcpRegistryRpc,
   WsServerPrepareAcpRegistryAgentRpc,

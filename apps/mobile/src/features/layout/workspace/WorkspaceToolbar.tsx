@@ -5,7 +5,7 @@ import { useFocusEffect, useIsFocused, useNavigationState } from "@react-navigat
 import { use, useCallback, useEffect, useRef } from "react";
 import { isDuoDevice } from "../../../lib/device-type";
 import { useDeviceType } from "../../../native/native-layout-metrics";
-import { requestOpenCreateBotSheet } from "../../botvis/state";
+import { requestOpenCreateBotSheet, usePrimaryBotvisEnvironment } from "../../botvis/state";
 import type { SearchBarCommands } from "react-native-screens";
 
 import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../../native/native-glass";
@@ -41,6 +41,8 @@ export function WorkspaceToolbar(props: {
   const gt = useGT();
   const m = useMessages();
   const workspace = useWorkspaceTabs()!;
+  const primaryBotvisEnv = usePrimaryBotvisEnvironment();
+  const canCreateBot = primaryBotvisEnv.isConnected && primaryBotvisEnv.environmentId !== null;
   const activeNewTask = useActiveNewTask();
   const deviceType = useDeviceType();
   const compactTabs = useCompactWorkspaceTabs();
@@ -206,6 +208,7 @@ export function WorkspaceToolbar(props: {
               identifier="workspace-create-bot"
               accessibilityLabel={gt("Create Bot")}
               icon="plus"
+              disabled={!canCreateBot}
               onPress={requestOpenCreateBotSheet}
             />
           ) : null}

@@ -47,6 +47,7 @@ const listeners = new Set<() => void>();
 const locateListeners = new Set<() => void>();
 const unreadListeners = new Set<() => void>();
 const inboxPendingListeners = new Set<() => void>();
+const assetHubEnabledListeners = new Set<() => void>();
 
 function readStoredMode(): SidebarViewMode {
   if (typeof window === "undefined") return DEFAULT_SIDEBAR_VIEW_MODE;
@@ -64,6 +65,7 @@ let pendingProjectLocate: SidebarProjectLocateRequest | null = null;
 let nextProjectLocateNonce = 0;
 let unreadCounts: SidebarViewUnreadCounts = EMPTY_SIDEBAR_VIEW_UNREAD_COUNTS;
 let inboxPendingCount = 0;
+let assetHubEnabled = true;
 
 function emit() {
   for (const listener of listeners) {
@@ -243,4 +245,36 @@ export function useSidebarViewUnreadCounts(): SidebarViewUnreadCounts {
 
 export function useSidebarInboxPendingCount(): number {
   return useSyncExternalStore(subscribeInboxPending, getSidebarInboxPendingCount, () => 0);
+}
+
+function emitAssetHubEnabled() {
+  for (const listener of assetHubEnabledListeners) {
+    listener();
+  }
+}
+
+export function getSidebarAssetHubEnabled(): boolean {
+  return assetHubEnabled;
+}
+
+export function setSidebarAssetHubEnabled(enabled: boolean): void {
+  const next = Boolean(enabled);
+  if (assetHubEnabled === next) return;
+  assetHubEnabled = next;
+  emitAssetHubEnabled();
+}
+
+export function subscribeSidebarAssetHubEnabled(listener: () => void): () => void {
+  assetHubEnabledListeners.add(listener);
+  return () => {
+    assetHubEnabledListeners.delete(listener);
+  };
+}
+
+export function useSidebarAssetHubEnabled(): boolean {
+  return useSyncExternalStore(
+    subscribeSidebarAssetHubEnabled,
+    getSidebarAssetHubEnabled,
+    () => true,
+  );
 }

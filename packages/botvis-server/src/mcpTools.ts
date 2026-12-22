@@ -5,6 +5,14 @@ import * as NodePath from "node:path";
 import {
   botConversationThreadId,
   readInboxProposal,
+  type AssetHubAssetCategory,
+  type AssetHubAssetStatus,
+  type AssetHubMediaType,
+  type AssetHubPackageAssetRole,
+  type AssetHubPackageStatus,
+  type AssetHubProjectType,
+  type AssetHubReviewDecision,
+  type AssetHubScope,
   type BotChoiceSelectionMode,
   type BotProfile,
   type BotProjectActionProposal,
@@ -41,7 +49,9 @@ import {
 import { manageBotWebhook } from "./botWebhooks.ts";
 import { ScheduledTaskService } from "../../../apps/server/src/scheduledTasks/ScheduledTaskService.ts";
 import { OrchestratorMcpFailure, ThreadId } from "@t3tools/contracts";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { runSwarm, SwarmInput } from "./swarm.ts";
@@ -3977,6 +3987,290 @@ const BotvisResolveSecretTool = Tool.dynamic("botvis_resolve_secret", {
   .addDependency(McpInvocationContext)
   .addDependency(BotvisControlPlaneService);
 
+const assetHubToolsEnabledWhen = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const cp = fiber && Context.getOrUndefined(fiber.context, BotvisControlPlaneService);
+  return cp ? cp.assetHub.isEnabled() : true;
+};
+
+const ASSET_HUB_LIST_PROJECTS_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    query: {
+      type: "string",
+      description: "Optional search query matching project name, slug, or category.",
+    },
+    include_inactive: {
+      type: "boolean",
+      description: "Include inactive projects (default false).",
+    },
+  },
+};
+
+const ASSET_HUB_UPSERT_PROJECT_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    project_id: {
+      type: "string",
+      description: "Existing project ID or slug to update. Omit to create a new project.",
+    },
+    name: { type: "string", description: "Project display name (required when creating)." },
+    slug: { type: "string", description: "Optional URL-safe project slug." },
+    project_type: {
+      type: "string",
+      enum: ["brand_group", "ios_app", "android_app", "website", "game", "other"],
+    },
+    category: { type: "string" },
+    description: { type: "string" },
+    logo_url: { type: "string" },
+    is_active: { type: "boolean" },
+  },
+};
+
+const ASSET_HUB_SAVE_ASSET_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    asset_id: {
+      type: "string",
+      description: "Existing asset ID to update metadata. Omit to create/import a new asset.",
+    },
+    project_id: {
+      type: "string",
+      description: "Target project ID or slug in the local Asset Hub.",
+    },
+    scope: {
+      type: "string",
+      enum: ["project", "public"],
+      description: "Asset scope: 'project' or 'public' library.",
+    },
+    title: { type: "string", description: "Asset title." },
+    description: { type: "string" },
+    asset_category: {
+      type: "string",
+      enum: [
+        "brand_kit",
+        "product_capture",
+        "topic_material",
+        "final_creative",
+        "template",
+        "execution_proof",
+        "b_roll",
+        "bgm_sfx",
+        "stock_image",
+        "document",
+        "general",
+      ],
+    },
+    source_file_path: {
+      type: "string",
+      description:
+        "Absolute local file path on disk to copy/import into the local Asset Hub storage directory.",
+    },
+    content_text: {
+      type: "string",
+      description: "Inline UTF-8 text/Markdown content to save as an asset.",
+    },
+    content_base64: {
+      type: "string",
+      description: "Inline base64 file payload to save as an asset.",
+    },
+    original_filename: {
+      type: "string",
+      description: "Filename with extension (e.g. 'cover.png', 'demo.mp4').",
+    },
+    mime_type: { type: "string" },
+    media_type: { type: "string", enum: ["image", "video", "audio", "document", "archive"] },
+    tags: { type: "array", items: { type: "string" } },
+    status: { type: "string", enum: ["draft", "approved", "rejected", "archived"] },
+    is_public_shared: { type: "boolean" },
+  },
+};
+
+const ASSET_HUB_SEARCH_ASSETS_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    project_id: { type: "string" },
+    scope: { type: "string", enum: ["project", "public", "all"] },
+    media_type: { type: "string", enum: ["image", "video", "audio", "document", "archive"] },
+    asset_category: { type: "string" },
+    status: { type: "string", enum: ["draft", "approved", "rejected", "archived"] },
+    query: { type: "string" },
+    limit: { type: "number" },
+  },
+};
+
+const ASSET_HUB_SAVE_PACKAGE_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    package_id: {
+      type: "string",
+      description: "Existing content package ID to update. Omit to create a new content package.",
+    },
+    project_id: {
+      type: "string",
+      description: "Target project ID or slug (defaults to default project if omitted).",
+    },
+    platform: {
+      type: "string",
+      description:
+        "Target platform slug, e.g. xiaohongshu, douyin, wechat_channels, bilibili, youtube, x, wechat_oa.",
+    },
+    target_platforms: { type: "array", items: { type: "string" } },
+    title: { type: "string" },
+    body_text: { type: "string" },
+    first_comment: { type: "string" },
+    hashtags: { type: "array", items: { type: "string" } },
+    status: {
+      type: "string",
+      enum: [
+        "pending_review",
+        "revision_requested",
+        "approved",
+        "scheduled",
+        "published",
+        "archived",
+      ],
+    },
+    platform_meta: { type: "object", additionalProperties: true },
+    attached_assets: {
+      type: "array",
+      items: {
+        type: "object",
+        required: ["asset_id"],
+        properties: {
+          asset_id: { type: "string" },
+          role_in_package: {
+            type: "string",
+            enum: ["primary_media", "cover", "carousel_slide", "attachment"],
+          },
+          sort_order: { type: "number" },
+        },
+      },
+    },
+  },
+};
+
+const ASSET_HUB_LIST_PACKAGES_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    project_id: { type: "string" },
+    platform: { type: "string" },
+    status: { type: "string" },
+    query: { type: "string" },
+    limit: { type: "number" },
+  },
+};
+
+const ASSET_HUB_RECORD_PUBLISH_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["package_id"],
+  properties: {
+    package_id: { type: "string", description: "Content package ID." },
+    review_decision: {
+      type: "string",
+      enum: ["approve", "revision_requested", "reject"],
+      description: "Optional review decision to apply instead of/before recording publish.",
+    },
+    review_feedback: { type: "string" },
+    platform: {
+      type: "string",
+      description: "Published platform slug (defaults to package platform).",
+    },
+    post_url: { type: "string", description: "Published post URL." },
+    published_at: { type: "string", description: "ISO publish timestamp (defaults to now)." },
+    status: { type: "string", enum: ["published", "failed", "captcha_blocked"] },
+  },
+};
+
+const BotvisAssetHubListProjectsTool = Tool.dynamic("botvis_asset_hub_list_projects", {
+  description:
+    "List projects and storage/API status in the user's built-in Botvis Local Asset Hub.",
+  parameters: ASSET_HUB_LIST_PROJECTS_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, assetHubToolsEnabledWhen)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisAssetHubUpsertProjectTool = Tool.dynamic("botvis_asset_hub_upsert_project", {
+  description: "Create or update a project in the user's built-in Botvis Local Asset Hub.",
+  parameters: ASSET_HUB_UPSERT_PROJECT_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(McpSchema.EnabledWhen, assetHubToolsEnabledWhen)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisAssetHubSaveAssetTool = Tool.dynamic("botvis_asset_hub_save_asset", {
+  description:
+    "Save a local file, text, or base64 media asset into the user's built-in Botvis Local Asset Hub, or update an existing asset's metadata.",
+  parameters: ASSET_HUB_SAVE_ASSET_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(McpSchema.EnabledWhen, assetHubToolsEnabledWhen)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisAssetHubSearchAssetsTool = Tool.dynamic("botvis_asset_hub_search_assets", {
+  description:
+    "Search and list media assets in the user's built-in Botvis Local Asset Hub (project assets or public library).",
+  parameters: ASSET_HUB_SEARCH_ASSETS_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, assetHubToolsEnabledWhen)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisAssetHubSavePackageTool = Tool.dynamic("botvis_asset_hub_save_package", {
+  description:
+    "Create or update a content package (title, body, hashtags, first comment, attached media assets) in the user's built-in Botvis Local Asset Hub so it is ready for review and the browser extension.",
+  parameters: ASSET_HUB_SAVE_PACKAGE_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(McpSchema.EnabledWhen, assetHubToolsEnabledWhen)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisAssetHubListPackagesTool = Tool.dynamic("botvis_asset_hub_list_packages", {
+  description: "List and filter content packages in the user's built-in Botvis Local Asset Hub.",
+  parameters: ASSET_HUB_LIST_PACKAGES_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, assetHubToolsEnabledWhen)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisAssetHubRecordPublishTool = Tool.dynamic("botvis_asset_hub_record_publish", {
+  description:
+    "Approve/review a content package or record a published post in the user's built-in Botvis Local Asset Hub.",
+  parameters: ASSET_HUB_RECORD_PUBLISH_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(McpSchema.EnabledWhen, assetHubToolsEnabledWhen)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
 export const BotvisMcpToolkit = Toolkit.make(
   listTopics,
   getTopic,
@@ -4005,6 +4299,13 @@ export const BotvisMcpToolkit = Toolkit.make(
   BotvisListSecretsTool,
   BotvisSaveSecretTool,
   BotvisResolveSecretTool,
+  BotvisAssetHubListProjectsTool,
+  BotvisAssetHubUpsertProjectTool,
+  BotvisAssetHubSaveAssetTool,
+  BotvisAssetHubSearchAssetsTool,
+  BotvisAssetHubSavePackageTool,
+  BotvisAssetHubListPackagesTool,
+  BotvisAssetHubRecordPublishTool,
 );
 
 const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
@@ -4905,6 +5206,325 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
           return new McpSchema.CallToolResult({
             isError: false,
             content: [{ type: "text", text: JSON.stringify(tried.value, null, 2) }],
+          });
+        }),
+      ),
+      botvis_asset_hub_list_projects: McpToolAccess.reads((rawArgs: unknown) =>
+        Effect.sync(() => {
+          const tried = trySyncValue(() => {
+            const store = cp.assetHub.requireStore();
+            const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+              string,
+              unknown
+            >;
+            const status = cp.assetHub.getStatus();
+            return {
+              storageDir: status.effectiveStorageDir,
+              localApiUrl: status.localApiUrl,
+              projects: store.listProjects({
+                includeInactive: Boolean(raw.include_inactive),
+                query: typeof raw.query === "string" ? raw.query : undefined,
+              }),
+              platforms: store.listPlatforms({ onlyActive: true }),
+            };
+          });
+          return new McpSchema.CallToolResult({
+            isError: !tried.ok,
+            content: [
+              {
+                type: "text",
+                text: tried.ok ? JSON.stringify(tried.value, null, 2) : tried.error.message,
+              },
+            ],
+          });
+        }),
+      ),
+      botvis_asset_hub_upsert_project: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.sync(() => {
+          const tried = trySyncValue(() => {
+            const store = cp.assetHub.requireStore();
+            const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+              string,
+              unknown
+            >;
+            const projectId = typeof raw.project_id === "string" ? raw.project_id.trim() : "";
+            if (projectId) {
+              const updated = store.updateProject(projectId, {
+                name: typeof raw.name === "string" ? raw.name : undefined,
+                slug: typeof raw.slug === "string" ? raw.slug : undefined,
+                project_type: raw.project_type as AssetHubProjectType | undefined,
+                category: raw.category !== undefined ? (raw.category as string | null) : undefined,
+                description:
+                  raw.description !== undefined ? (raw.description as string | null) : undefined,
+                logo_url: raw.logo_url !== undefined ? (raw.logo_url as string | null) : undefined,
+                is_active: typeof raw.is_active === "boolean" ? raw.is_active : undefined,
+              });
+              if (!updated) throw new Error(`Project "${projectId}" not found`);
+              return { project: updated };
+            }
+            const created = store.createProject({
+              name: typeof raw.name === "string" ? raw.name : "",
+              slug: typeof raw.slug === "string" ? raw.slug : undefined,
+              project_type: (raw.project_type as AssetHubProjectType) || "other",
+              category: typeof raw.category === "string" ? raw.category : null,
+              description: typeof raw.description === "string" ? raw.description : null,
+              logo_url: typeof raw.logo_url === "string" ? raw.logo_url : null,
+            });
+            return { project: created };
+          });
+          return new McpSchema.CallToolResult({
+            isError: !tried.ok,
+            content: [
+              {
+                type: "text",
+                text: tried.ok ? JSON.stringify(tried.value, null, 2) : tried.error.message,
+              },
+            ],
+          });
+        }),
+      ),
+      botvis_asset_hub_save_asset: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.sync(() => {
+          const tried = trySyncValue(() => {
+            const store = cp.assetHub.requireStore();
+            const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+              string,
+              unknown
+            >;
+            const assetId = typeof raw.asset_id === "string" ? raw.asset_id.trim() : "";
+            if (assetId) {
+              const updated = store.updateAsset(assetId, {
+                project_id:
+                  raw.project_id !== undefined ? (raw.project_id as string | null) : undefined,
+                scope: raw.scope as AssetHubScope | undefined,
+                title: typeof raw.title === "string" ? raw.title : undefined,
+                description:
+                  raw.description !== undefined ? (raw.description as string | null) : undefined,
+                asset_category: raw.asset_category as AssetHubAssetCategory | undefined,
+                tags: Array.isArray(raw.tags) ? raw.tags.map(String) : undefined,
+                status: raw.status as AssetHubAssetStatus | undefined,
+                is_public_shared:
+                  typeof raw.is_public_shared === "boolean" ? raw.is_public_shared : undefined,
+              });
+              if (!updated) throw new Error(`Asset "${assetId}" not found`);
+              return { asset: updated };
+            }
+            const sourcePath =
+              typeof raw.source_file_path === "string" ? raw.source_file_path.trim() : undefined;
+            const title =
+              typeof raw.title === "string" && raw.title.trim()
+                ? raw.title.trim()
+                : typeof raw.original_filename === "string" && raw.original_filename.trim()
+                  ? raw.original_filename.trim()
+                  : sourcePath
+                    ? NodePath.basename(sourcePath)
+                    : "Untitled Asset";
+            const saved = store.saveAsset({
+              project_id: typeof raw.project_id === "string" ? raw.project_id : null,
+              scope: raw.scope as AssetHubScope | undefined,
+              title,
+              description: typeof raw.description === "string" ? raw.description : null,
+              asset_category: raw.asset_category as AssetHubAssetCategory | undefined,
+              media_type: raw.media_type as AssetHubMediaType | undefined,
+              mime_type: typeof raw.mime_type === "string" ? raw.mime_type : null,
+              original_filename:
+                typeof raw.original_filename === "string" ? raw.original_filename : null,
+              source_file_path: sourcePath,
+              content_base64:
+                typeof raw.content_base64 === "string" ? raw.content_base64 : undefined,
+              content_text: typeof raw.content_text === "string" ? raw.content_text : undefined,
+              tags: Array.isArray(raw.tags) ? raw.tags.map(String) : undefined,
+              status: (raw.status as AssetHubAssetStatus) || "approved",
+              is_public_shared:
+                typeof raw.is_public_shared === "boolean" ? raw.is_public_shared : undefined,
+              origin_type: "ai_generated",
+            });
+            return { asset: saved };
+          });
+          return new McpSchema.CallToolResult({
+            isError: !tried.ok,
+            content: [
+              {
+                type: "text",
+                text: tried.ok ? JSON.stringify(tried.value, null, 2) : tried.error.message,
+              },
+            ],
+          });
+        }),
+      ),
+      botvis_asset_hub_search_assets: McpToolAccess.reads((rawArgs: unknown) =>
+        Effect.sync(() => {
+          const tried = trySyncValue(() => {
+            const store = cp.assetHub.requireStore();
+            const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+              string,
+              unknown
+            >;
+            return {
+              assets: store.listAssets({
+                project_id: typeof raw.project_id === "string" ? raw.project_id : undefined,
+                scope:
+                  raw.scope === "project" || raw.scope === "public" || raw.scope === "all"
+                    ? raw.scope
+                    : "all",
+                media_type: raw.media_type as AssetHubMediaType | undefined,
+                asset_category: raw.asset_category as AssetHubAssetCategory | undefined,
+                status: raw.status as AssetHubAssetStatus | undefined,
+                query: typeof raw.query === "string" ? raw.query : undefined,
+                limit: typeof raw.limit === "number" ? raw.limit : 50,
+              }),
+            };
+          });
+          return new McpSchema.CallToolResult({
+            isError: !tried.ok,
+            content: [
+              {
+                type: "text",
+                text: tried.ok ? JSON.stringify(tried.value, null, 2) : tried.error.message,
+              },
+            ],
+          });
+        }),
+      ),
+      botvis_asset_hub_save_package: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.sync(() => {
+          const tried = trySyncValue(() => {
+            const store = cp.assetHub.requireStore();
+            const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+              string,
+              unknown
+            >;
+            const packageId = typeof raw.package_id === "string" ? raw.package_id.trim() : "";
+            const attachedAssets = Array.isArray(raw.attached_assets)
+              ? (raw.attached_assets as Array<{
+                  asset_id: string;
+                  role_in_package?: AssetHubPackageAssetRole;
+                  sort_order?: number;
+                }>)
+              : undefined;
+            if (packageId) {
+              const updated = store.updatePackage(packageId, {
+                project_id: typeof raw.project_id === "string" ? raw.project_id : undefined,
+                platform: typeof raw.platform === "string" ? raw.platform : undefined,
+                target_platforms: Array.isArray(raw.target_platforms)
+                  ? raw.target_platforms.map(String)
+                  : undefined,
+                title: raw.title !== undefined ? (raw.title as string | null) : undefined,
+                body_text: typeof raw.body_text === "string" ? raw.body_text : undefined,
+                first_comment:
+                  raw.first_comment !== undefined
+                    ? (raw.first_comment as string | null)
+                    : undefined,
+                hashtags: Array.isArray(raw.hashtags) ? raw.hashtags.map(String) : undefined,
+                status: raw.status as AssetHubPackageStatus | undefined,
+                platform_meta:
+                  raw.platform_meta && typeof raw.platform_meta === "object"
+                    ? (raw.platform_meta as Record<string, unknown>)
+                    : undefined,
+                attached_assets: attachedAssets,
+              });
+              if (!updated) throw new Error(`Content package "${packageId}" not found`);
+              return { package: updated };
+            }
+            const projectId =
+              typeof raw.project_id === "string" && raw.project_id.trim()
+                ? raw.project_id.trim()
+                : store.ensureDefaultProject().id;
+            const created = store.createPackage({
+              project_id: projectId,
+              platform: typeof raw.platform === "string" ? raw.platform : "xiaohongshu",
+              target_platforms: Array.isArray(raw.target_platforms)
+                ? raw.target_platforms.map(String)
+                : undefined,
+              title: typeof raw.title === "string" ? raw.title : null,
+              body_text: typeof raw.body_text === "string" ? raw.body_text : "",
+              first_comment: typeof raw.first_comment === "string" ? raw.first_comment : null,
+              hashtags: Array.isArray(raw.hashtags) ? raw.hashtags.map(String) : undefined,
+              status: (raw.status as AssetHubPackageStatus) || "approved",
+              platform_meta:
+                raw.platform_meta && typeof raw.platform_meta === "object"
+                  ? (raw.platform_meta as Record<string, unknown>)
+                  : undefined,
+              attached_assets: attachedAssets,
+            });
+            return { package: created };
+          });
+          return new McpSchema.CallToolResult({
+            isError: !tried.ok,
+            content: [
+              {
+                type: "text",
+                text: tried.ok ? JSON.stringify(tried.value, null, 2) : tried.error.message,
+              },
+            ],
+          });
+        }),
+      ),
+      botvis_asset_hub_list_packages: McpToolAccess.reads((rawArgs: unknown) =>
+        Effect.sync(() => {
+          const tried = trySyncValue(() => {
+            const store = cp.assetHub.requireStore();
+            const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+              string,
+              unknown
+            >;
+            return {
+              packages: store.listPackages({
+                project_id: typeof raw.project_id === "string" ? raw.project_id : undefined,
+                platform: typeof raw.platform === "string" ? raw.platform : undefined,
+                status: typeof raw.status === "string" ? raw.status : undefined,
+                query: typeof raw.query === "string" ? raw.query : undefined,
+                limit: typeof raw.limit === "number" ? raw.limit : 50,
+              }),
+            };
+          });
+          return new McpSchema.CallToolResult({
+            isError: !tried.ok,
+            content: [
+              {
+                type: "text",
+                text: tried.ok ? JSON.stringify(tried.value, null, 2) : tried.error.message,
+              },
+            ],
+          });
+        }),
+      ),
+      botvis_asset_hub_record_publish: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.sync(() => {
+          const tried = trySyncValue(() => {
+            const store = cp.assetHub.requireStore();
+            const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+              string,
+              unknown
+            >;
+            const packageId = typeof raw.package_id === "string" ? raw.package_id.trim() : "";
+            if (!packageId) throw new Error("package_id is required");
+            if (typeof raw.review_decision === "string" && raw.review_decision.trim()) {
+              const decision = raw.review_decision.trim() as AssetHubReviewDecision;
+              const receipt = store.reviewPackage(
+                packageId,
+                decision,
+                typeof raw.review_feedback === "string" ? raw.review_feedback : "",
+              );
+              return { review: receipt };
+            }
+            const record = store.createPublishRecord({
+              package_id: packageId,
+              platform: typeof raw.platform === "string" ? raw.platform : undefined,
+              post_url: typeof raw.post_url === "string" ? raw.post_url : null,
+              published_at: typeof raw.published_at === "string" ? raw.published_at : undefined,
+              status: (raw.status as "published" | "failed" | "captcha_blocked") || "published",
+            });
+            return { publish_record: record, package: store.getPackage(packageId) };
+          });
+          return new McpSchema.CallToolResult({
+            isError: !tried.ok,
+            content: [
+              {
+                type: "text",
+                text: tried.ok ? JSON.stringify(tried.value, null, 2) : tried.error.message,
+              },
+            ],
           });
         }),
       ),

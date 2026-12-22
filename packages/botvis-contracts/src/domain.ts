@@ -254,6 +254,7 @@ export interface Conversation {
   lastMessagePreview?: string | null | undefined;
   lastMessageRole?: "assistant" | "user" | "system" | null | undefined;
   lastMessageAt?: string | null | undefined;
+  silent?: boolean | undefined;
   createdAt: string;
   updatedAt: string;
 }

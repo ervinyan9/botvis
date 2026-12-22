@@ -25,6 +25,7 @@ import { ThreadId } from "@t3tools/contracts";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import type { ExperimentalWebRightPanelSurfaceProps } from "~/product/WebFeature";
+import { setSidebarAssetHubEnabled } from "~/sidebarViewMode/sidebarViewMode";
 
 import {
   bumpBotvisEventVersion,
@@ -79,6 +80,16 @@ function getProposalScopeLabel(
 
 export function BotvisCoordinator() {
   useBotvisLiveSync();
+  const api = useBotvisApi();
+  const syncAssetHubStatus = useCallback(async () => {
+    try {
+      const status = await api.getAssetHubStatus();
+      setSidebarAssetHubEnabled(status.enabled);
+    } catch {
+      // Leave current state untouched if backend is temporarily unreachable.
+    }
+  }, [api]);
+  useBotvisRefreshEffect(syncAssetHubStatus);
   return (
     <>
       <BotvisTrayUnreadCoordinator />

@@ -544,10 +544,12 @@ function ThreadDetailBody(
   // effects when shown, so each show arms a fresh scope.
   const threadScope = useRef(new AbortController());
   const [composerHeight, setComposerHeight] = useState<number | null>(null);
+  const [measuredOverlayHeight, setMeasuredOverlayHeight] = useState<number | null>(null);
   // The composer animates its height and reports a layout every frame. The feed follows those
   // frames on the UI thread through onComposerLayout; this is only an estimate, so committing
   // each frame would re-render the whole screen for the length of the animation.
   const composerHeightSettle = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const overlayHeightSettle = useRef<ReturnType<typeof setTimeout> | null>(null);
   const handleComposerHeightChange = (height: number) => {
     setComposerHeight((current) => current ?? height);
     if (composerHeightSettle.current !== null) clearTimeout(composerHeightSettle.current);
@@ -1118,9 +1120,19 @@ function ThreadDetailBody(
   const usageLimitsOpen = usageLimitsReport !== null && activeUserInputRequestId === null;
   const [usageLimitsLayout, setUsageLimitsLayout] = useState({ overlay: 0, panel: 0 });
   const handleComposerOverlayLayout = (event: LayoutChangeEvent) => {
-    if (!questionInFlow) onComposerLayout(event);
-    if (!usageLimitsOpen) return;
     const overlay = event.nativeEvent.layout.height;
+    if (!questionInFlow) {
+      onComposerLayout(event);
+      setMeasuredOverlayHeight((current) => (current === null ? overlay : current));
+      if (overlayHeightSettle.current !== null) clearTimeout(overlayHeightSettle.current);
+      overlayHeightSettle.current = setTimeout(() => {
+        overlayHeightSettle.current = null;
+        setMeasuredOverlayHeight((current) =>
+          current !== null && Math.abs(current - overlay) <= 1 ? current : overlay,
+        );
+      }, COMPOSER_HEIGHT_SETTLE_MS);
+    }
+    if (!usageLimitsOpen) return;
     setUsageLimitsLayout((current) =>
       current.overlay === overlay ? current : { ...current, overlay },
     );
@@ -1214,6 +1226,7 @@ function ThreadDetailBody(
     return () => {
       scope.abort();
       if (composerHeightSettle.current !== null) clearTimeout(composerHeightSettle.current);
+      if (overlayHeightSettle.current !== null) clearTimeout(overlayHeightSettle.current);
       finishThreadMessageJump(selectedThreadKey);
     };
   }, [selectedThreadKey]);
@@ -1574,7 +1587,7 @@ function ThreadDetailBody(
                   contentBottomInset={
                     questionInFlow
                       ? 0
-                      : estimatedOverlayHeight +
+                      : Math.max(estimatedOverlayHeight, measuredOverlayHeight ?? 0) +
                         (showFloatingStatus ? FLOATING_WORKING_CONTROL_COVERAGE : FEED_END_GAP)
                   }
                   contentMaxWidth={contentMaxWidth}
