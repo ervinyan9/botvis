@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -601,12 +602,22 @@ func (s *Service) DeleteBot(ctx context.Context, botID string) error {
 	}
 	var private []string
 	if err := s.st.InTx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, "DELETE FROM bots WHERE id = ?", trimmed)
+		var tags string
+		err := tx.QueryRowContext(ctx, "DELETE FROM bots WHERE id = ? RETURNING tags", trimmed).Scan(&tags)
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.NewNotFoundError("bot %q not found", trimmed)
+		}
 		if err != nil {
 			return fmt.Errorf("delete bot %q: %w", trimmed, err)
 		}
-		if affected, _ := res.RowsAffected(); affected == 0 {
-			return domain.NewNotFoundError("bot %q not found", trimmed)
+		if slices.Contains(parseStrings(tags), "source:tasks-bot") {
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO app_metadata (key, value, updated_at) VALUES (?, '1', ?)
+				 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+				"botvis:deleted-tasks-bot:"+trimmed, time.Now().UTC().Format(time.RFC3339Nano),
+			); err != nil {
+				return fmt.Errorf("record deleted tasks bot %q: %w", trimmed, err)
+			}
 		}
 		rows, err := tx.QueryContext(ctx, "DELETE FROM bot_memories WHERE bot_id = ? AND scope = 'bot' RETURNING id", trimmed)
 		if err != nil {

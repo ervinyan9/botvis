@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   ArrowUpRightIcon,
   CalendarClockIcon,
+  CheckCheckIcon,
   ClockIcon,
   FolderGit2Icon,
   Loader2Icon,
@@ -48,6 +49,7 @@ export interface BotAllSessionsDialogProps {
   readonly onOpenChange: (open: boolean) => void;
   readonly model: AllBotSessionsModel;
   readonly onSelectSession: (item: AllBotSessionItem) => void;
+  readonly onMarkAllRead?: (() => void) | undefined;
   readonly onViewMore: () => void;
 }
 
@@ -366,6 +368,7 @@ export function BotAllSessionsDialog({
   onOpenChange,
   model,
   onSelectSession,
+  onMarkAllRead,
   onViewMore,
 }: BotAllSessionsDialogProps) {
   const api = useBotvisApi();
@@ -593,16 +596,30 @@ export function BotAllSessionsDialog({
                   "点击任意会话即可直接跳转查看。",
                 )}
           </div>
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            data-botvis-all-sessions-view-more=""
-            onClick={onViewMore}
-          >
-            <span>{t("View More", "查看更多")}</span>
-            <ArrowUpRightIcon className="size-3.5" />
-          </Button>
+          <div className="flex shrink-0 items-center gap-2">
+            {model.unreadOnlyCount > 0 && onMarkAllRead ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                data-botvis-all-sessions-mark-all-read=""
+                onClick={onMarkAllRead}
+              >
+                <CheckCheckIcon className="size-3.5" />
+                <span>{t("Mark all read", "一键已读")}</span>
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              data-botvis-all-sessions-view-more=""
+              onClick={onViewMore}
+            >
+              <span>{t("View More", "查看更多")}</span>
+              <ArrowUpRightIcon className="size-3.5" />
+            </Button>
+          </div>
         </DialogFooter>
       </DialogPopup>
     </Dialog>
@@ -611,7 +628,7 @@ export function BotAllSessionsDialog({
 
 export function BotAllSessionsDialogHost() {
   const { allSessionsDialogOpen } = useBotvisStore();
-  const { model, selectSession, viewMore } = useAllUnifiedSessions("dialog");
+  const { model, markAllRead, selectSession, viewMore } = useAllUnifiedSessions("dialog");
 
   return (
     <BotAllSessionsDialog
@@ -627,6 +644,7 @@ export function BotAllSessionsDialogHost() {
       onSelectSession={(item) => {
         void selectSession(item);
       }}
+      onMarkAllRead={() => void markAllRead()}
       onViewMore={viewMore}
     />
   );

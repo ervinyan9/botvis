@@ -28,6 +28,7 @@ import { useBotvisText } from "../i18n.ts";
 import type { BotSidebarStatusKind } from "./BotvisSidebarSection.logic.ts";
 import { isActiveConversationStatus } from "./botLiveStatus.logic.ts";
 import {
+  closeConversationShortcutLabel,
   computeConversationMenuBadgeCount,
   computeTabStripOverflow,
   countViewportOverflowTabs,
@@ -450,6 +451,9 @@ export function BotConversationTabBar({
   });
   const historyTotalOverflow = partitionedHidden.overflowHiddenCount + archivedConversationCount;
   const hasHiddenUnread = partitionedHidden.priorityHiddenCount > 0;
+  const closeShortcutHint = closeConversationShortcutLabel(
+    typeof navigator === "undefined" ? "" : navigator.platform,
+  );
 
   return (
     <div ref={rootRef} className="relative flex min-w-0 flex-1 items-center gap-1">
@@ -536,14 +540,23 @@ export function BotConversationTabBar({
                     <span className="truncate">{tab.title}</span>
                   </button>
                   {tab.close ? (
-                    <button
-                      type="button"
-                      aria-label={tab.closeLabel}
-                      onClick={tab.close}
-                      className="mr-1 inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-70 transition-opacity hover:bg-background/70 hover:text-foreground hover:opacity-100"
-                    >
-                      <XIcon className="size-2.5" />
-                    </button>
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <button
+                            type="button"
+                            aria-label={tab.closeLabel}
+                            onClick={tab.close}
+                            className="mr-1 inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-70 transition-opacity hover:bg-background/70 hover:text-foreground hover:opacity-100"
+                          >
+                            <XIcon className="size-2.5" />
+                          </button>
+                        }
+                      />
+                      <TooltipPopup side="bottom">
+                        {tab.active ? `${tab.closeLabel} (${closeShortcutHint})` : tab.closeLabel}
+                      </TooltipPopup>
+                    </Tooltip>
                   ) : null}
                 </div>
               ))}

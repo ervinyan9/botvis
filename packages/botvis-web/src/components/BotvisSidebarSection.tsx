@@ -237,13 +237,14 @@ function BotvisBotsSidebarSection() {
     workspaceMode,
   } = useBotvisStore();
   const { bots, conversations, threads } = useLiveBotRoster();
-  const { model, pinnedStatus, selectSession } = useAllUnifiedSessions("sidebar");
+  const { model, pinnedStatus, markAllRead, selectSession } = useAllUnifiedSessions("sidebar");
   const recentSessions = (
     <RecentSessions
       compact={compact}
       model={model}
       pinnedStatus={pinnedStatus}
       onSelect={(item) => void selectSession(item)}
+      onMarkAllRead={() => void markAllRead()}
     />
   );
   const threadLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
