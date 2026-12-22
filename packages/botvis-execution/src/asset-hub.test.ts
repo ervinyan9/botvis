@@ -66,6 +66,32 @@ describe("Local Asset Hub OS disk-space auto-adaptation", () => {
     expect(result.recommendedSource).toBe("default_fallback");
   });
 
+  it("only probes fixed local drives reported by listWindowsFixedDrives so disconnected network drives never stall", () => {
+    const probedPaths: string[] = [];
+    const result = detectAssetHubDiskCandidates({
+      platform: "win32",
+      homeDir: "C:\\Users\\alice",
+      env: { SystemDrive: "C:", LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local" },
+      listWindowsFixedDrives: () => ["C:", "D:"],
+      exists: (p) => {
+        probedPaths.push(p);
+        if (p === "Z:\\") throw new Error("Must never probe disconnected network drive Z:\\");
+        return p === "C:\\" || p === "D:\\";
+      },
+      statfs: (p) => {
+        if (p === "C:\\") return { freeBytes: 80 * GIB, totalBytes: 256 * GIB };
+        if (p === "D:\\") return { freeBytes: 500 * GIB, totalBytes: 1024 * GIB };
+        return null;
+      },
+      isWritable: () => true,
+      getDeviceId: () => null,
+      readdirNames: () => [],
+    });
+
+    expect(result.recommendedPath).toBe("D:\\BotvisAssetHub");
+    expect(probedPaths).toEqual(["D:\\"]);
+  });
+
   it("prefers ~/BotvisAssetHub on macOS when internal APFS drive has ample free space, while exposing external volumes", () => {
     const result = detectAssetHubDiskCandidates({
       platform: "darwin",

@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off
+import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -29,6 +30,60 @@ export interface StorageProbeAdapter {
   readonly exists: (targetPath: string) => boolean;
   readonly readdirNames: (targetPath: string) => ReadonlyArray<string>;
   readonly isWritable: (targetPath: string) => boolean;
+  /**
+   * Returns Windows fixed local drive letters (e.g. ["C:", "D:"]).
+   * Avoids blindly probing disconnected network/WebDAV/optical drive letters
+   * whose synchronous fs.existsSync/statfsSync calls can block the event loop.
+   */
+  readonly listWindowsFixedDrives?: (() => ReadonlyArray<string>) | undefined;
+}
+
+const WINDOWS_FIXED_DRIVES_CACHE_TTL_MS = 60_000;
+let cachedWindowsFixedDrives: {
+  readonly expiresAt: number;
+  readonly drives: ReadonlyArray<string>;
+} | null = null;
+
+function defaultListWindowsFixedDrives(systemDrive: string): ReadonlyArray<string> {
+  const normalizedSystem = systemDrive.replace(/\\+$/, "").toUpperCase() || "C:";
+  const now = Date.now();
+  if (cachedWindowsFixedDrives && cachedWindowsFixedDrives.expiresAt > now) {
+    return cachedWindowsFixedDrives.drives;
+  }
+  const found = new Set<string>([normalizedSystem]);
+  try {
+    // Query only DriveType=3 (local fixed disks) so disconnected SMB/WebDAV/optical
+    // drives never stall startup or status polling on Windows.
+    const stdout = NodeChildProcess.execFileSync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3').DeviceID",
+      ],
+      {
+        encoding: "utf8",
+        timeout: 3000,
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "ignore"],
+      },
+    );
+    for (const rawLine of stdout.split(/\r?\n/)) {
+      const cleaned = rawLine.trim().toUpperCase();
+      if (/^[A-Z]:$/.test(cleaned)) {
+        found.add(cleaned);
+      }
+    }
+  } catch {
+    // Fall back safely to the system drive only rather than scanning A-Z blindly.
+  }
+  const drives = [...found].sort();
+  cachedWindowsFixedDrives = {
+    expiresAt: now + WINDOWS_FIXED_DRIVES_CACHE_TTL_MS,
+    drives,
+  };
+  return drives;
 }
 
 function defaultStatfs(targetPath: string): DiskSpaceInfo | null {
@@ -81,11 +136,14 @@ function defaultIsWritable(targetPath: string): boolean {
 export function createDefaultStorageProbeAdapter(
   overrides: Partial<StorageProbeAdapter> = {},
 ): StorageProbeAdapter {
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- plain Node helper outside Effect runtime
+  const platform = overrides.platform ?? NodeOS.platform();
+  const env = overrides.env ?? process.env;
+  const systemDrive = (env.SystemDrive?.trim() || "C:").replace(/\\+$/, "").toUpperCase();
   return {
-    // oxlint-disable-next-line t3code/no-global-process-runtime -- plain Node helper outside Effect runtime
-    platform: overrides.platform ?? NodeOS.platform(),
+    platform,
     homeDir: overrides.homeDir ?? NodeOS.homedir(),
-    env: overrides.env ?? process.env,
+    env,
     statfs: overrides.statfs ?? defaultStatfs,
     getDeviceId: overrides.getDeviceId ?? defaultGetDeviceId,
     exists: overrides.exists ?? ((p) => NodeFS.existsSync(p)),
@@ -99,6 +157,12 @@ export function createDefaultStorageProbeAdapter(
         }
       }),
     isWritable: overrides.isWritable ?? defaultIsWritable,
+    listWindowsFixedDrives:
+      overrides.listWindowsFixedDrives ??
+      (overrides.exists
+        ? undefined
+        : () =>
+            platform === "win32" ? defaultListWindowsFixedDrives(systemDrive) : [systemDrive]),
   };
 }
 
@@ -175,11 +239,22 @@ export function detectAssetHubDiskCandidates(adapterInput?: Partial<StorageProbe
       joinPlatformPath("win32", probe.homeDir, "AppData", "Local");
     const systemDefaultPath = joinPlatformPath("win32", localAppData, "Botvis", "asset-hub");
 
+    const normalizedSystemDrive = systemDrive.replace(/\\+$/, "");
+    const candidateDriveLetters = probe.listWindowsFixedDrives
+      ? [
+          ...new Set(
+            [normalizedSystemDrive, ...probe.listWindowsFixedDrives()]
+              .map((d) => d.trim().replace(/\\+$/, "").toUpperCase())
+              .filter((d) => /^[A-Z]:$/.test(d)),
+          ),
+        ].sort()
+      : Array.from({ length: 24 }, (_, idx) => `${String.fromCharCode(67 + idx)}:`);
+
     const rawCandidates: Array<Omit<LocalAssetHubDiskCandidate, "recommended" | "reason">> = [];
-    for (let code = 67; code <= 90; code += 1) {
-      const letter = String.fromCharCode(code);
+    for (const driveId of candidateDriveLetters) {
+      const letter = driveId[0]!;
       const driveRoot = `${letter}:\\`;
-      const isSystemDrive = `${letter}:` === systemDrive.replace(/\\+$/, "");
+      const isSystemDrive = driveId === normalizedSystemDrive;
       if (!isSystemDrive && !probe.exists(driveRoot)) continue;
       const space = probe.statfs(driveRoot);
       if (!space || space.totalBytes <= 0) continue;
