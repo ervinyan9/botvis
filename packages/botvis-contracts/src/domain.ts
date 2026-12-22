@@ -187,6 +187,22 @@ export interface BotProfile {
   avatar?: string | null | undefined;
   description?: string | undefined;
   instructions?: string | undefined;
+  /** B2: Independent local override rules kept separate from upstream pack instructions. */
+  localOverride?: string | undefined;
+  /** B1/B2: Installed Bot Pack linkage metadata. */
+  packInstanceId?: string | null | undefined;
+  packLogicalKey?: string | null | undefined;
+  packUpstreamRemoved?: boolean | undefined;
+  /** B5: Explicit connector/capability slots checked for this Bot (used for dynamic tool schema pruning). */
+  enabledConnectorSlots?: string[] | undefined;
+  /** B3: Safety guardrails (turn limits, subtask caps, schedule consecutive failure limit). */
+  guardrails?:
+    | {
+        maxTurnsPerRun?: number | undefined;
+        maxSubtasksPerRun?: number | undefined;
+        scheduleConsecutiveFailureLimit?: number | undefined;
+      }
+    | undefined;
   chatIntro?: string | null | undefined;
   starterPrompts?: BotStarterPrompt[] | undefined;
   customRoleLabel?: string | null | undefined;
@@ -246,7 +262,7 @@ export interface BotTemplateClusterMember {
 }
 
 export type BotTemplateDependencyKind = "binary" | "python_package" | "npm_package";
-export type BotTemplateDependencyInstallMethod = "brew" | "pip" | "npm" | "manual";
+export type BotTemplateDependencyInstallMethod = "uv" | "pip" | "npm" | "brew" | "manual";
 
 export interface BotTemplateDependency {
   id: string;
@@ -260,6 +276,7 @@ export interface BotTemplateDependency {
   installPackage?: string | undefined;
   installCommandPreview?: string | undefined;
   docsUrl?: string | undefined;
+  isolatedRuntime?: boolean | undefined;
 }
 
 export interface BotTemplateDependencyCheckItem {
@@ -276,12 +293,15 @@ export interface BotTemplateDependencyCheckItem {
   installCommandPreview: string | null;
   docsUrl: string | null;
   message: string | null;
+  mirrorApplied?: string | null | undefined;
+  isolatedRuntimePath?: string | null | undefined;
   checkedAt: string;
 }
 
 export interface BotTemplateDependencyCheckResult {
   templateId: string;
   allRequiredSatisfied: boolean;
+  mirrorRegion?: "cn" | "global" | undefined;
   checkedAt: string;
   items: BotTemplateDependencyCheckItem[];
 }
@@ -294,6 +314,8 @@ export interface BotTemplateDependencyInstallResult {
   detectedVersion: string | null;
   detectedPath: string | null;
   command: string | null;
+  mirrorApplied?: string | null | undefined;
+  isolatedRuntimePath?: string | null | undefined;
   logs: string;
   error: string | null;
   checkedAt: string;
@@ -1956,6 +1978,8 @@ export const BOTVIS_CAPABILITY_CODES = [
   "video.parse",
   "audio.vocal_separate",
   "model.standard",
+  "ecommerce.white_background",
+  "ecommerce.pose_change",
 ] as const;
 
 export type BotvisCapabilityCode = (typeof BOTVIS_CAPABILITY_CODES)[number];
@@ -1968,6 +1992,7 @@ export const BOTVIS_INTERNAL_VAULT_PREFIXES = [
   "botvis/gateway/",
   "botvis/byok/",
   "botvis/gettoken/",
+  "botvis/feishu/",
 ] as const;
 
 /**

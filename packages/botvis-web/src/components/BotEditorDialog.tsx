@@ -196,6 +196,7 @@ export function BotEditorForm({
   const [instructions, setInstructions] = useState(
     bot?.instructions ?? initialTemplate?.instructions ?? "",
   );
+  const [localOverride, setLocalOverride] = useState(bot?.localOverride ?? "");
   const [executorSelection, setExecutorSelection] = useState<ScheduleExecutorSelection | null>(() =>
     botToExecutorSelection(bot, initialTemplate),
   );
@@ -270,6 +271,7 @@ export function BotEditorForm({
           : encodeBotAvatar(avatarShape, avatarColor),
       description: description.trim(),
       instructions: instructions.trim(),
+      localOverride: localOverride.trim(),
       customRoleLabel: customRoleLabel.trim() || null,
       defaultInstanceId: executorSelection?.instanceId?.trim() ?? "",
       defaultProvider: executorSelection?.provider?.trim() ?? "",
@@ -604,6 +606,35 @@ export function BotEditorForm({
           placeholder={t(
             "Define goals, coding conventions, tone, and delegation rules...",
             "定义该 Bot 的目标、工程规范、回复风格与执行者派发原则...",
+          )}
+        />
+      </label>
+
+      {bot?.packUpstreamRemoved ? (
+        <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
+          {t(
+            "Upstream Pack removed this member in a newer version. Botvis preserved your local Bot safely; you may keep maintaining it locally or archive/delete it.",
+            "上游 Bot Pack 新版本已移除该成员。系统已为你完整保留本机 Bot，可继续本地自维护或按需归档。",
+          )}
+        </div>
+      ) : null}
+
+      <label className="block space-y-1 text-xs">
+        <span className="flex items-center justify-between font-medium text-foreground">
+          <span>
+            {t("Local Override Rules (Upgrade-Safe)", "本地追加规则区（升级无冲突保留）")}
+          </span>
+          <span className="text-[11px] font-normal text-muted-foreground">
+            {t("Preserved 100% during Bot Pack updates", "上游更新时 100% 跳过保留")}
+          </span>
+        </span>
+        <Textarea
+          rows={3}
+          value={localOverride}
+          onChange={(e) => setLocalOverride(e.target.value)}
+          placeholder={t(
+            "Put personal tuning rules, tone tweaks, or private conventions here so upstream Bot Pack updates never conflict...",
+            "把你的个人调教规则、语气偏好或专属约束写在这里，后续 Bot Pack 升级时将 100% 独立保留并自动生效...",
           )}
         />
       </label>

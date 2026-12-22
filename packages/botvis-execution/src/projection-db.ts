@@ -747,6 +747,12 @@ export class BotvisDatabase {
     this.ensureColumn("bots", "default_provider", "TEXT");
     this.ensureColumn("bots", "default_model", "TEXT");
     this.ensureColumn("bots", "default_model_options_json", "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn("bots", "local_override", "TEXT");
+    this.ensureColumn("bots", "pack_instance_id", "TEXT");
+    this.ensureColumn("bots", "pack_logical_key", "TEXT");
+    this.ensureColumn("bots", "pack_upstream_removed", "INTEGER NOT NULL DEFAULT 0");
+    this.ensureColumn("bots", "enabled_connector_slots_json", "TEXT");
+    this.ensureColumn("bots", "guardrails_json", "TEXT");
 
     this.ensureColumn("schedules", "project_scope_mode", "TEXT NOT NULL DEFAULT 'inherit_bot'");
     this.ensureColumn("schedules", "filter_tags", "TEXT NOT NULL DEFAULT '[]'");

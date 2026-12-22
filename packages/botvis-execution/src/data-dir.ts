@@ -22,6 +22,8 @@ export interface ExternalDataDirLayout {
   readonly vaultFilePath: string;
   readonly artifactsDir: string;
   readonly backupsDir: string;
+  readonly packsDir: string;
+  readonly runtimesDir: string;
 }
 
 export interface ResolveExternalDataDirOptions {
@@ -99,6 +101,8 @@ export function resolveExternalDataDir(
     vaultFilePath: NodePath.join(vaultDir, "secrets.vault.enc"),
     artifactsDir: NodePath.join(dataDir, "artifacts"),
     backupsDir: NodePath.join(dataDir, "backups"),
+    packsDir: NodePath.join(dataDir, "packs"),
+    runtimesDir: NodePath.join(dataDir, "runtimes"),
   };
 }
 
@@ -112,6 +116,8 @@ export function ensureExternalDataDirLayout(layout: ExternalDataDirLayout): Exte
     layout.skillsAssetsDir,
     layout.artifactsDir,
     layout.backupsDir,
+    layout.packsDir,
+    layout.runtimesDir,
   ];
   for (const dir of standardDirs) {
     NodeFS.mkdirSync(dir, { recursive: true });

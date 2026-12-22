@@ -6,3 +6,8 @@ export * from "./httpHelpers.ts";
 export * from "./httpRoutes.ts";
 export * from "./rpc.ts";
 export * from "./serverFeature.ts";
+export * from "./botPackMerge.ts";
+export * from "./botPackSanitizer.ts";
+export * from "./botPackEngine.ts";
+export * from "./botToolPruning.ts";
+export * from "./feishuSync.ts";

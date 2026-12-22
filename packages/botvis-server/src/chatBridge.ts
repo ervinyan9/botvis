@@ -3018,6 +3018,85 @@ function syncScheduleOccurrencesForTask(cp: BotvisControlPlane, task: Task): voi
       occurrence: occ,
     });
   }
+
+  if (reconciled.some((occ) => occ.status === "failed")) {
+    evaluateScheduleFailureCircuitBreaker(cp, task.scheduleId);
+  }
+}
+
+/**
+ * B3 · Schedule Safety Circuit Breaker:
+ * If a schedule fails N consecutive times (default 3, or Bot's guardrails.scheduleConsecutiveFailureLimit),
+ * automatically pauses the schedule (`enabled: false`) and submits an Inbox finding alert.
+ */
+export function evaluateScheduleFailureCircuitBreaker(
+  cp: BotvisControlPlane,
+  scheduleId: string,
+): { readonly tripped: boolean; readonly consecutiveFailures: number; readonly limit: number } {
+  const schedule = cp.store.schedules.getSchedule(scheduleId);
+  if (!schedule) return { tripped: false, consecutiveFailures: 0, limit: 3 };
+  const bot = schedule.botId ? cp.store.getBot(schedule.botId) : null;
+  const limit = Math.max(1, bot?.guardrails?.scheduleConsecutiveFailureLimit ?? 3);
+  const recent = cp.store.schedules.listScheduleOccurrences(scheduleId, limit);
+  let consecutiveFailures = 0;
+  for (const occ of recent) {
+    if (occ.status === "failed") {
+      consecutiveFailures += 1;
+    } else {
+      break;
+    }
+  }
+  if (consecutiveFailures < limit || !schedule.enabled) {
+    return { tripped: false, consecutiveFailures, limit };
+  }
+
+  const paused = cp.store.schedules.updateSchedule(schedule.id, {
+    enabled: false,
+  });
+  cp.publishDomainEvent("schedule", scheduleId, "schedule.circuit_breaker_tripped", {
+    schedule: paused,
+    consecutiveFailures,
+    limit,
+  });
+
+  const dedupeKey = `schedule-circuit-breaker:${scheduleId}`;
+  const existingAlert = cp.store.inbox
+    .listTasks()
+    .find(
+      (t) =>
+        t.status !== "done" &&
+        t.status !== "cancelled" &&
+        (t.metadata?.inboxProposal as { dedupeKey?: string } | undefined)?.dedupeKey === dedupeKey,
+    );
+  if (!existingAlert) {
+    const lastError = recent[0]?.error ?? "未知错误";
+    const alertTask = cp.store.inbox.createTask({
+      title: `定时任务熔断暂停：${schedule.name}`,
+      description: `定时任务「${schedule.name}」已连续失败 ${consecutiveFailures} 次（阈值 ${limit} 次），为防止持续消耗额度，系统已自动将其暂停。最近一次错误：${lastError}`,
+      scope: "bot",
+      assignedBotId: schedule.botId,
+      scheduleId: schedule.id,
+      source: "system",
+      status: "needs_user",
+      priority: "high",
+      metadata: {
+        inboxProposal: {
+          kind: "finding",
+          dedupeKey,
+          sourceLabel: `Schedule Circuit Breaker · ${schedule.name}`,
+          evidence: recent.map(
+            (occ) => `${occ.scheduledAt}: failed (${occ.error ?? "no error detail"})`,
+          ),
+          recommendation:
+            "请检查定时任务的连接器配置、模型额度或提示词错误，修复后再在定时任务面板重新启用。",
+          targetBotId: schedule.botId,
+        },
+      },
+    });
+    cp.publishDomainEvent("task", alertTask.id, "task.created", { task: alertTask });
+  }
+
+  return { tripped: true, consecutiveFailures, limit };
 }
 
 export function safeTransitionTaskStatus(

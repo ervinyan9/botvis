@@ -173,6 +173,12 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 	var runningTasksState RunningTasksState
 	var quitConfirmed atomic.Bool
 	var quitDialogOpen atomic.Bool
+	var deepLinkMu sync.Mutex
+	var pendingDeepLinkRoute string
+	var windowRuntimeReady atomic.Bool
+	if initialRoute, ok := ExtractDeepLinkFromArgs(os.Args[1:]); ok {
+		pendingDeepLinkRoute = initialRoute
+	}
 
 	snapshotRunningTasks := func() RunningTasksState {
 		runningTasksMu.RLock()
@@ -303,6 +309,21 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 			return
 		}
 		mainWin.ExecJS(fmt.Sprintf("window.__BOTVIS_WAILS__?.navigate(%s);", string(encoded)))
+	}
+
+	handleIncomingDeepLink := func(rawURL string) {
+		routePath, ok := ParseBotvisDeepLink(rawURL)
+		if !ok {
+			return
+		}
+		logger.Info("handling botvis deep link", "url", rawURL, "route", routePath)
+		if windowRuntimeReady.Load() && mainWin != nil {
+			navigateRoute(routePath)
+			return
+		}
+		deepLinkMu.Lock()
+		pendingDeepLinkRoute = routePath
+		deepLinkMu.Unlock()
 	}
 
 	showAboutDialog := func(title string, message string) {
@@ -632,6 +653,22 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 		}
 		mainWin.ExecJS(fmt.Sprintf("window.__BOTVIS_WAILS__?.handleNativeFileDrop(%s);", string(payload)))
 	})
+	mainWin.OnWindowEvent(events.Common.WindowRuntimeReady, func(_ *application.WindowEvent) {
+		windowRuntimeReady.Store(true)
+		deepLinkMu.Lock()
+		queued := pendingDeepLinkRoute
+		pendingDeepLinkRoute = ""
+		deepLinkMu.Unlock()
+		if queued != "" {
+			navigateRoute(queued)
+		}
+	})
+	app.Event.OnApplicationEvent(events.Common.ApplicationLaunchedWithUrl, func(evt *application.ApplicationEvent) {
+		if evt == nil {
+			return
+		}
+		handleIncomingDeepLink(evt.Context().URL())
+	})
 	if runtime.GOOS == "darwin" {
 		mainWin.OnWindowEvent(events.Common.WindowShow, func(_ *application.WindowEvent) {
 			enableMacOSWebViewPictureInPicture()
@@ -655,7 +692,23 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 		if opts.AssetHandler.loadDesktopSettings().Theme == "system" {
 			mainWin.SetBackgroundColour(application.NewRGB(24, 24, 27))
 		}
-		if runtime.GOOS == "darwin" {
+		mainWin.OnWindowEvent(events.Common.WindowRuntimeReady, func(_ *application.WindowEvent) {
+		windowRuntimeReady.Store(true)
+		deepLinkMu.Lock()
+		queued := pendingDeepLinkRoute
+		pendingDeepLinkRoute = ""
+		deepLinkMu.Unlock()
+		if queued != "" {
+			navigateRoute(queued)
+		}
+	})
+	app.Event.OnApplicationEvent(events.Common.ApplicationLaunchedWithUrl, func(evt *application.ApplicationEvent) {
+		if evt == nil {
+			return
+		}
+		handleIncomingDeepLink(evt.Context().URL())
+	})
+	if runtime.GOOS == "darwin" {
 			trayMu.Lock()
 			currentTray := tray
 			currentStatus := lastTrayStatus

@@ -20,6 +20,7 @@ import {
   type BotvisCapabilityCode,
   type BotvisCapabilityConfigMap,
   type BotvisCapabilitySlotConfig,
+  type FeishuConnectorConfig,
 } from "@botvis/contracts";
 
 import { Badge } from "~/components/ui/badge";
@@ -83,6 +84,20 @@ const CAPABILITY_META: Readonly<
     descZh: "通用文本与多模态能力通道。",
     toolName: "model.standard",
   },
+  "ecommerce.white_background": {
+    titleEn: "E-Commerce White Background",
+    titleZh: "电商白底图生成",
+    descEn: "Clean studio white-background product cutouts.",
+    descZh: "商品一键抠图与高质感棚拍白底主图生成。",
+    toolName: "ecommerce.white_background",
+  },
+  "ecommerce.pose_change": {
+    titleEn: "E-Commerce Model Pose Change",
+    titleZh: "电商模特换姿",
+    descEn: "Swap product/apparel model poses while preserving garment details.",
+    descZh: "保持服装与商品细节一致的模特多姿势生成。",
+    toolName: "ecommerce.pose_change",
+  },
 };
 
 interface SlotDraftState {
@@ -141,13 +156,36 @@ export function BotvisAccountGatewaySettingsPage() {
   const [personalApiKey, setPersonalApiKey] = useState("");
   const [showApiKeyBox, setShowApiKeyBox] = useState(false);
 
+  // B6: Feishu Open API Connector settings
+  const [feishuCfg, setFeishuCfg] = useState<FeishuConnectorConfig | null>(null);
+  const [feishuAuthMode, setFeishuAuthMode] = useState<"app_credentials" | "oauth">(
+    "app_credentials",
+  );
+  const [feishuAppId, setFeishuAppId] = useState("");
+  const [feishuAppSecret, setFeishuAppSecret] = useState("");
+  const [feishuTargetType, setFeishuTargetType] = useState<"bitable" | "docx">("bitable");
+  const [feishuAppToken, setFeishuAppToken] = useState("");
+  const [feishuTableId, setFeishuTableId] = useState("");
+  const [feishuDocToken, setFeishuDocToken] = useState("");
+  const [feishuOAuthCallback, setFeishuOAuthCallback] = useState("");
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [acct, catRes] = await Promise.all([
+      const [acct, catRes, feishuRes] = await Promise.all([
         api.getAccountState(),
         api.getCapabilitiesCatalog(),
+        api.getFeishuConnectorConfig?.().catch(() => null) ?? Promise.resolve(null),
       ]);
+      if (feishuRes) {
+        setFeishuCfg(feishuRes);
+        setFeishuAuthMode(feishuRes.authMode);
+        setFeishuAppId(feishuRes.appId);
+        setFeishuTargetType(feishuRes.targetType);
+        setFeishuAppToken(feishuRes.appToken);
+        setFeishuTableId(feishuRes.tableId);
+        setFeishuDocToken(feishuRes.docToken);
+      }
       setAccount(acct);
       setCatalog(catRes.catalog);
       setConfig(catRes.config);
@@ -208,6 +246,77 @@ export function BotvisAccountGatewaySettingsPage() {
         kind: "error",
         text: err instanceof Error ? err.message : String(err),
       });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSaveFeishuConfig = async () => {
+    setBusyAction("feishu-save");
+    setNotice(null);
+    try {
+      const next = await api.updateFeishuConnectorConfig({
+        authMode: feishuAuthMode,
+        appId: feishuAppId,
+        ...(feishuAppSecret.trim() ? { appSecret: feishuAppSecret.trim() } : {}),
+        targetType: feishuTargetType,
+        appToken: feishuAppToken,
+        tableId: feishuTableId,
+        docToken: feishuDocToken,
+      });
+      setFeishuCfg(next);
+      setFeishuAppSecret("");
+      setNotice({
+        kind: "ok",
+        text: t(
+          "Saved Feishu connector config (credentials encrypted in Secret Vault).",
+          "已保存飞书连接器配置（App Secret 已加密存入 Secret Vault）。",
+        ),
+      });
+    } catch (err) {
+      setNotice({ kind: "error", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleStartFeishuOAuth = async () => {
+    setBusyAction("feishu-oauth");
+    setNotice(null);
+    try {
+      const res = await api.startFeishuOAuth();
+      window.open(res.authorizeUrl, "_blank", "noopener,noreferrer");
+      setNotice({
+        kind: "ok",
+        text: t(
+          "Opened Feishu OAuth relay in browser. Paste callback URL below if it did not auto-return.",
+          "已在浏览器打开飞书 OAuth 授权中转页，授权完成后可粘贴回调链接完成绑定。",
+        ),
+      });
+    } catch (err) {
+      setNotice({ kind: "error", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleCompleteFeishuOAuth = async () => {
+    if (!feishuOAuthCallback.trim()) return;
+    setBusyAction("feishu-oauth-complete");
+    setNotice(null);
+    try {
+      const next = await api.completeFeishuOAuth({ callbackUrl: feishuOAuthCallback.trim() });
+      setFeishuCfg(next);
+      setFeishuOAuthCallback("");
+      setNotice({
+        kind: "ok",
+        text: t(
+          "Feishu OAuth token saved to Secret Vault.",
+          "飞书 OAuth Token 已加密保存至 Secret Vault。",
+        ),
+      });
+    } catch (err) {
+      setNotice({ kind: "error", text: err instanceof Error ? err.message : String(err) });
     } finally {
       setBusyAction(null);
     }
@@ -950,6 +1059,207 @@ export function BotvisAccountGatewaySettingsPage() {
               </div>
             );
           })}
+        </div>
+      </section>
+
+      {/* B6 · Feishu Real Open API Sync Connector */}
+      <section
+        data-feishu-connector-settings=""
+        className="space-y-4 rounded-xl border border-border bg-card p-5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-2">
+              <h3 className="text-sm font-semibold text-foreground">
+                {t(
+                  "Feishu Bitable / Cloud Doc Sync Connector",
+                  "飞书多维表格 / 云文档真实同步连接器",
+                )}
+              </h3>
+              <Badge variant={feishuCfg?.configured ? "success" : "secondary"} size="sm">
+                {feishuCfg?.configured ? t("Configured", "已就绪") : t("Not Configured", "待配置")}
+              </Badge>
+            </div>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              {t(
+                "Sync Asset Hub images, videos, and copy directly to Feishu Bitable or Cloud Docs via Feishu Open API. Secrets are encrypted in Botvis Secret Vault.",
+                "通过飞书 Open API 将资产中心的图片、视频与文案真实上传并写入飞书多维表格或云文档，凭据全程加密存储在 Botvis Secret Vault。",
+              )}
+            </p>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <Button
+              size="xs"
+              variant={feishuAuthMode === "app_credentials" ? "default" : "outline"}
+              onClick={() => setFeishuAuthMode("app_credentials")}
+            >
+              {t("App ID / Secret", "自建应用凭据")}
+            </Button>
+            <Button
+              size="xs"
+              variant={feishuAuthMode === "oauth" ? "default" : "outline"}
+              onClick={() => setFeishuAuthMode("oauth")}
+            >
+              {t("Official OAuth", "官方 OAuth 授权")}
+            </Button>
+          </div>
+        </div>
+
+        {feishuAuthMode === "app_credentials" ? (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="grid gap-1">
+              <label className="text-[11px] font-medium text-muted-foreground">
+                {t("Feishu App ID", "飞书 App ID")}
+              </label>
+              <Input
+                size="sm"
+                font="mono"
+                value={feishuAppId}
+                onChange={(e) => setFeishuAppId(e.target.value)}
+                placeholder="cli_a1b2c3d4e5f6..."
+              />
+            </div>
+            <div className="grid gap-1">
+              <label className="text-[11px] font-medium text-muted-foreground">
+                {t("Feishu App Secret (Secret Vault)", "飞书 App Secret（加密入库）")}
+                {feishuCfg?.hasAppSecret ? (
+                  <span className="ml-1.5 text-emerald-600 dark:text-emerald-400">
+                    {t("Saved", "已保存")}
+                  </span>
+                ) : null}
+              </label>
+              <Input
+                size="sm"
+                type="password"
+                font="mono"
+                value={feishuAppSecret}
+                onChange={(e) => setFeishuAppSecret(e.target.value)}
+                placeholder={
+                  feishuCfg?.hasAppSecret
+                    ? t("Leave blank to keep saved secret", "留空保持已保存密钥")
+                    : t("Enter Feishu App Secret", "输入飞书 App Secret")
+                }
+              />
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-2 rounded-lg border border-border/70 bg-background/60 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-muted-foreground">
+                {feishuCfg?.hasOAuthToken
+                  ? t(
+                      "OAuth token is stored securely in Secret Vault.",
+                      "已保存飞书 OAuth 授权令牌。",
+                    )
+                  : t(
+                      "Authorize via botvis.dev OAuth relay without storing business data in cloud.",
+                      "通过 botvis.dev 轻量 OAuth 中转完成飞书授权，云端不落库任何业务数据。",
+                    )}
+              </span>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={busyAction !== null}
+                onClick={() => void handleStartFeishuOAuth()}
+              >
+                <ExternalLinkIcon className="size-3" />
+                <span>{t("Connect Feishu OAuth", "发起飞书 OAuth 授权")}</span>
+              </Button>
+            </div>
+            <div className="flex gap-2">
+              <Input
+                size="sm"
+                font="mono"
+                value={feishuOAuthCallback}
+                onChange={(e) => setFeishuOAuthCallback(e.target.value)}
+                placeholder="botvis://connectors/feishu/callback?access_token=..."
+              />
+              <Button
+                size="xs"
+                disabled={!feishuOAuthCallback.trim() || busyAction !== null}
+                onClick={() => void handleCompleteFeishuOAuth()}
+              >
+                {t("Bind Token", "绑定令牌")}
+              </Button>
+            </div>
+          </div>
+        )}
+
+        <div className="grid gap-3 sm:grid-cols-3">
+          <div className="grid gap-1">
+            <label className="text-[11px] font-medium text-muted-foreground">
+              {t("Sync Target", "同步目标类型")}
+            </label>
+            <Select
+              value={feishuTargetType}
+              onValueChange={(v) => {
+                if (v === "bitable" || v === "docx") setFeishuTargetType(v);
+              }}
+            >
+              <SelectTrigger size="sm">
+                <SelectValue>
+                  {feishuTargetType === "bitable"
+                    ? t("Bitable Table", "飞书多维表格")
+                    : t("Cloud Doc", "飞书云文档")}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="start">
+                <SelectItem value="bitable">{t("Bitable Table", "飞书多维表格")}</SelectItem>
+                <SelectItem value="docx">{t("Cloud Doc", "飞书云文档")}</SelectItem>
+              </SelectPopup>
+            </Select>
+          </div>
+          {feishuTargetType === "bitable" ? (
+            <>
+              <div className="grid gap-1">
+                <label className="text-[11px] font-medium text-muted-foreground">
+                  {t("Bitable appToken", "多维表格 appToken")}
+                </label>
+                <Input
+                  size="sm"
+                  font="mono"
+                  value={feishuAppToken}
+                  onChange={(e) => setFeishuAppToken(e.target.value)}
+                  placeholder="bascnXXXXXXXXXXXX"
+                />
+              </div>
+              <div className="grid gap-1">
+                <label className="text-[11px] font-medium text-muted-foreground">
+                  {t("Table ID (tableId)", "数据表 tableId")}
+                </label>
+                <Input
+                  size="sm"
+                  font="mono"
+                  value={feishuTableId}
+                  onChange={(e) => setFeishuTableId(e.target.value)}
+                  placeholder="tblXXXXXXXXXXXX"
+                />
+              </div>
+            </>
+          ) : (
+            <div className="grid gap-1 sm:col-span-2">
+              <label className="text-[11px] font-medium text-muted-foreground">
+                {t("Cloud Doc Token (docToken)", "云文档 docToken")}
+              </label>
+              <Input
+                size="sm"
+                font="mono"
+                value={feishuDocToken}
+                onChange={(e) => setFeishuDocToken(e.target.value)}
+                placeholder="doxcnXXXXXXXXXXXX"
+              />
+            </div>
+          )}
+        </div>
+
+        <div className="flex justify-end">
+          <Button
+            size="xs"
+            disabled={busyAction !== null}
+            onClick={() => void handleSaveFeishuConfig()}
+          >
+            {t("Save Feishu Config", "保存飞书同步配置")}
+          </Button>
         </div>
       </section>
     </div>

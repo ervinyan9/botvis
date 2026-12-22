@@ -28,12 +28,32 @@ import type {
   BotAssetRelayResult,
   BotAssetUpdatePatch,
   BotChoiceSelectionMode,
+  BotPackCapabilitySlotProbe,
+  BotPackCapabilitySlotSpec,
+  BotPackFileBundle,
+  BotPackInstallInput,
+  BotPackInstallResult,
+  BotPackLockRecord,
+  BotPackManifestV2,
+  BotPackPreflightReport,
+  BotPackSanitizePreviewInput,
+  BotPackSanitizePreviewResult,
+  BotPackSmokeTestResult,
+  BotPackUninstallInput,
+  BotPackUninstallPlan,
+  BotPackUninstallResult,
+  BotPackUpdateApplyInput,
+  BotPackUpdateApplyResult,
+  BotPackUpdatePlan,
   CloudBotStoreListResult,
   CloudBotStoreListing,
   CloudBotStorePublishInput,
   CloudBotStorePullResult,
   CloudBotStoreUpdateInput,
   CloudBotStoreVersion,
+  FeishuConnectorConfig,
+  FeishuConnectorConfigPatch,
+  FeishuSyncAssetResult,
   BotvisAccountState,
   BotvisByokSlotConfig,
   BotvisCapabilityCatalog,
@@ -204,6 +224,8 @@ export interface BotUpsertInput {
   readonly name: string;
   readonly description?: string | undefined;
   readonly instructions?: string | undefined;
+  readonly localOverride?: string | undefined;
+  readonly enabledConnectorSlots?: string[] | undefined;
   readonly chatIntro?: string | null | undefined;
   readonly starterPrompts?: BotStarterPrompt[] | undefined;
   readonly customRoleLabel?: string | null | undefined;
@@ -1425,6 +1447,186 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         method: "POST",
         body: input ?? {},
       });
+    },
+
+    // Bot Pack v2 Engine (B1-B5)
+    async listInstalledBotPacks(): Promise<BotPackLockRecord[]> {
+      const raw = await request<{ packs?: BotPackLockRecord[] }>(BOTVIS_HTTP_ROUTES.botPacks);
+      return Array.isArray(raw.packs) ? raw.packs : [];
+    },
+
+    async preflightBotPack(input: {
+      readonly manifest?: BotPackManifestV2 | undefined;
+      readonly templateId?: string | undefined;
+      readonly cloudSlug?: string | undefined;
+    }): Promise<BotPackPreflightReport> {
+      const raw = await request<{ report: BotPackPreflightReport }>(
+        BOTVIS_HTTP_ROUTES.botPackPreflight,
+        { method: "POST", body: input },
+      );
+      return raw.report;
+    },
+
+    async installBotPack(input: BotPackInstallInput): Promise<BotPackInstallResult> {
+      return request<BotPackInstallResult>(BOTVIS_HTTP_ROUTES.botPackInstall, {
+        method: "POST",
+        body: input,
+      });
+    },
+
+    async planBotPackUpdate(
+      packInstanceId: string,
+      input?: { readonly targetManifest?: BotPackManifestV2; readonly cloudSlug?: string },
+    ): Promise<BotPackUpdatePlan> {
+      const raw = await request<{ plan: BotPackUpdatePlan }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.botPackUpdatePlan, { packInstanceId }),
+        { method: "POST", body: input ?? {} },
+      );
+      return raw.plan;
+    },
+
+    async applyBotPackUpdate(
+      packInstanceId: string,
+      input?: BotPackUpdateApplyInput,
+    ): Promise<BotPackUpdateApplyResult> {
+      return request<BotPackUpdateApplyResult>(
+        fillRoute(BOTVIS_HTTP_ROUTES.botPackUpdateApply, { packInstanceId }),
+        { method: "POST", body: input ?? {} },
+      );
+    },
+
+    async rollbackBotPackUpdate(
+      packInstanceId: string,
+      snapshotId?: string,
+    ): Promise<{ readonly pack: BotPackLockRecord; readonly restoredBotIds: string[] }> {
+      return request(fillRoute(BOTVIS_HTTP_ROUTES.botPackRollback, { packInstanceId }), {
+        method: "POST",
+        body: snapshotId ? { snapshotId } : {},
+      });
+    },
+
+    async detachBotPack(packInstanceId: string): Promise<BotPackLockRecord> {
+      const raw = await request<{ pack: BotPackLockRecord }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.botPackDetach, { packInstanceId }),
+        { method: "POST", body: {} },
+      );
+      return raw.pack;
+    },
+
+    async runBotPackSmokeTest(packInstanceId: string): Promise<BotPackSmokeTestResult> {
+      const raw = await request<{ result: BotPackSmokeTestResult }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.botPackSmokeTest, { packInstanceId }),
+        { method: "POST", body: {} },
+      );
+      return raw.result;
+    },
+
+    async planBotPackUninstall(packInstanceId: string): Promise<BotPackUninstallPlan> {
+      const raw = await request<{ plan: BotPackUninstallPlan }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.botPackUninstallPlan, { packInstanceId }),
+      );
+      return raw.plan;
+    },
+
+    async uninstallBotPack(
+      packInstanceId: string,
+      input: BotPackUninstallInput,
+    ): Promise<BotPackUninstallResult> {
+      const raw = await request<{ result: BotPackUninstallResult }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.botPackUninstall, { packInstanceId }),
+        { method: "POST", body: input },
+      );
+      return raw.result;
+    },
+
+    async previewSanitizedBotPack(
+      input: BotPackSanitizePreviewInput,
+    ): Promise<BotPackSanitizePreviewResult> {
+      return request<BotPackSanitizePreviewResult>(BOTVIS_HTTP_ROUTES.botPackSanitizePreview, {
+        method: "POST",
+        body: input,
+      });
+    },
+
+    async exportBotPackBundle(
+      input: Partial<BotPackSanitizePreviewInput> & { readonly manifest?: BotPackManifestV2 },
+    ): Promise<{ readonly bundle: BotPackFileBundle; readonly filename: string }> {
+      return request(BOTVIS_HTTP_ROUTES.botPackExport, {
+        method: "POST",
+        body: input,
+      });
+    },
+
+    async previewImportBotPack(input: {
+      readonly bundle?: unknown;
+      readonly rawJson?: string;
+    }): Promise<{ readonly manifest: BotPackManifestV2; readonly report: BotPackPreflightReport }> {
+      return request(BOTVIS_HTTP_ROUTES.botPackImportPreview, {
+        method: "POST",
+        body: input,
+      });
+    },
+
+    async publishBotPackToCloudStore(
+      input: Partial<BotPackSanitizePreviewInput> & { readonly manifest?: BotPackManifestV2 },
+    ): Promise<{
+      readonly listing: CloudBotStoreListing;
+      readonly version: CloudBotStoreVersion;
+    }> {
+      return request(BOTVIS_HTTP_ROUTES.botPackPublish, {
+        method: "POST",
+        body: input,
+      });
+    },
+
+    async probeConnectorSlots(
+      slots: ReadonlyArray<BotPackCapabilitySlotSpec>,
+    ): Promise<BotPackCapabilitySlotProbe[]> {
+      const raw = await request<{ slots?: BotPackCapabilitySlotProbe[] }>(
+        BOTVIS_HTTP_ROUTES.connectorSlotProbe,
+        { method: "POST", body: { slots } },
+      );
+      return Array.isArray(raw.slots) ? raw.slots : [];
+    },
+
+    // B6: Feishu Connector
+    async getFeishuConnectorConfig(): Promise<FeishuConnectorConfig> {
+      const raw = await request<{ config: FeishuConnectorConfig }>(
+        BOTVIS_HTTP_ROUTES.feishuConnectorConfig,
+      );
+      return raw.config;
+    },
+
+    async updateFeishuConnectorConfig(
+      patch: FeishuConnectorConfigPatch,
+    ): Promise<FeishuConnectorConfig> {
+      const raw = await request<{ config: FeishuConnectorConfig }>(
+        BOTVIS_HTTP_ROUTES.feishuConnectorConfig,
+        { method: "PUT", body: patch },
+      );
+      return raw.config;
+    },
+
+    async startFeishuOAuth(redirectUri?: string): Promise<{
+      readonly authorizeUrl: string;
+      readonly state: string;
+      readonly redirectUri: string;
+    }> {
+      return request(BOTVIS_HTTP_ROUTES.feishuConnectorOAuthStart, {
+        method: "POST",
+        body: redirectUri ? { redirectUri } : {},
+      });
+    },
+
+    async completeFeishuOAuth(input: {
+      readonly accessToken?: string;
+      readonly callbackUrl?: string;
+    }): Promise<FeishuConnectorConfig> {
+      const raw = await request<{ config: FeishuConnectorConfig }>(
+        BOTVIS_HTTP_ROUTES.feishuConnectorOAuthComplete,
+        { method: "POST", body: input },
+      );
+      return raw.config;
     },
 
     async createBot(input: BotUpsertInput, idempotencyKey?: string): Promise<BotRosterItem> {
@@ -4159,9 +4361,16 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
 
     async requestAssetFeishuSync(
       assetId: string,
-      input?: { readonly targetUrl?: string | undefined; readonly note?: string | undefined },
+      input?: {
+        readonly appToken?: string | undefined;
+        readonly tableId?: string | undefined;
+        readonly docToken?: string | undefined;
+        readonly targetType?: "bitable" | "docx" | undefined;
+        readonly targetUrl?: string | undefined;
+        readonly note?: string | undefined;
+      },
     ): Promise<BotAssetRecord> {
-      const raw = await request<{ asset: BotAssetRecord }>(
+      const raw = await request<{ asset: BotAssetRecord; syncResult?: FeishuSyncAssetResult }>(
         fillRoute(BOTVIS_HTTP_ROUTES.assetFeishuSync, { assetId }),
         { method: "POST", body: input ?? {} },
       );

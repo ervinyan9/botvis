@@ -227,6 +227,15 @@ function rowToBot(row: Record<string, unknown>): BotProfile {
   );
   const skillIds = parseJson<string[]>(row.skill_ids, parseJson<string[]>(row.skills, []));
   const starterPrompts = normalizeBotStarterPrompts(parseJson<unknown>(row.starter_prompts, []));
+  const enabledConnectorSlots =
+    typeof row.enabled_connector_slots_json === "string" &&
+    row.enabled_connector_slots_json.trim().length > 0
+      ? parseJson<string[]>(row.enabled_connector_slots_json, [])
+      : undefined;
+  const guardrails =
+    typeof row.guardrails_json === "string" && row.guardrails_json.trim().length > 0
+      ? parseJson<BotProfile["guardrails"]>(row.guardrails_json, undefined)
+      : undefined;
   return {
     id: String(row.id),
     name: String(row.name),
@@ -235,6 +244,12 @@ function rowToBot(row: Record<string, unknown>): BotProfile {
     avatar: row.avatar ? String(row.avatar) : null,
     description: row.description ? String(row.description) : undefined,
     instructions: row.instructions ? String(row.instructions) : undefined,
+    localOverride: row.local_override ? String(row.local_override) : undefined,
+    packInstanceId: row.pack_instance_id ? String(row.pack_instance_id) : null,
+    packLogicalKey: row.pack_logical_key ? String(row.pack_logical_key) : null,
+    packUpstreamRemoved: Boolean(row.pack_upstream_removed),
+    ...(enabledConnectorSlots !== undefined ? { enabledConnectorSlots } : {}),
+    ...(guardrails !== undefined ? { guardrails } : {}),
     chatIntro: row.chat_intro ? String(row.chat_intro) : null,
     starterPrompts,
     customRoleLabel: row.custom_role_label ? String(row.custom_role_label) : null,
@@ -611,8 +626,8 @@ export class BotvisProjectionsStore {
     this.sqliteHandle
       .prepare(
         `INSERT INTO bots
-          (id, name, role, enabled, avatar, description, instructions, chat_intro, starter_prompts, custom_role_label, project_scope_json, skill_ids, memory_policy_json, default_instance_id, default_provider, default_model, default_model_options_json, policy_ref, tags, capabilities, provider, model, allowed_root_group_ids, allowed_tags, tool_whitelist, skills, permission_mode, trigger_statuses, fallback_bot_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          (id, name, role, enabled, avatar, description, instructions, local_override, pack_instance_id, pack_logical_key, pack_upstream_removed, enabled_connector_slots_json, guardrails_json, chat_intro, starter_prompts, custom_role_label, project_scope_json, skill_ids, memory_policy_json, default_instance_id, default_provider, default_model, default_model_options_json, policy_ref, tags, capabilities, provider, model, allowed_root_group_ids, allowed_tags, tool_whitelist, skills, permission_mode, trigger_statuses, fallback_bot_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
           name = excluded.name,
           role = excluded.role,
@@ -620,6 +635,12 @@ export class BotvisProjectionsStore {
           avatar = excluded.avatar,
           description = excluded.description,
           instructions = excluded.instructions,
+          local_override = excluded.local_override,
+          pack_instance_id = excluded.pack_instance_id,
+          pack_logical_key = excluded.pack_logical_key,
+          pack_upstream_removed = excluded.pack_upstream_removed,
+          enabled_connector_slots_json = excluded.enabled_connector_slots_json,
+          guardrails_json = excluded.guardrails_json,
           chat_intro = excluded.chat_intro,
           starter_prompts = excluded.starter_prompts,
           custom_role_label = excluded.custom_role_label,
@@ -652,6 +673,14 @@ export class BotvisProjectionsStore {
         stored.avatar ?? null,
         stored.description ?? null,
         stored.instructions ?? null,
+        stored.localOverride ?? null,
+        stored.packInstanceId ?? null,
+        stored.packLogicalKey ?? null,
+        stored.packUpstreamRemoved ? 1 : 0,
+        stored.enabledConnectorSlots !== undefined
+          ? JSON.stringify(stored.enabledConnectorSlots)
+          : null,
+        stored.guardrails !== undefined ? JSON.stringify(stored.guardrails) : null,
         stored.chatIntro ?? null,
         JSON.stringify(starterPrompts),
         stored.customRoleLabel ?? null,

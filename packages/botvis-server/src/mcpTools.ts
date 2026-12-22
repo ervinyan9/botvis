@@ -82,6 +82,8 @@ import {
   type BotvisChatTurnOnComplete,
 } from "./chatBridge.ts";
 import { BotvisControlPlaneService, type BotvisControlPlane } from "./runtime.ts";
+import { findInstalledPackForBot } from "./botPackEngine.ts";
+import { shouldExposeToolForBot } from "./botToolPruning.ts";
 import {
   forgetBotvisMemory,
   saveBotvisMemory,
@@ -4396,6 +4398,77 @@ const REGISTER_ASSET_SCHEMA: JsonSchema.JsonSchema = {
   additionalProperties: false,
 };
 
+function enabledForCallerBotTool(toolName: string): () => boolean {
+  return () => {
+    const fiber = Fiber.getCurrent();
+    if (!fiber) return true;
+    const scope = Context.getOrUndefined(fiber.context, McpInvocationContext);
+    const cp = Context.getOrUndefined(fiber.context, BotvisControlPlaneService);
+    const rawThreadId = scope?.thread?.threadId ? String(scope.thread.threadId).trim() : "";
+    if (!cp || !rawThreadId) return true;
+
+    let bot: BotProfile | null = null;
+    if (rawThreadId.startsWith("botvis:conv:")) {
+      const rest = rawThreadId.slice("botvis:conv:".length);
+      const convId = rest.includes(":") ? rest.slice(0, rest.indexOf(":")) : rest;
+      const conv = cp.store.inbox.getConversation(convId);
+      if (conv?.botId) bot = cp.store.getBot(conv.botId);
+    } else if (rawThreadId.startsWith("botvis:task:")) {
+      const task = cp.store.inbox.getTask(rawThreadId.slice("botvis:task:".length));
+      if (task?.assignedBotId) bot = cp.store.getBot(task.assignedBotId);
+    } else {
+      const conv = cp.store.inbox.getConversation(rawThreadId);
+      if (conv?.botId) {
+        bot = cp.store.getBot(conv.botId);
+      } else {
+        bot =
+          cp.store.listBots().find((b) => (b.tags ?? []).includes(`host-thread:${rawThreadId}`)) ??
+          null;
+      }
+    }
+    return shouldExposeToolForBot(bot, toolName);
+  };
+}
+
+function buildLazyBindingGuidanceIfNeeded(
+  cp: BotvisControlPlane,
+  botId: string | null,
+  capability: "image.generate" | "video.generate" | "video.parse" | "audio.vocal_separate",
+): McpSchema.CallToolResult | null {
+  if (!botId) return null;
+  const pack = findInstalledPackForBot(cp, botId);
+  if (!pack) return null;
+  const binding = pack.slotBindings[capability];
+  if (binding?.mode !== "deferred_lazy") return null;
+
+  const account = cp.gateway.getAccountState();
+  const slotCfg = cp.gateway.getCapabilitiesConfig().slots[capability];
+  const isByokReady =
+    slotCfg?.mode === "byok" && slotCfg.byok.hasApiKey && Boolean(slotCfg.byok.baseUrl.trim());
+  if (account.connected || isByokReady) return null;
+
+  return new McpSchema.CallToolResult({
+    isError: true,
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify(
+          {
+            code: "LAZY_BINDING_REQUIRED",
+            slotKey: capability,
+            packInstanceId: pack.packInstanceId,
+            packName: pack.name,
+            setupPath: "/settings/botvis-account",
+            message: `能力槽位「${capability}」当前处于延迟绑定（Lazy Binding）状态且尚未配置通道。请前往「设置 → 账号与连接器」登录 Botvis 账号或配置自定义 BYOK 接口，配置完成后即可继续执行。`,
+          },
+          null,
+          2,
+        ),
+      },
+    ],
+  });
+}
+
 const BotvisGenerateImageTool = Tool.dynamic("botvis_generate_image", {
   description:
     "Generate images via Botvis Official Credits Gateway or the user's configured BYOK image endpoint. Automatically handles default model/resolution, idempotency, credit error hints, and archives outputs into Asset Hub.",
@@ -4404,6 +4477,7 @@ const BotvisGenerateImageTool = Tool.dynamic("botvis_generate_image", {
   failure: OrchestratorMcpFailure,
 })
   .annotate(Tool.Readonly, false)
+  .annotate(McpSchema.EnabledWhen, enabledForCallerBotTool("botvis_generate_image"))
   .addDependency(McpInvocationContext)
   .addDependency(BotvisControlPlaneService);
 
@@ -4415,6 +4489,7 @@ const BotvisGenerateVideoTool = Tool.dynamic("botvis_generate_video", {
   failure: OrchestratorMcpFailure,
 })
   .annotate(Tool.Readonly, false)
+  .annotate(McpSchema.EnabledWhen, enabledForCallerBotTool("botvis_generate_video"))
   .addDependency(McpInvocationContext)
   .addDependency(BotvisControlPlaneService);
 
@@ -4426,6 +4501,7 @@ const BotvisParseVideoTool = Tool.dynamic("botvis_parse_video", {
   failure: OrchestratorMcpFailure,
 })
   .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, enabledForCallerBotTool("botvis_parse_video"))
   .addDependency(McpInvocationContext)
   .addDependency(BotvisControlPlaneService);
 
@@ -4437,6 +4513,7 @@ const BotvisVocalSeparateTool = Tool.dynamic("botvis_vocal_separate", {
   failure: OrchestratorMcpFailure,
 })
   .annotate(Tool.Readonly, false)
+  .annotate(McpSchema.EnabledWhen, enabledForCallerBotTool("botvis_vocal_separate"))
   .addDependency(McpInvocationContext)
   .addDependency(BotvisControlPlaneService);
 
@@ -5727,6 +5804,8 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
               content: [{ type: "text", text: "Field 'prompt' is required." }],
             });
           }
+          const lazyGuide = buildLazyBindingGuidanceIfNeeded(cp, caller.botId, "image.generate");
+          if (lazyGuide) return lazyGuide;
           return yield* Effect.tryPromise({
             try: () =>
               cp.gateway.invokeCapability({
@@ -5781,6 +5860,8 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
               content: [{ type: "text", text: "Field 'prompt' is required." }],
             });
           }
+          const lazyGuide = buildLazyBindingGuidanceIfNeeded(cp, caller.botId, "video.generate");
+          if (lazyGuide) return lazyGuide;
           return yield* Effect.tryPromise({
             try: () =>
               cp.gateway.invokeCapability({
@@ -5834,6 +5915,8 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
               content: [{ type: "text", text: "Field 'url' is required." }],
             });
           }
+          const lazyGuide = buildLazyBindingGuidanceIfNeeded(cp, caller.botId, "video.parse");
+          if (lazyGuide) return lazyGuide;
           return yield* Effect.tryPromise({
             try: () =>
               cp.gateway.invokeCapability({
@@ -5886,6 +5969,12 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
               content: [{ type: "text", text: "Provide either 'audioUrl' or 'filePath'." }],
             });
           }
+          const lazyGuide = buildLazyBindingGuidanceIfNeeded(
+            cp,
+            caller.botId,
+            "audio.vocal_separate",
+          );
+          if (lazyGuide) return lazyGuide;
           return yield* Effect.tryPromise({
             try: () =>
               cp.gateway.invokeCapability({

@@ -10,8 +10,8 @@ import {
   BOT_TOOL_NAMES,
   type BotAssetKind,
   type BotAssetRecord,
+  type BotPackManifestV2,
   type BotProfile,
-  type BotStarterPrompt,
   type BotvisAccountState,
   type BotvisAccountUser,
   type BotvisByokAuthType,
@@ -35,6 +35,12 @@ import {
   type LocalBotStoreLink,
   type PermissionMode,
 } from "@botvis/contracts";
+import {
+  applyBotPackUpdate,
+  cloudListingToManifestV2,
+  installBotPack,
+  listInstalledBotPacks,
+} from "./botPackEngine.ts";
 import type { BotvisControlPlane } from "./runtime.ts";
 
 export const DEFAULT_BOTVIS_WEB_URL = "https://botvis.dev";
@@ -210,6 +216,10 @@ function defaultByokEndpointPath(capability: BotvisCapabilityCode): string {
       return "/v1/audio/vocal-separate";
     case "model.standard":
       return "/v1/chat/completions";
+    case "ecommerce.white_background":
+      return "/v1/ecommerce/white-background";
+    case "ecommerce.pose_change":
+      return "/v1/ecommerce/pose-change";
   }
 }
 
@@ -277,7 +287,11 @@ function extractMediaOutputsFromPayload(
     });
   };
 
-  if (capability === "image.generate") {
+  if (
+    capability === "image.generate" ||
+    capability === "ecommerce.white_background" ||
+    capability === "ecommerce.pose_change"
+  ) {
     const list = Array.isArray(data.data)
       ? data.data
       : Array.isArray(data.images)
@@ -441,6 +455,10 @@ export class BotvisGatewayService {
       this.gatewayUrlOverride ?? process.env.BOTVIS_GATEWAY_URL,
       DEFAULT_BOTVIS_GATEWAY_URL,
     );
+  }
+
+  getFetchImpl(): typeof fetch {
+    return this.fetchImpl;
   }
 
   dispose(): void {
@@ -1633,7 +1651,7 @@ export class BotvisGatewayService {
       linkedCapabilities: overrides?.linkedCapabilities ?? [],
       defaultProvider: bot.defaultProvider ?? "codex",
       defaultModel: bot.defaultModel ?? "",
-      permissionMode: bot.permissionMode ?? "workspace_write",
+      permissionMode: "approval_required" as PermissionMode,
       memoryPolicy: bot.memoryPolicy ?? {
         autoRecordRoutineFacts: true,
         confirmOnConflictUpdate: true,
@@ -1646,6 +1664,45 @@ export class BotvisGatewayService {
           : [...BOT_TOOL_NAMES],
       suggestedTags: bot.tags ?? [],
     };
+  }
+
+  async publishBotPackToCloudStore(manifest: BotPackManifestV2): Promise<{
+    readonly listing: CloudBotStoreListing;
+    readonly version: CloudBotStoreVersion;
+  }> {
+    const body = {
+      slug: manifest.slug,
+      name: manifest.name,
+      customRoleLabel:
+        manifest.customRoleLabel || (manifest.kind === "cluster" ? "Cluster" : "Bot"),
+      avatar: manifest.avatar || "sparkles",
+      category: manifest.category || "general",
+      kind: manifest.kind,
+      description: manifest.description,
+      overview: manifest.overview || manifest.description,
+      version: manifest.version || "1.0.0",
+      changelog: manifest.changelog || "Initial release",
+      templatePayload: {
+        ...manifest,
+        manifest,
+      },
+    };
+    const { response, payload } = await this.fetchGatewayAuthenticated("/v1/bot-store/bots", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok || !payload.listing) {
+      throw new BotvisGatewayError(
+        String(payload.code ?? "BOT_STORE_PUBLISH_FAILED"),
+        String(payload.error ?? `Failed to publish Bot Pack (HTTP ${response.status})`),
+        response.status,
+        payload,
+      );
+    }
+    const listing = payload.listing as CloudBotStoreListing;
+    const version = payload.version as CloudBotStoreVersion;
+    return { listing, version };
   }
 
   async listCloudBotStoreListings(opts?: {
@@ -1892,75 +1949,64 @@ export class BotvisGatewayService {
     }
 
     const listing = payload.listing as CloudBotStoreListing;
-    const tpl =
+    const mergedListing: CloudBotStoreListing =
       payload.templatePayload &&
       typeof payload.templatePayload === "object" &&
       !Array.isArray(payload.templatePayload)
-        ? (payload.templatePayload as Record<string, unknown>)
-        : listing.templatePayload;
+        ? {
+            ...listing,
+            templatePayload: payload.templatePayload as Record<string, unknown>,
+          }
+        : listing;
+    const manifest = cloudListingToManifestV2(mergedListing);
 
-    const instructions =
-      typeof tpl.instructions === "string" && tpl.instructions.trim()
-        ? tpl.instructions
-        : listing.description;
-    const chatIntro = typeof tpl.chatIntro === "string" ? tpl.chatIntro : null;
-    const starterPrompts = Array.isArray(tpl.starterPrompts)
-      ? (tpl.starterPrompts as BotStarterPrompt[])
-      : undefined;
-    const suggestedTags = Array.isArray(tpl.suggestedTags)
-      ? tpl.suggestedTags.filter((item): item is string => typeof item === "string")
-      : [];
-    const toolWhitelist = Array.isArray(tpl.toolWhitelist)
-      ? tpl.toolWhitelist.filter((item): item is string => typeof item === "string")
-      : [...BOT_TOOL_NAMES];
-    const permissionMode = (
-      typeof tpl.permissionMode === "string" ? tpl.permissionMode : "workspace_write"
-    ) as PermissionMode;
-
-    // If caller wants to update an already-installed Bot (or an existing link matches this slug)
-    const existingLink = this.getLocalBotStoreLinks().find(
-      (l) =>
-        l.role === "installed" &&
-        (l.slug === listing.slug || l.listingId === listing.id) &&
-        (!opts?.updateExistingBotId || l.botId === opts.updateExistingBotId),
+    // B1/B2/B3: Use unified Pack v2 engine instead of violent overwrite!
+    // Check if an installed Pack already exists for this slug/botId.
+    const installedPacks = listInstalledBotPacks(this.cp);
+    const matchingPack = installedPacks.find(
+      (pack) =>
+        (pack.slug === listing.slug || pack.listingId === listing.id) &&
+        (!opts?.updateExistingBotId ||
+          Object.values(pack.memberMap).some((m) => m.botId === opts.updateExistingBotId)),
     );
-    const targetBotId = opts?.updateExistingBotId ?? existingLink?.botId;
-    const existingBot = targetBotId ? this.cp.store.getBot(targetBotId) : null;
 
     let bot: BotProfile;
     let action: "installed" | "updated";
-    if (existingBot) {
+
+    if (matchingPack && !matchingPack.detached) {
+      const updated = await applyBotPackUpdate(this.cp, matchingPack.packInstanceId, manifest, {
+        confirmStructuralChanges: true,
+      });
+      const primaryId =
+        opts?.updateExistingBotId ?? Object.values(updated.pack.memberMap)[0]?.botId;
+      bot = (primaryId ? this.cp.store.getBot(primaryId) : null) ?? updated.updatedBots[0]!;
+      action = "updated";
+    } else if (opts?.updateExistingBotId && this.cp.store.getBot(opts.updateExistingBotId)) {
+      // Legacy installed bot without pack lock: preserve localOverride & user permissionMode!
+      const existingBot = this.cp.store.getBot(opts.updateExistingBotId)!;
+      const primaryMember = manifest.bots[0]!;
       bot = this.cp.updateBot(existingBot.id, {
         name: listing.name,
         customRoleLabel: listing.customRoleLabel || existingBot.customRoleLabel,
         avatar: listing.avatar || existingBot.avatar,
         description: listing.description,
-        instructions,
-        chatIntro,
-        starterPrompts,
-        permissionMode,
-        toolWhitelist,
-        tags: [...new Set([...suggestedTags, `store:${listing.slug}`])],
+        instructions: primaryMember.instructions,
+        chatIntro: primaryMember.chatIntro ?? existingBot.chatIntro,
+        starterPrompts: primaryMember.starterPrompts
+          ? [...primaryMember.starterPrompts]
+          : existingBot.starterPrompts,
+        permissionMode: existingBot.permissionMode ?? "approval_required",
+        tags: [...new Set([...(existingBot.tags ?? []), `store:${listing.slug}`])],
       });
       action = "updated";
     } else {
-      bot = this.cp.createBot({
-        name: listing.name,
-        customRoleLabel: listing.customRoleLabel || "Bot",
-        avatar: listing.avatar || "sparkles",
-        description: listing.description,
-        instructions,
-        chatIntro,
-        starterPrompts,
-        projectScope: { mode: "all" },
-        defaultProvider: typeof tpl.defaultProvider === "string" ? tpl.defaultProvider : undefined,
-        defaultModel:
-          typeof tpl.defaultModel === "string" && tpl.defaultModel ? tpl.defaultModel : undefined,
-        permissionMode,
-        toolWhitelist,
-        tags: [...new Set([...suggestedTags, `store:${listing.slug}`])],
-        enabled: true,
+      const installed = installBotPack(this.cp, manifest, {
+        source: "cloud",
+        listingId: listing.id,
+        acceptPermissions: true,
+        allowIncompatibleOs: true,
       });
+      bot = installed.bots[0]!;
       action = "installed";
     }
 

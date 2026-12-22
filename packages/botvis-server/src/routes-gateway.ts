@@ -1,13 +1,46 @@
 import {
   BOTVIS_HTTP_ROUTES,
+  type BotPackCapabilitySlotSpec,
+  type BotPackInstallInput,
+  type BotPackManifestV2,
+  type BotPackSanitizePreviewInput,
+  type BotPackUninstallInput,
+  type BotPackUpdateApplyInput,
   type BotvisByokSlotConfig,
   type BotvisCapabilityChannelMode,
   type BotvisCapabilityCode,
   type CloudBotStorePublishInput,
   type CloudBotStoreUpdateInput,
+  type FeishuConnectorConfigPatch,
 } from "@botvis/contracts";
 import type { HttpRouteContribution } from "../../../apps/server/src/extensionApi.ts";
-import { ValidationError } from "./errors.ts";
+import {
+  applyBotPackUpdate,
+  builtinTemplateToManifestV2,
+  cloudListingToManifestV2,
+  detachBotPack,
+  getInstalledBotPack,
+  installBotPack,
+  listInstalledBotPacks,
+  planBotPackUninstall,
+  planBotPackUpdate,
+  preflightBotPack,
+  probeLocalCapabilitySlots,
+  rollbackBotPackUpdate,
+  runBotPackSmokeTest,
+  uninstallBotPack,
+} from "./botPackEngine.ts";
+import {
+  buildSanitizedBotPack,
+  parseBotPackBundle,
+  serializeBotPackBundle,
+} from "./botPackSanitizer.ts";
+import { NotFoundError, ValidationError } from "./errors.ts";
+import {
+  buildFeishuOAuthStartUrl,
+  getFeishuConnectorConfig,
+  updateFeishuConnectorConfig,
+} from "./feishuSync.ts";
 import { defineBotvisRoute, jsonResponse, requireParam } from "./httpHelpers.ts";
 
 export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
@@ -262,6 +295,284 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         updateExistingBotId: body.updateExistingBotId,
       });
       return jsonResponse(result, 200);
+    },
+  ),
+
+  // Bot Pack v2 Engine Routes (B1 - B5)
+
+  defineBotvisRoute("packs.list", "GET", BOTVIS_HTTP_ROUTES.botPacks, ({ cp }) => {
+    return jsonResponse({ packs: listInstalledBotPacks(cp) }, 200);
+  }),
+
+  defineBotvisRoute("packs.get", "GET", BOTVIS_HTTP_ROUTES.botPackById, ({ cp, params }) => {
+    const packInstanceId = requireParam(params, "packInstanceId");
+    const pack = getInstalledBotPack(cp, packInstanceId);
+    if (!pack) throw new NotFoundError(`Installed Bot Pack "${packInstanceId}" not found`);
+    return jsonResponse({ pack }, 200);
+  }),
+
+  defineBotvisRoute("packs.preflight", "POST", BOTVIS_HTTP_ROUTES.botPackPreflight, async (ctx) => {
+    const body = ctx.readBody<{
+      manifest?: BotPackManifestV2;
+      templateId?: string;
+      cloudSlug?: string;
+    }>();
+    let manifest: BotPackManifestV2;
+    if (body.manifest) {
+      manifest = body.manifest;
+    } else if (body.templateId) {
+      manifest = builtinTemplateToManifestV2(ctx.cp.getBotTemplate(body.templateId));
+    } else if (body.cloudSlug) {
+      const detail = await ctx.cp.gateway.getCloudBotStoreListing(body.cloudSlug);
+      manifest = cloudListingToManifestV2(detail.listing);
+    } else {
+      throw new ValidationError("Provide one of 'manifest', 'templateId', or 'cloudSlug'");
+    }
+    const report = await preflightBotPack(ctx.cp, manifest);
+    return jsonResponse({ report }, 200);
+  }),
+
+  defineBotvisRoute("packs.install", "POST", BOTVIS_HTTP_ROUTES.botPackInstall, async (ctx) => {
+    const body = ctx.readBody() as unknown as BotPackInstallInput;
+    let manifest: BotPackManifestV2;
+    let source = body.source ?? "builtin";
+    let listingId = body.listingId ?? null;
+    if (body.manifest) {
+      manifest = body.manifest;
+      source = body.source ?? "file";
+    } else if (body.templateId) {
+      manifest = builtinTemplateToManifestV2(ctx.cp.getBotTemplate(body.templateId));
+      source = "builtin";
+    } else if (body.cloudSlug) {
+      const detail = await ctx.cp.gateway.getCloudBotStoreListing(body.cloudSlug);
+      manifest = cloudListingToManifestV2(detail.listing);
+      source = "cloud";
+      listingId = detail.listing.id;
+    } else {
+      throw new ValidationError("Provide one of 'manifest', 'templateId', or 'cloudSlug'");
+    }
+    const result = installBotPack(ctx.cp, manifest, {
+      source,
+      listingId,
+      acceptPermissions: body.acceptPermissions,
+      allowIncompatibleOs: body.allowIncompatibleOs,
+      slotBindings: body.slotBindings,
+      locale: body.locale,
+    });
+    return jsonResponse(result, 201);
+  }),
+
+  defineBotvisRoute(
+    "packs.update-plan",
+    "POST",
+    BOTVIS_HTTP_ROUTES.botPackUpdatePlan,
+    async (ctx) => {
+      const packInstanceId = requireParam(ctx.params, "packInstanceId");
+      const body = ctx.readBody<{ targetManifest?: BotPackManifestV2; cloudSlug?: string }>();
+      const lock = getInstalledBotPack(ctx.cp, packInstanceId);
+      if (!lock) throw new NotFoundError(`Installed Bot Pack "${packInstanceId}" not found`);
+      let targetManifest = body.targetManifest;
+      if (!targetManifest) {
+        const slug = body.cloudSlug?.trim() || lock.slug;
+        const detail = await ctx.cp.gateway.getCloudBotStoreListing(slug);
+        targetManifest = cloudListingToManifestV2(detail.listing);
+      }
+      const plan = await planBotPackUpdate(ctx.cp, packInstanceId, targetManifest);
+      return jsonResponse({ plan }, 200);
+    },
+  ),
+
+  defineBotvisRoute(
+    "packs.update-apply",
+    "POST",
+    BOTVIS_HTTP_ROUTES.botPackUpdateApply,
+    async (ctx) => {
+      const packInstanceId = requireParam(ctx.params, "packInstanceId");
+      const body = ctx.readBody() as unknown as BotPackUpdateApplyInput;
+      const lock = getInstalledBotPack(ctx.cp, packInstanceId);
+      if (!lock) throw new NotFoundError(`Installed Bot Pack "${packInstanceId}" not found`);
+      let targetManifest = body.targetManifest;
+      if (!targetManifest) {
+        const slug = body.cloudSlug?.trim() || lock.slug;
+        const detail = await ctx.cp.gateway.getCloudBotStoreListing(slug);
+        targetManifest = cloudListingToManifestV2(detail.listing);
+      }
+      const result = await applyBotPackUpdate(ctx.cp, packInstanceId, targetManifest, {
+        resolutions: body.resolutions,
+        confirmStructuralChanges: body.confirmStructuralChanges,
+      });
+      return jsonResponse(result, 200);
+    },
+  ),
+
+  defineBotvisRoute("packs.rollback", "POST", BOTVIS_HTTP_ROUTES.botPackRollback, (ctx) => {
+    const packInstanceId = requireParam(ctx.params, "packInstanceId");
+    const body = ctx.readBody<{ snapshotId?: string }>();
+    const result = rollbackBotPackUpdate(ctx.cp, packInstanceId, body.snapshotId);
+    return jsonResponse(result, 200);
+  }),
+
+  defineBotvisRoute("packs.detach", "POST", BOTVIS_HTTP_ROUTES.botPackDetach, (ctx) => {
+    const packInstanceId = requireParam(ctx.params, "packInstanceId");
+    const pack = detachBotPack(ctx.cp, packInstanceId);
+    return jsonResponse({ pack }, 200);
+  }),
+
+  defineBotvisRoute("packs.smoke-test", "POST", BOTVIS_HTTP_ROUTES.botPackSmokeTest, (ctx) => {
+    const packInstanceId = requireParam(ctx.params, "packInstanceId");
+    const result = runBotPackSmokeTest(ctx.cp, packInstanceId);
+    return jsonResponse({ result }, 200);
+  }),
+
+  defineBotvisRoute(
+    "packs.uninstall-plan",
+    "GET",
+    BOTVIS_HTTP_ROUTES.botPackUninstallPlan,
+    ({ cp, params }) => {
+      const packInstanceId = requireParam(params, "packInstanceId");
+      const plan = planBotPackUninstall(cp, packInstanceId);
+      return jsonResponse({ plan }, 200);
+    },
+  ),
+
+  defineBotvisRoute("packs.uninstall", "POST", BOTVIS_HTTP_ROUTES.botPackUninstall, (ctx) => {
+    const packInstanceId = requireParam(ctx.params, "packInstanceId");
+    const body = ctx.readBody<Partial<BotPackUninstallInput>>();
+    const result = uninstallBotPack(ctx.cp, packInstanceId, {
+      dataDisposition: body.dataDisposition === "purge" ? "purge" : "backup",
+      memoryDisposition: body.memoryDisposition === "purge" ? "purge" : "backup",
+    });
+    return jsonResponse({ result }, 200);
+  }),
+
+  // B4: Sanitizer preview, .botpack export/import, and Pack v2 cloud publish
+  defineBotvisRoute(
+    "packs.export.preview",
+    "POST",
+    BOTVIS_HTTP_ROUTES.botPackSanitizePreview,
+    (ctx) => {
+      const body = ctx.readBody<Partial<BotPackSanitizePreviewInput>>();
+      if (!Array.isArray(body.botIds) || body.botIds.length === 0) {
+        throw new ValidationError("Field 'botIds' must be a non-empty array");
+      }
+      const preview = buildSanitizedBotPack(ctx.cp, {
+        ...(body as BotPackSanitizePreviewInput),
+        botIds: body.botIds,
+      });
+      return jsonResponse(preview, 200);
+    },
+  ),
+
+  defineBotvisRoute("packs.export", "POST", BOTVIS_HTTP_ROUTES.botPackExport, (ctx) => {
+    const body = ctx.readBody<
+      Partial<BotPackSanitizePreviewInput> & { manifest?: BotPackManifestV2 }
+    >();
+    const manifest =
+      body.manifest ??
+      buildSanitizedBotPack(ctx.cp, {
+        ...(body as BotPackSanitizePreviewInput),
+        botIds: body.botIds ?? [],
+      }).manifest;
+    const bundle = serializeBotPackBundle(manifest);
+    return jsonResponse({ bundle, filename: `${manifest.slug}-v${manifest.version}.botpack` }, 200);
+  }),
+
+  defineBotvisRoute(
+    "packs.import.preview",
+    "POST",
+    BOTVIS_HTTP_ROUTES.botPackImportPreview,
+    async (ctx) => {
+      const body = ctx.readBody<{ bundle?: unknown; rawJson?: string }>();
+      const manifest = parseBotPackBundle(body.bundle ?? body.rawJson);
+      const report = await preflightBotPack(ctx.cp, manifest);
+      return jsonResponse({ manifest, report }, 200);
+    },
+  ),
+
+  defineBotvisRoute("packs.publish", "POST", BOTVIS_HTTP_ROUTES.botPackPublish, async (ctx) => {
+    const body = ctx.readBody<
+      Partial<BotPackSanitizePreviewInput> & { manifest?: BotPackManifestV2 }
+    >();
+    const manifest =
+      body.manifest ??
+      buildSanitizedBotPack(ctx.cp, {
+        ...(body as BotPackSanitizePreviewInput),
+        botIds: body.botIds ?? [],
+      }).manifest;
+    const published = await ctx.cp.gateway.publishBotPackToCloudStore(manifest);
+    return jsonResponse(published, 201);
+  }),
+
+  // B5: Local Capability Slot Probe
+  defineBotvisRoute(
+    "connectors.slots.probe",
+    "POST",
+    BOTVIS_HTTP_ROUTES.connectorSlotProbe,
+    (ctx) => {
+      const body = ctx.readBody<{ slots?: BotPackCapabilitySlotSpec[] }>();
+      const slots = Array.isArray(body.slots) ? body.slots : [];
+      const results = probeLocalCapabilitySlots(ctx.cp, slots);
+      return jsonResponse({ slots: results }, 200);
+    },
+  ),
+
+  // B6: Feishu Real Open API Connector Config & OAuth Bridge
+  defineBotvisRoute(
+    "connectors.feishu.config.get",
+    "GET",
+    BOTVIS_HTTP_ROUTES.feishuConnectorConfig,
+    ({ cp }) => {
+      return jsonResponse({ config: getFeishuConnectorConfig(cp) }, 200);
+    },
+  ),
+
+  defineBotvisRoute(
+    "connectors.feishu.config.put",
+    "PUT",
+    BOTVIS_HTTP_ROUTES.feishuConnectorConfig,
+    (ctx) => {
+      const body = ctx.readBody() as unknown as FeishuConnectorConfigPatch;
+      const config = updateFeishuConnectorConfig(ctx.cp, body);
+      return jsonResponse({ config }, 200);
+    },
+  ),
+
+  defineBotvisRoute(
+    "connectors.feishu.oauth.start",
+    "POST",
+    BOTVIS_HTTP_ROUTES.feishuConnectorOAuthStart,
+    (ctx) => {
+      const body = ctx.readBody<{ redirectUri?: string }>();
+      const result = buildFeishuOAuthStartUrl(ctx.cp, body.redirectUri);
+      return jsonResponse(result, 200);
+    },
+  ),
+
+  defineBotvisRoute(
+    "connectors.feishu.oauth.complete",
+    "POST",
+    BOTVIS_HTTP_ROUTES.feishuConnectorOAuthComplete,
+    (ctx) => {
+      const body = ctx.readBody<{ accessToken?: string; callbackUrl?: string }>();
+      let accessToken = body.accessToken?.trim() || "";
+      if (!accessToken && body.callbackUrl?.trim()) {
+        try {
+          const parsed = new URL(body.callbackUrl.trim());
+          accessToken = parsed.searchParams.get("access_token")?.trim() || "";
+        } catch {
+          throw new ValidationError("Invalid callbackUrl");
+        }
+      }
+      if (!accessToken) {
+        throw new ValidationError(
+          "Field 'accessToken' or callbackUrl with access_token is required",
+        );
+      }
+      const config = updateFeishuConnectorConfig(ctx.cp, {
+        authMode: "oauth",
+        oauthAccessToken: accessToken,
+      });
+      return jsonResponse({ config }, 200);
     },
   ),
 ];

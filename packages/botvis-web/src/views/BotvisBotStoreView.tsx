@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import {
   AlertTriangleIcon,
@@ -12,18 +12,29 @@ import {
   DownloadIcon,
   ExternalLinkIcon,
   EyeIcon,
+  FolderUpIcon,
   PlayCircleIcon,
+  PlayIcon,
   PlusIcon,
   RefreshCwIcon,
+  RotateCcwIcon,
   SearchIcon,
   Settings2Icon,
+  ShieldCheckIcon,
   ShoppingBagIcon,
   StoreIcon,
   TerminalIcon,
+  Trash2Icon,
+  UnlinkIcon,
   WrenchIcon,
   XIcon,
 } from "lucide-react";
 import type {
+  BotPackLockRecord,
+  BotPackPreflightReport,
+  BotPackSmokeTestResult,
+  BotPackUninstallPlan,
+  BotPackUpdatePlan,
   BotTemplate,
   BotTemplateDependencyCheckResult,
   BotTemplateDependencyInstallResult,
@@ -38,6 +49,7 @@ import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { Textarea } from "~/components/ui/textarea";
 
+import { parseBotStoreInstallDeepLink } from "../botStoreDeepLink.ts";
 import { BotvisBotAvatar } from "../components/BotvisBotAvatar.tsx";
 import { BotvisShell } from "../components/BotvisShell.tsx";
 import {
@@ -51,6 +63,12 @@ import {
   useBotvisStore,
 } from "../context/BotvisContext.tsx";
 import { useBotvisLocale, useBotvisText } from "../i18n.ts";
+import {
+  BotPackExportPublishModal,
+  BotPackSmokeTestModal,
+  BotPackUninstallModal,
+  BotPackUpdateMergeModal,
+} from "./BotPackModals.tsx";
 
 type StoreCategoryFilter =
   | "all"
@@ -89,7 +107,7 @@ function cloudListingToBotTemplate(listing: CloudBotStoreListing): BotTemplate {
     defaultProvider:
       typeof payload.defaultProvider === "string" ? payload.defaultProvider : "codex",
     defaultModel: typeof payload.defaultModel === "string" ? payload.defaultModel : "",
-    permissionMode: "workspace_write",
+    permissionMode: "approval_required",
     memoryPolicy: {
       autoRecordRoutineFacts: true,
       confirmOnConflictUpdate: true,
@@ -222,6 +240,8 @@ function BotStoreDetailModal({
 
   const [activeChapterIdx, setActiveChapterIdx] = useState(0);
   const [depCheck, setDepCheck] = useState<BotTemplateDependencyCheckResult | null>(null);
+  const [preflight, setPreflight] = useState<BotPackPreflightReport | null>(null);
+  const [permissionsAccepted, setPermissionsAccepted] = useState(true);
   const [checkingDeps, setCheckingDeps] = useState(true);
   const [installingDepId, setInstallingDepId] = useState<string | null>(null);
   const [installingAllDeps, setInstallingAllDeps] = useState(false);
@@ -240,33 +260,64 @@ function BotStoreDetailModal({
   const runDependencyCheck = useCallback(async () => {
     setCheckingDeps(true);
     try {
-      const result = await api.checkBotTemplateDependencies(template.id);
-      setDepCheck(result);
+      if (typeof api.preflightBotPack === "function") {
+        const pf = await api.preflightBotPack(
+          template.source === "cloud" && template.storeSlug
+            ? { cloudSlug: template.storeSlug }
+            : { templateId: template.id },
+        );
+        setPreflight(pf);
+        setDepCheck(pf.dependencies);
+      } else {
+        const result = await api.checkBotTemplateDependencies(template.id);
+        setDepCheck(result);
+      }
     } catch {
-      setDepCheck(null);
+      try {
+        const result = await api.checkBotTemplateDependencies(template.id);
+        setDepCheck(result);
+      } catch {
+        setDepCheck(null);
+      }
     } finally {
       setCheckingDeps(false);
     }
-  }, [api, template.id]);
+  }, [api, template.id, template.source, template.storeSlug]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads live dependency diagnostics whenever the inspected template opens
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads live preflight & dependency diagnostics whenever the inspected template opens
   useEffect(() => {
     let cancelled = false;
-    void api
-      .checkBotTemplateDependencies(template.id)
-      .then((result) => {
+    const load = async () => {
+      try {
+        if (typeof api.preflightBotPack === "function") {
+          const pf = await api.preflightBotPack(
+            template.source === "cloud" && template.storeSlug
+              ? { cloudSlug: template.storeSlug }
+              : { templateId: template.id },
+          );
+          if (!cancelled) {
+            setPreflight(pf);
+            setDepCheck(pf.dependencies);
+          }
+          return;
+        }
+      } catch {
+        // Fallback to checkBotTemplateDependencies
+      }
+      try {
+        const result = await api.checkBotTemplateDependencies(template.id);
         if (!cancelled) setDepCheck(result);
-      })
-      .catch(() => {
+      } catch {
         if (!cancelled) setDepCheck(null);
-      })
-      .finally(() => {
-        if (!cancelled) setCheckingDeps(false);
-      });
+      }
+    };
+    void load().finally(() => {
+      if (!cancelled) setCheckingDeps(false);
+    });
     return () => {
       cancelled = true;
     };
-  }, [api, template.id]);
+  }, [api, template.id, template.source, template.storeSlug]);
 
   const handleInstallSingleDep = async (dependencyId: string) => {
     setInstallingDepId(dependencyId);
@@ -819,6 +870,153 @@ function BotStoreDetailModal({
               </div>
             )}
           </section>
+
+          {/* 6. B1 + B3 + B5 · Preflight: OS Compatibility, Model Tier, Capability Slot Local Reuse & Permission Declaration */}
+          {preflight ? (
+            <section
+              data-bot-store-preflight=""
+              className="space-y-3 rounded-xl border border-border bg-background/60 p-4 text-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-semibold text-foreground">
+                  <ShieldCheckIcon className="size-4 text-primary" />
+                  <span>
+                    {t(
+                      "Security Guardrails, OS Compatibility & Capability Slot Reuse",
+                      "安装前安全护栏、跨平台校验与本机能力槽位复用",
+                    )}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Badge variant={preflight.osCompatible ? "success" : "error"} size="sm">
+                    OS: {preflight.supportedOs.join(" / ")}
+                  </Badge>
+                  <Badge variant="outline" size="sm">
+                    {t(
+                      `Model Tier: ${preflight.recommendedModelTier}`,
+                      `建议档位：${preflight.recommendedModelTier}`,
+                    )}
+                  </Badge>
+                  <Badge variant="secondary" size="sm">
+                    {t("Default: approval_required", "默认权限：需审批确认")}
+                  </Badge>
+                </div>
+              </div>
+
+              {preflight.osWarning ? (
+                <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-destructive-foreground">
+                  {preflight.osWarning}
+                </div>
+              ) : null}
+
+              {preflight.modelTierWarning ? (
+                <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-amber-800 dark:text-amber-300">
+                  {preflight.modelTierWarning}
+                </div>
+              ) : null}
+
+              {/* Capability Slot Reuse Probes (B5) */}
+              {preflight.capabilitySlots.length > 0 ? (
+                <div className="space-y-1.5">
+                  <div className="font-medium text-foreground">
+                    {t(
+                      "Capability Slots (Auto-Reuse & Lazy Binding)",
+                      "能力槽位自动探测（复用本机能力 / 延迟绑定）",
+                    )}
+                  </div>
+                  <div className="grid gap-1.5 sm:grid-cols-2">
+                    {preflight.capabilitySlots.map((slot) => (
+                      <div
+                        key={slot.slotKey}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-border/80 bg-card px-2.5 py-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate font-medium text-foreground">
+                            {slot.label}{" "}
+                            <span className="font-mono text-[10px] text-muted-foreground">
+                              ({slot.required ? t("Required", "必选") : t("Optional", "可选")})
+                            </span>
+                          </div>
+                          {slot.reusableMessage ? (
+                            <div className="truncate text-[11px] text-emerald-600 dark:text-emerald-400">
+                              {slot.reusableMessage}
+                            </div>
+                          ) : null}
+                        </div>
+                        <Badge
+                          variant={
+                            slot.status === "reusable" || slot.status === "ready"
+                              ? "success"
+                              : slot.status === "lazy_optional"
+                                ? "secondary"
+                                : "warning"
+                          }
+                          size="sm"
+                        >
+                          {slot.status === "reusable"
+                            ? t("Reuse Local", "可复用本机已有能力")
+                            : slot.status === "ready"
+                              ? t("Ready", "已就绪")
+                              : slot.status === "lazy_optional"
+                                ? t("Lazy Binding", "延迟绑定")
+                                : t("Needs Setup", "待配置")}
+                        </Badge>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
+              {/* Permission Declaration Manifest (B3) */}
+              <div className="space-y-1.5 rounded-lg border border-border/80 bg-card p-3">
+                <div className="font-medium text-foreground">
+                  {t("Permission Declaration Checklist", "权限声明清单（安装前必读）")}
+                </div>
+                <div className="grid gap-1 text-[11px] text-muted-foreground sm:grid-cols-2">
+                  <div>
+                    {t("Isolated Data Dir: ", "隔离数据目录：")}
+                    <span className="font-mono">
+                      {preflight.permissions.directories.join(", ") || "~/.botvis/packs/<id>/data"}
+                    </span>
+                  </div>
+                  <div>
+                    {t("Outbound Domains: ", "外网域名：")}
+                    <span className="font-mono">
+                      {preflight.permissions.outboundDomains.join(", ") ||
+                        t("None declared", "无额外声明")}
+                    </span>
+                  </div>
+                  <div>
+                    {t("Secrets Required: ", "涉及密钥：")}
+                    <span className="font-mono">
+                      {preflight.permissions.secrets.map((s) => s.key).join(", ") ||
+                        t("None", "无")}
+                    </span>
+                  </div>
+                  <div>
+                    {t("Auto-Paused Safety: ", "默认安全护栏：")}
+                    {t(
+                      "All schedules & webhooks start paused; approval_required by default",
+                      "定时任务与 Webhook 安装后默认暂停；默认权限为 approval_required",
+                    )}
+                  </div>
+                </div>
+                <label className="mt-1.5 flex items-center gap-2 font-medium text-foreground">
+                  <input
+                    type="checkbox"
+                    checked={permissionsAccepted}
+                    onChange={(e) => setPermissionsAccepted(e.target.checked)}
+                  />
+                  <span>
+                    {t(
+                      "I have reviewed the permission declaration and agree to install with conservative guardrails",
+                      "我已核对以上权限声明清单，同意以安全护栏模式安装",
+                    )}
+                  </span>
+                </label>
+              </div>
+            </section>
+          ) : null}
         </div>
 
         {/* Sticky Modal Footer */}
@@ -862,7 +1060,7 @@ function BotStoreDetailModal({
             ) : null}
             <Button
               size="sm"
-              disabled={installingId !== null}
+              disabled={installingId !== null || (Boolean(preflight) && !permissionsAccepted)}
               onClick={() => void onDeploy(template)}
             >
               <PlusIcon className="size-3.5" />
@@ -921,17 +1119,35 @@ export function BotvisBotStoreContent({
   const [publishChangelog, setPublishChangelog] = useState<string>("");
   const [publishing, setPublishing] = useState(false);
 
+  // B1-B7: Installed Packs, 3-Way Update Merge, Smoke Test, Clean Uninstall, .botpack Export/Import, Deep Link
+  const [installedPacks, setInstalledPacks] = useState<BotPackLockRecord[]>([]);
+  const [exportWizardOpen, setExportWizardOpen] = useState(false);
+  const [activeUpdateModal, setActiveUpdateModal] = useState<{
+    readonly pack: BotPackLockRecord;
+    readonly plan: BotPackUpdatePlan;
+  } | null>(null);
+  const [activeSmokeModal, setActiveSmokeModal] = useState<{
+    readonly packName: string;
+    readonly result: BotPackSmokeTestResult;
+  } | null>(null);
+  const [activeUninstallPlan, setActiveUninstallPlan] = useState<BotPackUninstallPlan | null>(null);
+  const [packBusyId, setPackBusyId] = useState<string | null>(null);
+  const importFileRef = useRef<HTMLInputElement | null>(null);
+  const deepLinkOpenedRef = useRef<string | null>(null);
+
   const loadTemplates = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [list, cloudRes, accountRes, routingRes] = await Promise.all([
+      const [list, cloudRes, accountRes, routingRes, packsRes] = await Promise.all([
         api.listBotTemplates(),
         api.listCloudBotStoreListings?.().catch(() => null) ?? Promise.resolve(null),
         api.getAccountState?.().catch(() => null) ?? Promise.resolve(null),
         api.getCapabilitiesConfig?.().catch(() => null) ?? Promise.resolve(null),
+        api.listInstalledBotPacks?.().catch(() => []) ?? Promise.resolve([]),
       ]);
       setTemplates(list);
+      setInstalledPacks(packsRes);
       if (cloudRes) {
         setCloudListings(cloudRes.items ?? []);
         setLocalStoreLinks(cloudRes.localLinks ?? []);
@@ -947,6 +1163,139 @@ export function BotvisBotStoreContent({
   }, [api]);
 
   useBotvisRefreshEffect(loadTemplates);
+
+  // B7: Automatically resolve botvis://store/install/<slug> or ?install=<slug> deep link
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- handles external deep-link install parameters on route entry
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleDeepLink = () => {
+      const parsed = parseBotStoreInstallDeepLink({
+        href: window.location.href,
+        search: window.location.search,
+        hash: window.location.hash,
+      });
+      if (!parsed || deepLinkOpenedRef.current === parsed.slug) return;
+      deepLinkOpenedRef.current = parsed.slug;
+      const existingCloud = cloudListings.find((item) => item.slug === parsed.slug);
+      if (existingCloud) {
+        setSelectedTemplateId(`cloud:${existingCloud.slug}`);
+        return;
+      }
+      const existingBuiltin = templates.find((item) => item.id === parsed.slug);
+      if (existingBuiltin) {
+        setSelectedTemplateId(existingBuiltin.id);
+        return;
+      }
+      if (typeof api.getCloudBotStoreListing === "function") {
+        void api
+          .getCloudBotStoreListing(parsed.slug)
+          .then((res) => {
+            setCloudListings((prev) =>
+              prev.some((x) => x.slug === res.listing.slug) ? prev : [res.listing, ...prev],
+            );
+            setSelectedTemplateId(`cloud:${res.listing.slug}`);
+          })
+          .catch((err) => {
+            setError(
+              err instanceof Error
+                ? err.message
+                : t(
+                    `Failed to load Bot Pack "${parsed.slug}"`,
+                    `无法加载 Bot Pack「${parsed.slug}」`,
+                  ),
+            );
+          });
+      }
+    };
+    handleDeepLink();
+    window.addEventListener("hashchange", handleDeepLink);
+    return () => window.removeEventListener("hashchange", handleDeepLink);
+  }, [api, cloudListings, templates, t]);
+
+  const handleImportBotpackFile = async (file: File) => {
+    setError(null);
+    setNotice(null);
+    try {
+      const rawJson = await file.text();
+      const parsed = await api.previewImportBotPack({ rawJson });
+      const installed = await api.installBotPack({
+        manifest: parsed.manifest,
+        source: "file",
+        acceptPermissions: true,
+        allowIncompatibleOs: !parsed.report.osCompatible,
+        locale: locale === "zh" ? "zh" : "en",
+      });
+      bumpBotvisEventVersion();
+      await loadTemplates();
+      setNotice(
+        t(
+          `Imported .botpack "${parsed.manifest.name}" (${installed.bots.length} Bot(s)) safely with approval_required guardrails.`,
+          `已安全导入离线包「${parsed.manifest.name}」（${installed.bots.length} 个 Bot，默认权限 approval_required，定时任务已暂停）。`,
+        ),
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSmokeTestPack = async (pack: BotPackLockRecord) => {
+    setPackBusyId(pack.packInstanceId);
+    setError(null);
+    try {
+      const result = await api.runBotPackSmokeTest(pack.packInstanceId);
+      setActiveSmokeModal({ packName: pack.name, result });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPackBusyId(null);
+    }
+  };
+
+  const handleOpenUpdateMerge = async (pack: BotPackLockRecord) => {
+    setPackBusyId(pack.packInstanceId);
+    setError(null);
+    try {
+      const plan = await api.planBotPackUpdate(pack.packInstanceId, { cloudSlug: pack.slug });
+      setActiveUpdateModal({ pack, plan });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPackBusyId(null);
+    }
+  };
+
+  const handleRollbackPack = async (pack: BotPackLockRecord) => {
+    setPackBusyId(pack.packInstanceId);
+    setError(null);
+    try {
+      const res = await api.rollbackBotPackUpdate(pack.packInstanceId);
+      bumpBotvisEventVersion();
+      await loadTemplates();
+      setNotice(
+        t(
+          `Rolled back "${pack.name}" to v${res.pack.version}.`,
+          `已将「${pack.name}」1 秒回滚至 v${res.pack.version}。`,
+        ),
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPackBusyId(null);
+    }
+  };
+
+  const handleOpenUninstallPlan = async (pack: BotPackLockRecord) => {
+    setPackBusyId(pack.packInstanceId);
+    setError(null);
+    try {
+      const plan = await api.planBotPackUninstall(pack.packInstanceId);
+      setActiveUninstallPlan(plan);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPackBusyId(null);
+    }
+  };
 
   const allTemplates = useMemo(() => {
     const cloudTemplates = cloudListings.map(cloudListingToBotTemplate);
@@ -1200,6 +1549,35 @@ export function BotvisBotStoreContent({
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <input
+            ref={importFileRef}
+            type="file"
+            accept=".botpack,.json"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) void handleImportBotpackFile(file);
+              e.target.value = "";
+            }}
+          />
+          <Button
+            size="xs"
+            variant="outline"
+            data-bot-store-import-btn=""
+            onClick={() => importFileRef.current?.click()}
+          >
+            <FolderUpIcon className="size-3.5" />
+            <span>{t("Import .botpack", "导入 .botpack")}</span>
+          </Button>
+          <Button
+            size="xs"
+            variant="outline"
+            data-bot-store-export-btn=""
+            onClick={() => setExportWizardOpen(true)}
+          >
+            <DownloadIcon className="size-3.5" />
+            <span>{t("Sanitize & Export Pack", "脱敏打包 / 导出")}</span>
+          </Button>
           <Button
             size="xs"
             data-bot-store-publish-btn=""
@@ -1229,6 +1607,108 @@ export function BotvisBotStoreContent({
           </Button>
         </div>
       </section>
+
+      {/* B1/B2/B3 · Installed Bot Packs Management Bar */}
+      {installedPacks.length > 0 ? (
+        <section
+          data-installed-bot-packs=""
+          className="space-y-2.5 rounded-xl border border-border bg-card p-4"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+              <BoxesIcon className="size-4 text-primary" />
+              <span>
+                {t(
+                  `Installed Bot Packs (${installedPacks.length})`,
+                  `已安装的 Bot Pack 实例（${installedPacks.length}）`,
+                )}
+              </span>
+            </div>
+            <span className="text-[11px] text-muted-foreground">
+              {t(
+                "Supports 3-way semantic updates, 1-second rollback, smoke test, and ref-counted clean uninstall.",
+                "支持三路语义合并升级、1 秒快照回滚、1 分钟冒烟试跑与引用计数一键干净卸载",
+              )}
+            </span>
+          </div>
+          <div className="grid gap-2.5 md:grid-cols-2">
+            {installedPacks.map((pack) => {
+              const memberCount = Object.keys(pack.memberMap).length;
+              const isBusy = packBusyId === pack.packInstanceId;
+              return (
+                <div
+                  key={pack.packInstanceId}
+                  data-installed-pack-card={pack.packInstanceId}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/80 bg-background/60 px-3 py-2.5 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-semibold text-foreground">{pack.name}</span>
+                      <Badge variant="outline" size="sm">
+                        v{pack.version}
+                      </Badge>
+                      <Badge variant="secondary" size="sm">
+                        {t(`${memberCount} Bot(s)`, `${memberCount} 个成员`)}
+                      </Badge>
+                      {pack.detached ? (
+                        <Badge variant="warning" size="sm">
+                          <UnlinkIcon className="mr-1 size-2.5" />
+                          {t("Detached", "已脱离上游")}
+                        </Badge>
+                      ) : null}
+                    </div>
+                    <div className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">
+                      {pack.dataDir}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={isBusy}
+                      onClick={() => void handleSmokeTestPack(pack)}
+                    >
+                      <PlayIcon className="size-3" />
+                      <span>{t("Smoke Test", "冒烟试跑")}</span>
+                    </Button>
+                    {!pack.detached && pack.source === "cloud" ? (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={isBusy}
+                        onClick={() => void handleOpenUpdateMerge(pack)}
+                      >
+                        <ArrowUpCircleIcon className="size-3" />
+                        <span>{t("Smart Update", "语义升级")}</span>
+                      </Button>
+                    ) : null}
+                    {pack.rollbackSnapshots.length > 0 ? (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={isBusy}
+                        onClick={() => void handleRollbackPack(pack)}
+                      >
+                        <RotateCcwIcon className="size-3" />
+                        <span>{t("Rollback", "回滚")}</span>
+                      </Button>
+                    ) : null}
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      disabled={isBusy}
+                      onClick={() => void handleOpenUninstallPlan(pack)}
+                    >
+                      <Trash2Icon className="size-3 text-destructive" />
+                      <span>{t("Uninstall", "卸载")}</span>
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
 
       {/* Filter & Search Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1687,6 +2167,81 @@ export function BotvisBotStoreContent({
             </div>
           </div>
         </div>
+      ) : null}
+
+      {exportWizardOpen ? (
+        <BotPackExportPublishModal
+          bots={bots}
+          canPublishCloud={Boolean(accountState?.connected)}
+          onClose={() => setExportWizardOpen(false)}
+          onPublished={async (msg) => {
+            setNotice(msg);
+            await loadTemplates();
+          }}
+        />
+      ) : null}
+
+      {activeUpdateModal ? (
+        <BotPackUpdateMergeModal
+          pack={activeUpdateModal.pack}
+          plan={activeUpdateModal.plan}
+          onClose={() => setActiveUpdateModal(null)}
+          onApplied={async () => {
+            bumpBotvisEventVersion();
+            await loadTemplates();
+            setNotice(
+              t(
+                `Updated "${activeUpdateModal.pack.name}" with 3-way semantic merge & rollback snapshot.`,
+                `已完成「${activeUpdateModal.pack.name}」的三路语义合并升级，并自动生成一键回滚快照。`,
+              ),
+            );
+          }}
+          onRolledBack={async () => {
+            bumpBotvisEventVersion();
+            await loadTemplates();
+            setNotice(
+              t(
+                `Rolled back "${activeUpdateModal.pack.name}" successfully.`,
+                `已一键回滚「${activeUpdateModal.pack.name}」。`,
+              ),
+            );
+          }}
+          onDetached={async () => {
+            bumpBotvisEventVersion();
+            await loadTemplates();
+            setNotice(
+              t(
+                `Detached "${activeUpdateModal.pack.name}" from upstream.`,
+                `已将「${activeUpdateModal.pack.name}」脱离上游转为纯本地维护。`,
+              ),
+            );
+          }}
+        />
+      ) : null}
+
+      {activeSmokeModal ? (
+        <BotPackSmokeTestModal
+          packName={activeSmokeModal.packName}
+          result={activeSmokeModal.result}
+          onClose={() => setActiveSmokeModal(null)}
+        />
+      ) : null}
+
+      {activeUninstallPlan ? (
+        <BotPackUninstallModal
+          plan={activeUninstallPlan}
+          onClose={() => setActiveUninstallPlan(null)}
+          onUninstalled={async () => {
+            bumpBotvisEventVersion();
+            await loadTemplates();
+            setNotice(
+              t(
+                `Cleanly uninstalled "${activeUninstallPlan.packName}".`,
+                `已完成「${activeUninstallPlan.packName}」的引用计数干净卸载。`,
+              ),
+            );
+          }}
+        />
       ) : null}
     </div>
   );

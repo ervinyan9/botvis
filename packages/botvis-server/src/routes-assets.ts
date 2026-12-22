@@ -13,6 +13,7 @@ import {
 import { HttpServerResponse } from "effect/http";
 import type { HttpRouteContribution } from "../../../apps/server/src/extensionApi.ts";
 import { NotFoundError, ValidationError } from "./errors.ts";
+import { syncAssetToFeishu } from "./feishuSync.ts";
 import { defineBotvisRoute, jsonResponse, requireParam } from "./httpHelpers.ts";
 
 const VALID_KINDS = new Set<string>(BOT_ASSET_KINDS);
@@ -326,23 +327,31 @@ export const BOTVIS_ASSET_ROUTES: ReadonlyArray<HttpRouteContribution> = [
     );
   }),
 
-  defineBotvisRoute("assets.feishu-sync", "POST", BOTVIS_HTTP_ROUTES.assetFeishuSync, (ctx) => {
-    const assetId = requireParam(ctx.params, "assetId");
-    const existing = ctx.cp.store.assets.getAsset(assetId);
-    if (!existing) throw new NotFoundError(`Asset "${assetId}" not found`);
+  defineBotvisRoute(
+    "assets.feishu-sync",
+    "POST",
+    BOTVIS_HTTP_ROUTES.assetFeishuSync,
+    async (ctx) => {
+      const assetId = requireParam(ctx.params, "assetId");
+      const existing = ctx.cp.store.assets.getAsset(assetId);
+      if (!existing) throw new NotFoundError(`Asset "${assetId}" not found`);
 
-    const body = ctx.readBody<{ targetUrl?: string; note?: string }>();
-    const updated = ctx.cp.store.assets.updateAsset(assetId, {
-      feishuSync: {
-        status: "pending",
-        targetUrl: body.targetUrl?.trim() || existing.feishuSync.targetUrl || null,
-        syncedAt: existing.feishuSync.syncedAt ?? null,
-        note:
-          body.note?.trim() ||
-          "已加入飞书同步队列（预留接口：待配置飞书云文档 / 多维表格机器人凭证后自动推送）",
-      },
-    });
-    ctx.cp.publishDomainEvent("asset", assetId, "asset.feishu_sync_requested", { asset: updated });
-    return jsonResponse({ asset: updated });
-  }),
+      const body = ctx.readBody<{
+        appToken?: string;
+        tableId?: string;
+        docToken?: string;
+        targetType?: "bitable" | "docx";
+        note?: string;
+      }>();
+      const { asset, result } = await syncAssetToFeishu(ctx.cp, assetId, {
+        appToken: typeof body.appToken === "string" ? body.appToken : undefined,
+        tableId: typeof body.tableId === "string" ? body.tableId : undefined,
+        docToken: typeof body.docToken === "string" ? body.docToken : undefined,
+        targetType:
+          body.targetType === "bitable" || body.targetType === "docx" ? body.targetType : undefined,
+        note: typeof body.note === "string" ? body.note : undefined,
+      });
+      return jsonResponse({ asset, syncResult: result }, result.ok ? 200 : 422);
+    },
+  ),
 ];

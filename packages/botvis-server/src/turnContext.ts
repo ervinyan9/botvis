@@ -32,6 +32,7 @@ import type {
   TurnContextInput,
 } from "../../../apps/server/src/orchestration-v2/TurnContext.ts";
 import { buildBotProjectActionGuidance } from "./botProjectAction.ts";
+import { findInstalledPackForBot } from "./botPackEngine.ts";
 import { captureUserMemory, inheritedSchedulePolicy } from "./memoryCapture.ts";
 import { extractInlineMentionTokens, extractProjectHintsFromText } from "./projectMentions.ts";
 import { BotvisControlPlaneService, type BotvisControlPlane } from "./runtime.ts";
@@ -928,6 +929,32 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
     const instructions = target.bot?.instructions?.trim();
     if (instructions) {
       stableSections.push(`[Role: ${target.bot?.name ?? "Bot"}]\n${instructions}`);
+    }
+    const localOverride = target.bot?.localOverride?.trim();
+    if (localOverride) {
+      stableSections.push(
+        `[Local Override Rules (User-Customized, Takes Precedence Over Upstream Defaults)]\n${localOverride}`,
+      );
+    }
+    if (target.bot) {
+      const installedPack = findInstalledPackForBot(cp, target.bot.id);
+      if (installedPack) {
+        const deferredSlots = Object.values(installedPack.slotBindings)
+          .filter((b) => b.mode === "deferred_lazy")
+          .map((b) => b.slotKey);
+        const packLines = [
+          `[Bot Pack Isolated Workspace]`,
+          `Pack: ${installedPack.name} (${installedPack.slug}@${installedPack.version}, instance: ${installedPack.packInstanceId})`,
+          `Isolated Data Directory: ${installedPack.dataDir}`,
+          `Store durable pack-specific working data inside the isolated directory above so upgrades and rollbacks remain clean.`,
+        ];
+        if (deferredSlots.length > 0) {
+          packLines.push(
+            `Optional Lazy-Binding Capability Slots (not yet configured): ${deferredSlots.join(", ")}. If the user asks to use one of these capabilities, present a clear setup prompt directing them to Settings -> Account & Connectors.`,
+          );
+        }
+        stableSections.push(packLines.join("\n"));
+      }
     }
     const baseGuidance = buildBotProjectActionGuidance(managedProjects);
     if (baseGuidance) {

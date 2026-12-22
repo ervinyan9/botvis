@@ -685,9 +685,12 @@ export class BotvisControlPlane {
         projectScope: source.projectScope,
         defaultProvider: source.defaultProvider,
         defaultModel: source.defaultModel,
-        permissionMode: source.permissionMode,
+        permissionMode: source.permissionMode === "read_only" ? "read_only" : "approval_required",
         memoryPolicy: source.memoryPolicy,
         toolWhitelist: source.toolWhitelist,
+        enabledConnectorSlots: source.linkedCapabilities
+          ? [...source.linkedCapabilities]
+          : undefined,
         tags: mergedTags,
         enabled: true,
         locale: options?.locale,
@@ -740,6 +743,12 @@ export class BotvisControlPlane {
     avatar?: string | null | undefined;
     description?: string | undefined;
     instructions?: string | undefined;
+    localOverride?: string | undefined;
+    packInstanceId?: string | null | undefined;
+    packLogicalKey?: string | null | undefined;
+    packUpstreamRemoved?: boolean | undefined;
+    enabledConnectorSlots?: string[] | undefined;
+    guardrails?: BotProfile["guardrails"] | undefined;
     chatIntro?: string | null | undefined;
     starterPrompts?: BotProfile["starterPrompts"] | undefined;
     customRoleLabel?: string | null | undefined;
@@ -779,6 +788,16 @@ export class BotvisControlPlane {
       avatar: input.avatar ?? "bot",
       description: input.description?.trim() ?? "",
       instructions: input.instructions ?? "",
+      ...(input.localOverride !== undefined ? { localOverride: input.localOverride } : {}),
+      ...(input.packInstanceId !== undefined ? { packInstanceId: input.packInstanceId } : {}),
+      ...(input.packLogicalKey !== undefined ? { packLogicalKey: input.packLogicalKey } : {}),
+      ...(input.packUpstreamRemoved !== undefined
+        ? { packUpstreamRemoved: input.packUpstreamRemoved }
+        : {}),
+      ...(input.enabledConnectorSlots !== undefined
+        ? { enabledConnectorSlots: input.enabledConnectorSlots }
+        : {}),
+      ...(input.guardrails !== undefined ? { guardrails: input.guardrails } : {}),
       chatIntro: input.chatIntro?.trim() ? input.chatIntro.trim() : null,
       starterPrompts: input.starterPrompts ?? [],
       customRoleLabel: input.customRoleLabel ?? null,
