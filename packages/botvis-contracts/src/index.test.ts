@@ -84,6 +84,8 @@ describe("@botvis/contracts", () => {
       "video.parse",
       "audio.vocal_separate",
       "model.standard",
+      "ecommerce.white_background",
+      "ecommerce.pose_change",
     ]);
     expect(BOT_ASSET_KINDS).toContain("image");
     expect(BOT_ASSET_KINDS).toContain("video");

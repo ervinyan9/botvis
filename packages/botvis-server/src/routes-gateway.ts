@@ -337,6 +337,11 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
     let manifest: BotPackManifestV2;
     let source = body.source ?? "builtin";
     let listingId = body.listingId ?? null;
+    let cloudListing: {
+      readonly id: string;
+      readonly slug: string;
+      readonly latestVersion: string;
+    } | null = null;
     if (body.manifest) {
       manifest = body.manifest;
       source = body.source ?? "file";
@@ -348,6 +353,7 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       manifest = cloudListingToManifestV2(detail.listing);
       source = "cloud";
       listingId = detail.listing.id;
+      cloudListing = detail.listing;
     } else {
       throw new ValidationError("Provide one of 'manifest', 'templateId', or 'cloudSlug'");
     }
@@ -359,6 +365,14 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       slotBindings: body.slotBindings,
       locale: body.locale,
     });
+    if (cloudListing) {
+      ctx.cp.gateway.recordInstalledCloudStoreLink({
+        botId: result.primaryBotId,
+        listingId: cloudListing.id,
+        slug: cloudListing.slug,
+        version: cloudListing.latestVersion,
+      });
+    }
     return jsonResponse(result, 201);
   }),
 
@@ -401,6 +415,17 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         resolutions: body.resolutions,
         confirmStructuralChanges: body.confirmStructuralChanges,
       });
+      if (result.pack.source === "cloud" && result.pack.listingId) {
+        const primaryBotId = Object.values(result.pack.memberMap)[0]?.botId;
+        if (primaryBotId) {
+          ctx.cp.gateway.recordInstalledCloudStoreLink({
+            botId: primaryBotId,
+            listingId: result.pack.listingId,
+            slug: result.pack.slug,
+            version: result.pack.version,
+          });
+        }
+      }
       return jsonResponse(result, 200);
     },
   ),

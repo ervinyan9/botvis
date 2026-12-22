@@ -1621,6 +1621,22 @@ export class BotvisGatewayService {
     }
   }
 
+  recordInstalledCloudStoreLink(input: {
+    readonly botId: string;
+    readonly listingId: string;
+    readonly slug: string;
+    readonly version: string;
+  }): void {
+    this.upsertLocalBotStoreLink({
+      botId: input.botId,
+      role: "installed",
+      listingId: input.listingId,
+      slug: input.slug,
+      version: input.version,
+      syncedAt: this.now().toISOString(),
+    });
+  }
+
   private upsertLocalBotStoreLink(link: LocalBotStoreLink): void {
     const existing = this.getLocalBotStoreLinks().filter(
       (item) => !(item.botId === link.botId && item.slug === link.slug && item.role === link.role),

@@ -30,6 +30,7 @@ import {
   XIcon,
 } from "lucide-react";
 import type {
+  BotPackCapabilitySlotBinding,
   BotPackLockRecord,
   BotPackPreflightReport,
   BotPackSmokeTestResult,
@@ -69,6 +70,16 @@ import {
   BotPackUninstallModal,
   BotPackUpdateMergeModal,
 } from "./BotPackModals.tsx";
+import {
+  type BotStoreDeployOptions,
+  buildBotPackInstallPayload,
+  buildDefaultSlotBindings,
+  buildSlotBindingOptions,
+  canConfirmBotPackInstall,
+  findMatchingInstalledPack,
+  resolveBotStoreCardAction,
+  resolveSelectedSlotOptionValue,
+} from "./botStoreInstall.logic.ts";
 
 type StoreCategoryFilter =
   | "all"
@@ -167,6 +178,16 @@ const CAPABILITY_META: Readonly<
     zh: "文案推理",
     descZh: "高转化卖点提炼、结构化方案与代码/任务推理",
   },
+  "ecommerce.white_background": {
+    en: "White BG",
+    zh: "电商白底图",
+    descZh: "商品一键去背景换纯白底图，适配主图规范",
+  },
+  "ecommerce.pose_change": {
+    en: "Pose Change",
+    zh: "模特换姿",
+    descZh: "商品穿戴与模特姿势多角度生成",
+  },
 };
 
 const TEMPLATE_ZH_FALLBACK: Readonly<
@@ -218,7 +239,7 @@ interface BotStoreDetailModalProps {
   readonly capabilityConfigs: BotvisCapabilityConfigMap | null;
   readonly installingId: string | null;
   readonly onClose: () => void;
-  readonly onDeploy: (tpl: BotTemplate) => Promise<void>;
+  readonly onDeploy: (tpl: BotTemplate, options: BotStoreDeployOptions) => Promise<void>;
   readonly onOpenBot: (botId: string) => void;
   readonly onOpenGatewaySettings: () => void;
 }
@@ -242,12 +263,18 @@ function BotStoreDetailModal({
   const [depCheck, setDepCheck] = useState<BotTemplateDependencyCheckResult | null>(null);
   const [preflight, setPreflight] = useState<BotPackPreflightReport | null>(null);
   const [permissionsAccepted, setPermissionsAccepted] = useState(true);
+  const [allowIncompatibleOs, setAllowIncompatibleOs] = useState(false);
+  const [slotBindings, setSlotBindings] = useState<Record<string, BotPackCapabilitySlotBinding>>(
+    {},
+  );
   const [checkingDeps, setCheckingDeps] = useState(true);
   const [installingDepId, setInstallingDepId] = useState<string | null>(null);
   const [installingAllDeps, setInstallingAllDeps] = useState(false);
   const [depInstallLogs, setDepInstallLogs] = useState<
     Record<string, BotTemplateDependencyInstallResult>
   >({});
+
+  const installLocale: "zh" | "en" = locale === "zh" ? "zh" : "en";
 
   const zh = locale === "zh" ? TEMPLATE_ZH_FALLBACK[template.id] : undefined;
   const title = zh?.name ?? template.name;
@@ -268,6 +295,10 @@ function BotStoreDetailModal({
         );
         setPreflight(pf);
         setDepCheck(pf.dependencies);
+        setSlotBindings((prev) => ({
+          ...buildDefaultSlotBindings(pf.capabilitySlots, installLocale),
+          ...prev,
+        }));
       } else {
         const result = await api.checkBotTemplateDependencies(template.id);
         setDepCheck(result);
@@ -282,7 +313,7 @@ function BotStoreDetailModal({
     } finally {
       setCheckingDeps(false);
     }
-  }, [api, template.id, template.source, template.storeSlug]);
+  }, [api, installLocale, template.id, template.source, template.storeSlug]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads live preflight & dependency diagnostics whenever the inspected template opens
   useEffect(() => {
@@ -298,6 +329,7 @@ function BotStoreDetailModal({
           if (!cancelled) {
             setPreflight(pf);
             setDepCheck(pf.dependencies);
+            setSlotBindings(buildDefaultSlotBindings(pf.capabilitySlots, installLocale));
           }
           return;
         }
@@ -317,7 +349,7 @@ function BotStoreDetailModal({
     return () => {
       cancelled = true;
     };
-  }, [api, template.id, template.source, template.storeSlug]);
+  }, [api, installLocale, template.id, template.source, template.storeSlug]);
 
   const handleInstallSingleDep = async (dependencyId: string) => {
     setInstallingDepId(dependencyId);
@@ -903,9 +935,32 @@ function BotStoreDetailModal({
                 </div>
               </div>
 
-              {preflight.osWarning ? (
-                <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-destructive-foreground">
-                  {preflight.osWarning}
+              {!preflight.osCompatible ? (
+                <div
+                  data-bot-store-os-incompatible=""
+                  className="space-y-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2.5 text-destructive-foreground"
+                >
+                  <div>
+                    {preflight.osWarning ??
+                      t(
+                        `Current OS (${preflight.currentOs}) is not in the supported list (${preflight.supportedOs.join(" / ")}).`,
+                        `当前系统（${preflight.currentOs}）不在声明支持列表（${preflight.supportedOs.join(" / ")}）内。`,
+                      )}
+                  </div>
+                  <label className="flex cursor-pointer items-center gap-2 font-medium text-foreground">
+                    <input
+                      type="checkbox"
+                      data-allow-incompatible-os=""
+                      checked={allowIncompatibleOs}
+                      onChange={(e) => setAllowIncompatibleOs(e.target.checked)}
+                    />
+                    <span>
+                      {t(
+                        "I understand this Pack is incompatible with my OS and still want to force install",
+                        "我知晓系统不兼容，仍强行安装",
+                      )}
+                    </span>
+                  </label>
                 </div>
               ) : null}
 
@@ -915,54 +970,99 @@ function BotStoreDetailModal({
                 </div>
               ) : null}
 
-              {/* Capability Slot Reuse Probes (B5) */}
+              {/* Capability Slot Reuse Probes & User Binding Selector (B5) */}
               {preflight.capabilitySlots.length > 0 ? (
                 <div className="space-y-1.5">
                   <div className="font-medium text-foreground">
                     {t(
                       "Capability Slots (Auto-Reuse & Lazy Binding)",
-                      "能力槽位自动探测（复用本机能力 / 延迟绑定）",
+                      "能力槽位自动探测（复用本机能力 / 官方连接器 / 延迟绑定）",
                     )}
                   </div>
-                  <div className="grid gap-1.5 sm:grid-cols-2">
-                    {preflight.capabilitySlots.map((slot) => (
-                      <div
-                        key={slot.slotKey}
-                        className="flex items-center justify-between gap-2 rounded-lg border border-border/80 bg-card px-2.5 py-2"
-                      >
-                        <div className="min-w-0">
-                          <div className="truncate font-medium text-foreground">
-                            {slot.label}{" "}
-                            <span className="font-mono text-[10px] text-muted-foreground">
-                              ({slot.required ? t("Required", "必选") : t("Optional", "可选")})
-                            </span>
-                          </div>
-                          {slot.reusableMessage ? (
-                            <div className="truncate text-[11px] text-emerald-600 dark:text-emerald-400">
-                              {slot.reusableMessage}
-                            </div>
-                          ) : null}
-                        </div>
-                        <Badge
-                          variant={
-                            slot.status === "reusable" || slot.status === "ready"
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {preflight.capabilitySlots.map((slot) => {
+                      const options = buildSlotBindingOptions(slot, installLocale);
+                      const currentBinding = slotBindings[slot.slotKey];
+                      const selectedValue = resolveSelectedSlotOptionValue(currentBinding, options);
+                      const effectiveMode = currentBinding?.mode;
+                      const badgeVariant =
+                        effectiveMode === "reused_local" || effectiveMode === "official_gateway"
+                          ? "success"
+                          : effectiveMode === "deferred_lazy"
+                            ? "secondary"
+                            : slot.status === "reusable" || slot.status === "ready"
                               ? "success"
                               : slot.status === "lazy_optional"
                                 ? "secondary"
-                                : "warning"
-                          }
-                          size="sm"
+                                : "warning";
+                      const badgeLabel =
+                        effectiveMode === "reused_local"
+                          ? t("Reuse Local", "复用本机已有能力")
+                          : effectiveMode === "official_gateway"
+                            ? t("Official Connector", "Botvis 官方连接器")
+                            : effectiveMode === "deferred_lazy"
+                              ? t("Lazy Binding", "延迟绑定")
+                              : slot.status === "reusable"
+                                ? t("Reuse Local", "可复用本机已有能力")
+                                : slot.status === "ready"
+                                  ? t("Ready", "已就绪")
+                                  : slot.status === "lazy_optional"
+                                    ? t("Lazy Binding", "延迟绑定")
+                                    : t("Needs Setup", "待配置");
+
+                      return (
+                        <div
+                          key={slot.slotKey}
+                          data-capability-slot={slot.slotKey}
+                          className="space-y-1.5 rounded-lg border border-border/80 bg-card px-2.5 py-2"
                         >
-                          {slot.status === "reusable"
-                            ? t("Reuse Local", "可复用本机已有能力")
-                            : slot.status === "ready"
-                              ? t("Ready", "已就绪")
-                              : slot.status === "lazy_optional"
-                                ? t("Lazy Binding", "延迟绑定")
-                                : t("Needs Setup", "待配置")}
-                        </Badge>
-                      </div>
-                    ))}
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="truncate font-medium text-foreground">
+                                {slot.label}{" "}
+                                <span className="font-mono text-[10px] text-muted-foreground">
+                                  ({slot.required ? t("Required", "必选") : t("Optional", "可选")})
+                                </span>
+                              </div>
+                              {slot.reusableMessage ? (
+                                <div className="truncate text-[11px] text-emerald-600 dark:text-emerald-400">
+                                  {slot.reusableMessage}
+                                </div>
+                              ) : null}
+                            </div>
+                            <Badge variant={badgeVariant} size="sm" className="shrink-0">
+                              {badgeLabel}
+                            </Badge>
+                          </div>
+
+                          {options.length > 0 ? (
+                            <select
+                              aria-label={t(
+                                `Binding for ${slot.label}`,
+                                `${slot.label} 能力槽位绑定方式`,
+                              )}
+                              data-slot-binding-select={slot.slotKey}
+                              value={selectedValue}
+                              onChange={(e) => {
+                                const picked = options.find((opt) => opt.value === e.target.value);
+                                if (!picked) return;
+                                setSlotBindings((prev) => ({
+                                  ...prev,
+                                  [slot.slotKey]: picked.binding,
+                                }));
+                              }}
+                              className="w-full rounded-md border border-border bg-background px-2 py-1 text-[11px] text-foreground"
+                            >
+                              {options.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          ) : null}
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               ) : null}
@@ -1022,7 +1122,15 @@ function BotStoreDetailModal({
         {/* Sticky Modal Footer */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-muted/25 px-5 py-3">
           <div className="text-xs text-muted-foreground">
-            {depCheck && !depCheck.allRequiredSatisfied ? (
+            {preflight && !preflight.osCompatible && !allowIncompatibleOs ? (
+              <span className="inline-flex items-center gap-1.5 text-destructive-foreground">
+                <AlertTriangleIcon className="size-3.5 text-destructive" />
+                {t(
+                  "Blocked due to OS incompatibility. Check the override option above to force install.",
+                  "当前系统不兼容已阻断安装，如需继续请勾选上方「我知晓系统不兼容，仍强行安装」。",
+                )}
+              </span>
+            ) : depCheck && !depCheck.allRequiredSatisfied ? (
               <span className="inline-flex items-center gap-1.5 text-warning-foreground">
                 <AlertTriangleIcon className="size-3.5 text-warning" />
                 {t(
@@ -1060,8 +1168,25 @@ function BotStoreDetailModal({
             ) : null}
             <Button
               size="sm"
-              disabled={installingId !== null || (Boolean(preflight) && !permissionsAccepted)}
-              onClick={() => void onDeploy(template)}
+              data-bot-store-confirm-install=""
+              disabled={
+                installingId !== null ||
+                !canConfirmBotPackInstall({
+                  checkingDeps,
+                  preflight,
+                  permissionsAccepted,
+                  allowIncompatibleOs,
+                })
+              }
+              onClick={() =>
+                void onDeploy(template, {
+                  acceptPermissions: permissionsAccepted,
+                  allowIncompatibleOs: Boolean(
+                    preflight && !preflight.osCompatible && allowIncompatibleOs,
+                  ),
+                  slotBindings: Object.keys(slotBindings).length > 0 ? slotBindings : undefined,
+                })
+              }
             >
               <PlusIcon className="size-3.5" />
               <span>
@@ -1445,11 +1570,34 @@ export function BotvisBotStoreContent({
     void navigate({ to: "/$", params: { _splat: "botvis" } });
   };
 
-  const handleDeployTemplate = async (tpl: BotTemplate) => {
+  const handleDeployTemplate = async (tpl: BotTemplate, options?: BotStoreDeployOptions) => {
     setInstallingId(tpl.id);
     setError(null);
     setNotice(null);
+    const installLocale: "zh" | "en" = locale === "zh" ? "zh" : "en";
+    const deployOptions: BotStoreDeployOptions = {
+      acceptPermissions: options?.acceptPermissions ?? true,
+      allowIncompatibleOs: options?.allowIncompatibleOs ?? false,
+      slotBindings: options?.slotBindings,
+    };
     try {
+      if (typeof api.installBotPack === "function") {
+        const payload = buildBotPackInstallPayload(tpl, {
+          ...deployOptions,
+          locale: installLocale,
+        });
+        const installed = await api.installBotPack(payload);
+        bumpBotvisEventVersion();
+        setSelectedTemplateId(null);
+        await loadTemplates();
+        selectBotvisBot(installed.primaryBotId);
+        setBotvisDraftConversation(installed.primaryBotId, true);
+        setBotvisSettingsOpen(false);
+        setBotvisWorkspaceMode("bot");
+        void navigate({ to: "/$", params: { _splat: "botvis" } });
+        return;
+      }
+
       if (tpl.source === "cloud" && tpl.storeSlug) {
         const installedLink = installedLinkBySlug.get(tpl.storeSlug);
         const pulled = await api.pullCloudBotStoreListing(
@@ -1469,7 +1617,7 @@ export function BotvisBotStoreContent({
 
       if (typeof api.installBotTemplate === "function") {
         const installed = await api.installBotTemplate(tpl.id, {
-          locale: locale === "zh" ? "zh" : "en",
+          locale: installLocale,
           reuseExisting: tpl.kind === "cluster",
         });
         bumpBotvisEventVersion();
@@ -1796,19 +1944,29 @@ export function BotvisBotStoreContent({
             const cloudListing = isCloud
               ? cloudListings.find((item) => item.slug === tpl.storeSlug)
               : undefined;
+            const matchingActivePack = findMatchingInstalledPack(tpl, installedPacks);
             const installedCloudLink =
               isCloud && tpl.storeSlug ? installedLinkBySlug.get(tpl.storeSlug) : undefined;
+            const installedVersion =
+              matchingActivePack?.version ?? installedCloudLink?.version ?? null;
             const hasCloudUpdate = Boolean(
-              installedCloudLink && tpl.version && installedCloudLink.version !== tpl.version,
+              isCloud &&
+              tpl.version &&
+              installedVersion &&
+              installedVersion !== tpl.version &&
+              (matchingActivePack || installedCloudLink),
             );
             const isEcommerce = resolveTemplateCategory(tpl) === "ecommerce";
             const clusterMembers = tpl.clusterMembers ?? [];
             const installedBotId = !isCluster
-              ? (installedCloudLink?.botId ??
+              ? (Object.values(matchingActivePack?.memberMap ?? {})[0]?.botId ??
+                installedCloudLink?.botId ??
                 existingBotByName.get(title.trim().toLowerCase()) ??
                 null)
               : null;
             const depCount = tpl.dependencies?.length ?? 0;
+            const isPackUpdating =
+              matchingActivePack !== null && packBusyId === matchingActivePack.packInstanceId;
 
             return (
               <div
@@ -1965,24 +2123,33 @@ export function BotvisBotStoreContent({
                   <Button
                     size="xs"
                     className="flex-1"
-                    disabled={installingId !== null}
-                    onClick={() => void handleDeployTemplate(tpl)}
+                    disabled={installingId !== null || isPackUpdating}
+                    onClick={() => {
+                      const action = resolveBotStoreCardAction(tpl, installedPacks);
+                      if (action.kind === "open_update_merge") {
+                        void handleOpenUpdateMerge(action.pack);
+                        return;
+                      }
+                      setSelectedTemplateId(tpl.id);
+                    }}
                   >
                     <PlusIcon className="size-3.5" />
                     <span>
                       {installingId === tpl.id
                         ? t("Deploying...", "拉取中...")
-                        : hasCloudUpdate
-                          ? t(`Update to v${tpl.version}`, `更新至 v${tpl.version}`)
-                          : isCloud
-                            ? installedBotId
-                              ? t("Re-pull Latest", "重新拉取")
-                              : t("Pull & Install", "拉取安装")
-                            : isCluster
-                              ? t("Deploy Cluster", "一键部署")
-                              : installedBotId
-                                ? t("Create Copy", "再建一个")
-                                : t("Enable Now", "一键启用")}
+                        : isPackUpdating
+                          ? t("Checking update...", "检测更新中...")
+                          : hasCloudUpdate
+                            ? t(`Update to v${tpl.version}`, `更新至 v${tpl.version}`)
+                            : isCloud
+                              ? installedBotId || matchingActivePack
+                                ? t("Re-pull Latest", "重新拉取")
+                                : t("Pull & Install", "拉取安装")
+                              : isCluster
+                                ? t("Deploy Cluster", "一键部署")
+                                : installedBotId
+                                  ? t("Create Copy", "再建一个")
+                                  : t("Enable Now", "一键启用")}
                     </span>
                   </Button>
                 </div>

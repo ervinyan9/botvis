@@ -692,23 +692,7 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 		if opts.AssetHandler.loadDesktopSettings().Theme == "system" {
 			mainWin.SetBackgroundColour(application.NewRGB(24, 24, 27))
 		}
-		mainWin.OnWindowEvent(events.Common.WindowRuntimeReady, func(_ *application.WindowEvent) {
-		windowRuntimeReady.Store(true)
-		deepLinkMu.Lock()
-		queued := pendingDeepLinkRoute
-		pendingDeepLinkRoute = ""
-		deepLinkMu.Unlock()
-		if queued != "" {
-			navigateRoute(queued)
-		}
-	})
-	app.Event.OnApplicationEvent(events.Common.ApplicationLaunchedWithUrl, func(evt *application.ApplicationEvent) {
-		if evt == nil {
-			return
-		}
-		handleIncomingDeepLink(evt.Context().URL())
-	})
-	if runtime.GOOS == "darwin" {
+		if runtime.GOOS == "darwin" {
 			trayMu.Lock()
 			currentTray := tray
 			currentStatus := lastTrayStatus
