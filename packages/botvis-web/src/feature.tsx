@@ -6,6 +6,7 @@ import {
   KeyRoundIcon,
   ListTodoIcon,
   ShieldCheckIcon,
+  SparklesIcon,
   TerminalIcon,
 } from "lucide-react";
 import { msg } from "gt-react";
@@ -310,11 +311,22 @@ export const BOTVIS_WEB_FEATURE = defineExperimentalWebFeature({
     { ...BOTVIS_WEB_FEATURE_META.routes[5], load: () => import("./views/BotvisVaultView.tsx") },
     { ...BOTVIS_WEB_FEATURE_META.routes[6], load: () => import("./views/BotvisOntologyView.tsx") },
     { ...BOTVIS_WEB_FEATURE_META.routes[7], load: () => import("./views/BotvisAssetHubView.tsx") },
+    { ...BOTVIS_WEB_FEATURE_META.routes[8], load: () => import("./views/BotvisAssetsView.tsx") },
+    { ...BOTVIS_WEB_FEATURE_META.routes[9], load: () => import("./views/BotvisBotStoreView.tsx") },
   ],
   navigation: [],
   settings: [
     {
       ...BOTVIS_WEB_FEATURE_META.settings[0],
+      label: msg("Account & Connectors"),
+      icon: SparklesIcon,
+      load: () =>
+        import("./views/BotvisAccountGatewaySettings.tsx").then((module) => ({
+          default: module.BotvisAccountGatewaySettingsPage,
+        })),
+    },
+    {
+      ...BOTVIS_WEB_FEATURE_META.settings[1],
       label: msg("Approvals & Ops"),
       icon: ShieldCheckIcon,
       load: () =>
@@ -323,7 +335,7 @@ export const BOTVIS_WEB_FEATURE = defineExperimentalWebFeature({
         })),
     },
     {
-      ...BOTVIS_WEB_FEATURE_META.settings[1],
+      ...BOTVIS_WEB_FEATURE_META.settings[2],
       label: msg("Vault & Migration"),
       icon: KeyRoundIcon,
       load: () =>
@@ -332,7 +344,7 @@ export const BOTVIS_WEB_FEATURE = defineExperimentalWebFeature({
         })),
     },
     {
-      ...BOTVIS_WEB_FEATURE_META.settings[2],
+      ...BOTVIS_WEB_FEATURE_META.settings[3],
       label: msg("Asset Hub"),
       icon: FolderArchiveIcon,
       load: () =>

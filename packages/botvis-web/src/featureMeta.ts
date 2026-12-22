@@ -15,9 +15,17 @@ export const BOTVIS_WEB_FEATURE_META = {
     { id: "botvis.vault", path: "/vault" as const },
     { id: "botvis.ontology", path: "/ontology" as const },
     { id: "botvis.asset-hub", path: "/asset-hub" as const },
+    { id: "botvis.assets", path: "/assets" as const },
+    { id: "botvis.bot-store", path: "/bot-store" as const },
   ],
   navigation: [] as const,
   settings: [
+    {
+      id: "botvis.account",
+      label: "Account & Connectors",
+      path: "/settings/botvis-account" as const,
+      order: 12,
+    },
     {
       id: "botvis",
       label: "Approvals & Ops",

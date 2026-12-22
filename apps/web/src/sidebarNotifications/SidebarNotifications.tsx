@@ -11,10 +11,12 @@ import {
   ArrowUpIcon,
   BellIcon,
   CheckIcon,
+  ChevronUpIcon,
   CircleAlertIcon,
   EllipsisIcon,
   ExternalLinkIcon,
   InfoIcon,
+  LayoutGridIcon,
   MessageSquareTextIcon,
   RefreshCwIcon,
   RotateCcwIcon,
@@ -70,7 +72,8 @@ import {
   withoutUnreachableComputers,
 } from "./sidebarNotifications.logic";
 import { type SidebarUpdates, useSidebarUpdates } from "./useSidebarUpdates";
-import { useSidebarFooterTooltipSide } from "../adaptiveSidebar/adaptiveSidebar";
+import { useSidebarCompact, useSidebarFooterTooltipSide } from "../adaptiveSidebar/adaptiveSidebar";
+import { cn } from "../lib/utils";
 import { BadgedIcon } from "../badgedIcon/BadgedIcon";
 import { WithConnectAccountEmail } from "../sendFeedback/ConnectAccountEmail";
 import { SendFeedbackForm } from "../sendFeedback/SendFeedbackForm";
@@ -190,13 +193,14 @@ function useBackgroundNotices() {
  */
 export const SidebarNotifications = memo(function SidebarNotifications(
   props: {
-    readonly triggerKind?: "bell" | "more";
+    readonly triggerKind?: "bell" | "more" | "more-actions";
     readonly moreMenuHeader?: (close: () => void) => ReactNode;
   } = {},
 ) {
   const triggerKind = props.triggerKind ?? "bell";
   const moreMenuHeader = props.moreMenuHeader;
   const gt = useGT();
+  const compact = useSidebarCompact();
   const updates = useSidebarUpdates();
   const { notices, dismiss } = useBackgroundNotices();
   const userSurvey = useUserSurvey();
@@ -240,12 +244,22 @@ export const SidebarNotifications = memo(function SidebarNotifications(
     gt,
   );
   const tooltipSide = useSidebarFooterTooltipSide();
-  const triggerIcon = triggerKind === "more" ? EllipsisIcon : BellIcon;
-  const triggerLabel = triggerKind === "more" ? gt("More") : label;
+  const isMoreActions = triggerKind === "more-actions";
+  const showLabeledMoreActions = isMoreActions && !compact;
+  const triggerIcon = isMoreActions
+    ? LayoutGridIcon
+    : triggerKind === "more"
+      ? EllipsisIcon
+      : BellIcon;
+  const triggerLabel = isMoreActions
+    ? gt("More actions")
+    : triggerKind === "more"
+      ? gt("More")
+      : label;
 
   return (
     <>
-      <SidebarMenuItem className="shrink-0">
+      <SidebarMenuItem className={showLabeledMoreActions ? "min-w-0 flex-1" : "shrink-0"}>
         <Popover
           open={open}
           onOpenChange={(next) => {
@@ -257,30 +271,71 @@ export const SidebarNotifications = memo(function SidebarNotifications(
             if (!next) showList();
           }}
         >
-          <Tooltip>
-            <TooltipTrigger
+          {showLabeledMoreActions ? (
+            <PopoverTrigger
               render={
-                <PopoverTrigger
-                  render={
-                    <SidebarMenuButton
-                      aria-label={triggerLabel}
-                      className="relative"
-                      data-track={triggerKind === "more" ? "sidebar.more" : "sidebar.notifications"}
-                      size="icon"
-                    >
-                      <BadgedIcon icon={triggerIcon} dotClassName={dot ? DOT_CLASS[dot] : null} />
-                      {updates.signal.kind === "downloading" ? (
-                        <DownloadRing percent={updates.signal.percent} />
-                      ) : updates.run !== null && !updateRunFailed(updates.run) ? (
-                        <DownloadRing percent={null} />
-                      ) : null}
-                    </SidebarMenuButton>
-                  }
-                />
+                <SidebarMenuButton
+                  aria-label={triggerLabel}
+                  data-sidebar-more-actions=""
+                  data-track="sidebar.more"
+                  variant="outline"
+                  className="relative justify-between"
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <BadgedIcon
+                      icon={triggerIcon}
+                      dotClassName={dot ? DOT_CLASS[dot] : null}
+                      className="size-3.5 shrink-0 text-sidebar-muted-foreground"
+                    />
+                    <span className="truncate">
+                      <T>More actions</T>
+                    </span>
+                  </span>
+                  <ChevronUpIcon
+                    aria-hidden
+                    className={cn(
+                      "size-3.5 shrink-0 text-sidebar-muted-foreground/80 transition-transform",
+                      open && "rotate-180",
+                    )}
+                  />
+                  {updates.signal.kind === "downloading" ? (
+                    <DownloadRing percent={updates.signal.percent} />
+                  ) : updates.run !== null && !updateRunFailed(updates.run) ? (
+                    <DownloadRing percent={null} />
+                  ) : null}
+                </SidebarMenuButton>
               }
             />
-            <TooltipPopup side={tooltipSide}>{triggerLabel}</TooltipPopup>
-          </Tooltip>
+          ) : (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <PopoverTrigger
+                    render={
+                      <SidebarMenuButton
+                        aria-label={triggerLabel}
+                        className="relative"
+                        data-track={
+                          triggerKind === "more" || isMoreActions
+                            ? "sidebar.more"
+                            : "sidebar.notifications"
+                        }
+                        size="icon"
+                      >
+                        <BadgedIcon icon={triggerIcon} dotClassName={dot ? DOT_CLASS[dot] : null} />
+                        {updates.signal.kind === "downloading" ? (
+                          <DownloadRing percent={updates.signal.percent} />
+                        ) : updates.run !== null && !updateRunFailed(updates.run) ? (
+                          <DownloadRing percent={null} />
+                        ) : null}
+                      </SidebarMenuButton>
+                    }
+                  />
+                }
+              />
+              <TooltipPopup side={tooltipSide}>{triggerLabel}</TooltipPopup>
+            </Tooltip>
+          )}
           <PopoverPopup
             side={tooltipSide}
             align={tooltipSide === "top" ? "start" : "end"}

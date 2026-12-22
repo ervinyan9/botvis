@@ -41,6 +41,8 @@ describe("BOTVIS_WEB_FEATURE registration shape & invariants", () => {
       "/approvals",
       "/vault",
       "/ontology",
+      "/assets",
+      "/bot-store",
     ]);
     for (const route of BOTVIS_WEB_FEATURE_META.routes) {
       expect(STABLE_ID.test(route.id)).toBe(true);
@@ -52,6 +54,7 @@ describe("BOTVIS_WEB_FEATURE registration shape & invariants", () => {
     expect(BOTVIS_WEB_FEATURE_META.navigation).toEqual([]);
 
     expect(BOTVIS_WEB_FEATURE_META.settings.map((page) => page.path)).toEqual([
+      "/settings/botvis-account",
       "/settings/botvis",
       "/settings/botvis-vault",
     ]);
@@ -215,6 +218,9 @@ describe("Botvis API client Idempotency-Key & route mapping", () => {
     // Empty bot roster stays empty (no hardcoded fallback)
     expect(await api.listBots()).toEqual([]);
     await api.listBotTemplates();
+    await api.checkBotTemplateDependencies("cluster-ecom-fullchain");
+    await api.installBotTemplateDependency("cluster-ecom-fullchain", "dep-ffmpeg");
+    await api.installBotTemplate("cluster-ecom-fullchain", { locale: "zh" });
     await api.createBot({ name: "OpsAgent", projectScope: { mode: "all" } });
     await api.updateBot("bot-1", { description: "Updated" });
     await api.ensureBotChatProfile("bot-1", { locale: "zh" });
@@ -245,6 +251,9 @@ describe("Botvis API client Idempotency-Key & route mapping", () => {
     expect(calls.map((c) => `${c.method} ${c.url.replace("http://127.0.0.1:3773", "")}`)).toEqual([
       `GET ${BOTVIS_HTTP_ROUTES.bots}`,
       `GET ${BOTVIS_HTTP_ROUTES.botTemplates}`,
+      `POST ${fillRoute(BOTVIS_HTTP_ROUTES.botTemplateDependenciesCheck, { templateId: "cluster-ecom-fullchain" })}`,
+      `POST ${fillRoute(BOTVIS_HTTP_ROUTES.botTemplateDependencyInstall, { templateId: "cluster-ecom-fullchain", dependencyId: "dep-ffmpeg" })}`,
+      `POST ${fillRoute(BOTVIS_HTTP_ROUTES.botTemplateInstall, { templateId: "cluster-ecom-fullchain" })}`,
       `POST ${BOTVIS_HTTP_ROUTES.bots}`,
       `PATCH ${fillRoute(BOTVIS_HTTP_ROUTES.botById, { botId: "bot-1" })}`,
       `POST ${fillRoute(BOTVIS_HTTP_ROUTES.botChatProfile, { botId: "bot-1" })}`,

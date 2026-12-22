@@ -1,14 +1,18 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   BOTVIS_BRAND,
+  BOTVIS_CAPABILITY_CODES,
   BOTVIS_EXTENSION_OWNER_ID,
   BOTVIS_HTTP_BASE_PATH,
   BOTVIS_HTTP_ROUTES,
   BOTVIS_RPC_CAPABILITY,
   BOTVIS_RPC_METHODS,
   BOTVIS_RPC_NAMESPACE,
+  BOT_ASSET_KINDS,
+  BOT_ASSET_STATUSES,
   INBOX_STATUS_RANK,
   SUPERVISOR_TOOL_NAMES,
+  isReservedBotvisInternalSecretKey,
 } from "./index.ts";
 
 describe("@botvis/contracts", () => {
@@ -71,5 +75,27 @@ describe("@botvis/contracts", () => {
     expect(INBOX_STATUS_RANK.blocked).toBeLessThan(INBOX_STATUS_RANK.failed);
     expect(INBOX_STATUS_RANK.failed).toBeLessThan(INBOX_STATUS_RANK.in_progress);
     expect(INBOX_STATUS_RANK.in_progress).toBeLessThan(INBOX_STATUS_RANK.done);
+  });
+
+  it("defines gateway capability slots, Asset Hub enums, and internal vault secret isolation", () => {
+    expect(BOTVIS_CAPABILITY_CODES).toEqual([
+      "image.generate",
+      "video.generate",
+      "video.parse",
+      "audio.vocal_separate",
+      "model.standard",
+    ]);
+    expect(BOT_ASSET_KINDS).toContain("image");
+    expect(BOT_ASSET_KINDS).toContain("video");
+    expect(BOT_ASSET_KINDS).toContain("audio");
+    expect(BOT_ASSET_KINDS).toContain("copy");
+    expect(BOT_ASSET_KINDS).toContain("markdown");
+    expect(BOT_ASSET_STATUSES).toEqual(["draft", "starred", "approved"]);
+    expect(isReservedBotvisInternalSecretKey("botvis/gateway/access_token")).toBe(true);
+    expect(isReservedBotvisInternalSecretKey("secret://botvis/byok/image.generate/api_key")).toBe(
+      true,
+    );
+    expect(isReservedBotvisInternalSecretKey("botvis/gettoken/api_key")).toBe(true);
+    expect(isReservedBotvisInternalSecretKey("user/openai/key")).toBe(false);
   });
 });

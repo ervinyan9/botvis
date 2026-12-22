@@ -151,6 +151,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { AddProviderInstanceDialog } from "./AddProviderInstanceDialog";
 import { DiscoveredLocalAccountsSection } from "./DiscoveredLocalAccountsSection";
+import { GetTokenIntegrationCard } from "./GetTokenIntegrationCard";
 import { useManagedPolicy } from "~/state/managedPolicy";
 import { ExpandableText } from "./ExpandableText";
 import { IntervalSecondsField } from "./IntervalSecondsField";
@@ -2648,6 +2649,14 @@ export function EnvironmentProviderSettings({
                 setIsLocalScanBannerVisible(false);
               }}
               onVisibilityChange={setIsLocalScanBannerVisible}
+            />
+          ) : null}
+          {canAddProvider ? (
+            <GetTokenIntegrationCard
+              environmentId={environmentId}
+              onConfigured={() => {
+                setLocalScanSignal((value) => value + 1);
+              }}
             />
           ) : null}
           <SettingsGroup divided={false} className="overflow-hidden">

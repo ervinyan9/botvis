@@ -216,13 +216,113 @@ export interface BotProfile {
   updatedAt?: string | undefined;
 }
 
+export type BotTemplateKind = "bot" | "cluster";
+
+export interface BotTemplateDemoChapter {
+  timeLabel: string;
+  title: string;
+  description: string;
+  capability?: BotvisCapabilityCode | undefined;
+}
+
+export interface BotTemplateDemoVideo {
+  url?: string | null | undefined;
+  posterUrl?: string | null | undefined;
+  durationSec?: number | undefined;
+  title?: string | undefined;
+  summary?: string | undefined;
+  chapters?: BotTemplateDemoChapter[] | undefined;
+}
+
+export interface BotTemplateClusterMember {
+  templateId: string;
+  name: string;
+  roleLabel: string;
+  avatar: string;
+  responsibility: string;
+  order: number;
+  handoffTo?: string | undefined;
+  linkedCapabilities?: BotvisCapabilityCode[] | undefined;
+}
+
+export type BotTemplateDependencyKind = "binary" | "python_package" | "npm_package";
+export type BotTemplateDependencyInstallMethod = "brew" | "pip" | "npm" | "manual";
+
+export interface BotTemplateDependency {
+  id: string;
+  name: string;
+  kind: BotTemplateDependencyKind;
+  required: boolean;
+  description: string;
+  checkBinary?: string | undefined;
+  checkArgs?: string[] | undefined;
+  installMethod?: BotTemplateDependencyInstallMethod | undefined;
+  installPackage?: string | undefined;
+  installCommandPreview?: string | undefined;
+  docsUrl?: string | undefined;
+}
+
+export interface BotTemplateDependencyCheckItem {
+  dependencyId: string;
+  name: string;
+  kind: BotTemplateDependencyKind;
+  required: boolean;
+  description: string;
+  status: "installed" | "missing" | "error";
+  detectedVersion: string | null;
+  detectedPath: string | null;
+  installable: boolean;
+  installMethod: BotTemplateDependencyInstallMethod;
+  installCommandPreview: string | null;
+  docsUrl: string | null;
+  message: string | null;
+  checkedAt: string;
+}
+
+export interface BotTemplateDependencyCheckResult {
+  templateId: string;
+  allRequiredSatisfied: boolean;
+  checkedAt: string;
+  items: BotTemplateDependencyCheckItem[];
+}
+
+export interface BotTemplateDependencyInstallResult {
+  templateId: string;
+  dependencyId: string;
+  ok: boolean;
+  status: "installed" | "missing" | "error";
+  detectedVersion: string | null;
+  detectedPath: string | null;
+  command: string | null;
+  logs: string;
+  error: string | null;
+  checkedAt: string;
+}
+
+export interface BotTemplateInstallResult {
+  templateId: string;
+  kind: BotTemplateKind;
+  bots: BotProfile[];
+  primaryBotId: string;
+}
+
 export interface BotTemplate {
   id: string;
+  kind?: BotTemplateKind | undefined;
   name: string;
   customRoleLabel: string;
   avatar: string;
   description: string;
+  overview?: string | undefined;
+  highlights?: string[] | undefined;
   instructions: string;
+  chatIntro?: string | undefined;
+  starterPrompts?: BotStarterPrompt[] | undefined;
+  category?: "general" | "engineering" | "ecommerce" | "media" | undefined;
+  linkedCapabilities?: BotvisCapabilityCode[] | undefined;
+  demoVideo?: BotTemplateDemoVideo | undefined;
+  clusterMembers?: BotTemplateClusterMember[] | undefined;
+  dependencies?: BotTemplateDependency[] | undefined;
   projectScope: BotProjectScope;
   defaultProvider: string;
   defaultModel: string;
@@ -1759,4 +1859,321 @@ export interface BotvisSshExecResult {
   stderr: string;
   truncated: boolean;
   durationMs: number;
+}
+
+export const BOTVIS_CAPABILITY_CODES = [
+  "image.generate",
+  "video.generate",
+  "video.parse",
+  "audio.vocal_separate",
+  "model.standard",
+] as const;
+
+export type BotvisCapabilityCode = (typeof BOTVIS_CAPABILITY_CODES)[number];
+
+export type BotvisCapabilityChannelMode = "gateway" | "byok";
+
+export type BotvisByokAuthType = "bearer" | "header" | "query" | "none";
+
+export const BOTVIS_INTERNAL_VAULT_PREFIXES = [
+  "botvis/gateway/",
+  "botvis/byok/",
+  "botvis/gettoken/",
+] as const;
+
+/**
+ * Reserved vault keys storing Botvis official credit tokens, BYOK API keys, or
+ * provider credentials. Must never be exposed to LLM prompts or MCP secret tools.
+ */
+export function isReservedBotvisInternalSecretKey(key: string): boolean {
+  const normalized = key
+    .trim()
+    .replace(/^secret:\/\//i, "")
+    .toLowerCase();
+  return BOTVIS_INTERNAL_VAULT_PREFIXES.some((prefix) => normalized.startsWith(prefix));
+}
+
+export interface BotvisAccountUser {
+  id: string;
+  name: string;
+  email: string | null;
+  avatarUrl: string | null;
+}
+
+export interface BotvisWalletSnapshot {
+  balanceCredits: number;
+  frozenCredits: number;
+  lifetimeRecharged: number;
+  lifetimeSpent: number;
+  dailyLimitCredits: number;
+  sessionDailyCreditLimit: number | null;
+  spentTodayCredits: number;
+  sessionSpentTodayCredits: number;
+  updatedAt: string;
+}
+
+export interface BotvisAccountState {
+  connected: boolean;
+  authType: "desktop_oauth" | "personal_api_key" | null;
+  webUrl: string;
+  gatewayUrl: string;
+  sessionId: string | null;
+  expiresAt: string | null;
+  user: BotvisAccountUser | null;
+  wallet: BotvisWalletSnapshot | null;
+  lastSyncedAt: string | null;
+  lastError: string | null;
+  rechargeUrl: string;
+  sessionsManageUrl: string;
+}
+
+export interface BotvisOAuthStartResponse {
+  authorizeUrl: string;
+  state: string;
+  redirectUri: string;
+  expiresAt: string;
+}
+
+export interface BotvisCapabilityModelOption {
+  code: string;
+  displayName: string;
+  isDefault: boolean;
+  supportedResolutions: string[];
+  defaultResolution: string | null;
+  supportedDurations: number[];
+  defaultDuration: number | null;
+  estimatedCredits: number;
+  availableChannels: number;
+}
+
+export interface BotvisCapabilityCatalogItem {
+  code: string;
+  name: string;
+  category: string;
+  defaultModelCode: string | null;
+  models: BotvisCapabilityModelOption[];
+}
+
+export interface BotvisCapabilityCatalog {
+  gatewayUrl: string;
+  baseCreditsPerCny: number;
+  capabilities: BotvisCapabilityCatalogItem[];
+  fetchedAt: string;
+  error?: string | null | undefined;
+}
+
+export interface BotvisByokSlotConfig {
+  baseUrl: string;
+  model: string;
+  endpointPath?: string | null | undefined;
+  authType: BotvisByokAuthType;
+  authHeaderName?: string | null | undefined;
+  hasApiKey: boolean;
+  apiKeySecretRef?: string | null | undefined;
+  defaultResolution?: string | null | undefined;
+  defaultDuration?: number | null | undefined;
+  extraHeaders?: Record<string, string> | undefined;
+  defaultParams?: Record<string, unknown> | undefined;
+}
+
+export interface BotvisCapabilitySlotConfig {
+  capability: BotvisCapabilityCode;
+  mode: BotvisCapabilityChannelMode;
+  gatewayModel?: string | null | undefined;
+  gatewayResolution?: string | null | undefined;
+  gatewayDuration?: number | null | undefined;
+  byok: BotvisByokSlotConfig;
+  updatedAt: string;
+}
+
+export interface BotvisCapabilityConfigMap {
+  slots: Record<BotvisCapabilityCode, BotvisCapabilitySlotConfig>;
+  gatewayUrl: string;
+  webUrl: string;
+}
+
+export interface BotvisCapabilityInvokeRequest {
+  capability: BotvisCapabilityCode;
+  modeOverride?: BotvisCapabilityChannelMode | undefined;
+  model?: string | undefined;
+  resolution?: string | undefined;
+  duration?: number | undefined;
+  params?: Record<string, unknown> | undefined;
+  idempotencyKey?: string | undefined;
+  botId?: string | null | undefined;
+  conversationId?: string | null | undefined;
+  messageId?: string | null | undefined;
+  runId?: string | null | undefined;
+  parentAssetId?: string | null | undefined;
+  autoRegisterAsset?: boolean | undefined;
+}
+
+export interface BotvisCapabilityInvokeResponse {
+  ok: boolean;
+  mode: BotvisCapabilityChannelMode;
+  requestId: string;
+  capability: BotvisCapabilityCode;
+  model: string;
+  resolution: string | null;
+  duration: number | null;
+  channelCode: string | null;
+  chargedCredits: number;
+  remainingCredits: number | null;
+  refundedCredits?: number | undefined;
+  data: Record<string, unknown>;
+  registeredAssets: BotAssetRecord[];
+}
+
+export type GetTokenRoutePreset = "cn" | "global" | "custom";
+
+export interface GetTokenIntegrationStatus {
+  configuredCodexInstanceId: string | null;
+  configuredClaudeInstanceId: string | null;
+  detectedLocalGetTokenSwitch: {
+    codex: boolean;
+    claude: boolean;
+    codexBaseUrl?: string | null | undefined;
+    claudeBaseUrl?: string | null | undefined;
+  };
+  defaultCnBaseUrl: string;
+  defaultGlobalBaseUrl: string;
+  consoleUrl: string;
+  webOrigin: string;
+}
+
+export interface GetTokenTestInput {
+  apiKey: string;
+  routePreset?: GetTokenRoutePreset | undefined;
+  baseUrl?: string | undefined;
+  claudeAuthHeader?: "ANTHROPIC_AUTH_TOKEN" | "ANTHROPIC_API_KEY" | undefined;
+}
+
+export interface GetTokenTestResult {
+  ok: boolean;
+  baseUrl: string;
+  latencyMs: number;
+  codexReachable: boolean;
+  claudeReachable: boolean;
+  modelsCount: number;
+  sampleModels: string[];
+  error: string | null;
+}
+
+export interface GetTokenConfigureInput {
+  apiKey: string;
+  routePreset?: GetTokenRoutePreset | undefined;
+  baseUrl?: string | undefined;
+  configureCodex?: boolean | undefined;
+  configureClaude?: boolean | undefined;
+  claudeAuthHeader?: "ANTHROPIC_AUTH_TOKEN" | "ANTHROPIC_API_KEY" | undefined;
+  displayNamePrefix?: string | undefined;
+}
+
+export interface GetTokenConfigureResult {
+  ok: boolean;
+  baseUrl: string;
+  codexInstanceId: string | null;
+  claudeInstanceId: string | null;
+  codexBaseUrl: string | null;
+  claudeBaseUrl: string | null;
+  codexConfig: Record<string, unknown> | null;
+  claudeConfig: Record<string, unknown> | null;
+  persistedToServerSettings: boolean;
+}
+
+export const BOT_ASSET_KINDS = ["image", "video", "audio", "copy", "markdown", "file"] as const;
+export type BotAssetKind = (typeof BOT_ASSET_KINDS)[number];
+
+export const BOT_ASSET_STATUSES = ["draft", "starred", "approved"] as const;
+export type BotAssetStatus = (typeof BOT_ASSET_STATUSES)[number];
+
+export interface BotAssetFeishuSyncState {
+  status: "idle" | "pending" | "synced" | "failed";
+  targetUrl?: string | null | undefined;
+  syncedAt?: string | null | undefined;
+  note?: string | null | undefined;
+}
+
+export interface BotAssetRecord {
+  id: string;
+  title: string;
+  kind: BotAssetKind;
+  status: BotAssetStatus;
+  mimeType: string;
+  botId: string | null;
+  conversationId: string | null;
+  messageId: string | null;
+  runId: string | null;
+  parentAssetId: string | null;
+  capabilityCode: string | null;
+  modelCode: string | null;
+  sourceUrl: string | null;
+  localPath: string | null;
+  relativePath: string | null;
+  byteSize: number;
+  sha256: string | null;
+  previewText: string | null;
+  contentText: string | null;
+  tags: string[];
+  metadata: Record<string, unknown>;
+  feishuSync: BotAssetFeishuSyncState;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BotAssetCreateInput {
+  id?: string | undefined;
+  title: string;
+  kind: BotAssetKind;
+  status?: BotAssetStatus | undefined;
+  mimeType?: string | undefined;
+  botId?: string | null | undefined;
+  conversationId?: string | null | undefined;
+  messageId?: string | null | undefined;
+  runId?: string | null | undefined;
+  parentAssetId?: string | null | undefined;
+  capabilityCode?: string | null | undefined;
+  modelCode?: string | null | undefined;
+  sourceUrl?: string | null | undefined;
+  localPath?: string | null | undefined;
+  relativePath?: string | null | undefined;
+  byteSize?: number | undefined;
+  sha256?: string | null | undefined;
+  previewText?: string | null | undefined;
+  contentText?: string | null | undefined;
+  tags?: string[] | undefined;
+  metadata?: Record<string, unknown> | undefined;
+}
+
+export interface BotAssetUpdatePatch {
+  title?: string | undefined;
+  status?: BotAssetStatus | undefined;
+  tags?: string[] | undefined;
+  metadata?: Record<string, unknown> | undefined;
+  feishuSync?: BotAssetFeishuSyncState | undefined;
+}
+
+export interface BotAssetListFilter {
+  botId?: string | undefined;
+  conversationId?: string | undefined;
+  kind?: BotAssetKind | undefined;
+  status?: BotAssetStatus | undefined;
+  parentAssetId?: string | undefined;
+  q?: string | undefined;
+  limit?: number | undefined;
+}
+
+export interface BotAssetRelayInput {
+  targetBotId: string;
+  prompt?: string | undefined;
+  conversationId?: string | null | undefined;
+  title?: string | undefined;
+}
+
+export interface BotAssetRelayResult {
+  asset: BotAssetRecord;
+  targetBotId: string;
+  conversation: Conversation;
+  message: ConversationMessage;
+  threadId: string;
 }

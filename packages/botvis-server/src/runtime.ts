@@ -11,6 +11,9 @@ import type {
   BotSidebarLayout,
   BotSidebarPreferences,
   BotTemplate,
+  BotTemplateDependencyCheckResult,
+  BotTemplateDependencyInstallResult,
+  BotTemplateInstallResult,
   Conversation,
   ConversationMaintenanceReport,
   ConversationMessage,
@@ -92,6 +95,7 @@ import {
   TASKS_BOT_SOURCE_TAG,
 } from "./tasksBotSync.ts";
 import { makeMemoryHistory } from "./memoryHistory.ts";
+import { BotvisGatewayService } from "./gatewayAccount.ts";
 import { NotFoundError, ValidationError } from "./errors.ts";
 import {
   confirmProjectCandidate,
@@ -124,6 +128,7 @@ import {
 } from "./runtime-routing.ts";
 import { LocalAssetHubManager } from "./assetHubServer.ts";
 import { BOT_TEMPLATES, DEFAULT_BOT_ID, seedControlPlaneDefaults } from "./seed.ts";
+import { checkTemplateDependencies, installTemplateDependency } from "./templateDependencies.ts";
 
 const VALID_QUICK_COMMAND_CATEGORIES = new Set<QuickCommandCategory>([
   "dev",
@@ -155,6 +160,9 @@ export interface BotvisControlPlaneOptions {
   readonly skipSeed?: boolean | undefined;
   readonly disableAssetHubServer?: boolean | undefined;
   readonly assetHubPort?: number | undefined;
+  readonly gatewayWebUrl?: string | undefined;
+  readonly gatewayUrl?: string | undefined;
+  readonly gatewayFetch?: typeof fetch | undefined;
 }
 
 export class BotvisControlPlane {
@@ -168,6 +176,7 @@ export class BotvisControlPlane {
   readonly assetHub: LocalAssetHubManager;
   private readonly stopMemoryMirror: () => void;
   readonly vault: SecretVaultService;
+  readonly gateway: BotvisGatewayService;
   readonly contextAssembler: BotContextAssembler;
   readonly artifacts: ArtifactStore;
   readonly healthMonitor: ProjectHealthMonitor;
@@ -237,6 +246,12 @@ export class BotvisControlPlane {
       database: this.store.database,
       vaultFilePath,
       masterKey: options.vaultMasterKey,
+      now: options.now,
+    });
+    this.gateway = new BotvisGatewayService(this, {
+      webUrl: options.gatewayWebUrl,
+      gatewayUrl: options.gatewayUrl,
+      fetchImpl: options.gatewayFetch,
       now: options.now,
     });
     this.contextAssembler = new BotContextAssembler(this.store.governance, this.store.ontology);
@@ -606,6 +621,116 @@ export class BotvisControlPlane {
 
   listBotTemplates(): ReadonlyArray<BotTemplate> {
     return BOT_TEMPLATES;
+  }
+
+  getBotTemplate(templateId: string): BotTemplate {
+    const tpl = BOT_TEMPLATES.find((item) => item.id === templateId);
+    if (!tpl) {
+      throw new NotFoundError(`Bot template '${templateId}' not found`);
+    }
+    return tpl;
+  }
+
+  async checkBotTemplateDependencies(
+    templateId: string,
+  ): Promise<BotTemplateDependencyCheckResult> {
+    const tpl = this.getBotTemplate(templateId);
+    return checkTemplateDependencies(tpl);
+  }
+
+  async installBotTemplateDependency(
+    templateId: string,
+    dependencyId: string,
+  ): Promise<BotTemplateDependencyInstallResult> {
+    const tpl = this.getBotTemplate(templateId);
+    return installTemplateDependency(tpl, dependencyId);
+  }
+
+  installBotTemplate(
+    templateId: string,
+    options?: {
+      readonly locale?: "zh" | "en" | undefined;
+      readonly reuseExisting?: boolean | undefined;
+    },
+  ): BotTemplateInstallResult {
+    const tpl = this.getBotTemplate(templateId);
+    const reuseExisting = options?.reuseExisting !== false;
+    const existingByName = new Map<string, BotProfile>();
+    for (const bot of this.store.listBots()) {
+      existingByName.set(bot.name.trim().toLowerCase(), bot);
+    }
+
+    const createFromTemplate = (
+      source: BotTemplate,
+      extraTags: ReadonlyArray<string>,
+      extraInstruction?: string,
+    ): BotProfile => {
+      const normalizedKey = source.name.trim().toLowerCase();
+      if (reuseExisting) {
+        const existing = existingByName.get(normalizedKey);
+        if (existing) return existing;
+      }
+      const mergedTags = [...new Set([...(source.suggestedTags ?? []), ...extraTags])];
+      const instructions = extraInstruction
+        ? `${source.instructions}\n\n${extraInstruction}`
+        : source.instructions;
+      const created = this.createBot({
+        name: source.name,
+        customRoleLabel: source.customRoleLabel,
+        avatar: source.avatar,
+        description: source.description,
+        instructions,
+        chatIntro: source.chatIntro ?? null,
+        starterPrompts: source.starterPrompts,
+        projectScope: source.projectScope,
+        defaultProvider: source.defaultProvider,
+        defaultModel: source.defaultModel,
+        permissionMode: source.permissionMode,
+        memoryPolicy: source.memoryPolicy,
+        toolWhitelist: source.toolWhitelist,
+        tags: mergedTags,
+        enabled: true,
+        locale: options?.locale,
+      });
+      existingByName.set(normalizedKey, created);
+      return created;
+    };
+
+    if (tpl.kind === "cluster" && tpl.clusterMembers && tpl.clusterMembers.length > 0) {
+      const sortedMembers = [...tpl.clusterMembers].sort((a, b) => a.order - b.order);
+      const bots: BotProfile[] = [];
+      for (const member of sortedMembers) {
+        const memberTemplate = BOT_TEMPLATES.find((item) => item.id === member.templateId);
+        if (!memberTemplate) continue;
+        const handoffNote = member.handoffTo
+          ? `[集群协同 · ${tpl.name}] 阶段 ${member.order}/${sortedMembers.length}：${member.responsibility}。完成后交接：${member.handoffTo}`
+          : `[集群协同 · ${tpl.name}] 阶段 ${member.order}/${sortedMembers.length}：${member.responsibility}。`;
+        bots.push(createFromTemplate(memberTemplate, [`cluster:${tpl.id}`], handoffNote));
+      }
+      if (bots.length === 0) {
+        const fallback = createFromTemplate(tpl, [`cluster:${tpl.id}`]);
+        return {
+          templateId: tpl.id,
+          kind: "cluster",
+          bots: [fallback],
+          primaryBotId: fallback.id,
+        };
+      }
+      return {
+        templateId: tpl.id,
+        kind: "cluster",
+        bots,
+        primaryBotId: bots[0]!.id,
+      };
+    }
+
+    const bot = createFromTemplate(tpl, []);
+    return {
+      templateId: tpl.id,
+      kind: tpl.kind ?? "bot",
+      bots: [bot],
+      primaryBotId: bot.id,
+    };
   }
 
   createBot(input: {
@@ -2155,6 +2280,7 @@ export class BotvisControlPlane {
 
   close(): void {
     this.assetHub.close();
+    this.gateway.dispose();
     this.quickCommandRunner.close();
     for (const controller of this.activeScans.values()) controller.abort();
     this.activeScans.clear();
