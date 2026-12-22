@@ -41,6 +41,7 @@ describe("BOTVIS_WEB_FEATURE registration shape & invariants", () => {
       "/approvals",
       "/vault",
       "/ontology",
+      "/assets",
     ]);
     for (const route of BOTVIS_WEB_FEATURE_META.routes) {
       expect(STABLE_ID.test(route.id)).toBe(true);
@@ -52,6 +53,7 @@ describe("BOTVIS_WEB_FEATURE registration shape & invariants", () => {
     expect(BOTVIS_WEB_FEATURE_META.navigation).toEqual([]);
 
     expect(BOTVIS_WEB_FEATURE_META.settings.map((page) => page.path)).toEqual([
+      "/settings/botvis-account",
       "/settings/botvis",
       "/settings/botvis-vault",
     ]);

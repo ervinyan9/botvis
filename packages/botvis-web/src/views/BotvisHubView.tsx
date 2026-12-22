@@ -21,6 +21,7 @@ import {
   CalendarClockIcon,
   FileDiffIcon,
   FolderGit2Icon,
+  ImageIcon,
   ListTodoIcon,
   NetworkIcon,
   PlusIcon,
@@ -118,8 +119,10 @@ import {
 import { useLiveBotRoster } from "../components/useLiveBotRoster.ts";
 import {
   bumpBotvisEventVersion,
+  clearHighlightedAssetMessage,
   closeBotvisCreateDialog,
   consumeBotvisChatReturnTarget,
+  consumePendingAssetComposerDraft,
   loadBotvisWorkspaceLists,
   readWorkspaceProjects,
   markBotvisBotReadOptimistic,
@@ -153,6 +156,7 @@ import { BOTVIS_V02_LABELS, useBotvisLocale, useBotvisText } from "../i18n.ts";
 import { conversationIdForHostThread } from "../scheduledTasksAdapter.ts";
 import { BotvisInboxContent } from "./BotvisInboxView.tsx";
 import { BotvisPortfolioContent } from "./BotvisPortfolioView.tsx";
+import { BotvisAssetsContent } from "./BotvisAssetsView.tsx";
 
 const CLOSED_TABS_STORAGE_KEY = "botvis.closedConversationTabs.v1";
 
@@ -193,6 +197,24 @@ const ROLE_LABELS: Readonly<Record<BotvisBotRole, readonly [string, string]>> = 
 const TEMPLATE_ZH_MAP: Readonly<
   Record<string, { readonly name: string; readonly role: string; readonly description: string }>
 > = {
+  "tpl-ecom-visual": {
+    name: "商品视觉出图 Bot",
+    role: "电商视觉",
+    description:
+      "国内电商商品主图、白底图转高端场景图、SKU 氛围图与详情页首屏视觉一键生成，产物自动归集到资产中心。",
+  },
+  "tpl-ecom-copy": {
+    name: "电商卖点与详情文案 Bot",
+    role: "电商文案",
+    description:
+      "专攻淘宝/天猫/抖音/小红书高转化卖点提炼、SEO 标题、详情页分屏文案与种草话术，自动沉淀结构化文案资产。",
+  },
+  "tpl-ecom-media": {
+    name: "带货音视频加工 Bot",
+    role: "带货音视频",
+    description:
+      "联动抖音/YouTube 爆款视频解析、人声/伴奏分离与带货短视频生成，承接主图一键接力制作短视频素材。",
+  },
   "tpl-general-assistant": {
     name: "全能开发 Bot",
     role: "通用助手",
@@ -238,6 +260,8 @@ function BotvisHubViewContent() {
     chatReturnTarget,
     workspaceMode,
     createBotDialogOpen,
+    highlightedAssetMessage,
+    pendingAssetComposerDraft,
   } = useBotvisStore();
   const { bots: liveBots, threads: liveThreads } = useLiveBotRoster();
   const threadLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
@@ -905,17 +929,28 @@ function BotvisHubViewContent() {
     setBotvisSettingsOpen(false);
   };
 
+  const effectiveComposerText = pendingAssetComposerDraft?.draftText ?? composerText;
+
+  const handleComposerTextChange = (nextText: string) => {
+    if (pendingAssetComposerDraft) {
+      consumePendingAssetComposerDraft();
+    }
+    setComposerText(nextText);
+  };
+
   const activeBotRoleLabel = activeBot
     ? activeBot.customRoleLabel?.trim() ||
       (activeBot.role ? t(ROLE_LABELS[activeBot.role][0], ROLE_LABELS[activeBot.role][1]) : null)
     : null;
 
   const shellTitle =
-    workspaceMode === "tasks"
-      ? t("Decision Inbox", "决策收件箱")
-      : workspaceMode === "projects"
-        ? t("All Projects", "全部项目")
-        : (activeBot?.name ?? t("Botvis", "Botvis"));
+    workspaceMode === "assets"
+      ? t("Asset Hub", "资产中心")
+      : workspaceMode === "tasks"
+        ? t("Decision Inbox", "决策收件箱")
+        : workspaceMode === "projects"
+          ? t("All Projects", "全部项目")
+          : (activeBot?.name ?? t("Botvis", "Botvis"));
 
   const executorCtx = useScheduleExecutorContext();
   const activeBotExecutorSelection = useMemo<ScheduleExecutorSelection | null>(() => {
@@ -1219,6 +1254,23 @@ function BotvisHubViewContent() {
           <button
             type="button"
             role="tab"
+            aria-selected={workspaceMode === "assets"}
+            onClick={() => {
+              rememberCurrentBotChat();
+              setBotvisWorkspaceMode("assets");
+            }}
+            className={`relative z-1 inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 transition-colors ${
+              workspaceMode === "assets"
+                ? "bg-background font-medium text-foreground shadow-xs in-[[data-sliding-indicator-ready]]:bg-transparent in-[[data-sliding-indicator-ready]]:shadow-none"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <ImageIcon className="size-3.5" />
+            <span>{t("Assets", "资产中心")}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={workspaceMode === "tasks"}
             onClick={() => {
               rememberCurrentBotChat();
@@ -1275,7 +1327,9 @@ function BotvisHubViewContent() {
         </>
       }
     >
-      {workspaceMode === "tasks" ? (
+      {workspaceMode === "assets" ? (
+        <BotvisAssetsContent embedded bots={bots} conversations={conversations} />
+      ) : workspaceMode === "tasks" ? (
         <BotvisInboxContent embedded />
       ) : workspaceMode === "projects" ? (
         <BotvisPortfolioContent embedded />
@@ -1374,6 +1428,12 @@ function BotvisHubViewContent() {
                     count: activeBotActiveTaskCount,
                   },
                   {
+                    id: "assets",
+                    label: ["Assets", "资产"] as const,
+                    icon: ImageIcon,
+                    count: 0,
+                  },
+                  {
                     id: "projects",
                     label: BOTVIS_V02_LABELS.tabs.projects,
                     icon: FolderGit2Icon,
@@ -1452,6 +1512,15 @@ function BotvisHubViewContent() {
                     />
                   ) : null}
 
+                  {settingsSection === "assets" ? (
+                    <BotvisAssetsContent
+                      embedded
+                      lockedBotId={activeBot.id}
+                      bots={bots}
+                      conversations={conversations}
+                    />
+                  ) : null}
+
                   {settingsSection === "projects" ? (
                     <BotProjectsTab
                       bot={activeBot}
@@ -1507,6 +1576,39 @@ function BotvisHubViewContent() {
         <SessionErrorBoundary
           resetKeys={[activeBot.id, selectedConversationId, isDraftConversation]}
         >
+          {highlightedAssetMessage &&
+          highlightedAssetMessage.botId === activeBot.id &&
+          (!highlightedAssetMessage.conversationId ||
+            highlightedAssetMessage.conversationId === selectedConversationId) ? (
+            <div className="flex items-center justify-between gap-2 border-b border-primary/25 bg-primary/8 px-4 py-1.5 text-xs text-foreground">
+              <span className="truncate">
+                {t(
+                  `Located source chat for asset "${highlightedAssetMessage.assetTitle}"`,
+                  `已定位到资产「${highlightedAssetMessage.assetTitle}」的原生成对话`,
+                )}
+                {highlightedAssetMessage.messageId ? (
+                  <span className="ml-1.5 font-mono text-[11px] text-muted-foreground">
+                    (#{highlightedAssetMessage.messageId.slice(-8)})
+                  </span>
+                ) : null}
+              </span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <Button
+                  size="xs"
+                  variant="outline"
+                  onClick={() => {
+                    setBotvisSettingsSection("assets");
+                    setBotvisSettingsOpen(true);
+                  }}
+                >
+                  {t("Back to Assets", "返回资产中心")}
+                </Button>
+                <Button size="xs" variant="ghost" onClick={() => clearHighlightedAssetMessage()}>
+                  {t("Dismiss", "关闭")}
+                </Button>
+              </div>
+            </div>
+          ) : null}
           <BotvisBotChatView
             activeBot={activeBot}
             bots={bots}
@@ -1516,8 +1618,8 @@ function BotvisHubViewContent() {
             isDraftConversation={isDraftConversation}
             onSelectConversation={handleSelectConversation}
             onConversationCreated={handleConversationCreated}
-            composerText={composerText}
-            onComposerTextChange={setComposerText}
+            composerText={effectiveComposerText}
+            onComposerTextChange={handleComposerTextChange}
             onRefreshHub={loadHub}
             changedFilesOpen={changedFilesOpen}
             onChangedFilesOpenChange={setChangedFilesOpen}

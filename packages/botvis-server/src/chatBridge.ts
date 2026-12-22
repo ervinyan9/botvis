@@ -3,6 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { botConversationThreadId, isLegacyBotForkId } from "@botvis/contracts";
+import { collectAssetsFromAssistantText } from "./assetAutoCollect.ts";
 import type {
   AssembledBotContext,
   BotProfile,
@@ -5423,6 +5424,16 @@ function finalizeBotAssistantCompletion(input: {
     (input.conversationId.startsWith("conv_sched_")
       ? input.conversationId.slice("conv_sched_".length)
       : null);
+  try {
+    collectAssetsFromAssistantText(input.cp, {
+      botId: input.bot?.id ?? null,
+      conversationId: input.conversationId,
+      messageId: input.enrichmentMessageId ?? input.replyMessageId,
+      text: input.memoryText ?? "",
+    });
+  } catch {
+    // Best-effort auto-collection must never block assistant message completion.
+  }
   const proposal =
     !proposedPlanMarkdown && input.memoryText
       ? suggestReplyMemory(input.cp, {

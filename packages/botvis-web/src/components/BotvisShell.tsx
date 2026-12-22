@@ -19,6 +19,7 @@ import { BotvisDocsHelpLink } from "./BotvisDocsHelpLink.tsx";
 
 export type BotvisSectionId =
   | "hub"
+  | "assets"
   | "inbox"
   | "portfolio"
   | "schedules"
@@ -119,7 +120,7 @@ export function BotvisShell({
 
             <div className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">
               {actions}
-              <BotvisDocsHelpLink topic={section} />
+              <BotvisDocsHelpLink topic={section === "assets" ? "hub" : section} />
               {section !== "ontology" && section !== "hub" ? (
                 <Button
                   size="xs"

@@ -8,7 +8,27 @@ import type {
   BackupBundle,
   BatchTaskAction,
   BatchTaskResult,
+  BotAssetCreateInput,
+  BotAssetListFilter,
+  BotAssetRecord,
+  BotAssetRelayInput,
+  BotAssetRelayResult,
+  BotAssetUpdatePatch,
   BotChoiceSelectionMode,
+  BotvisAccountState,
+  BotvisByokSlotConfig,
+  BotvisCapabilityCatalog,
+  BotvisCapabilityChannelMode,
+  BotvisCapabilityCode,
+  BotvisCapabilityConfigMap,
+  BotvisCapabilityInvokeRequest,
+  BotvisCapabilityInvokeResponse,
+  BotvisOAuthStartResponse,
+  GetTokenConfigureInput,
+  GetTokenConfigureResult,
+  GetTokenIntegrationStatus,
+  GetTokenTestInput,
+  GetTokenTestResult,
   BotMemoryCategory,
   BotMemoryEntry,
   BotMemoryPolicy,
@@ -3526,6 +3546,236 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         handlers,
         "Failed to stream session background logs",
       );
+    },
+
+    async getAccountState(): Promise<BotvisAccountState> {
+      const raw = await request<{ account: BotvisAccountState }>(BOTVIS_HTTP_ROUTES.accountState);
+      return raw.account;
+    },
+
+    async startDesktopOAuth(input?: {
+      readonly redirectUri?: string | undefined;
+      readonly useLoopbackServer?: boolean | undefined;
+    }): Promise<BotvisOAuthStartResponse> {
+      return request<BotvisOAuthStartResponse>(BOTVIS_HTTP_ROUTES.accountOAuthStart, {
+        method: "POST",
+        body: input ?? {},
+      });
+    },
+
+    async completeDesktopOAuth(input: {
+      readonly code?: string | undefined;
+      readonly state?: string | undefined;
+      readonly callbackUrl?: string | undefined;
+      readonly deviceName?: string | undefined;
+    }): Promise<BotvisAccountState> {
+      const raw = await request<{ account: BotvisAccountState }>(
+        BOTVIS_HTTP_ROUTES.accountOAuthComplete,
+        { method: "POST", body: input },
+      );
+      return raw.account;
+    },
+
+    async connectAccountApiKey(apiKey: string): Promise<BotvisAccountState> {
+      const raw = await request<{ account: BotvisAccountState }>(
+        BOTVIS_HTTP_ROUTES.accountApiKeyConnect,
+        { method: "POST", body: { apiKey } },
+      );
+      return raw.account;
+    },
+
+    async refreshAccountWallet(): Promise<BotvisAccountState> {
+      const raw = await request<{ account: BotvisAccountState }>(
+        BOTVIS_HTTP_ROUTES.accountWalletRefresh,
+        { method: "POST", body: {} },
+      );
+      return raw.account;
+    },
+
+    async logoutAccount(): Promise<BotvisAccountState> {
+      const raw = await request<{ account: BotvisAccountState }>(BOTVIS_HTTP_ROUTES.accountLogout, {
+        method: "POST",
+        body: {},
+      });
+      return raw.account;
+    },
+
+    async getCapabilitiesCatalog(): Promise<{
+      readonly catalog: BotvisCapabilityCatalog;
+      readonly config: BotvisCapabilityConfigMap;
+    }> {
+      return request<{
+        readonly catalog: BotvisCapabilityCatalog;
+        readonly config: BotvisCapabilityConfigMap;
+      }>(BOTVIS_HTTP_ROUTES.capabilitiesCatalog);
+    },
+
+    async getCapabilitiesConfig(): Promise<BotvisCapabilityConfigMap> {
+      const raw = await request<{ config: BotvisCapabilityConfigMap }>(
+        BOTVIS_HTTP_ROUTES.capabilitiesConfig,
+      );
+      return raw.config;
+    },
+
+    async updateCapabilitySlotConfig(input: {
+      readonly capability: BotvisCapabilityCode;
+      readonly mode?: BotvisCapabilityChannelMode | undefined;
+      readonly gatewayModel?: string | null | undefined;
+      readonly gatewayResolution?: string | null | undefined;
+      readonly gatewayDuration?: number | null | undefined;
+      readonly byok?:
+        | (Partial<BotvisByokSlotConfig> & {
+            readonly apiKey?: string | undefined;
+            readonly clearApiKey?: boolean | undefined;
+          })
+        | undefined;
+    }): Promise<BotvisCapabilityConfigMap> {
+      const raw = await request<{ config: BotvisCapabilityConfigMap }>(
+        BOTVIS_HTTP_ROUTES.capabilitiesConfig,
+        { method: "PUT", body: input },
+      );
+      return raw.config;
+    },
+
+    async invokeCapability(
+      input: BotvisCapabilityInvokeRequest,
+    ): Promise<BotvisCapabilityInvokeResponse> {
+      return request<BotvisCapabilityInvokeResponse>(BOTVIS_HTTP_ROUTES.capabilitiesInvoke, {
+        method: "POST",
+        body: input,
+      });
+    },
+
+    async getGetTokenStatus(): Promise<GetTokenIntegrationStatus> {
+      const raw = await request<{ status: GetTokenIntegrationStatus }>(
+        BOTVIS_HTTP_ROUTES.getTokenStatus,
+      );
+      return raw.status;
+    },
+
+    async exchangeGetTokenPortalLogin(input: {
+      readonly loginToken: string;
+      readonly deviceName?: string | undefined;
+      readonly webOrigin?: string | undefined;
+    }): Promise<{
+      readonly user: {
+        readonly id: string | number;
+        readonly name: string;
+        readonly email: string | null;
+      };
+      readonly apiKey: string;
+      readonly baseUrl: string;
+      readonly defaultModel: string | null;
+    }> {
+      const raw = await request<{
+        exchanged: {
+          user: { id: string | number; name: string; email: string | null };
+          apiKey: string;
+          baseUrl: string;
+          defaultModel: string | null;
+        };
+      }>(BOTVIS_HTTP_ROUTES.getTokenPortalLogin, { method: "POST", body: input });
+      return raw.exchanged;
+    },
+
+    async testGetTokenConnectivity(input: GetTokenTestInput): Promise<GetTokenTestResult> {
+      const raw = await request<{ result: GetTokenTestResult }>(BOTVIS_HTTP_ROUTES.getTokenTest, {
+        method: "POST",
+        body: input,
+      });
+      return raw.result;
+    },
+
+    async configureGetTokenProviders(
+      input: GetTokenConfigureInput,
+    ): Promise<GetTokenConfigureResult> {
+      return request<GetTokenConfigureResult>(BOTVIS_HTTP_ROUTES.getTokenConfigure, {
+        method: "POST",
+        body: input,
+      });
+    },
+
+    async listAssets(filter?: BotAssetListFilter): Promise<BotAssetRecord[]> {
+      const qs = toQueryString(filter ? { ...filter } : undefined);
+      const raw = await request<unknown>(`${BOTVIS_HTTP_ROUTES.assets}${qs}`);
+      return unwrapArray<BotAssetRecord>(raw, "assets");
+    },
+
+    async createAsset(
+      input: BotAssetCreateInput & { readonly base64Data?: string | null | undefined },
+    ): Promise<BotAssetRecord> {
+      const raw = await request<{ asset: BotAssetRecord }>(BOTVIS_HTTP_ROUTES.assets, {
+        method: "POST",
+        body: input,
+      });
+      return raw.asset;
+    },
+
+    async getAsset(assetId: string): Promise<BotAssetRecord> {
+      const raw = await request<{ asset: BotAssetRecord }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.assetById, { assetId }),
+      );
+      return raw.asset;
+    },
+
+    async updateAsset(assetId: string, patch: BotAssetUpdatePatch): Promise<BotAssetRecord> {
+      const raw = await request<{ asset: BotAssetRecord }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.assetById, { assetId }),
+        { method: "PATCH", body: patch },
+      );
+      return raw.asset;
+    },
+
+    async deleteAsset(
+      assetId: string,
+    ): Promise<{ readonly ok: boolean; readonly deletedId: string }> {
+      return request<{ ok: boolean; deletedId: string }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.assetById, { assetId }),
+        { method: "DELETE" },
+      );
+    },
+
+    assetContentUrl(assetId: string, download = false): string {
+      const route = fillRoute(BOTVIS_HTTP_ROUTES.assetContent, { assetId });
+      return `${baseUrl}${route}${download ? "?download=1" : ""}`;
+    },
+
+    async downloadAssetsBundle(assetIds: ReadonlyArray<string>): Promise<Blob> {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        ...(options.headers ? options.headers() : {}),
+      };
+      const res = await fetchImpl(`${baseUrl}${BOTVIS_HTTP_ROUTES.assetsBundle}`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ assetIds }),
+      });
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        throw new Error(text || `Bundle download failed (HTTP ${res.status})`);
+      }
+      return res.blob();
+    },
+
+    async relayAssetToBot(
+      assetId: string,
+      input: BotAssetRelayInput,
+    ): Promise<BotAssetRelayResult> {
+      return request<BotAssetRelayResult>(fillRoute(BOTVIS_HTTP_ROUTES.assetRelay, { assetId }), {
+        method: "POST",
+        body: input,
+      });
+    },
+
+    async requestAssetFeishuSync(
+      assetId: string,
+      input?: { readonly targetUrl?: string | undefined; readonly note?: string | undefined },
+    ): Promise<BotAssetRecord> {
+      const raw = await request<{ asset: BotAssetRecord }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.assetFeishuSync, { assetId }),
+        { method: "POST", body: input ?? {} },
+      );
+      return raw.asset;
     },
 
     subscribeEvents(handlers: {

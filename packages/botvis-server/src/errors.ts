@@ -41,10 +41,13 @@ export class ConflictError extends Error {
   }
 }
 
+import { BotvisGatewayError } from "./gatewayAccount.ts";
+
 export interface MappedHttpError {
   readonly status: number;
   readonly code: string;
   readonly error: string;
+  readonly details?: Record<string, unknown> | undefined;
 }
 
 const VALIDATION_MESSAGE_RE =
@@ -59,6 +62,14 @@ export function mapErrorToHttp(err: unknown): MappedHttpError {
   const rawMessage = err instanceof Error ? err.message : String(err);
   const message = redactString(rawMessage).redacted;
 
+  if (err instanceof BotvisGatewayError) {
+    return {
+      status: err.status,
+      code: err.code,
+      error: message,
+      ...(err.details ? { details: err.details } : {}),
+    };
+  }
   if (err instanceof ValidationError) {
     return { status: 400, code: err.code, error: message };
   }

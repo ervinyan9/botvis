@@ -21,15 +21,31 @@ import type { SessionBackgroundTaskItem } from "../components/sessionBackgroundT
 import { sortBotsByCreatedAt } from "../sorting.ts";
 import { countPendingInboxDecisions } from "../views/botvisInbox.logic.ts";
 
-export type BotvisWorkspaceMode = "bot" | "tasks" | "projects";
+export type BotvisWorkspaceMode = "bot" | "assets" | "tasks" | "projects";
 
 export type BotvisBotSettingsSection =
   | "tasks"
+  | "assets"
   | "projects"
   | "memories"
   | "skills"
   | "schedules"
   | "defaults";
+
+export interface BotvisAssetLocateTarget {
+  readonly botId: string;
+  readonly conversationId: string | null;
+  readonly messageId: string | null;
+  readonly assetId: string;
+  readonly assetTitle: string;
+}
+
+export interface BotvisAssetComposerDraft {
+  readonly botId: string;
+  readonly conversationId: string | null;
+  readonly assetId: string;
+  readonly draftText: string;
+}
 
 export type BotLocalReadOverride =
   | { readonly mode: "read"; readonly readAt: string }
@@ -182,6 +198,8 @@ interface BotvisUiStoreState {
   readonly activeScheduleTarget: BotvisScheduleDrawerTarget | null;
   readonly handoffTarget: BotvisHandoffModalTarget | null;
   readonly activeQuickCommandLogTarget: BotvisQuickCommandLogTarget | null;
+  readonly highlightedAssetMessage: BotvisAssetLocateTarget | null;
+  readonly pendingAssetComposerDraft: BotvisAssetComposerDraft | null;
 }
 
 const listeners = new Set<() => void>();
@@ -221,6 +239,8 @@ let storeState: BotvisUiStoreState = {
   activeScheduleTarget: null,
   handoffTarget: null,
   activeQuickCommandLogTarget: null,
+  highlightedAssetMessage: null,
+  pendingAssetComposerDraft: null,
 };
 
 function emitChange() {
@@ -481,6 +501,64 @@ export function closeBotvisQuickCommandLogDrawer() {
       ? prev
       : { ...prev, activeQuickCommandLogTarget: null },
   );
+}
+
+export function locateBotvisAssetConversation(target: BotvisAssetLocateTarget) {
+  setStoreState((prev) => {
+    const nextConversations = target.conversationId
+      ? { ...prev.selectedConversationByBot, [target.botId]: target.conversationId }
+      : prev.selectedConversationByBot;
+    if (target.conversationId) {
+      saveSelectedConversationsToSession(nextConversations);
+    }
+    return {
+      ...prev,
+      selectedBotId: target.botId,
+      selectedConversationByBot: nextConversations,
+      draftConversationByBot: { ...prev.draftConversationByBot, [target.botId]: false },
+      botSettingsOpen: false,
+      workspaceMode: "bot",
+      highlightedAssetMessage: target,
+    };
+  });
+}
+
+export function clearHighlightedAssetMessage() {
+  setStoreState((prev) =>
+    prev.highlightedAssetMessage === null ? prev : { ...prev, highlightedAssetMessage: null },
+  );
+}
+
+export function quoteBotvisAssetInComposer(draft: BotvisAssetComposerDraft) {
+  setStoreState((prev) => {
+    const nextConversations = draft.conversationId
+      ? { ...prev.selectedConversationByBot, [draft.botId]: draft.conversationId }
+      : prev.selectedConversationByBot;
+    if (draft.conversationId) {
+      saveSelectedConversationsToSession(nextConversations);
+    }
+    return {
+      ...prev,
+      selectedBotId: draft.botId,
+      selectedConversationByBot: nextConversations,
+      draftConversationByBot: {
+        ...prev.draftConversationByBot,
+        [draft.botId]: !draft.conversationId,
+      },
+      botSettingsOpen: false,
+      workspaceMode: "bot",
+      pendingAssetComposerDraft: draft,
+    };
+  });
+}
+
+export function consumePendingAssetComposerDraft(): BotvisAssetComposerDraft | null {
+  const current = storeState.pendingAssetComposerDraft;
+  if (!current) return null;
+  setStoreState((prev) =>
+    prev.pendingAssetComposerDraft === null ? prev : { ...prev, pendingAssetComposerDraft: null },
+  );
+  return current;
 }
 
 const CLOSED_TRANSIENT_OVERLAYS = {

@@ -1,0 +1,951 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+  CheckCircle2Icon,
+  CoinsIcon,
+  ExternalLinkIcon,
+  KeyRoundIcon,
+  LogInIcon,
+  LogOutIcon,
+  RefreshCwIcon,
+  ShieldCheckIcon,
+  SparklesIcon,
+  SlidersHorizontalIcon,
+} from "lucide-react";
+import {
+  BOTVIS_CAPABILITY_CODES,
+  type BotvisAccountState,
+  type BotvisByokAuthType,
+  type BotvisCapabilityCatalog,
+  type BotvisCapabilityChannelMode,
+  type BotvisCapabilityCode,
+  type BotvisCapabilityConfigMap,
+  type BotvisCapabilitySlotConfig,
+} from "@botvis/contracts";
+
+import { Badge } from "~/components/ui/badge";
+import { Button } from "~/components/ui/button";
+import { Input } from "~/components/ui/input";
+import {
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+} from "~/components/ui/select";
+
+import { useBotvisApi, useBotvisRefreshEffect } from "../context/BotvisContext.tsx";
+import { useBotvisText } from "../i18n.ts";
+
+const CAPABILITY_META: Readonly<
+  Record<
+    BotvisCapabilityCode,
+    {
+      readonly titleEn: string;
+      readonly titleZh: string;
+      readonly descEn: string;
+      readonly descZh: string;
+      readonly toolName: string;
+    }
+  >
+> = {
+  "image.generate": {
+    titleEn: "Image Generation",
+    titleZh: "图片生成",
+    descEn: "Product hero shots, marketing visuals, and posters.",
+    descZh: "商品主图、场景图、电商详情视觉与海报生成。",
+    toolName: "botvis_generate_image",
+  },
+  "video.generate": {
+    titleEn: "Video Generation",
+    titleZh: "视频生成",
+    descEn: "Text-to-video and image-to-video short clips.",
+    descZh: "文生视频与商品图转带货短视频。",
+    toolName: "botvis_generate_video",
+  },
+  "video.parse": {
+    titleEn: "Douyin & YouTube Video Parse",
+    titleZh: "抖音 / YouTube 视频解析",
+    descEn: "Extract metadata, download URLs, and spoken copy.",
+    descZh: "解析爆款视频信息、无水印地址与口播逐字稿。",
+    toolName: "botvis_parse_video",
+  },
+  "audio.vocal_separate": {
+    titleEn: "Vocal Separation",
+    titleZh: "人声分离",
+    descEn: "Separate clean vocals and BGM accompaniment stems.",
+    descZh: "分离纯净口播人声与背景音乐伴奏轨道。",
+    toolName: "botvis_vocal_separate",
+  },
+  "model.standard": {
+    titleEn: "Standard Model Capability",
+    titleZh: "标准模型能力",
+    descEn: "General text/multimodal capability channel.",
+    descZh: "通用文本与多模态能力通道。",
+    toolName: "model.standard",
+  },
+};
+
+interface SlotDraftState {
+  mode: BotvisCapabilityChannelMode;
+  gatewayModel: string;
+  gatewayResolution: string;
+  gatewayDuration: string;
+  byokBaseUrl: string;
+  byokModel: string;
+  byokEndpointPath: string;
+  byokAuthType: BotvisByokAuthType;
+  byokAuthHeaderName: string;
+  byokApiKeyInput: string;
+  byokDefaultResolution: string;
+  byokDefaultDuration: string;
+}
+
+function slotToDraft(slot: BotvisCapabilitySlotConfig): SlotDraftState {
+  return {
+    mode: slot.mode,
+    gatewayModel: slot.gatewayModel ?? "",
+    gatewayResolution: slot.gatewayResolution ?? "",
+    gatewayDuration:
+      slot.gatewayDuration !== null && slot.gatewayDuration !== undefined
+        ? String(slot.gatewayDuration)
+        : "",
+    byokBaseUrl: slot.byok.baseUrl,
+    byokModel: slot.byok.model,
+    byokEndpointPath: slot.byok.endpointPath ?? "",
+    byokAuthType: slot.byok.authType,
+    byokAuthHeaderName: slot.byok.authHeaderName ?? "",
+    byokApiKeyInput: "",
+    byokDefaultResolution: slot.byok.defaultResolution ?? "",
+    byokDefaultDuration:
+      slot.byok.defaultDuration !== null && slot.byok.defaultDuration !== undefined
+        ? String(slot.byok.defaultDuration)
+        : "",
+  };
+}
+
+export function BotvisAccountGatewaySettingsPage() {
+  const api = useBotvisApi();
+  const t = useBotvisText();
+
+  const [account, setAccount] = useState<BotvisAccountState | null>(null);
+  const [catalog, setCatalog] = useState<BotvisCapabilityCatalog | null>(null);
+  const [config, setConfig] = useState<BotvisCapabilityConfigMap | null>(null);
+  const [drafts, setDrafts] = useState<Partial<Record<BotvisCapabilityCode, SlotDraftState>>>({});
+  const [loading, setLoading] = useState(true);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+
+  // OAuth & API Key connect inputs
+  const [pendingOAuthState, setPendingOAuthState] = useState<string | null>(null);
+  const [manualCallbackUrl, setManualCallbackUrl] = useState("");
+  const [personalApiKey, setPersonalApiKey] = useState("");
+  const [showApiKeyBox, setShowApiKeyBox] = useState(false);
+
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [acct, catRes] = await Promise.all([
+        api.getAccountState(),
+        api.getCapabilitiesCatalog(),
+      ]);
+      setAccount(acct);
+      setCatalog(catRes.catalog);
+      setConfig(catRes.config);
+      const nextDrafts: Partial<Record<BotvisCapabilityCode, SlotDraftState>> = {};
+      for (const code of BOTVIS_CAPABILITY_CODES) {
+        nextDrafts[code] = slotToDraft(catRes.config.slots[code]);
+      }
+      setDrafts(nextDrafts);
+    } catch (err) {
+      setNotice({
+        kind: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, [api]);
+
+  useBotvisRefreshEffect(loadAll);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls local loopback OAuth completion until browser callback finishes
+  useEffect(() => {
+    if (!pendingOAuthState) return;
+    const timer = window.setInterval(() => {
+      void api
+        .getAccountState()
+        .then((fresh) => {
+          if (fresh.connected) {
+            setAccount(fresh);
+            setPendingOAuthState(null);
+            setNotice({
+              kind: "ok",
+              text: t("Signed in to Botvis account successfully.", "已成功登录 Botvis 账号。"),
+            });
+          }
+        })
+        .catch(() => {});
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [api, pendingOAuthState, t]);
+
+  const handleStartOAuth = async () => {
+    setBusyAction("oauth-start");
+    setNotice(null);
+    try {
+      const started = await api.startDesktopOAuth();
+      setPendingOAuthState(started.state);
+      window.open(started.authorizeUrl, "_blank", "noopener,noreferrer");
+      setNotice({
+        kind: "ok",
+        text: t(
+          "Browser opened for Botvis OAuth + PKCE login. Complete sign-in in browser and return here.",
+          "已拉起浏览器前往 Botvis 官网完成 OAuth + PKCE 授权，完成后会自动同步登录状态。",
+        ),
+      });
+    } catch (err) {
+      setNotice({
+        kind: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleCompleteManualCallback = async () => {
+    if (!manualCallbackUrl.trim()) return;
+    setBusyAction("oauth-complete");
+    setNotice(null);
+    try {
+      const next = await api.completeDesktopOAuth({ callbackUrl: manualCallbackUrl.trim() });
+      setAccount(next);
+      setPendingOAuthState(null);
+      setManualCallbackUrl("");
+      setNotice({
+        kind: "ok",
+        text: t(
+          "Authorization completed and tokens stored in Secret Vault.",
+          "授权完成，令牌已安全加密存入本地密钥库。",
+        ),
+      });
+    } catch (err) {
+      setNotice({
+        kind: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleConnectApiKey = async () => {
+    if (!personalApiKey.trim()) return;
+    setBusyAction("api-key");
+    setNotice(null);
+    try {
+      const next = await api.connectAccountApiKey(personalApiKey.trim());
+      setAccount(next);
+      setPersonalApiKey("");
+      setShowApiKeyBox(false);
+      setNotice({
+        kind: "ok",
+        text: t("Connected with personal API key.", "已使用个人 API Key 成功连接官方能力网关。"),
+      });
+    } catch (err) {
+      setNotice({
+        kind: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRefreshWallet = async () => {
+    setBusyAction("refresh-wallet");
+    setNotice(null);
+    try {
+      const next = await api.refreshAccountWallet();
+      setAccount(next);
+      setNotice({
+        kind: "ok",
+        text: t("Wallet balance synced.", "积分余额已同步。"),
+      });
+    } catch (err) {
+      setNotice({
+        kind: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleLogout = async () => {
+    setBusyAction("logout");
+    setNotice(null);
+    try {
+      const next = await api.logoutAccount();
+      setAccount(next);
+      setNotice({
+        kind: "ok",
+        text: t("Signed out and purged local gateway tokens.", "已安全退出并清除本地网关令牌。"),
+      });
+    } catch (err) {
+      setNotice({
+        kind: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSaveSlot = async (capability: BotvisCapabilityCode, clearApiKey = false) => {
+    const draft = drafts[capability];
+    if (!draft) return;
+    setBusyAction(`save-${capability}`);
+    setNotice(null);
+    try {
+      const nextConfig = await api.updateCapabilitySlotConfig({
+        capability,
+        mode: draft.mode,
+        gatewayModel: draft.gatewayModel || null,
+        gatewayResolution: draft.gatewayResolution || null,
+        gatewayDuration: draft.gatewayDuration ? Number(draft.gatewayDuration) : null,
+        byok: {
+          baseUrl: draft.byokBaseUrl,
+          model: draft.byokModel,
+          endpointPath: draft.byokEndpointPath || null,
+          authType: draft.byokAuthType,
+          authHeaderName: draft.byokAuthHeaderName || null,
+          defaultResolution: draft.byokDefaultResolution || null,
+          defaultDuration: draft.byokDefaultDuration ? Number(draft.byokDefaultDuration) : null,
+          ...(draft.byokApiKeyInput.trim() ? { apiKey: draft.byokApiKeyInput.trim() } : {}),
+          ...(clearApiKey ? { clearApiKey: true } : {}),
+        },
+      });
+      setConfig(nextConfig);
+      setDrafts((prev) => ({
+        ...prev,
+        [capability]: slotToDraft(nextConfig.slots[capability]),
+      }));
+      setNotice({
+        kind: "ok",
+        text: t(
+          `Saved ${CAPABILITY_META[capability].titleEn} channel settings.`,
+          `已保存「${CAPABILITY_META[capability].titleZh}」通道配置。`,
+        ),
+      });
+    } catch (err) {
+      setNotice({
+        kind: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const updateDraft = (capability: BotvisCapabilityCode, patch: Partial<SlotDraftState>) => {
+    setDrafts((prev) => {
+      const base = prev[capability] ?? (config ? slotToDraft(config.slots[capability]) : undefined);
+      if (!base) return prev;
+      return { ...prev, [capability]: { ...base, ...patch } };
+    });
+  };
+
+  return (
+    <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-6 py-6">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-base font-semibold tracking-tight text-foreground">
+            {t("Botvis Account & Capability Gateway", "Botvis 账号与能力网关")}
+          </h1>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {t(
+              "Sign in once to use official Botvis credits for image/video/parsing/vocal separation, or switch any capability to your own BYOK API key.",
+              "登录 Botvis 统一账号即可开箱使用生图、生视频、抖音/YouTube 解析与人声分离，或按能力自由切换为自定义 API Key（BYOK）。",
+            )}
+          </p>
+        </div>
+        <Button size="xs" variant="outline" disabled={loading} onClick={() => void loadAll()}>
+          <RefreshCwIcon className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
+          <span>{t("Sync Gateway", "同步网关配置")}</span>
+        </Button>
+      </div>
+
+      {notice ? (
+        <div
+          className={`rounded-lg border px-3.5 py-2.5 text-xs ${
+            notice.kind === "error"
+              ? "border-destructive/35 bg-destructive/10 text-destructive-foreground"
+              : "border-emerald-500/30 bg-emerald-500/10 text-foreground"
+          }`}
+        >
+          {notice.text}
+        </div>
+      ) : null}
+
+      {/* 1. Botvis Unified Account Card */}
+      <section className="rounded-xl border border-border bg-card p-5">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex items-start gap-3">
+            {account?.connected && account.user?.avatarUrl ? (
+              <img
+                src={account.user.avatarUrl}
+                alt={account.user.name}
+                className="size-10 rounded-full border border-border object-cover"
+              />
+            ) : (
+              <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
+                <SparklesIcon className="size-5" />
+              </div>
+            )}
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-semibold text-foreground">
+                  {account?.connected
+                    ? (account.user?.name ?? t("Botvis Account", "Botvis 账号"))
+                    : t("Sign in to Botvis", "登录 Botvis 官方账号")}
+                </h2>
+                <Badge variant={account?.connected ? "success" : "secondary"} size="sm">
+                  {account?.connected
+                    ? account.authType === "personal_api_key"
+                      ? t("API Key Connected", "API Key 已连接")
+                      : t("OAuth Connected", "已登录")
+                    : t("Not signed in", "未登录")}
+                </Badge>
+              </div>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {account?.connected
+                  ? (account.user?.email ?? `${t("Gateway", "网关")}: ${account.gatewayUrl}`)
+                  : t(
+                      `Authorize via ${account?.webUrl ?? "https://botvis.dev"}/auth/desktop (OAuth 2.0 + PKCE).`,
+                      `通过 ${account?.webUrl ?? "https://botvis.dev"}/auth/desktop 完成 OAuth 2.0 + PKCE 安全授权。`,
+                    )}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {account?.connected ? (
+              <>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={busyAction !== null}
+                  onClick={() => void handleRefreshWallet()}
+                >
+                  <RefreshCwIcon
+                    className={`size-3.5 ${busyAction === "refresh-wallet" ? "animate-spin" : ""}`}
+                  />
+                  <span>{t("Refresh Balance", "刷新余额")}</span>
+                </Button>
+                <a
+                  href={account.rechargeUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex h-7 items-center gap-1.5 rounded-md bg-primary px-2.5 text-xs font-medium text-primary-foreground hover:bg-primary/90"
+                >
+                  <CoinsIcon className="size-3.5" />
+                  <span>{t("Top up Credits", "官网充值积分")}</span>
+                  <ExternalLinkIcon className="size-3" />
+                </a>
+                <a
+                  href={account.sessionsManageUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-background px-2.5 text-xs text-foreground hover:bg-accent"
+                >
+                  <span>{t("Manage Devices", "管理设备")}</span>
+                  <ExternalLinkIcon className="size-3" />
+                </a>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  disabled={busyAction !== null}
+                  onClick={() => void handleLogout()}
+                >
+                  <LogOutIcon className="size-3.5" />
+                  <span>{t("Sign Out", "退出登录")}</span>
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button
+                  size="sm"
+                  disabled={busyAction !== null}
+                  onClick={() => void handleStartOAuth()}
+                >
+                  <LogInIcon className="size-4" />
+                  <span>{t("Sign in with Browser", "前往官网登录授权")}</span>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setShowApiKeyBox((prev) => !prev)}
+                >
+                  <KeyRoundIcon className="size-3.5" />
+                  <span>{t("Use Personal API Key", "使用个人 API Key")}</span>
+                </Button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Wallet stats */}
+        {account?.connected && account.wallet ? (
+          <div className="mt-4 grid grid-cols-2 gap-3 border-t border-border/70 pt-4 sm:grid-cols-4">
+            <div className="rounded-lg border border-border/60 bg-background/70 p-3">
+              <div className="text-[11px] text-muted-foreground">
+                {t("Available Credits", "可用积分")}
+              </div>
+              <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-foreground">
+                {account.wallet.balanceCredits.toLocaleString()}
+              </div>
+            </div>
+            <div className="rounded-lg border border-border/60 bg-background/70 p-3">
+              <div className="text-[11px] text-muted-foreground">
+                {t("Frozen (In Flight)", "冻结中积分")}
+              </div>
+              <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-foreground">
+                {account.wallet.frozenCredits.toLocaleString()}
+              </div>
+            </div>
+            <div className="rounded-lg border border-border/60 bg-background/70 p-3">
+              <div className="text-[11px] text-muted-foreground">
+                {t("Spent Today", "今日已消耗")}
+              </div>
+              <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-foreground">
+                {account.wallet.spentTodayCredits.toLocaleString()}
+              </div>
+            </div>
+            <div className="rounded-lg border border-border/60 bg-background/70 p-3">
+              <div className="text-[11px] text-muted-foreground">
+                {t("Daily Limit", "单日消费上限")}
+              </div>
+              <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-foreground">
+                {account.wallet.dailyLimitCredits > 0
+                  ? account.wallet.dailyLimitCredits.toLocaleString()
+                  : t("Unlimited", "不限")}
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        {/* Manual OAuth callback paste fallback */}
+        {pendingOAuthState ? (
+          <div className="mt-4 space-y-2 rounded-lg border border-primary/25 bg-primary/5 p-3">
+            <div className="text-xs font-medium text-foreground">
+              {t(
+                "Waiting for browser callback... If your browser returned a botvis:// URL, paste it below:",
+                "正在等待浏览器自动回调... 若浏览器未自动回跳，可粘贴 botvis:// 回调链接手动完成：",
+              )}
+            </div>
+            <div className="flex gap-2">
+              <Input
+                size="sm"
+                font="mono"
+                value={manualCallbackUrl}
+                onChange={(e) => setManualCallbackUrl(e.target.value)}
+                placeholder="botvis://auth/callback?code=...&state=..."
+              />
+              <Button
+                size="sm"
+                disabled={!manualCallbackUrl.trim() || busyAction !== null}
+                onClick={() => void handleCompleteManualCallback()}
+              >
+                {t("Complete", "完成授权")}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+
+        {/* Personal API Key quick connect */}
+        {!account?.connected && showApiKeyBox ? (
+          <div className="mt-4 space-y-2 rounded-lg border border-border bg-muted/30 p-3">
+            <div className="text-xs font-medium text-foreground">
+              {t(
+                "Connect with Botvis Personal API Key (bvk_live_...)",
+                "使用 Botvis 个人 API Key（bvk_live_...）连接",
+              )}
+            </div>
+            <div className="flex gap-2">
+              <Input
+                size="sm"
+                type="password"
+                font="mono"
+                value={personalApiKey}
+                onChange={(e) => setPersonalApiKey(e.target.value)}
+                placeholder="bvk_live_..."
+              />
+              <Button
+                size="sm"
+                disabled={!personalApiKey.trim() || busyAction !== null}
+                onClick={() => void handleConnectApiKey()}
+              >
+                {t("Connect", "连接")}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+
+        {/* Security isolation statement */}
+        <div className="mt-4 flex items-center gap-2 rounded-lg border border-emerald-500/20 bg-emerald-500/5 px-3 py-2 text-[11px] text-muted-foreground">
+          <ShieldCheckIcon className="size-4 shrink-0 text-emerald-500" />
+          <span>
+            {t(
+              "Token Physical Isolation: Gateway tokens and BYOK keys are encrypted in Botvis Secret Vault and injected exclusively by botvis-server. Never exposed to LLM prompts or third-party Skills.",
+              "物理安全隔离：官方积分令牌与 BYOK 密钥仅加密存储于本地 Secret Vault，由 botvis-server 代理层统一注入请求头，绝不暴露给 LLM 上下文或第三方 Skill。",
+            )}
+          </span>
+        </div>
+      </section>
+
+      {/* 2. Capability Channels & BYOK Dual-Mode Configurator */}
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <SlidersHorizontalIcon className="size-4 text-muted-foreground" />
+            <h2 className="text-sm font-semibold text-foreground">
+              {t("Capability Channels & BYOK Routing", "能力通道与 BYOK 双模式配置")}
+            </h2>
+          </div>
+          <div className="text-[11px] text-muted-foreground">
+            {catalog?.error
+              ? t(`Gateway catalog notice: ${catalog.error}`, `能力目录同步提示：${catalog.error}`)
+              : t(
+                  `Gateway: ${catalog?.gatewayUrl ?? account?.gatewayUrl ?? "https://gateway.botvis.dev"} · 1 CNY = ${catalog?.baseCreditsPerCny ?? 100} credits`,
+                  `官方网关：${catalog?.gatewayUrl ?? account?.gatewayUrl ?? "https://gateway.botvis.dev"} · 1 元 = ${catalog?.baseCreditsPerCny ?? 100} 积分`,
+                )}
+          </div>
+        </div>
+
+        <div className="grid gap-3">
+          {BOTVIS_CAPABILITY_CODES.map((capability) => {
+            const meta = CAPABILITY_META[capability];
+            const slot = config?.slots[capability];
+            const draft = drafts[capability];
+            if (!slot || !draft) return null;
+
+            const catalogItem = catalog?.capabilities.find((c) => c.code === capability) ?? null;
+            const selectedModelInfo =
+              catalogItem?.models.find(
+                (m) => m.code === (draft.gatewayModel || catalogItem.defaultModelCode),
+              ) ?? catalogItem?.models[0];
+
+            return (
+              <div
+                key={capability}
+                className="rounded-xl border border-border bg-card p-4 transition-colors"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-semibold text-foreground">
+                        {t(meta.titleEn, meta.titleZh)}
+                      </span>
+                      <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+                        {meta.toolName}
+                      </code>
+                    </div>
+                    <p className="mt-0.5 text-xs text-muted-foreground">
+                      {t(meta.descEn, meta.descZh)}
+                    </p>
+                  </div>
+
+                  {/* Mode Switcher */}
+                  <div className="inline-flex rounded-lg border border-border bg-background p-0.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => updateDraft(capability, { mode: "gateway" })}
+                      className={`cursor-pointer rounded-md px-2.5 py-1 transition-colors ${
+                        draft.mode === "gateway"
+                          ? "bg-primary font-medium text-primary-foreground"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {t("Botvis Gateway", "官方积分网关")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updateDraft(capability, { mode: "byok" })}
+                      className={`cursor-pointer rounded-md px-2.5 py-1 transition-colors ${
+                        draft.mode === "byok"
+                          ? "bg-primary font-medium text-primary-foreground"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {t("Custom API Key (BYOK)", "自定义 BYOK")}
+                    </button>
+                  </div>
+                </div>
+
+                {draft.mode === "gateway" ? (
+                  <div className="mt-4 grid gap-3 border-t border-border/60 pt-3 sm:grid-cols-3">
+                    <div className="grid gap-1">
+                      <label className="text-[11px] font-medium text-muted-foreground">
+                        {t("Model", "默认模型")}
+                      </label>
+                      {catalogItem && catalogItem.models.length > 0 ? (
+                        <Select
+                          value={draft.gatewayModel || "__default__"}
+                          onValueChange={(val) =>
+                            updateDraft(capability, {
+                              gatewayModel: val === "__default__" || !val ? "" : val,
+                            })
+                          }
+                        >
+                          <SelectTrigger size="sm">
+                            <SelectValue>
+                              {draft.gatewayModel
+                                ? (catalogItem.models.find((m) => m.code === draft.gatewayModel)
+                                    ?.displayName ?? draft.gatewayModel)
+                                : t(
+                                    `Gateway default (${catalogItem.defaultModelCode ?? "auto"})`,
+                                    `跟随网关默认（${catalogItem.defaultModelCode ?? "自动"}）`,
+                                  )}
+                            </SelectValue>
+                          </SelectTrigger>
+                          <SelectPopup align="start">
+                            <SelectItem value="__default__">
+                              {t("Gateway default", "跟随网关默认")}
+                            </SelectItem>
+                            {catalogItem.models.map((m) => (
+                              <SelectItem key={m.code} value={m.code}>
+                                {m.displayName} ({m.estimatedCredits} {t("credits", "积分")})
+                              </SelectItem>
+                            ))}
+                          </SelectPopup>
+                        </Select>
+                      ) : (
+                        <Input
+                          size="sm"
+                          value={draft.gatewayModel}
+                          onChange={(e) =>
+                            updateDraft(capability, { gatewayModel: e.target.value })
+                          }
+                          placeholder={t("Auto (gateway default)", "留空使用网关默认")}
+                        />
+                      )}
+                    </div>
+
+                    <div className="grid gap-1">
+                      <label className="text-[11px] font-medium text-muted-foreground">
+                        {t("Default Resolution", "默认分辨率")}
+                      </label>
+                      {selectedModelInfo && selectedModelInfo.supportedResolutions.length > 0 ? (
+                        <Select
+                          value={draft.gatewayResolution || "__default__"}
+                          onValueChange={(val) =>
+                            updateDraft(capability, {
+                              gatewayResolution: val === "__default__" || !val ? "" : val,
+                            })
+                          }
+                        >
+                          <SelectTrigger size="sm">
+                            <SelectValue>
+                              {draft.gatewayResolution ||
+                                t(
+                                  `Default (${selectedModelInfo.defaultResolution ?? "auto"})`,
+                                  `默认（${selectedModelInfo.defaultResolution ?? "自动"}）`,
+                                )}
+                            </SelectValue>
+                          </SelectTrigger>
+                          <SelectPopup align="start">
+                            <SelectItem value="__default__">
+                              {t("Model default", "跟随模型默认")}
+                            </SelectItem>
+                            {selectedModelInfo.supportedResolutions.map((res) => (
+                              <SelectItem key={res} value={res}>
+                                {res}
+                              </SelectItem>
+                            ))}
+                          </SelectPopup>
+                        </Select>
+                      ) : (
+                        <Input
+                          size="sm"
+                          value={draft.gatewayResolution}
+                          onChange={(e) =>
+                            updateDraft(capability, { gatewayResolution: e.target.value })
+                          }
+                          placeholder={selectedModelInfo?.defaultResolution ?? "1024x1024 / 1080p"}
+                        />
+                      )}
+                    </div>
+
+                    <div className="flex flex-col justify-between gap-1">
+                      <div className="text-[11px] font-medium text-muted-foreground">
+                        {t("Estimated Cost", "预估扣积分")}
+                      </div>
+                      <div className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-background px-2.5 py-1.5 text-xs">
+                        <span className="font-mono font-semibold tabular-nums text-foreground">
+                          {selectedModelInfo
+                            ? `${selectedModelInfo.estimatedCredits} ${t("credits/call", "积分/次")}`
+                            : t("Synced on connect", "连接网关后同步")}
+                        </span>
+                        <Button
+                          size="xs"
+                          disabled={busyAction !== null}
+                          onClick={() => void handleSaveSlot(capability)}
+                        >
+                          {t("Save", "保存")}
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="mt-4 space-y-3 border-t border-border/60 pt-3">
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div className="grid gap-1">
+                        <label className="text-[11px] font-medium text-muted-foreground">
+                          {t(
+                            "Base URL (never routes via official gateway)",
+                            "Base URL（直连不走官方网关）",
+                          )}
+                        </label>
+                        <Input
+                          size="sm"
+                          font="mono"
+                          value={draft.byokBaseUrl}
+                          onChange={(e) => updateDraft(capability, { byokBaseUrl: e.target.value })}
+                          placeholder="https://api.example.com"
+                        />
+                      </div>
+                      <div className="grid gap-1">
+                        <label className="text-[11px] font-medium text-muted-foreground">
+                          {t("Model Name", "模型名称")}
+                        </label>
+                        <Input
+                          size="sm"
+                          font="mono"
+                          value={draft.byokModel}
+                          onChange={(e) => updateDraft(capability, { byokModel: e.target.value })}
+                          placeholder="gpt-image-1 / flux-pro / kling-v2"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid gap-3 sm:grid-cols-3">
+                      <div className="grid gap-1 sm:col-span-2">
+                        <div className="flex items-center justify-between">
+                          <label className="text-[11px] font-medium text-muted-foreground">
+                            {t(
+                              "API Key (stored encrypted in Vault)",
+                              "API Key（加密存入本地密钥库）",
+                            )}
+                          </label>
+                          {slot.byok.hasApiKey ? (
+                            <span className="inline-flex items-center gap-1 text-[11px] text-emerald-500">
+                              <CheckCircle2Icon className="size-3" />
+                              {t("Saved in Vault", "已加密保存")}
+                            </span>
+                          ) : null}
+                        </div>
+                        <Input
+                          size="sm"
+                          type="password"
+                          font="mono"
+                          value={draft.byokApiKeyInput}
+                          onChange={(e) =>
+                            updateDraft(capability, { byokApiKeyInput: e.target.value })
+                          }
+                          placeholder={
+                            slot.byok.hasApiKey
+                              ? t("Leave blank to keep existing key", "留空保持已保存的密钥")
+                              : "sk-..."
+                          }
+                        />
+                      </div>
+
+                      <div className="grid gap-1">
+                        <label className="text-[11px] font-medium text-muted-foreground">
+                          {t("Auth Mode", "鉴权方式")}
+                        </label>
+                        <Select
+                          value={draft.byokAuthType}
+                          onValueChange={(val) => {
+                            if (
+                              val === "bearer" ||
+                              val === "header" ||
+                              val === "query" ||
+                              val === "none"
+                            ) {
+                              updateDraft(capability, { byokAuthType: val });
+                            }
+                          }}
+                        >
+                          <SelectTrigger size="sm">
+                            <SelectValue>{draft.byokAuthType}</SelectValue>
+                          </SelectTrigger>
+                          <SelectPopup align="start">
+                            <SelectItem value="bearer">Bearer Token</SelectItem>
+                            <SelectItem value="header">Custom Header</SelectItem>
+                            <SelectItem value="query">Query Param</SelectItem>
+                            <SelectItem value="none">None</SelectItem>
+                          </SelectPopup>
+                        </Select>
+                      </div>
+                    </div>
+
+                    <div className="grid gap-3 sm:grid-cols-3">
+                      <div className="grid gap-1">
+                        <label className="text-[11px] font-medium text-muted-foreground">
+                          {t("Endpoint Path (optional)", "接口路径（可选）")}
+                        </label>
+                        <Input
+                          size="sm"
+                          font="mono"
+                          value={draft.byokEndpointPath}
+                          onChange={(e) =>
+                            updateDraft(capability, { byokEndpointPath: e.target.value })
+                          }
+                          placeholder="/v1/images/generations"
+                        />
+                      </div>
+                      <div className="grid gap-1">
+                        <label className="text-[11px] font-medium text-muted-foreground">
+                          {t("Default Resolution", "默认分辨率")}
+                        </label>
+                        <Input
+                          size="sm"
+                          value={draft.byokDefaultResolution}
+                          onChange={(e) =>
+                            updateDraft(capability, { byokDefaultResolution: e.target.value })
+                          }
+                          placeholder="1024x1024"
+                        />
+                      </div>
+                      <div className="flex items-end justify-end gap-2">
+                        {slot.byok.hasApiKey ? (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            disabled={busyAction !== null}
+                            onClick={() => void handleSaveSlot(capability, true)}
+                          >
+                            {t("Clear Key", "清除密钥")}
+                          </Button>
+                        ) : null}
+                        <Button
+                          size="xs"
+                          disabled={busyAction !== null}
+                          onClick={() => void handleSaveSlot(capability)}
+                        >
+                          {t("Save BYOK", "保存 BYOK 配置")}
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </section>
+    </div>
+  );
+}

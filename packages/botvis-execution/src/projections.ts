@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off
 import * as NodeFS from "node:fs";
 import type * as NodeSqlite from "node:sqlite";
+import { BotAssetStore } from "./asset-store.ts";
 import { GovernanceStore } from "./governance-store.ts";
 import { id, stableProjectKey } from "./id.ts";
 import { InboxStore } from "./inbox-store.ts";
@@ -54,6 +55,7 @@ export * from "./schedule-store.ts";
 export * from "./governance-store.ts";
 export * from "./ontology-store.ts";
 export * from "./quick-command-store.ts";
+export * from "./asset-store.ts";
 
 export interface BotvisProjectionsStoreOptions extends BotvisDatabaseOptions {
   dbPath?: string | undefined;
@@ -273,6 +275,7 @@ export class BotvisProjectionsStore {
   readonly governance: GovernanceStore;
   readonly ontology: OntologyStore;
   readonly quickCommands: QuickCommandStore;
+  readonly assets: BotAssetStore;
   private readonly now: () => Date;
 
   constructor(options: BotvisProjectionsStoreOptions = {}) {
@@ -287,6 +290,7 @@ export class BotvisProjectionsStore {
     this.governance = new GovernanceStore(this.database, this.inbox, this.events, this.now);
     this.ontology = new OntologyStore(this.database, this.governance, this.events, this.now);
     this.quickCommands = new QuickCommandStore(this.database, this.now);
+    this.assets = new BotAssetStore(this.database, this.now);
   }
 
   onMemoriesChanged(listener: (entries: readonly BotMemoryEntry[]) => void): () => void {

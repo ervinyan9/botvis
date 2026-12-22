@@ -88,6 +88,7 @@ import {
 } from "./chatBridge.ts";
 import { syncExternalBotsToBotvis } from "./tasksBotSync.ts";
 import { makeMemoryHistory } from "./memoryHistory.ts";
+import { BotvisGatewayService } from "./gatewayAccount.ts";
 import { NotFoundError, ValidationError } from "./errors.ts";
 import {
   confirmProjectCandidate,
@@ -148,6 +149,9 @@ export interface BotvisControlPlaneOptions {
   readonly vaultMasterKey?: Buffer | string | undefined;
   readonly now?: (() => Date) | undefined;
   readonly skipSeed?: boolean | undefined;
+  readonly gatewayWebUrl?: string | undefined;
+  readonly gatewayUrl?: string | undefined;
+  readonly gatewayFetch?: typeof fetch | undefined;
 }
 
 export class BotvisControlPlane {
@@ -160,6 +164,7 @@ export class BotvisControlPlane {
   readonly assetMirror: AssetFileMirror;
   private readonly stopMemoryMirror: () => void;
   readonly vault: SecretVaultService;
+  readonly gateway: BotvisGatewayService;
   readonly contextAssembler: BotContextAssembler;
   readonly artifacts: ArtifactStore;
   readonly healthMonitor: ProjectHealthMonitor;
@@ -218,6 +223,12 @@ export class BotvisControlPlane {
       database: this.store.database,
       vaultFilePath,
       masterKey: options.vaultMasterKey,
+      now: options.now,
+    });
+    this.gateway = new BotvisGatewayService(this, {
+      webUrl: options.gatewayWebUrl,
+      gatewayUrl: options.gatewayUrl,
+      fetchImpl: options.gatewayFetch,
       now: options.now,
     });
     this.contextAssembler = new BotContextAssembler(this.store.governance, this.store.ontology);
@@ -2129,6 +2140,7 @@ export class BotvisControlPlane {
   }
 
   close(): void {
+    this.gateway.dispose();
     this.quickCommandRunner.close();
     for (const controller of this.activeScans.values()) controller.abort();
     this.activeScans.clear();

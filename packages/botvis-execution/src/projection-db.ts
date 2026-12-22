@@ -18,7 +18,7 @@ export interface BotvisDatabaseOptions {
   backupsDir?: string | undefined;
 }
 
-export const PROJECTION_SCHEMA_VERSION = 8;
+export const PROJECTION_SCHEMA_VERSION = 9;
 
 const RECALL_MODE_COLUMN =
   "TEXT NOT NULL DEFAULT 'auto' CHECK (recall_mode IN ('auto', 'always', 'on_demand'))";
@@ -592,6 +592,37 @@ CREATE TABLE IF NOT EXISTS botvis_thread_turn_context (
 );
 CREATE INDEX IF NOT EXISTS idx_botvis_thread_turn_context_thread_created
   ON botvis_thread_turn_context(thread_id, created_at);
+
+CREATE TABLE IF NOT EXISTS bot_assets (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('image', 'video', 'audio', 'copy', 'markdown', 'file')),
+  status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'starred', 'approved')),
+  mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+  bot_id TEXT,
+  conversation_id TEXT,
+  message_id TEXT,
+  run_id TEXT,
+  parent_asset_id TEXT,
+  capability_code TEXT,
+  model_code TEXT,
+  source_url TEXT,
+  local_path TEXT,
+  relative_path TEXT,
+  byte_size INTEGER NOT NULL DEFAULT 0,
+  sha256 TEXT,
+  preview_text TEXT,
+  content_text TEXT,
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  feishu_sync_json TEXT NOT NULL DEFAULT '{"status":"idle"}',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_bot_assets_bot_created ON bot_assets(bot_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_bot_assets_conv_created ON bot_assets(conversation_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_bot_assets_kind_status ON bot_assets(kind, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_bot_assets_parent ON bot_assets(parent_asset_id);
 `;
 
 export function parseJson<T>(raw: unknown, fallback: T): T {

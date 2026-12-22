@@ -154,6 +154,31 @@ export const BOTVIS_HTTP_ROUTES = {
   sshHostById: `${BOTVIS_HTTP_BASE_PATH}/ssh-hosts/:hostId`,
   sshHostTest: `${BOTVIS_HTTP_BASE_PATH}/ssh-hosts/:hostId/test`,
   sshHostExec: `${BOTVIS_HTTP_BASE_PATH}/ssh-hosts/:hostId/exec`,
+
+  // Botvis Account, Official Capability Gateway & BYOK
+  accountState: `${BOTVIS_HTTP_BASE_PATH}/account/state`,
+  accountOAuthStart: `${BOTVIS_HTTP_BASE_PATH}/account/oauth/start`,
+  accountOAuthComplete: `${BOTVIS_HTTP_BASE_PATH}/account/oauth/complete`,
+  accountApiKeyConnect: `${BOTVIS_HTTP_BASE_PATH}/account/api-key`,
+  accountWalletRefresh: `${BOTVIS_HTTP_BASE_PATH}/account/wallet/refresh`,
+  accountLogout: `${BOTVIS_HTTP_BASE_PATH}/account/logout`,
+  capabilitiesCatalog: `${BOTVIS_HTTP_BASE_PATH}/capabilities/catalog`,
+  capabilitiesConfig: `${BOTVIS_HTTP_BASE_PATH}/capabilities/config`,
+  capabilitiesInvoke: `${BOTVIS_HTTP_BASE_PATH}/capabilities/invoke`,
+
+  // GetToken Agent Provider Integration (decoupled from Botvis Credits Gateway)
+  getTokenStatus: `${BOTVIS_HTTP_BASE_PATH}/providers/gettoken/status`,
+  getTokenPortalLogin: `${BOTVIS_HTTP_BASE_PATH}/providers/gettoken/portal-login`,
+  getTokenTest: `${BOTVIS_HTTP_BASE_PATH}/providers/gettoken/test`,
+  getTokenConfigure: `${BOTVIS_HTTP_BASE_PATH}/providers/gettoken/configure`,
+
+  // Bot Native Asset Hub
+  assets: `${BOTVIS_HTTP_BASE_PATH}/assets`,
+  assetById: `${BOTVIS_HTTP_BASE_PATH}/assets/:assetId`,
+  assetContent: `${BOTVIS_HTTP_BASE_PATH}/assets/:assetId/content`,
+  assetsBundle: `${BOTVIS_HTTP_BASE_PATH}/assets/bundle`,
+  assetRelay: `${BOTVIS_HTTP_BASE_PATH}/assets/:assetId/relay`,
+  assetFeishuSync: `${BOTVIS_HTTP_BASE_PATH}/assets/:assetId/feishu-sync`,
 } as const;
 
 export type BotvisHttpRoute = (typeof BOTVIS_HTTP_ROUTES)[keyof typeof BOTVIS_HTTP_ROUTES];

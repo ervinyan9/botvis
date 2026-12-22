@@ -150,7 +150,14 @@ export function defineBotvisRoute(
       Effect.catch((err) => {
         const mapped = mapErrorToHttp(err);
         return Effect.succeed(
-          jsonResponse({ error: mapped.error, code: mapped.code }, mapped.status),
+          jsonResponse(
+            {
+              error: mapped.error,
+              code: mapped.code,
+              ...(mapped.details ? { details: mapped.details } : {}),
+            },
+            mapped.status,
+          ),
         );
       }),
     );

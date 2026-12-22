@@ -4,6 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import {
   botConversationThreadId,
+  isReservedBotvisInternalSecretKey,
   readInboxProposal,
   type BotChoiceSelectionMode,
   type BotProfile,
@@ -3650,13 +3651,15 @@ export function listBotvisSecrets(
 ) {
   const scope = args.scope && VALID_SECRET_SCOPES.has(args.scope) ? args.scope : undefined;
   const kind = args.kind && VALID_SECRET_KINDS.has(args.kind) ? args.kind : undefined;
-  const accessible = cp.vault.listAccessibleSecrets({
-    botId: caller.botId,
-    projectId: caller.projectId,
-    scope,
-    kind,
-    query: args.query,
-  });
+  const accessible = cp.vault
+    .listAccessibleSecrets({
+      botId: caller.botId,
+      projectId: caller.projectId,
+      scope,
+      kind,
+      query: args.query,
+    })
+    .filter((meta) => !isReservedBotvisInternalSecretKey(meta.key));
   const limit = Math.min(200, Math.max(1, Math.trunc(args.limit ?? 50)));
   const sliced = accessible.slice(0, limit);
   return {
@@ -3674,6 +3677,11 @@ export function saveBotvisSecret(
   const key = args.key?.trim() ?? "";
   if (!key) {
     throw new Error("Field 'key' is required (e.g. 'tencent/edgeone-secret-id').");
+  }
+  if (isReservedBotvisInternalSecretKey(key)) {
+    throw new Error(
+      `Secret key "${key}" is reserved for Botvis internal account/gateway credentials and cannot be modified via MCP tools.`,
+    );
   }
   const hasValue = typeof args.value === "string" && args.value.length > 0;
   const hasFromFile = typeof args.fromFile === "string" && args.fromFile.trim().length > 0;
@@ -3771,6 +3779,15 @@ export function resolveBotvisSecret(
   }
   if (entries.length === 0) {
     throw new Error("Provide 'secretRef' or a non-empty 'secretRefs' array.");
+  }
+  for (const entry of entries) {
+    if (isReservedBotvisInternalSecretKey(entry.secretRef)) {
+      throw new SecretAccessDeniedError(
+        `Access to Botvis internal gateway/account secret "${entry.secretRef}" is strictly isolated from LLM context and skills.`,
+        entry.secretRef,
+        "SECRET_ACCESS_DENIED",
+      );
+    }
   }
 
   const materialized = cp.vault.materializeSecretsToEphemeralFile({
@@ -3977,6 +3994,168 @@ const BotvisResolveSecretTool = Tool.dynamic("botvis_resolve_secret", {
   .addDependency(McpInvocationContext)
   .addDependency(BotvisControlPlaneService);
 
+const GENERATE_IMAGE_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  properties: {
+    prompt: { type: "string", description: "Detailed image generation prompt." },
+    model: {
+      type: "string",
+      description: "Optional model code; defaults to user/gateway default.",
+    },
+    resolution: {
+      type: "string",
+      description: "Optional image resolution (e.g. 1024x1024, 1024x1536, 2K).",
+    },
+    n: { type: "integer", description: "Number of images to generate (default 1)." },
+    style: { type: "string", description: "Optional style hint." },
+    quality: { type: "string", description: "Optional quality tier." },
+    parentAssetId: {
+      type: "string",
+      description: "Optional parent Asset Hub ID when refining an existing asset.",
+    },
+    idempotencyKey: {
+      type: "string",
+      description: "Optional idempotency key to prevent duplicate charges.",
+    },
+  },
+  required: ["prompt"],
+  additionalProperties: false,
+};
+
+const GENERATE_VIDEO_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  properties: {
+    prompt: { type: "string", description: "Video generation prompt." },
+    imageUrl: {
+      type: "string",
+      description: "Optional first-frame / reference product image URL.",
+    },
+    model: { type: "string", description: "Optional video model code." },
+    resolution: { type: "string", description: "Optional resolution (e.g. 720p, 1080p)." },
+    duration: { type: "integer", description: "Optional video duration in seconds (e.g. 5, 10)." },
+    parentAssetId: {
+      type: "string",
+      description: "Optional parent Asset Hub ID (e.g. relayed product image).",
+    },
+    idempotencyKey: { type: "string", description: "Optional idempotency key." },
+  },
+  required: ["prompt"],
+  additionalProperties: false,
+};
+
+const PARSE_VIDEO_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  properties: {
+    url: { type: "string", description: "Douyin or YouTube video URL to parse." },
+    model: { type: "string", description: "Optional parser model/channel code." },
+    includeTranscript: {
+      type: "boolean",
+      description: "Whether to extract spoken transcript / copy.",
+    },
+    idempotencyKey: { type: "string", description: "Optional idempotency key." },
+  },
+  required: ["url"],
+  additionalProperties: false,
+};
+
+const VOCAL_SEPARATE_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  properties: {
+    audioUrl: {
+      type: "string",
+      description: "Public audio/video URL to separate vocals and accompaniment.",
+    },
+    filePath: { type: "string", description: "Optional local audio file path when available." },
+    model: { type: "string", description: "Optional vocal separation model code." },
+    stems: {
+      type: "array",
+      items: { type: "string" },
+      description: "Optional stems to extract (e.g. ['vocals', 'accompaniment']).",
+    },
+    parentAssetId: { type: "string", description: "Optional source Asset Hub ID." },
+    idempotencyKey: { type: "string", description: "Optional idempotency key." },
+  },
+  additionalProperties: false,
+};
+
+const REGISTER_ASSET_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  properties: {
+    title: { type: "string", description: "Concise asset title." },
+    kind: {
+      type: "string",
+      enum: ["image", "video", "audio", "copy", "markdown", "file"],
+      description: "Asset category.",
+    },
+    contentText: { type: "string", description: "Full copywriting or Markdown content." },
+    localPath: {
+      type: "string",
+      description: "Absolute local file path to import into Asset Hub.",
+    },
+    sourceUrl: { type: "string", description: "Optional remote media URL." },
+    parentAssetId: { type: "string", description: "Optional parent asset ID for version lineage." },
+    tags: { type: "array", items: { type: "string" } },
+    status: { type: "string", enum: ["draft", "starred", "approved"] },
+  },
+  required: ["title", "kind"],
+  additionalProperties: false,
+};
+
+const BotvisGenerateImageTool = Tool.dynamic("botvis_generate_image", {
+  description:
+    "Generate images via Botvis Official Credits Gateway or the user's configured BYOK image endpoint. Automatically handles default model/resolution, idempotency, credit error hints, and archives outputs into Asset Hub.",
+  parameters: GENERATE_IMAGE_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisGenerateVideoTool = Tool.dynamic("botvis_generate_video", {
+  description:
+    "Generate short videos via Botvis Official Credits Gateway or configured BYOK video endpoint. Supports text-to-video or image-to-video (e.g. product showcase) and auto-archives outputs into Asset Hub.",
+  parameters: GENERATE_VIDEO_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisParseVideoTool = Tool.dynamic("botvis_parse_video", {
+  description:
+    "Parse Douyin or YouTube videos (metadata, download URL, spoken transcript/copy) via Botvis Official Credits Gateway or configured BYOK parser, archiving results into Asset Hub.",
+  parameters: PARSE_VIDEO_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, true)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisVocalSeparateTool = Tool.dynamic("botvis_vocal_separate", {
+  description:
+    "Separate vocals and background music/accompaniment via Botvis Official Credits Gateway or configured BYOK endpoint, auto-archiving audio stems into Asset Hub.",
+  parameters: VOCAL_SEPARATE_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisRegisterAssetTool = Tool.dynamic("botvis_register_asset", {
+  description:
+    "Save a generated deliverable (copywriting, Markdown document, or local media file) into Botvis Asset Hub with conversation lineage so the user can preview, star, approve, compare, or relay it to another Bot.",
+  parameters: REGISTER_ASSET_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
 export const BotvisMcpToolkit = Toolkit.make(
   listTopics,
   getTopic,
@@ -4005,6 +4184,11 @@ export const BotvisMcpToolkit = Toolkit.make(
   BotvisListSecretsTool,
   BotvisSaveSecretTool,
   BotvisResolveSecretTool,
+  BotvisGenerateImageTool,
+  BotvisGenerateVideoTool,
+  BotvisParseVideoTool,
+  BotvisVocalSeparateTool,
+  BotvisRegisterAssetTool,
 );
 
 const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
@@ -4900,6 +5084,317 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
             return new McpSchema.CallToolResult({
               isError: true,
               content: [{ type: "text", text: msg }],
+            });
+          }
+          return new McpSchema.CallToolResult({
+            isError: false,
+            content: [{ type: "text", text: JSON.stringify(tried.value, null, 2) }],
+          });
+        }),
+      ),
+      botvis_generate_image: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const invocation = yield* McpInvocationContext;
+          const caller = yield* resolveCallerContext(cp, invocation.thread?.threadId);
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const prompt = typeof raw.prompt === "string" ? raw.prompt.trim() : "";
+          if (!prompt) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [{ type: "text", text: "Field 'prompt' is required." }],
+            });
+          }
+          return yield* Effect.tryPromise({
+            try: () =>
+              cp.gateway.invokeCapability({
+                capability: "image.generate",
+                model: typeof raw.model === "string" ? raw.model : undefined,
+                resolution: typeof raw.resolution === "string" ? raw.resolution : undefined,
+                idempotencyKey:
+                  typeof raw.idempotencyKey === "string" ? raw.idempotencyKey : undefined,
+                botId: caller.botId,
+                conversationId: caller.conversationId,
+                parentAssetId:
+                  typeof raw.parentAssetId === "string" ? raw.parentAssetId : undefined,
+                params: {
+                  prompt,
+                  ...(typeof raw.n === "number" ? { n: raw.n } : {}),
+                  ...(typeof raw.style === "string" ? { style: raw.style } : {}),
+                  ...(typeof raw.quality === "string" ? { quality: raw.quality } : {}),
+                },
+              }),
+            catch: (err) => ({
+              _tag: "BotvisCapabilityToolError" as const,
+              message: err instanceof Error ? err.message : String(err),
+            }),
+          }).pipe(
+            Effect.match({
+              onSuccess: (result) =>
+                new McpSchema.CallToolResult({
+                  isError: false,
+                  content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+                }),
+              onFailure: (err) =>
+                new McpSchema.CallToolResult({
+                  isError: true,
+                  content: [{ type: "text", text: err.message }],
+                }),
+            }),
+          );
+        }),
+      ),
+      botvis_generate_video: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const invocation = yield* McpInvocationContext;
+          const caller = yield* resolveCallerContext(cp, invocation.thread?.threadId);
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const prompt = typeof raw.prompt === "string" ? raw.prompt.trim() : "";
+          if (!prompt) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [{ type: "text", text: "Field 'prompt' is required." }],
+            });
+          }
+          return yield* Effect.tryPromise({
+            try: () =>
+              cp.gateway.invokeCapability({
+                capability: "video.generate",
+                model: typeof raw.model === "string" ? raw.model : undefined,
+                resolution: typeof raw.resolution === "string" ? raw.resolution : undefined,
+                duration: typeof raw.duration === "number" ? raw.duration : undefined,
+                idempotencyKey:
+                  typeof raw.idempotencyKey === "string" ? raw.idempotencyKey : undefined,
+                botId: caller.botId,
+                conversationId: caller.conversationId,
+                parentAssetId:
+                  typeof raw.parentAssetId === "string" ? raw.parentAssetId : undefined,
+                params: {
+                  prompt,
+                  ...(typeof raw.imageUrl === "string" ? { image_url: raw.imageUrl } : {}),
+                },
+              }),
+            catch: (err) => ({
+              _tag: "BotvisCapabilityToolError" as const,
+              message: err instanceof Error ? err.message : String(err),
+            }),
+          }).pipe(
+            Effect.match({
+              onSuccess: (result) =>
+                new McpSchema.CallToolResult({
+                  isError: false,
+                  content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+                }),
+              onFailure: (err) =>
+                new McpSchema.CallToolResult({
+                  isError: true,
+                  content: [{ type: "text", text: err.message }],
+                }),
+            }),
+          );
+        }),
+      ),
+      botvis_parse_video: McpToolAccess.reads((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const invocation = yield* McpInvocationContext;
+          const caller = yield* resolveCallerContext(cp, invocation.thread?.threadId);
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const url = typeof raw.url === "string" ? raw.url.trim() : "";
+          if (!url) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [{ type: "text", text: "Field 'url' is required." }],
+            });
+          }
+          return yield* Effect.tryPromise({
+            try: () =>
+              cp.gateway.invokeCapability({
+                capability: "video.parse",
+                model: typeof raw.model === "string" ? raw.model : undefined,
+                idempotencyKey:
+                  typeof raw.idempotencyKey === "string" ? raw.idempotencyKey : undefined,
+                botId: caller.botId,
+                conversationId: caller.conversationId,
+                params: {
+                  url,
+                  ...(typeof raw.includeTranscript === "boolean"
+                    ? { includeTranscript: raw.includeTranscript }
+                    : {}),
+                },
+              }),
+            catch: (err) => ({
+              _tag: "BotvisCapabilityToolError" as const,
+              message: err instanceof Error ? err.message : String(err),
+            }),
+          }).pipe(
+            Effect.match({
+              onSuccess: (result) =>
+                new McpSchema.CallToolResult({
+                  isError: false,
+                  content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+                }),
+              onFailure: (err) =>
+                new McpSchema.CallToolResult({
+                  isError: true,
+                  content: [{ type: "text", text: err.message }],
+                }),
+            }),
+          );
+        }),
+      ),
+      botvis_vocal_separate: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const invocation = yield* McpInvocationContext;
+          const caller = yield* resolveCallerContext(cp, invocation.thread?.threadId);
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const audioUrl = typeof raw.audioUrl === "string" ? raw.audioUrl.trim() : "";
+          const filePath = typeof raw.filePath === "string" ? raw.filePath.trim() : "";
+          if (!audioUrl && !filePath) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [{ type: "text", text: "Provide either 'audioUrl' or 'filePath'." }],
+            });
+          }
+          return yield* Effect.tryPromise({
+            try: () =>
+              cp.gateway.invokeCapability({
+                capability: "audio.vocal_separate",
+                model: typeof raw.model === "string" ? raw.model : undefined,
+                idempotencyKey:
+                  typeof raw.idempotencyKey === "string" ? raw.idempotencyKey : undefined,
+                botId: caller.botId,
+                conversationId: caller.conversationId,
+                parentAssetId:
+                  typeof raw.parentAssetId === "string" ? raw.parentAssetId : undefined,
+                params: {
+                  ...(audioUrl ? { url: audioUrl, audio_url: audioUrl } : {}),
+                  ...(filePath ? { filePath } : {}),
+                  ...(Array.isArray(raw.stems) ? { stems: raw.stems.map(String) } : {}),
+                },
+              }),
+            catch: (err) => ({
+              _tag: "BotvisCapabilityToolError" as const,
+              message: err instanceof Error ? err.message : String(err),
+            }),
+          }).pipe(
+            Effect.match({
+              onSuccess: (result) =>
+                new McpSchema.CallToolResult({
+                  isError: false,
+                  content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+                }),
+              onFailure: (err) =>
+                new McpSchema.CallToolResult({
+                  isError: true,
+                  content: [{ type: "text", text: err.message }],
+                }),
+            }),
+          );
+        }),
+      ),
+      botvis_register_asset: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const invocation = yield* McpInvocationContext;
+          const caller = yield* resolveCallerContext(cp, invocation.thread?.threadId);
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const title = typeof raw.title === "string" ? raw.title.trim() : "";
+          const kind = typeof raw.kind === "string" ? raw.kind : "markdown";
+          if (!title) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [{ type: "text", text: "Field 'title' is required." }],
+            });
+          }
+          const tried = trySyncValue(() => {
+            const contentText = typeof raw.contentText === "string" ? raw.contentText : null;
+            const rawLocalPath = typeof raw.localPath === "string" ? raw.localPath.trim() : null;
+            const assetId = `asset_${NodeCrypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+            let localPath: string | null = null;
+            let relativePath: string | null = null;
+            let byteSize = 0;
+            let sha256: string | null = null;
+            const validKind =
+              kind === "image" ||
+              kind === "video" ||
+              kind === "audio" ||
+              kind === "copy" ||
+              kind === "markdown" ||
+              kind === "file"
+                ? kind
+                : "markdown";
+
+            if (
+              rawLocalPath &&
+              NodeFS.existsSync(rawLocalPath) &&
+              NodeFS.statSync(rawLocalPath).isFile()
+            ) {
+              const saved = cp.store.assets.saveManagedFile(cp.dataDirLayout.assetsDir, {
+                assetId,
+                kind: validKind,
+                mimeType:
+                  validKind === "markdown"
+                    ? "text/markdown; charset=utf-8"
+                    : "application/octet-stream",
+                data: NodeFS.readFileSync(rawLocalPath),
+                originalFilename: NodePath.basename(rawLocalPath),
+              });
+              localPath = saved.localPath;
+              relativePath = saved.relativePath;
+              byteSize = saved.byteSize;
+              sha256 = saved.sha256;
+            } else if (contentText) {
+              const saved = cp.store.assets.saveManagedFile(cp.dataDirLayout.assetsDir, {
+                assetId,
+                kind: validKind,
+                mimeType:
+                  validKind === "markdown"
+                    ? "text/markdown; charset=utf-8"
+                    : "text/plain; charset=utf-8",
+                data: Buffer.from(contentText, "utf8"),
+              });
+              localPath = saved.localPath;
+              relativePath = saved.relativePath;
+              byteSize = saved.byteSize;
+              sha256 = saved.sha256;
+            }
+
+            const asset = cp.store.assets.createAsset({
+              id: assetId,
+              title,
+              kind: validKind,
+              status: raw.status === "starred" || raw.status === "approved" ? raw.status : "draft",
+              botId: caller.botId,
+              conversationId: caller.conversationId,
+              parentAssetId: typeof raw.parentAssetId === "string" ? raw.parentAssetId : undefined,
+              sourceUrl: typeof raw.sourceUrl === "string" ? raw.sourceUrl : null,
+              localPath,
+              relativePath,
+              byteSize,
+              sha256,
+              contentText,
+              tags: Array.isArray(raw.tags) ? raw.tags.map(String) : [],
+            });
+            cp.publishDomainEvent("asset", asset.id, "asset.created", { asset });
+            return { asset };
+          });
+          if (!tried.ok) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [{ type: "text", text: tried.error.message }],
             });
           }
           return new McpSchema.CallToolResult({
