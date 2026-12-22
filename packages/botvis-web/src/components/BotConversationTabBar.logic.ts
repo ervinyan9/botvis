@@ -1,5 +1,12 @@
 import type { Conversation } from "@botvis/contracts";
+import {
+  isMacPlatform,
+  matchesKeybindingShortcut,
+  parseKeybindingShortcut,
+  type ShortcutEventLike,
+} from "@t3tools/shared/keybindings";
 
+import { isActiveConversationStatus } from "./botLiveStatus.logic.ts";
 import type { BotSidebarStatusKind } from "./BotvisSidebarSection.logic.ts";
 
 export interface TabStripOverflowState {
@@ -358,4 +365,49 @@ export function computeConversationMenuBadgeCount(input: {
     0,
     input.autoHiddenTabCount + (input.overflowTabCount ?? 0) + input.priorityHiddenCount,
   );
+}
+
+const CLOSE_CONVERSATION_SHORTCUT = parseKeybindingShortcut("mod+w")!;
+
+export function matchesCloseConversationShortcut(
+  event: ShortcutEventLike,
+  platform: string,
+): boolean {
+  return matchesKeybindingShortcut(event, CLOSE_CONVERSATION_SHORTCUT, platform);
+}
+
+export function closeConversationShortcutLabel(platform: string): string {
+  return isMacPlatform(platform) ? "⌘W" : "Ctrl+W";
+}
+
+export type CloseActiveConversationTabAction =
+  | { readonly kind: "close-draft" }
+  | { readonly kind: "close-conversation"; readonly conversationId: string }
+  | { readonly kind: "blocked-active" }
+  | { readonly kind: "none" };
+
+/**
+ * Resolves what pressing Cmd+W / Ctrl+W should do in the Bot conversation tab bar
+ * when neither the terminal nor the right panel consumed the shortcut.
+ */
+export function resolveCloseActiveConversationTabAction(input: {
+  readonly isDraftConversation: boolean;
+  readonly selectedConversationId: string | null;
+  readonly activeConversations: ReadonlyArray<{ readonly id: string }>;
+  readonly conversationStatusById: ReadonlyMap<string, BotSidebarStatusKind>;
+}): CloseActiveConversationTabAction {
+  if (input.isDraftConversation) {
+    return input.selectedConversationId !== null ? { kind: "close-draft" } : { kind: "none" };
+  }
+  const convId = input.selectedConversationId;
+  if (convId === null) {
+    return { kind: "none" };
+  }
+  if (!input.activeConversations.some((conv) => conv.id === convId)) {
+    return { kind: "none" };
+  }
+  if (isActiveConversationStatus(input.conversationStatusById.get(convId))) {
+    return { kind: "blocked-active" };
+  }
+  return { kind: "close-conversation", conversationId: convId };
 }
