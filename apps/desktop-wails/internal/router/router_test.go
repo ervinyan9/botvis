@@ -282,6 +282,30 @@ func TestBotsRosterAndActivity(t *testing.T) {
 	}
 }
 
+func TestDeleteSyncedBotRecordsDeletion(t *testing.T) {
+	ctx := context.Background()
+	env := setupRouterTestEnv(t)
+	for _, tc := range []struct {
+		id   string
+		tags []string
+		want bool
+	}{
+		{"synced", []string{"other", "source:tasks-bot"}, true},
+		{"manual", []string{"other"}, false},
+	} {
+		if _, err := env.svc.SaveBot(ctx, domain.BotProfile{ID: tc.id, Name: "Ops", Tags: tc.tags}); err != nil {
+			t.Fatal(err)
+		}
+		if err := env.svc.DeleteBot(ctx, tc.id); err != nil {
+			t.Fatal(err)
+		}
+		_, found, err := env.st.GetMeta(ctx, "botvis:deleted-tasks-bot:"+tc.id)
+		if err != nil || found != tc.want {
+			t.Fatalf("deletion marker for %s: found=%v err=%v", tc.id, found, err)
+		}
+	}
+}
+
 func TestPlanRouteMentionsScoringAndHierarchy(t *testing.T) {
 	ctx := context.Background()
 	env := setupRouterTestEnv(t)

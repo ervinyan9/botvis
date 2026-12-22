@@ -86,7 +86,11 @@ import {
   startBotvisScheduleRunner,
   watchBotvisRestartContinuations,
 } from "./chatBridge.ts";
-import { syncExternalBotsToBotvis } from "./tasksBotSync.ts";
+import {
+  deletedTasksBotKey,
+  syncExternalBotsToBotvis,
+  TASKS_BOT_SOURCE_TAG,
+} from "./tasksBotSync.ts";
 import { makeMemoryHistory } from "./memoryHistory.ts";
 import { NotFoundError, ValidationError } from "./errors.ts";
 import {
@@ -783,12 +787,18 @@ export class BotvisControlPlane {
     return updated;
   }
 
-  deleteBot(botId: string): { ok: true; deletedId: string } {
+  deleteBot(botId: string, reason: "user" | "sync" = "user"): { ok: true; deletedId: string } {
     if (botId === DEFAULT_BOT_ID) {
       throw new ValidationError("The default global Bot cannot be deleted");
     }
-    const deleted = this.store.deleteBot(botId);
-    if (!deleted) throw new NotFoundError(`Bot "${botId}" not found`);
+    this.store.database.transaction(() => {
+      const bot = this.store.getBot(botId);
+      if (!bot) throw new NotFoundError(`Bot "${botId}" not found`);
+      if (reason === "user" && bot.tags?.includes(TASKS_BOT_SOURCE_TAG)) {
+        this.store.setMeta(deletedTasksBotKey(botId), "1");
+      }
+      this.store.deleteBot(botId);
+    });
     this.assetMirror.removeBot(botId);
     this.publishDomainEvent("bot", botId, "bot.deleted", { botId });
     return { ok: true, deletedId: botId };

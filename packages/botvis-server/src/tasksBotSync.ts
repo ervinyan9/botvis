@@ -5,6 +5,10 @@ import { DEFAULT_BOT_ID } from "./seed.ts";
 export const TASKS_BOT_SOURCE_TAG = "source:tasks-bot";
 export const HOST_THREAD_TAG_PREFIX = "host-thread:";
 
+export function deletedTasksBotKey(botId: string): string {
+  return `botvis:deleted-tasks-bot:${botId}`;
+}
+
 function buildSyncedTags(
   existingTags: ReadonlyArray<string> | undefined,
   threadId: string,
@@ -64,6 +68,7 @@ export function syncExternalBotsToBotvis(
     activeExternalIds.add(botId);
 
     const existing = cp.store.getBot(botId);
+    if (!existing && cp.store.getMeta(deletedTasksBotKey(botId)) !== null) continue;
     const nextTags = buildSyncedTags(existing?.tags, entry.threadId);
     const nextRoleLabel = entry.role.trim() || null;
 
@@ -112,14 +117,17 @@ export function syncExternalBotsToBotvis(
       continue;
     }
 
-    cp.updateBot(botId, {
-      name: botName,
-      enabled: entry.enabled,
-      instructions: entry.instructions,
-      customRoleLabel: nextRoleLabel,
-      tags: nextTags,
+    cp.store.database.transaction(() => {
+      if (!cp.store.getBot(botId)) return;
+      cp.updateBot(botId, {
+        name: botName,
+        enabled: entry.enabled,
+        instructions: entry.instructions,
+        customRoleLabel: nextRoleLabel,
+        tags: nextTags,
+      });
+      updated += 1;
     });
-    updated += 1;
   }
 
   const existingSyncedBots = cp.store
@@ -133,7 +141,7 @@ export function syncExternalBotsToBotvis(
     for (const bot of existingSyncedBots) {
       if (activeExternalIds.has(bot.id)) continue;
       try {
-        cp.deleteBot(bot.id);
+        cp.deleteBot(bot.id, "sync");
         deleted += 1;
       } catch {
         // Ignore already-deleted bots.
