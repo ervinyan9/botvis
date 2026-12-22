@@ -363,6 +363,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
       pullRequestsSupported={pullRequestsSupported}
       issuesSupported={issuesSupported}
       onNavigateAccount={handleAccountClick}
+      onNavigateSettings={handleSettingsClick}
       onNavigateAgentSettings={handleAgentSettingsClick}
       onNavigateAssets={handleAssetsClick}
       onNavigateBotStore={handleBotStoreClick}
@@ -392,29 +393,31 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
           </SidebarMenuItem>
         ) : hasBotvisFeature ? (
           <>
-            {inlineHost && (
-              <SidebarMenuItem className="min-w-0 flex-1">
-                <SidebarHostSwitcher />
-              </SidebarMenuItem>
-            )}
-            <SidebarUtilityItem
-              icon={<SettingsIcon />}
-              label={gt("Settings")}
-              track="sidebar.settings"
-              onClick={handleSettingsClick}
-            />
             {productSurface("sidebarNotifications") === "upcomputer" ? (
               <SidebarNotifications
-                triggerKind="more"
+                triggerKind="more-actions"
                 moreMenuHeader={renderBotvisMoreMenuHeader}
               />
             ) : (
-              <SidebarUtilityItem
-                icon={<ChartNoAxesColumnIcon />}
-                label={gt("Usage")}
-                track="sidebar.usage"
-                onClick={handleUsageClick}
-              />
+              <>
+                <SidebarUtilityItem
+                  icon={<SettingsIcon />}
+                  label={gt("Settings")}
+                  track="sidebar.settings"
+                  onClick={handleSettingsClick}
+                />
+                <SidebarUtilityItem
+                  icon={<ChartNoAxesColumnIcon />}
+                  label={gt("Usage")}
+                  track="sidebar.usage"
+                  onClick={handleUsageClick}
+                />
+              </>
+            )}
+            {inlineHost && (
+              <SidebarMenuItem className="shrink-0">
+                <SidebarHostSwitcher inlineCompact />
+              </SidebarMenuItem>
             )}
           </>
         ) : (

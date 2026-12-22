@@ -123,6 +123,40 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
     jsonResponse({ templates: cp.listBotTemplates() }),
   ),
 
+  defineBotvisRoute(
+    "bots.templates.dependencies.check",
+    "POST",
+    BOTVIS_HTTP_ROUTES.botTemplateDependenciesCheck,
+    async ({ cp, params }) =>
+      jsonResponse(await cp.checkBotTemplateDependencies(params.templateId ?? "")),
+  ),
+
+  defineBotvisRoute(
+    "bots.templates.dependencies.install",
+    "POST",
+    BOTVIS_HTTP_ROUTES.botTemplateDependencyInstall,
+    async ({ cp, params }) =>
+      jsonResponse(
+        await cp.installBotTemplateDependency(params.templateId ?? "", params.dependencyId ?? ""),
+      ),
+  ),
+
+  defineBotvisRoute(
+    "bots.templates.install",
+    "POST",
+    BOTVIS_HTTP_ROUTES.botTemplateInstall,
+    (ctx) => {
+      const body = ctx.readBody<{ locale?: "zh" | "en"; reuseExisting?: boolean }>();
+      return jsonResponse(
+        ctx.cp.installBotTemplate(ctx.params.templateId ?? "", {
+          locale: body.locale,
+          reuseExisting: body.reuseExisting,
+        }),
+        201,
+      );
+    },
+  ),
+
   defineHttpRouteContribution({
     id: "bots.create",
     ownerId: BOTVIS_EXTENSION_OWNER_ID,

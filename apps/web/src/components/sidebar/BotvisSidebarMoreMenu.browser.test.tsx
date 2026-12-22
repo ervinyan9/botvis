@@ -42,6 +42,7 @@ it("renders signed-in account summary and dispatches secondary menu navigation",
 
   const close = vi.fn();
   const onNavigateAccount = vi.fn();
+  const onNavigateSettings = vi.fn();
   const onNavigateAgentSettings = vi.fn();
   const onNavigateAssets = vi.fn();
   const onNavigateBotStore = vi.fn();
@@ -53,6 +54,7 @@ it("renders signed-in account summary and dispatches secondary menu navigation",
       pullRequestsSupported={false}
       issuesSupported={false}
       onNavigateAccount={onNavigateAccount}
+      onNavigateSettings={onNavigateSettings}
       onNavigateAgentSettings={onNavigateAgentSettings}
       onNavigateAssets={onNavigateAssets}
       onNavigateBotStore={onNavigateBotStore}
@@ -77,6 +79,9 @@ it("renders signed-in account summary and dispatches secondary menu navigation",
 
   await userEvent.click(screen.getByText("Bot Store"));
   expect(onNavigateBotStore).toHaveBeenCalledTimes(1);
+
+  await userEvent.click(screen.getByText("Settings"));
+  expect(onNavigateSettings).toHaveBeenCalledTimes(1);
 
   await userEvent.click(screen.getByText("YangKui"));
   expect(onNavigateAccount).toHaveBeenCalledTimes(1);

@@ -89,15 +89,23 @@ it.each(STATES.map((state) => [state.name, state] as const))(
         }
         expect(views.closest('[data-sidebar="menu"]')).toBe(row.nextElementSibling);
       }
-      // The Back button is the row's one labelled button; everything else is an icon.
+      // On utility pages Back is the labelled button; otherwise More actions is the
+      // primary labelled button (clipped to icon-only via CSS in compact mode) ahead of host switcher.
       const buttons = [...row.querySelectorAll('[data-sidebar="menu-button"]')];
       expect(row.querySelectorAll(':scope > [data-sidebar="menu-item"]')).toHaveLength(
         buttons.length + (host ? 1 : 0),
       );
       const labelled = buttons.filter((button) => button.getAttribute("data-size") !== "icon");
       expect(labelled.map((button) => button.textContent)).toEqual(
-        state.options.pathname ? ["Back"] : [],
+        state.options.pathname ? ["Back"] : ["More actions"],
       );
+      if (host && !state.options.pathname) {
+        const moreBtn = row.querySelector("[data-sidebar-more-actions]");
+        expect(moreBtn).not.toBeNull();
+        expect(
+          Boolean(moreBtn!.compareDocumentPosition(host) & Node.DOCUMENT_POSITION_FOLLOWING),
+        ).toBe(true);
+      }
       const rowText = buttons.reduce(
         (text, button) => text.replace(button.textContent ?? "", ""),
         (row.textContent ?? "").replace(host?.textContent ?? "", ""),

@@ -216,17 +216,113 @@ export interface BotProfile {
   updatedAt?: string | undefined;
 }
 
+export type BotTemplateKind = "bot" | "cluster";
+
+export interface BotTemplateDemoChapter {
+  timeLabel: string;
+  title: string;
+  description: string;
+  capability?: BotvisCapabilityCode | undefined;
+}
+
+export interface BotTemplateDemoVideo {
+  url?: string | null | undefined;
+  posterUrl?: string | null | undefined;
+  durationSec?: number | undefined;
+  title?: string | undefined;
+  summary?: string | undefined;
+  chapters?: BotTemplateDemoChapter[] | undefined;
+}
+
+export interface BotTemplateClusterMember {
+  templateId: string;
+  name: string;
+  roleLabel: string;
+  avatar: string;
+  responsibility: string;
+  order: number;
+  handoffTo?: string | undefined;
+  linkedCapabilities?: BotvisCapabilityCode[] | undefined;
+}
+
+export type BotTemplateDependencyKind = "binary" | "python_package" | "npm_package";
+export type BotTemplateDependencyInstallMethod = "brew" | "pip" | "npm" | "manual";
+
+export interface BotTemplateDependency {
+  id: string;
+  name: string;
+  kind: BotTemplateDependencyKind;
+  required: boolean;
+  description: string;
+  checkBinary?: string | undefined;
+  checkArgs?: string[] | undefined;
+  installMethod?: BotTemplateDependencyInstallMethod | undefined;
+  installPackage?: string | undefined;
+  installCommandPreview?: string | undefined;
+  docsUrl?: string | undefined;
+}
+
+export interface BotTemplateDependencyCheckItem {
+  dependencyId: string;
+  name: string;
+  kind: BotTemplateDependencyKind;
+  required: boolean;
+  description: string;
+  status: "installed" | "missing" | "error";
+  detectedVersion: string | null;
+  detectedPath: string | null;
+  installable: boolean;
+  installMethod: BotTemplateDependencyInstallMethod;
+  installCommandPreview: string | null;
+  docsUrl: string | null;
+  message: string | null;
+  checkedAt: string;
+}
+
+export interface BotTemplateDependencyCheckResult {
+  templateId: string;
+  allRequiredSatisfied: boolean;
+  checkedAt: string;
+  items: BotTemplateDependencyCheckItem[];
+}
+
+export interface BotTemplateDependencyInstallResult {
+  templateId: string;
+  dependencyId: string;
+  ok: boolean;
+  status: "installed" | "missing" | "error";
+  detectedVersion: string | null;
+  detectedPath: string | null;
+  command: string | null;
+  logs: string;
+  error: string | null;
+  checkedAt: string;
+}
+
+export interface BotTemplateInstallResult {
+  templateId: string;
+  kind: BotTemplateKind;
+  bots: BotProfile[];
+  primaryBotId: string;
+}
+
 export interface BotTemplate {
   id: string;
+  kind?: BotTemplateKind | undefined;
   name: string;
   customRoleLabel: string;
   avatar: string;
   description: string;
+  overview?: string | undefined;
+  highlights?: string[] | undefined;
   instructions: string;
   chatIntro?: string | undefined;
   starterPrompts?: BotStarterPrompt[] | undefined;
   category?: "general" | "engineering" | "ecommerce" | "media" | undefined;
   linkedCapabilities?: BotvisCapabilityCode[] | undefined;
+  demoVideo?: BotTemplateDemoVideo | undefined;
+  clusterMembers?: BotTemplateClusterMember[] | undefined;
+  dependencies?: BotTemplateDependency[] | undefined;
   projectScope: BotProjectScope;
   defaultProvider: string;
   defaultModel: string;

@@ -41,7 +41,284 @@ export const DEFAULT_PERSONAL_BOT: BotProfile = {
  */
 export const BOT_TEMPLATES: ReadonlyArray<BotTemplate> = [
   {
+    id: "cluster-ecom-fullchain",
+    kind: "cluster",
+    name: "国内电商全链路爆款集群",
+    customRoleLabel: "电商协同集群",
+    avatar: "sparkles",
+    category: "ecommerce",
+    linkedCapabilities: [
+      "image.generate",
+      "model.standard",
+      "video.parse",
+      "audio.vocal_separate",
+      "video.generate",
+    ],
+    description:
+      "一键部署 3 个专职电商 Bot 协同集群：视觉主图出图 → 高转化详情文案 → 抖音/短视频音视频加工，所有产物经由资产中心自动接力。",
+    overview:
+      "面向淘宝/天猫/抖音/小红书电商团队的开箱即用多 Bot 协同集群。启用后将一次性创建「商品视觉出图 Bot」「电商卖点与详情文案 Bot」「带货音视频加工 Bot」，三者共享资产中心血缘链路：先产出高点击场景主图，再自动沉淀详情页分屏文案，最后将定稿主图与口播素材一键接力成带货短视频。",
+    highlights: [
+      "一次部署 3 个专职角色，自动打通资产中心跨 Bot 接力与血缘追踪",
+      "全链路原生联动 Botvis 官方积分网关（也支持按能力切换自定义 BYOK Key）",
+      "支持本机 ffmpeg / yt-dlp 依赖实时检测与在线一键安装",
+      "所有主图、详情文案、人声轨与短视频自动归集、并排对比与一键打包下载",
+    ],
+    demoVideo: {
+      url: null,
+      posterUrl: null,
+      durationSec: 112,
+      title: "3 分钟跑通新品从白底图到带货短视频全流程",
+      summary:
+        "完整演示商品视觉出图 Bot 生成 3 张高点击主图 → 资产中心定稿接力 → 卖点文案 Bot 输出 8 屏详情文案 → 音视频加工 Bot 拆解抖音爆款并生成 1080p 带货短视频。",
+      chapters: [
+        {
+          timeLabel: "00:00",
+          title: "① 商品主图与详情首屏出图",
+          description: "上传白底图或卖点，批量生成 1:1 场景主图与竖版首屏海报并自动入库资产中心。",
+          capability: "image.generate",
+        },
+        {
+          timeLabel: "00:36",
+          title: "② 高转化卖点与详情页分屏文案",
+          description:
+            "结合商品参数自动提炼 FABE 卖点矩阵、多平台 SEO 标题与 8 屏详情页结构化文案。",
+          capability: "model.standard",
+        },
+        {
+          timeLabel: "01:08",
+          title: "③ 爆款拆解、人声分离与短视频生成",
+          description:
+            "解析对标抖音爆款提取钩子，对口播素材执行人声分离，并基于定稿主图直出 1080p 带货视频。",
+          capability: "video.generate",
+        },
+      ],
+    },
+    clusterMembers: [
+      {
+        templateId: "tpl-ecom-visual",
+        name: "商品视觉出图 Bot",
+        roleLabel: "电商视觉",
+        avatar: "image",
+        order: 1,
+        responsibility: "生成商品主图、白底转高端场景图、SKU 氛围图与详情页首屏视觉",
+        handoffTo:
+          "商品主图定稿后经资产中心接力给「电商卖点与详情文案 Bot」与「带货音视频加工 Bot」",
+        linkedCapabilities: ["image.generate"],
+      },
+      {
+        templateId: "tpl-ecom-copy",
+        name: "电商卖点与详情文案 Bot",
+        roleLabel: "电商文案",
+        avatar: "file-text",
+        order: 2,
+        responsibility: "输出淘宝/天猫/抖音/小红书 SEO 标题、FABE 卖点矩阵、8 屏详情文案与种草脚本",
+        handoffTo: "口播脚本与核心卖点交接给「带货音视频加工 Bot」配音与分镜制作",
+        linkedCapabilities: ["model.standard"],
+      },
+      {
+        templateId: "tpl-ecom-media",
+        name: "带货音视频加工 Bot",
+        roleLabel: "带货音视频",
+        avatar: "video",
+        order: 3,
+        responsibility: "解析抖音/YouTube 爆款结构、执行人声/伴奏分离并生成 1080p 带货短视频",
+        linkedCapabilities: ["video.parse", "audio.vocal_separate", "video.generate"],
+      },
+    ],
+    dependencies: [
+      {
+        id: "dep-ffmpeg",
+        name: "FFmpeg",
+        kind: "binary",
+        required: true,
+        description: "用于本地视频转码、首帧抽帧、音视频合成与剪辑后处理",
+        checkBinary: "ffmpeg",
+        checkArgs: ["-version"],
+        installMethod: "brew",
+        installPackage: "ffmpeg",
+        installCommandPreview: "brew install ffmpeg",
+        docsUrl: "https://ffmpeg.org/download.html",
+      },
+      {
+        id: "dep-yt-dlp",
+        name: "yt-dlp",
+        kind: "binary",
+        required: false,
+        description: "可选本机增强：用于离线下载与本地字幕提取（在线解析默认走官方能力网关）",
+        checkBinary: "yt-dlp",
+        checkArgs: ["--version"],
+        installMethod: "brew",
+        installPackage: "yt-dlp",
+        installCommandPreview: "brew install yt-dlp",
+        docsUrl: "https://github.com/yt-dlp/yt-dlp",
+      },
+      {
+        id: "dep-python3",
+        name: "Python 3",
+        kind: "binary",
+        required: false,
+        description: "用于扩展本地图片批量裁切、水印与脚本化后处理任务",
+        checkBinary: "python3",
+        checkArgs: ["--version"],
+        installMethod: "brew",
+        installPackage: "python",
+        installCommandPreview: "brew install python",
+        docsUrl: "https://www.python.org/downloads/",
+      },
+    ],
+    chatIntro:
+      "国内电商全链路集群已就绪！先发我商品卖点或参考图，我们将按「视觉出图 → 卖点详情文案 → 带货短视频」协同交付。",
+    starterPrompts: [
+      {
+        label: "新品上架全套素材",
+        prompt:
+          "新品「316 不锈钢轻量便携保温杯（129元）」准备上线淘宝与抖音，请协同产出：3 张高点击场景主图 + 8 屏详情页文案 + 1 条 15 秒带货短视频方案。",
+      },
+      {
+        label: "对标爆款二创全案",
+        prompt:
+          "分析竞品爆款卖点并重构视觉主图与带货口播脚本，产出可直接投放的图文与短视频素材包。",
+      },
+    ],
+    instructions:
+      "你是国内电商全链路爆款集群总协调官，负责统筹「商品视觉出图 Bot」「电商卖点与详情文案 Bot」「带货音视频加工 Bot」三方协作，并通过资产中心串联主图、文案与视频资产血缘。",
+    projectScope: { mode: "all" },
+    defaultProvider: "claude",
+    defaultModel: "claude-sonnet-4-5",
+    permissionMode: "full",
+    memoryPolicy: { ...DEFAULT_MEMORY_POLICY },
+    toolWhitelist: [...BOT_TOOL_NAMES],
+    suggestedTags: ["cluster", "ecommerce", "visual", "copywriting", "video"],
+  },
+  {
+    id: "cluster-fullstack-delivery",
+    kind: "cluster",
+    name: "全栈研发与发布集群",
+    customRoleLabel: "研发协同集群",
+    avatar: "rocket",
+    category: "engineering",
+    linkedCapabilities: ["model.standard"],
+    description:
+      "组合前端维护、发布运维与只读质量审计 3 个专职研发 Bot，覆盖从页面迭代、自动化测试到安全发布审批的完整工程闭环。",
+    overview:
+      "适合个人开发者与小型产研团队的多 Bot 工程协作集群。前端站点 Bot 负责 Web/Next.js/Astro 迭代，健康巡检 Bot 负责只读审查与回归验证，发布与运维 Bot 负责 CI/CD 镜像构建与审批门禁发布。",
+    highlights: [
+      "职责物理隔离：开发、只读审计、发布审批分角色执行，降低误操作风险",
+      "支持跨多仓库并行巡检与任务派发，结果自动沉淀到知识本体与记忆",
+      "实时检测本机 Git / Node.js / Docker 工程环境依赖",
+    ],
+    demoVideo: {
+      url: null,
+      posterUrl: null,
+      durationSec: 95,
+      title: "多仓库研发、只读审计与带审批门禁发布演示",
+      summary:
+        "展示前端站点 Bot 完成 UI 改动后，自动交由健康巡检 Bot 做只读回归验收，最终由发布运维 Bot 发起人工审批确认并推送构建。",
+      chapters: [
+        {
+          timeLabel: "00:00",
+          title: "① 前端站点开发与 UI 回归",
+          description: "在独立 worktree 中完成前端功能开发并运行本地类型检查与单测。",
+          capability: "model.standard",
+        },
+        {
+          timeLabel: "00:35",
+          title: "② 只读代码审计与风险扫描",
+          description: "由只读巡检 Bot 独立审阅 diff、依赖变动与边界回归风险。",
+        },
+        {
+          timeLabel: "01:05",
+          title: "③ CI/CD 发布与人工审批门禁",
+          description: "发布运维 Bot 汇总变更清单，经用户确认后执行构建与线上健康检查。",
+        },
+      ],
+    },
+    clusterMembers: [
+      {
+        templateId: "tpl-web-fleet",
+        name: "前端站点 Bot",
+        roleLabel: "前端维护",
+        avatar: "globe",
+        order: 1,
+        responsibility: "负责 Next.js / Vite / Astro / React 页面开发、性能与 SEO 优化",
+        handoffTo: "提交变更后移交「代码与健康巡检 Bot」进行只读审查",
+        linkedCapabilities: ["model.standard"],
+      },
+      {
+        templateId: "tpl-readonly-auditor",
+        name: "代码与健康巡检 Bot",
+        roleLabel: "只读审计",
+        avatar: "shield-check",
+        order: 2,
+        responsibility: "只读审查代码 diff、测试覆盖率与定时健康检查，不直接修改业务代码",
+        handoffTo: "巡检通过后交由「发布与运维 Bot」进入构建发布",
+        linkedCapabilities: ["model.standard"],
+      },
+      {
+        templateId: "tpl-release-infra",
+        name: "发布与运维 Bot",
+        roleLabel: "发布运维",
+        avatar: "rocket",
+        order: 3,
+        responsibility: "负责 CI/CD 流水线、容器镜像与生产部署门禁审批",
+        linkedCapabilities: ["model.standard"],
+      },
+    ],
+    dependencies: [
+      {
+        id: "dep-git",
+        name: "Git",
+        kind: "binary",
+        required: true,
+        description: "用于 worktree 隔离开发、分支管理与代码变更审查",
+        checkBinary: "git",
+        checkArgs: ["--version"],
+        installMethod: "brew",
+        installPackage: "git",
+        installCommandPreview: "brew install git",
+        docsUrl: "https://git-scm.com/downloads",
+      },
+      {
+        id: "dep-node",
+        name: "Node.js",
+        kind: "binary",
+        required: true,
+        description: "用于运行前端构建、单测、类型检查与本地开发预览",
+        checkBinary: "node",
+        checkArgs: ["--version"],
+        installMethod: "brew",
+        installPackage: "node",
+        installCommandPreview: "brew install node",
+        docsUrl: "https://nodejs.org/",
+      },
+      {
+        id: "dep-docker",
+        name: "Docker CLI",
+        kind: "binary",
+        required: false,
+        description: "用于本地容器镜像构建与发布前集成环境验证",
+        checkBinary: "docker",
+        checkArgs: ["--version"],
+        installMethod: "brew",
+        installPackage: "docker",
+        installCommandPreview: "brew install docker",
+        docsUrl: "https://www.docker.com/",
+      },
+    ],
+    instructions:
+      "协调前端站点 Bot、代码与健康巡检 Bot 与发布与运维 Bot 完成高质量全栈迭代与审批发布。",
+    projectScope: { mode: "all" },
+    defaultProvider: "claude",
+    defaultModel: "claude-sonnet-4-5",
+    permissionMode: "full",
+    memoryPolicy: { ...DEFAULT_MEMORY_POLICY },
+    toolWhitelist: [...BOT_TOOL_NAMES],
+    suggestedTags: ["cluster", "engineering", "release", "qa"],
+  },
+  {
     id: "tpl-ecom-visual",
+    kind: "bot",
     name: "商品视觉出图 Bot",
     customRoleLabel: "电商视觉",
     avatar: "image",
@@ -49,6 +326,48 @@ export const BOT_TEMPLATES: ReadonlyArray<BotTemplate> = [
     linkedCapabilities: ["image.generate"],
     description:
       "国内电商商品主图、白底图转高端场景图、SKU 多角度氛围图与详情页首屏视觉一键生成，产物自动归集到资产中心。",
+    overview:
+      "专为国内电商视觉设计的出图 Bot。内置淘宝/天猫/抖音/小红书高点击构图规范，自动调用 `botvis_generate_image` 生图并沉淀至资产中心，支持 2 图并排对比、标星定稿以及一键接力到短视频 Bot。",
+    highlights: [
+      "原生调用官方积分生图或自定义 BYOK 生图接口，开箱即用无需写复杂提示词",
+      "出图自动归集至资产中心，支持灯箱放大、并排对比与批量打包下载",
+      "支持从资产中心一键定位原对话继续局部精修",
+    ],
+    demoVideo: {
+      url: null,
+      posterUrl: null,
+      durationSec: 54,
+      title: "商品白底图一键生成 3 套高点击场景主图",
+      summary: "演示输入商品卖点 → 自动出图 → 资产中心并排对比定稿的完整流程。",
+      chapters: [
+        {
+          timeLabel: "00:00",
+          title: "输入商品卖点与目标风格",
+          description: "选择开箱即用模板或粘贴商品信息，自动补全电商构图与光影参数。",
+          capability: "image.generate",
+        },
+        {
+          timeLabel: "00:24",
+          title: "资产中心并排对比与标星定稿",
+          description: "在资产中心并排检视多版主图，标记定稿并一键接力给短视频 Bot。",
+        },
+      ],
+    },
+    dependencies: [
+      {
+        id: "dep-python3",
+        name: "Python 3",
+        kind: "binary",
+        required: false,
+        description: "可选：用于本地批量裁切、白底抠图或尺寸规格转换脚本",
+        checkBinary: "python3",
+        checkArgs: ["--version"],
+        installMethod: "brew",
+        installPackage: "python",
+        installCommandPreview: "brew install python",
+        docsUrl: "https://www.python.org/downloads/",
+      },
+    ],
     chatIntro:
       "发我商品图、卖点或类目需求，我会直接调用内置生图能力出图，并自动归集到资产中心供你并排对比、定稿或接力给带货短视频 Bot。",
     starterPrompts: [
@@ -80,6 +399,7 @@ export const BOT_TEMPLATES: ReadonlyArray<BotTemplate> = [
   },
   {
     id: "tpl-ecom-copy",
+    kind: "bot",
     name: "电商卖点与详情文案 Bot",
     customRoleLabel: "电商文案",
     avatar: "file-text",
@@ -87,6 +407,34 @@ export const BOT_TEMPLATES: ReadonlyArray<BotTemplate> = [
     linkedCapabilities: ["model.standard"],
     description:
       "专攻淘宝/天猫/抖音/小红书高转化卖点提炼、SEO 标题、详情页分屏文案与种草话术，自动沉淀结构化文案资产。",
+    overview:
+      "专注国内主流电商与内容平台的高转化文案引擎，自动遵守广告法合规底线，输出标准 Markdown 结构化详情页分屏方案、多平台 SEO 标题与口播话术，并自动登记为可复用的文本资产。",
+    highlights: [
+      "覆盖淘宝/天猫 SEO 标题、8 屏详情页文案、抖音口播与小红书种草正文",
+      "结构化 Markdown 产物自动归档至资产中心，支持在线预览与一键接力",
+      "零本地重型依赖，开箱即用",
+    ],
+    demoVideo: {
+      url: null,
+      posterUrl: null,
+      durationSec: 42,
+      title: "1 分钟生成 8 屏高转化详情页与多平台标题矩阵",
+      summary: "演示输入商品参数与价位段 → 自动拆解痛点、FABE 卖点与全套分屏文案。",
+      chapters: [
+        {
+          timeLabel: "00:00",
+          title: "提炼核心卖点与差异化钩子",
+          description: "针对目标人群与价格带提炼直击痛点的首屏主副标题。",
+          capability: "model.standard",
+        },
+        {
+          timeLabel: "00:22",
+          title: "输出结构化分屏详情并入库资产中心",
+          description: "自动沉淀 Markdown 文档资产，方便同步视觉团队或接力给视频 Bot。",
+        },
+      ],
+    },
+    dependencies: [],
     chatIntro:
       "告诉我你的商品参数、目标人群、价格带或竞品链接，我来帮你拆解核心痛点、FABE 卖点矩阵与整套高转化详情页文案，并自动存入资产中心。",
     starterPrompts: [
@@ -118,6 +466,7 @@ export const BOT_TEMPLATES: ReadonlyArray<BotTemplate> = [
   },
   {
     id: "tpl-ecom-media",
+    kind: "bot",
     name: "带货音视频加工 Bot",
     customRoleLabel: "带货音视频",
     avatar: "video",
@@ -125,6 +474,68 @@ export const BOT_TEMPLATES: ReadonlyArray<BotTemplate> = [
     linkedCapabilities: ["video.parse", "audio.vocal_separate", "video.generate"],
     description:
       "联动抖音/YouTube 爆款视频解析、人声/伴奏分离与带货短视频生成，承接视觉主图一键接力制作短视频素材。",
+    overview:
+      "打通爆款视频拆解、干声/伴奏分离与 AI 短视频生成的全能带货音视频工坊。既可直接调用 Botvis 官方能力网关完成云端解析与生视频，也可配合本机 FFmpeg / yt-dlp 进行本地音视频合成与批量剪辑。",
+    highlights: [
+      "内置抖音/YouTube 爆款链接解析，自动提取前 3 秒钩子与逐字稿",
+      "一键人声/伴奏分离，分别输出纯净人声轨与 BGM 伴奏轨",
+      "承接资产中心商品主图生成 1080p 带货视频，完整保留父子资产血缘",
+    ],
+    demoVideo: {
+      url: null,
+      posterUrl: null,
+      durationSec: 68,
+      title: "抖音爆款拆解 + 人声分离 + 主图生成带货短视频",
+      summary: "完整演示三大内置音视频工具的联动调用与资产中心在线播放/下载。",
+      chapters: [
+        {
+          timeLabel: "00:00",
+          title: "抖音/YouTube 爆款链接拆解",
+          description: "调用 `botvis_parse_video` 提取视频结构、口播文案与镜头节奏。",
+          capability: "video.parse",
+        },
+        {
+          timeLabel: "00:22",
+          title: "一键人声与背景音乐分离",
+          description: "调用 `botvis_vocal_separate` 分离干声与伴奏，便于重新配音混音。",
+          capability: "audio.vocal_separate",
+        },
+        {
+          timeLabel: "00:44",
+          title: "商品主图直出 1080p 带货短视频",
+          description: "调用 `botvis_generate_video` 生成环绕展示视频并自动归集播放。",
+          capability: "video.generate",
+        },
+      ],
+    },
+    dependencies: [
+      {
+        id: "dep-ffmpeg",
+        name: "FFmpeg",
+        kind: "binary",
+        required: true,
+        description: "用于本地音视频封装、裁剪、音轨混音与字幕烧录",
+        checkBinary: "ffmpeg",
+        checkArgs: ["-version"],
+        installMethod: "brew",
+        installPackage: "ffmpeg",
+        installCommandPreview: "brew install ffmpeg",
+        docsUrl: "https://ffmpeg.org/download.html",
+      },
+      {
+        id: "dep-yt-dlp",
+        name: "yt-dlp",
+        kind: "binary",
+        required: false,
+        description: "用于本机下载公开视频与多语言字幕文件作为二创素材",
+        checkBinary: "yt-dlp",
+        checkArgs: ["--version"],
+        installMethod: "brew",
+        installPackage: "yt-dlp",
+        installCommandPreview: "brew install yt-dlp",
+        docsUrl: "https://github.com/yt-dlp/yt-dlp",
+      },
+    ],
     chatIntro:
       "贴一条抖音/YouTube 爆款链接给我拆解结构，发音频让我做人声/伴奏分离，或直接让我基于商品主图生成带货短视频素材，成品全部自动入库资产中心。",
     starterPrompts: [
@@ -156,11 +567,32 @@ export const BOT_TEMPLATES: ReadonlyArray<BotTemplate> = [
   },
   {
     id: "tpl-general-assistant",
+    kind: "bot",
     name: "Personal Dev Bot",
     customRoleLabel: "Generalist",
     avatar: "sparkles",
+    category: "general",
+    linkedCapabilities: ["model.standard"],
     description:
       "Flexible personal coding and project operations Bot covering all confirmed projects.",
+    overview:
+      "覆盖全部已确认项目的通用个人研发与任务协同 Bot。支持跨项目讨论架构、自动沉淀 5 层记忆与本体关系、配置定时巡检与拆解任务派发。",
+    highlights: ["跨全部托管项目协同检索与派发任务", "支持 5 层记忆沉淀、定时巡检与多会话并行执行"],
+    dependencies: [
+      {
+        id: "dep-git",
+        name: "Git",
+        kind: "binary",
+        required: true,
+        description: "用于代码仓库状态检查、分支切换与 worktree 隔离执行",
+        checkBinary: "git",
+        checkArgs: ["--version"],
+        installMethod: "brew",
+        installPackage: "git",
+        installCommandPreview: "brew install git",
+        docsUrl: "https://git-scm.com/downloads",
+      },
+    ],
     instructions:
       "Help discuss architecture, manage memories and schedules directly, and dispatch focused executors to managed projects when execution is requested.",
     projectScope: { mode: "all" },
@@ -173,11 +605,48 @@ export const BOT_TEMPLATES: ReadonlyArray<BotTemplate> = [
   },
   {
     id: "tpl-web-fleet",
+    kind: "bot",
     name: "Web Fleet Bot",
     customRoleLabel: "Web Maintainer",
     avatar: "globe",
+    category: "engineering",
+    linkedCapabilities: ["model.standard"],
     description:
       "Maintains websites and frontend apps (Next.js, Vite, Astro, React) across your portfolio.",
+    overview:
+      "专注前端与应用站点（Next.js、Vite、Astro、React）的质量维护、响应式布局优化、技术 SEO 体检与 UI 视觉回归校验。",
+    highlights: [
+      "自动筛选前端技术栈项目，专注组件、性能与 SEO 优化",
+      "支持本机 Node.js 构建验证与浏览器截图验收",
+    ],
+    dependencies: [
+      {
+        id: "dep-node",
+        name: "Node.js",
+        kind: "binary",
+        required: true,
+        description: "运行前端依赖安装、构建、Lint 与浏览器测试",
+        checkBinary: "node",
+        checkArgs: ["--version"],
+        installMethod: "brew",
+        installPackage: "node",
+        installCommandPreview: "brew install node",
+        docsUrl: "https://nodejs.org/",
+      },
+      {
+        id: "dep-git",
+        name: "Git",
+        kind: "binary",
+        required: true,
+        description: "管理代码分支与独立 worktree 修改",
+        checkBinary: "git",
+        checkArgs: ["--version"],
+        installMethod: "brew",
+        installPackage: "git",
+        installCommandPreview: "brew install git",
+        docsUrl: "https://git-scm.com/downloads",
+      },
+    ],
     instructions:
       "Focus on web frontend quality, SEO, performance, responsive layouts, and UI regression checks across managed web repositories.",
     projectScope: { mode: "filter", tags: ["web", "nextjs", "vite", "astro"] },
@@ -190,11 +659,48 @@ export const BOT_TEMPLATES: ReadonlyArray<BotTemplate> = [
   },
   {
     id: "tpl-release-infra",
+    kind: "bot",
     name: "Release & Infra Bot",
     customRoleLabel: "Release Ops",
     avatar: "rocket",
+    category: "engineering",
+    linkedCapabilities: ["model.standard"],
     description:
       "Oversees CI/CD, container registries, deployments, and server infrastructure with approval gates.",
+    overview:
+      "面向 CI/CD 流水线、镜像仓库与服务器运维的专职发布 Bot，严守生产环境安全规范，在执行线上部署或破坏性变更前强制人工审批确认。",
+    highlights: [
+      "严格区分构建与生产宿主机，变更前生成发布清单并等待审批",
+      "支持定时健康巡检与异常告警上报收件箱",
+    ],
+    dependencies: [
+      {
+        id: "dep-git",
+        name: "Git",
+        kind: "binary",
+        required: true,
+        description: "检查发布标签、提交历史与变更对比",
+        checkBinary: "git",
+        checkArgs: ["--version"],
+        installMethod: "brew",
+        installPackage: "git",
+        installCommandPreview: "brew install git",
+        docsUrl: "https://git-scm.com/downloads",
+      },
+      {
+        id: "dep-docker",
+        name: "Docker CLI",
+        kind: "binary",
+        required: false,
+        description: "用于容器镜像构建与本地发布前验证",
+        checkBinary: "docker",
+        checkArgs: ["--version"],
+        installMethod: "brew",
+        installPackage: "docker",
+        installCommandPreview: "brew install docker",
+        docsUrl: "https://www.docker.com/",
+      },
+    ],
     instructions:
       "Never build production images directly on production hosts. Always require explicit approval before production deploys or destructive resource changes.",
     projectScope: { mode: "filter", tags: ["infra", "deployable", "docker", "kubernetes"] },
@@ -207,11 +713,35 @@ export const BOT_TEMPLATES: ReadonlyArray<BotTemplate> = [
   },
   {
     id: "tpl-readonly-auditor",
+    kind: "bot",
     name: "Health & QA Auditor",
     customRoleLabel: "Read-only Auditor",
     avatar: "shield-check",
+    category: "engineering",
+    linkedCapabilities: ["model.standard"],
     description:
       "Read-only code review, health monitoring, and scheduled verification across all projects.",
+    overview:
+      "严格只读模式的代码审查与仓库健康巡检专家，不会直接修改任何业务代码，专注发现潜在缺陷、测试盲区与配置漂移并输出可执行的修复建议。",
+    highlights: [
+      "最小权限工具白名单：仅允许只读巡检、状态查询与缺陷报告",
+      "适合挂载定时任务每日自动巡检全仓库健康状态",
+    ],
+    dependencies: [
+      {
+        id: "dep-git",
+        name: "Git",
+        kind: "binary",
+        required: true,
+        description: "用于读取提交 diff 与仓库状态快照",
+        checkBinary: "git",
+        checkArgs: ["--version"],
+        installMethod: "brew",
+        installPackage: "git",
+        installCommandPreview: "brew install git",
+        docsUrl: "https://git-scm.com/downloads",
+      },
+    ],
     instructions:
       "Inspect repository health, tests, and diffs without mutating code. Report actionable defects concisely.",
     projectScope: { mode: "all" },

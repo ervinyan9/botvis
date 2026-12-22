@@ -43,6 +43,9 @@ import type {
   BotSkill,
   BotStarterPrompt,
   BotTemplate,
+  BotTemplateDependencyCheckResult,
+  BotTemplateDependencyInstallResult,
+  BotTemplateInstallResult,
   ConflictResolutionChoice,
   ContextConflict,
   Conversation,
@@ -1309,6 +1312,35 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
     async listBotTemplates(): Promise<BotTemplate[]> {
       const raw = await request<unknown>(BOTVIS_HTTP_ROUTES.botTemplates);
       return unwrapArray<BotTemplate>(raw, "templates");
+    },
+
+    async checkBotTemplateDependencies(
+      templateId: string,
+    ): Promise<BotTemplateDependencyCheckResult> {
+      return request<BotTemplateDependencyCheckResult>(
+        fillRoute(BOTVIS_HTTP_ROUTES.botTemplateDependenciesCheck, { templateId }),
+        { method: "POST", body: {} },
+      );
+    },
+
+    async installBotTemplateDependency(
+      templateId: string,
+      dependencyId: string,
+    ): Promise<BotTemplateDependencyInstallResult> {
+      return request<BotTemplateDependencyInstallResult>(
+        fillRoute(BOTVIS_HTTP_ROUTES.botTemplateDependencyInstall, { templateId, dependencyId }),
+        { method: "POST", body: {} },
+      );
+    },
+
+    async installBotTemplate(
+      templateId: string,
+      input?: { readonly locale?: "zh" | "en"; readonly reuseExisting?: boolean },
+    ): Promise<BotTemplateInstallResult> {
+      return request<BotTemplateInstallResult>(
+        fillRoute(BOTVIS_HTTP_ROUTES.botTemplateInstall, { templateId }),
+        { method: "POST", body: input ?? {} },
+      );
     },
 
     async createBot(input: BotUpsertInput, idempotencyKey?: string): Promise<BotRosterItem> {

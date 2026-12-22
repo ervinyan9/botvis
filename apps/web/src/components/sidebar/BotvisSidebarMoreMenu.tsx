@@ -8,6 +8,7 @@ import {
   KeyRoundIcon,
   LogInIcon,
   NetworkIcon,
+  SettingsIcon,
   SlidersHorizontalIcon,
   StoreIcon,
   UserRoundIcon,
@@ -43,6 +44,7 @@ export interface BotvisSidebarMoreMenuProps {
   readonly pullRequestsSupported: boolean;
   readonly issuesSupported: boolean;
   readonly onNavigateAccount: () => void;
+  readonly onNavigateSettings: () => void;
   readonly onNavigateAgentSettings: () => void;
   readonly onNavigateAssets: () => void;
   readonly onNavigateBotStore: () => void;
@@ -59,6 +61,7 @@ export function BotvisSidebarMoreMenu({
   pullRequestsSupported,
   issuesSupported,
   onNavigateAccount,
+  onNavigateSettings,
   onNavigateAgentSettings,
   onNavigateAssets,
   onNavigateBotStore,
@@ -253,6 +256,20 @@ export function BotvisSidebarMoreMenu({
 
       {/* 3. Secondary Tools List */}
       <div className="flex flex-col gap-0.5">
+        <button
+          type="button"
+          data-track="sidebar.more.settings"
+          onClick={() => {
+            close();
+            onNavigateSettings();
+          }}
+          className="flex h-7.5 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs font-medium text-foreground transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <SettingsIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+          <span className="truncate">
+            <T>Settings</T>
+          </span>
+        </button>
         <button
           type="button"
           data-track="sidebar.more.ontology"
