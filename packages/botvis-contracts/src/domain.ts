@@ -330,6 +330,95 @@ export interface BotTemplate {
   memoryPolicy: BotMemoryPolicy;
   toolWhitelist: string[];
   suggestedTags?: string[] | undefined;
+  source?: "builtin" | "cloud" | undefined;
+  storeListingId?: string | undefined;
+  storeSlug?: string | undefined;
+  version?: string | undefined;
+  authorName?: string | undefined;
+  isOwner?: boolean | undefined;
+  installCount?: number | undefined;
+  changelog?: string | undefined;
+  updatedAt?: string | undefined;
+}
+
+export interface CloudBotStoreListing {
+  readonly id: string;
+  readonly slug: string;
+  readonly authorUserId: string;
+  readonly authorName: string;
+  readonly name: string;
+  readonly customRoleLabel: string;
+  readonly avatar: string;
+  readonly category: string;
+  readonly kind: "single" | "cluster";
+  readonly description: string;
+  readonly overview: string;
+  readonly latestVersion: string;
+  readonly status: "published" | "unlisted" | "archived";
+  readonly templatePayload: Record<string, unknown>;
+  readonly installCount: number;
+  readonly isOwner: boolean;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface CloudBotStoreVersion {
+  readonly id: string;
+  readonly listingId: string;
+  readonly version: string;
+  readonly changelog: string;
+  readonly templatePayload: Record<string, unknown>;
+  readonly createdAt: string;
+}
+
+export interface LocalBotStoreLink {
+  readonly botId: string;
+  readonly role: "published" | "installed";
+  readonly listingId: string;
+  readonly slug: string;
+  readonly version: string;
+  readonly syncedAt: string;
+}
+
+export interface CloudBotStoreListResult {
+  readonly items: CloudBotStoreListing[];
+  readonly total: number;
+  readonly localLinks: LocalBotStoreLink[];
+  readonly remoteError: string | null;
+}
+
+export interface CloudBotStorePublishInput {
+  readonly botId: string;
+  readonly slug?: string | undefined;
+  readonly name?: string | undefined;
+  readonly customRoleLabel?: string | undefined;
+  readonly category?: string | undefined;
+  readonly description?: string | undefined;
+  readonly overview?: string | undefined;
+  readonly version?: string | undefined;
+  readonly changelog?: string | undefined;
+  readonly highlights?: string[] | undefined;
+  readonly linkedCapabilities?: BotvisCapabilityCode[] | undefined;
+}
+
+export interface CloudBotStoreUpdateInput {
+  readonly botId?: string | undefined;
+  readonly name?: string | undefined;
+  readonly customRoleLabel?: string | undefined;
+  readonly category?: string | undefined;
+  readonly description?: string | undefined;
+  readonly overview?: string | undefined;
+  readonly version?: string | undefined;
+  readonly changelog?: string | undefined;
+  readonly highlights?: string[] | undefined;
+  readonly linkedCapabilities?: BotvisCapabilityCode[] | undefined;
+}
+
+export interface CloudBotStorePullResult {
+  readonly listing: CloudBotStoreListing;
+  readonly bot: BotProfile;
+  readonly action: "installed" | "updated";
+  readonly installedVersion: string;
 }
 
 // Older clients and MCP create raw fork IDs. Reuse those IDs so existing links keep their history.

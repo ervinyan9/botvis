@@ -406,4 +406,220 @@ describe("Asset Hub Auto-Collection, Filtering, ZIP Bundle & E-Commerce Template
       cp.close();
     }
   });
+
+  it("supports Cloud Bot Store publish, version update, and new-user pull/upgrade lifecycle", async () => {
+    const dirA = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-store-author-"));
+    const dirB = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-store-newuser-"));
+    tempDirs.push(dirA, dirB);
+
+    const listings = new Map<
+      string,
+      {
+        id: string;
+        slug: string;
+        authorUserId: string;
+        authorName: string;
+        name: string;
+        customRoleLabel: string;
+        avatar: string;
+        category: string;
+        kind: "single" | "cluster";
+        description: string;
+        overview: string;
+        latestVersion: string;
+        status: "published";
+        templatePayload: Record<string, unknown>;
+        installCount: number;
+        createdAt: string;
+        updatedAt: string;
+      }
+    >();
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method ?? "GET").toUpperCase();
+      const headers = new Headers(init?.headers);
+      const auth = headers.get("authorization") ?? "";
+
+      if (url.endsWith("/v1/me/wallet") && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            userId: "usr_author",
+            userName: "Author",
+            balanceCredits: 500,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url.endsWith("/v1/bot-store/bots") && method === "POST") {
+        expect(auth).toContain("Bearer bvk_live_author");
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        const slug = String(body.slug ?? "demo-bot");
+        const now = "2026-12-22T10:00:00.000Z";
+        const rec = {
+          id: "botlst_demo_1",
+          slug,
+          authorUserId: "usr_author",
+          authorName: "Author",
+          name: String(body.name ?? "Demo Bot"),
+          customRoleLabel: String(body.customRoleLabel ?? "Specialist"),
+          avatar: String(body.avatar ?? "sparkles"),
+          category: String(body.category ?? "general"),
+          kind: "single" as const,
+          description: String(body.description ?? ""),
+          overview: String(body.overview ?? ""),
+          latestVersion: String(body.version ?? "1.0.0"),
+          status: "published" as const,
+          templatePayload: (body.templatePayload as Record<string, unknown>) ?? {},
+          installCount: 0,
+          createdAt: now,
+          updatedAt: now,
+        };
+        listings.set(slug, rec);
+        return new Response(
+          JSON.stringify({
+            listing: { ...rec, isOwner: true },
+            version: {
+              id: "botver_1",
+              listingId: rec.id,
+              version: rec.latestVersion,
+              changelog: String(body.changelog ?? ""),
+              templatePayload: rec.templatePayload,
+              createdAt: now,
+            },
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url.includes("/v1/bot-store/bots/") && method === "PUT") {
+        expect(auth).toContain("Bearer bvk_live_author");
+        const slug = url.split("/v1/bot-store/bots/")[1]!;
+        const existing = listings.get(slug)!;
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        const updated = {
+          ...existing,
+          name: String(body.name ?? existing.name),
+          description: String(body.description ?? existing.description),
+          latestVersion: String(body.version ?? "1.1.0"),
+          templatePayload:
+            (body.templatePayload as Record<string, unknown>) ?? existing.templatePayload,
+          updatedAt: "2026-12-22T10:05:00.000Z",
+        };
+        listings.set(slug, updated);
+        return new Response(
+          JSON.stringify({
+            listing: { ...updated, isOwner: true },
+            version: {
+              id: "botver_2",
+              listingId: updated.id,
+              version: updated.latestVersion,
+              changelog: String(body.changelog ?? ""),
+              templatePayload: updated.templatePayload,
+              createdAt: updated.updatedAt,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url.includes("/v1/bot-store/bots/") && url.endsWith("/pull") && method === "POST") {
+        const slug = url.split("/v1/bot-store/bots/")[1]!.replace(/\/pull$/, "");
+        const existing = listings.get(slug)!;
+        existing.installCount += 1;
+        return new Response(
+          JSON.stringify({
+            listing: { ...existing, isOwner: false },
+            templatePayload: existing.templatePayload,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url.includes("/v1/bot-store/bots") && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            items: [...listings.values()].map((item) => ({
+              ...item,
+              isOwner: auth.includes("bvk_live_author"),
+            })),
+            total: listings.size,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      return new Response(JSON.stringify({ error: "Not found" }), { status: 404 });
+    };
+
+    const cpAuthor = new BotvisControlPlane({
+      dataDir: dirA,
+      vaultMasterKey: "author-vault-key-32-bytes-minimum",
+      gatewayUrl: "https://gateway.botvis.dev",
+      gatewayFetch: mockFetch,
+    });
+    const cpNewUser = new BotvisControlPlane({
+      dataDir: dirB,
+      vaultMasterKey: "newuser-vault-key-32-bytes-minimum",
+      gatewayUrl: "https://gateway.botvis.dev",
+      gatewayFetch: mockFetch,
+    });
+
+    try {
+      await cpAuthor.gateway.connectPersonalApiKey("bvk_live_author_token_123456");
+      const localBot = cpAuthor.createBot({
+        name: "跨境选品雷达 Bot",
+        customRoleLabel: "选品分析师",
+        description: "v1 选品分析",
+        instructions: "Analyze trending products v1.",
+        tags: ["ecom"],
+      });
+
+      // 1. Author publishes v1.0.0
+      const published = await cpAuthor.gateway.publishBotToCloudStore({
+        botId: localBot.id,
+        slug: "crossborder-radar",
+        category: "ecommerce",
+        version: "1.0.0",
+        changelog: "Initial launch",
+      });
+      expect(published.listing.slug).toBe("crossborder-radar");
+      expect(published.listing.latestVersion).toBe("1.0.0");
+
+      // 2. Fresh anonymous new user discovers & pulls v1.0.0
+      const list1 = await cpNewUser.gateway.listCloudBotStoreListings();
+      expect(list1.items).toHaveLength(1);
+      expect(list1.items[0]?.isOwner).toBe(false);
+
+      const pulled1 = await cpNewUser.gateway.pullCloudBotStoreListing("crossborder-radar");
+      expect(pulled1.action).toBe("installed");
+      expect(pulled1.installedVersion).toBe("1.0.0");
+      expect(pulled1.bot.instructions).toContain("v1");
+
+      // 3. Author updates local Bot and publishes v1.1.0 to store
+      cpAuthor.updateBot(localBot.id, {
+        description: "v1.1 升级版选品分析 + 利润测算",
+        instructions: "Analyze trending products v1.1 with margin calculator.",
+      });
+      const updated = await cpAuthor.gateway.updateCloudBotStoreListing("crossborder-radar", {
+        botId: localBot.id,
+        version: "1.1.0",
+        changelog: "Added margin calculator",
+      });
+      expect(updated.listing.latestVersion).toBe("1.1.0");
+
+      // 4. New user pulls update in place (updates existing bot, no duplicate)
+      const pulled2 = await cpNewUser.gateway.pullCloudBotStoreListing("crossborder-radar");
+      expect(pulled2.action).toBe("updated");
+      expect(pulled2.bot.id).toBe(pulled1.bot.id);
+      expect(pulled2.installedVersion).toBe("1.1.0");
+      expect(pulled2.bot.instructions).toContain("v1.1");
+      expect(pulled2.listing.installCount).toBe(2);
+    } finally {
+      cpAuthor.close();
+      cpNewUser.close();
+    }
+  });
 });

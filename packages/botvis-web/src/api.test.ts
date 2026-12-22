@@ -41,6 +41,7 @@ describe("BOTVIS_WEB_FEATURE registration shape & invariants", () => {
       "/approvals",
       "/vault",
       "/ontology",
+      "/asset-hub",
       "/assets",
       "/bot-store",
     ]);
@@ -57,6 +58,7 @@ describe("BOTVIS_WEB_FEATURE registration shape & invariants", () => {
       "/settings/botvis-account",
       "/settings/botvis",
       "/settings/botvis-vault",
+      "/settings/botvis-asset-hub",
     ]);
     for (const page of BOTVIS_WEB_FEATURE_META.settings) {
       expect(STABLE_ID.test(page.id)).toBe(true);

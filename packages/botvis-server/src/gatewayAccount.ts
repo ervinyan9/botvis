@@ -7,8 +7,11 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import {
   BOTVIS_CAPABILITY_CODES,
+  BOT_TOOL_NAMES,
   type BotAssetKind,
   type BotAssetRecord,
+  type BotProfile,
+  type BotStarterPrompt,
   type BotvisAccountState,
   type BotvisAccountUser,
   type BotvisByokAuthType,
@@ -23,6 +26,14 @@ import {
   type BotvisCapabilitySlotConfig,
   type BotvisOAuthStartResponse,
   type BotvisWalletSnapshot,
+  type CloudBotStoreListResult,
+  type CloudBotStoreListing,
+  type CloudBotStorePublishInput,
+  type CloudBotStorePullResult,
+  type CloudBotStoreUpdateInput,
+  type CloudBotStoreVersion,
+  type LocalBotStoreLink,
+  type PermissionMode,
 } from "@botvis/contracts";
 import type { BotvisControlPlane } from "./runtime.ts";
 
@@ -31,6 +42,7 @@ export const DEFAULT_BOTVIS_GATEWAY_URL = "https://gateway.botvis.dev";
 
 const META_SESSION_KEY = "botvis.gateway.session.v1";
 const META_CAPABILITIES_KEY = "botvis.gateway.capabilities.v1";
+const META_BOT_STORE_LINKS_KEY = "botvis.bot_store.links.v1";
 
 export const VAULT_GATEWAY_ACCESS_TOKEN_KEY = "botvis/gateway/access_token";
 export const VAULT_GATEWAY_REFRESH_TOKEN_KEY = "botvis/gateway/refresh_token";
@@ -1569,6 +1581,403 @@ export class BotvisGatewayService {
       remainingCredits,
       data: dataObj,
       registeredAssets,
+    };
+  }
+
+  getLocalBotStoreLinks(): LocalBotStoreLink[] {
+    const raw = this.cp.store.getMeta(META_BOT_STORE_LINKS_KEY);
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter((item): item is LocalBotStoreLink =>
+        Boolean(
+          item &&
+          typeof item === "object" &&
+          typeof (item as LocalBotStoreLink).botId === "string" &&
+          typeof (item as LocalBotStoreLink).slug === "string",
+        ),
+      );
+    } catch {
+      return [];
+    }
+  }
+
+  private upsertLocalBotStoreLink(link: LocalBotStoreLink): void {
+    const existing = this.getLocalBotStoreLinks().filter(
+      (item) => !(item.botId === link.botId && item.slug === link.slug && item.role === link.role),
+    );
+    existing.push(link);
+    this.cp.store.setMeta(META_BOT_STORE_LINKS_KEY, JSON.stringify(existing));
+  }
+
+  private removeLocalBotStoreLinksBySlugOrId(slugOrId: string): void {
+    const next = this.getLocalBotStoreLinks().filter(
+      (item) => item.slug !== slugOrId && item.listingId !== slugOrId,
+    );
+    this.cp.store.setMeta(META_BOT_STORE_LINKS_KEY, JSON.stringify(next));
+  }
+
+  private buildTemplatePayloadFromBot(
+    bot: BotProfile,
+    overrides?: {
+      readonly highlights?: string[] | undefined;
+      readonly linkedCapabilities?: BotvisCapabilityCode[] | undefined;
+    },
+  ): Record<string, unknown> {
+    return {
+      instructions: bot.instructions ?? "",
+      chatIntro: bot.chatIntro ?? null,
+      starterPrompts: bot.starterPrompts ?? [],
+      highlights: overrides?.highlights ?? [],
+      linkedCapabilities: overrides?.linkedCapabilities ?? [],
+      defaultProvider: bot.defaultProvider ?? "codex",
+      defaultModel: bot.defaultModel ?? "",
+      permissionMode: bot.permissionMode ?? "workspace_write",
+      memoryPolicy: bot.memoryPolicy ?? {
+        autoRecordRoutineFacts: true,
+        confirmOnConflictUpdate: true,
+        confirmOnForget: true,
+        confirmOnCrossProjectPromote: true,
+      },
+      toolWhitelist:
+        Array.isArray(bot.toolWhitelist) && bot.toolWhitelist.length > 0
+          ? bot.toolWhitelist
+          : [...BOT_TOOL_NAMES],
+      suggestedTags: bot.tags ?? [],
+    };
+  }
+
+  async listCloudBotStoreListings(opts?: {
+    readonly query?: string | undefined;
+    readonly category?: string | undefined;
+    readonly limit?: number | undefined;
+  }): Promise<CloudBotStoreListResult> {
+    const localLinks = this.getLocalBotStoreLinks();
+    const gatewayUrl = this.getGatewayUrl();
+    const params = new URLSearchParams();
+    if (opts?.query?.trim()) params.set("query", opts.query.trim());
+    if (opts?.category?.trim() && opts.category !== "all") {
+      params.set("category", opts.category.trim());
+    }
+    if (opts?.limit) params.set("limit", String(opts.limit));
+    const qs = params.toString();
+    const path = `/v1/bot-store/bots${qs ? `?${qs}` : ""}`;
+
+    try {
+      const headers = new Headers({ Accept: "application/json" });
+      if (this.getAccountState().connected) {
+        try {
+          const token = await this.resolveGatewayBearerToken(false);
+          headers.set("Authorization", `Bearer ${token}`);
+        } catch {
+          // Proceed anonymously if token refresh fails; public store browsing still works.
+        }
+      }
+      const response = await this.fetchImpl(`${gatewayUrl}${path}`, {
+        method: "GET",
+        headers,
+      });
+      const payload = parseJsonObject(await response.text());
+      if (!response.ok) {
+        return {
+          items: [],
+          total: 0,
+          localLinks,
+          remoteError: String(payload.error ?? `HTTP ${response.status}`),
+        };
+      }
+      const items = Array.isArray(payload.items) ? (payload.items as CloudBotStoreListing[]) : [];
+      return {
+        items,
+        total: Number(payload.total ?? items.length),
+        localLinks,
+        remoteError: null,
+      };
+    } catch (error) {
+      return {
+        items: [],
+        total: 0,
+        localLinks,
+        remoteError: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  async getCloudBotStoreListing(slugOrId: string): Promise<{
+    readonly listing: CloudBotStoreListing;
+    readonly versions: CloudBotStoreVersion[];
+  }> {
+    const gatewayUrl = this.getGatewayUrl();
+    const headers = new Headers({ Accept: "application/json" });
+    if (this.getAccountState().connected) {
+      try {
+        const token = await this.resolveGatewayBearerToken(false);
+        headers.set("Authorization", `Bearer ${token}`);
+      } catch {
+        // Fallback to public fetch
+      }
+    }
+    const response = await this.fetchImpl(
+      `${gatewayUrl}/v1/bot-store/bots/${encodeURIComponent(slugOrId)}`,
+      { method: "GET", headers },
+    );
+    const payload = parseJsonObject(await response.text());
+    if (!response.ok || !payload.listing) {
+      throw new BotvisGatewayError(
+        String(payload.code ?? "BOT_STORE_FETCH_FAILED"),
+        String(payload.error ?? `Failed to load Bot Store listing (${response.status})`),
+        response.status,
+        payload,
+      );
+    }
+    return {
+      listing: payload.listing as CloudBotStoreListing,
+      versions: Array.isArray(payload.versions) ? (payload.versions as CloudBotStoreVersion[]) : [],
+    };
+  }
+
+  async publishBotToCloudStore(input: CloudBotStorePublishInput): Promise<{
+    readonly listing: CloudBotStoreListing;
+    readonly version: CloudBotStoreVersion;
+  }> {
+    const bot = this.cp.store.getBot(input.botId);
+    if (!bot) {
+      throw new BotvisGatewayError("BOT_NOT_FOUND", `Local Bot "${input.botId}" not found`, 404);
+    }
+    const templatePayload = this.buildTemplatePayloadFromBot(bot, {
+      highlights: input.highlights,
+      linkedCapabilities: input.linkedCapabilities,
+    });
+    const body = {
+      ...(input.slug?.trim() ? { slug: input.slug.trim().toLowerCase() } : {}),
+      name: (input.name?.trim() || bot.name).trim(),
+      customRoleLabel: (input.customRoleLabel?.trim() || bot.customRoleLabel || "Bot").trim(),
+      avatar: bot.avatar ?? "sparkles",
+      category: input.category?.trim() || "general",
+      kind: "single" as const,
+      description: (
+        input.description?.trim() ||
+        bot.description ||
+        `${bot.name} shared via Botvis Bot Store`
+      ).trim(),
+      overview: (input.overview?.trim() || bot.description || "").trim(),
+      version: input.version?.trim() || "1.0.0",
+      changelog: input.changelog?.trim() || "Initial release",
+      templatePayload,
+    };
+
+    const { response, payload } = await this.fetchGatewayAuthenticated("/v1/bot-store/bots", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok || !payload.listing) {
+      throw new BotvisGatewayError(
+        String(payload.code ?? "BOT_STORE_PUBLISH_FAILED"),
+        String(payload.error ?? `Failed to publish Bot (HTTP ${response.status})`),
+        response.status,
+        payload,
+      );
+    }
+    const listing = payload.listing as CloudBotStoreListing;
+    const version = payload.version as CloudBotStoreVersion;
+    this.upsertLocalBotStoreLink({
+      botId: bot.id,
+      role: "published",
+      listingId: listing.id,
+      slug: listing.slug,
+      version: listing.latestVersion,
+      syncedAt: this.now().toISOString(),
+    });
+    return { listing, version };
+  }
+
+  async updateCloudBotStoreListing(
+    slugOrId: string,
+    input: CloudBotStoreUpdateInput,
+  ): Promise<{
+    readonly listing: CloudBotStoreListing;
+    readonly version: CloudBotStoreVersion;
+  }> {
+    const bot = input.botId ? this.cp.store.getBot(input.botId) : null;
+    const templatePayload = bot
+      ? this.buildTemplatePayloadFromBot(bot, {
+          highlights: input.highlights,
+          linkedCapabilities: input.linkedCapabilities,
+        })
+      : undefined;
+
+    const body: Record<string, unknown> = {};
+    if (input.name?.trim()) body.name = input.name.trim();
+    else if (bot?.name) body.name = bot.name;
+    if (input.customRoleLabel !== undefined) body.customRoleLabel = input.customRoleLabel.trim();
+    if (bot?.avatar) body.avatar = bot.avatar;
+    if (input.category?.trim()) body.category = input.category.trim();
+    if (input.description?.trim()) body.description = input.description.trim();
+    else if (bot?.description) body.description = bot.description;
+    if (input.overview !== undefined) body.overview = input.overview.trim();
+    if (input.version?.trim()) body.version = input.version.trim();
+    if (input.changelog?.trim()) body.changelog = input.changelog.trim();
+    if (templatePayload) body.templatePayload = templatePayload;
+
+    const { response, payload } = await this.fetchGatewayAuthenticated(
+      `/v1/bot-store/bots/${encodeURIComponent(slugOrId)}`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      },
+    );
+    if (!response.ok || !payload.listing) {
+      throw new BotvisGatewayError(
+        String(payload.code ?? "BOT_STORE_UPDATE_FAILED"),
+        String(payload.error ?? `Failed to update Bot Store listing (HTTP ${response.status})`),
+        response.status,
+        payload,
+      );
+    }
+    const listing = payload.listing as CloudBotStoreListing;
+    const version = payload.version as CloudBotStoreVersion;
+    if (bot) {
+      this.upsertLocalBotStoreLink({
+        botId: bot.id,
+        role: "published",
+        listingId: listing.id,
+        slug: listing.slug,
+        version: listing.latestVersion,
+        syncedAt: this.now().toISOString(),
+      });
+    }
+    return { listing, version };
+  }
+
+  async deleteCloudBotStoreListing(slugOrId: string): Promise<{ ok: true }> {
+    const { response, payload } = await this.fetchGatewayAuthenticated(
+      `/v1/bot-store/bots/${encodeURIComponent(slugOrId)}`,
+      { method: "DELETE" },
+    );
+    if (!response.ok) {
+      throw new BotvisGatewayError(
+        String(payload.code ?? "BOT_STORE_DELETE_FAILED"),
+        String(payload.error ?? `Failed to delete Bot Store listing (HTTP ${response.status})`),
+        response.status,
+        payload,
+      );
+    }
+    this.removeLocalBotStoreLinksBySlugOrId(slugOrId);
+    return { ok: true };
+  }
+
+  async pullCloudBotStoreListing(
+    slugOrId: string,
+    opts?: { readonly updateExistingBotId?: string | undefined },
+  ): Promise<CloudBotStorePullResult> {
+    const gatewayUrl = this.getGatewayUrl();
+    const response = await this.fetchImpl(
+      `${gatewayUrl}/v1/bot-store/bots/${encodeURIComponent(slugOrId)}/pull`,
+      {
+        method: "POST",
+        headers: { Accept: "application/json" },
+      },
+    );
+    const payload = parseJsonObject(await response.text());
+    if (!response.ok || !payload.listing) {
+      throw new BotvisGatewayError(
+        String(payload.code ?? "BOT_STORE_PULL_FAILED"),
+        String(payload.error ?? `Failed to pull Bot from store (HTTP ${response.status})`),
+        response.status,
+        payload,
+      );
+    }
+
+    const listing = payload.listing as CloudBotStoreListing;
+    const tpl =
+      payload.templatePayload &&
+      typeof payload.templatePayload === "object" &&
+      !Array.isArray(payload.templatePayload)
+        ? (payload.templatePayload as Record<string, unknown>)
+        : listing.templatePayload;
+
+    const instructions =
+      typeof tpl.instructions === "string" && tpl.instructions.trim()
+        ? tpl.instructions
+        : listing.description;
+    const chatIntro = typeof tpl.chatIntro === "string" ? tpl.chatIntro : null;
+    const starterPrompts = Array.isArray(tpl.starterPrompts)
+      ? (tpl.starterPrompts as BotStarterPrompt[])
+      : undefined;
+    const suggestedTags = Array.isArray(tpl.suggestedTags)
+      ? tpl.suggestedTags.filter((item): item is string => typeof item === "string")
+      : [];
+    const toolWhitelist = Array.isArray(tpl.toolWhitelist)
+      ? tpl.toolWhitelist.filter((item): item is string => typeof item === "string")
+      : [...BOT_TOOL_NAMES];
+    const permissionMode = (
+      typeof tpl.permissionMode === "string" ? tpl.permissionMode : "workspace_write"
+    ) as PermissionMode;
+
+    // If caller wants to update an already-installed Bot (or an existing link matches this slug)
+    const existingLink = this.getLocalBotStoreLinks().find(
+      (l) =>
+        l.role === "installed" &&
+        (l.slug === listing.slug || l.listingId === listing.id) &&
+        (!opts?.updateExistingBotId || l.botId === opts.updateExistingBotId),
+    );
+    const targetBotId = opts?.updateExistingBotId ?? existingLink?.botId;
+    const existingBot = targetBotId ? this.cp.store.getBot(targetBotId) : null;
+
+    let bot: BotProfile;
+    let action: "installed" | "updated";
+    if (existingBot) {
+      bot = this.cp.updateBot(existingBot.id, {
+        name: listing.name,
+        customRoleLabel: listing.customRoleLabel || existingBot.customRoleLabel,
+        avatar: listing.avatar || existingBot.avatar,
+        description: listing.description,
+        instructions,
+        chatIntro,
+        starterPrompts,
+        permissionMode,
+        toolWhitelist,
+        tags: [...new Set([...suggestedTags, `store:${listing.slug}`])],
+      });
+      action = "updated";
+    } else {
+      bot = this.cp.createBot({
+        name: listing.name,
+        customRoleLabel: listing.customRoleLabel || "Bot",
+        avatar: listing.avatar || "sparkles",
+        description: listing.description,
+        instructions,
+        chatIntro,
+        starterPrompts,
+        projectScope: { mode: "all" },
+        defaultProvider: typeof tpl.defaultProvider === "string" ? tpl.defaultProvider : undefined,
+        defaultModel:
+          typeof tpl.defaultModel === "string" && tpl.defaultModel ? tpl.defaultModel : undefined,
+        permissionMode,
+        toolWhitelist,
+        tags: [...new Set([...suggestedTags, `store:${listing.slug}`])],
+        enabled: true,
+      });
+      action = "installed";
+    }
+
+    this.upsertLocalBotStoreLink({
+      botId: bot.id,
+      role: "installed",
+      listingId: listing.id,
+      slug: listing.slug,
+      version: listing.latestVersion,
+      syncedAt: this.now().toISOString(),
+    });
+
+    return {
+      listing,
+      bot,
+      action,
+      installedVersion: listing.latestVersion,
     };
   }
 }

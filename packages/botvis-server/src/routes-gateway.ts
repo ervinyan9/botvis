@@ -3,10 +3,12 @@ import {
   type BotvisByokSlotConfig,
   type BotvisCapabilityChannelMode,
   type BotvisCapabilityCode,
+  type CloudBotStorePublishInput,
+  type CloudBotStoreUpdateInput,
 } from "@botvis/contracts";
 import type { HttpRouteContribution } from "../../../apps/server/src/extensionApi.ts";
 import { ValidationError } from "./errors.ts";
-import { defineBotvisRoute, jsonResponse } from "./httpHelpers.ts";
+import { defineBotvisRoute, jsonResponse, requireParam } from "./httpHelpers.ts";
 
 export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
   defineBotvisRoute("gateway.account.state", "GET", BOTVIS_HTTP_ROUTES.accountState, ({ cp }) => {
@@ -169,6 +171,95 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         runId: body.runId ?? null,
         parentAssetId: body.parentAssetId ?? null,
         autoRegisterAsset: body.autoRegisterAsset,
+      });
+      return jsonResponse(result, 200);
+    },
+  ),
+
+  // Cloud Bot Store routes
+  defineBotvisRoute(
+    "gateway.bot-store.list",
+    "GET",
+    BOTVIS_HTTP_ROUTES.botStoreCloudListings,
+    async ({ cp, query }) => {
+      const result = await cp.gateway.listCloudBotStoreListings({
+        query: query.get("query") || undefined,
+        category: query.get("category") || undefined,
+        limit: query.get("limit") ? Number(query.get("limit")) : undefined,
+      });
+      return jsonResponse(result, 200);
+    },
+  ),
+
+  defineBotvisRoute(
+    "gateway.bot-store.detail",
+    "GET",
+    BOTVIS_HTTP_ROUTES.botStoreCloudListingById,
+    async (ctx) => {
+      const slugOrId = requireParam(ctx.params, "slugOrId");
+      const result = await ctx.cp.gateway.getCloudBotStoreListing(slugOrId);
+      return jsonResponse(result, 200);
+    },
+  ),
+
+  defineBotvisRoute(
+    "gateway.bot-store.publish",
+    "POST",
+    BOTVIS_HTTP_ROUTES.botStoreCloudPublish,
+    async (ctx) => {
+      const body = ctx.readBody() as Partial<CloudBotStorePublishInput>;
+      if (!body.botId?.trim()) {
+        throw new ValidationError("Field 'botId' is required");
+      }
+      const result = await ctx.cp.gateway.publishBotToCloudStore({
+        botId: body.botId.trim(),
+        slug: body.slug,
+        name: body.name,
+        customRoleLabel: body.customRoleLabel,
+        category: body.category,
+        description: body.description,
+        overview: body.overview,
+        version: body.version,
+        changelog: body.changelog,
+        highlights: body.highlights,
+        linkedCapabilities: body.linkedCapabilities,
+      });
+      return jsonResponse(result, 201);
+    },
+  ),
+
+  defineBotvisRoute(
+    "gateway.bot-store.update",
+    "PUT",
+    BOTVIS_HTTP_ROUTES.botStoreCloudListingById,
+    async (ctx) => {
+      const slugOrId = requireParam(ctx.params, "slugOrId");
+      const body = ctx.readBody() as CloudBotStoreUpdateInput;
+      const result = await ctx.cp.gateway.updateCloudBotStoreListing(slugOrId, body);
+      return jsonResponse(result, 200);
+    },
+  ),
+
+  defineBotvisRoute(
+    "gateway.bot-store.delete",
+    "DELETE",
+    BOTVIS_HTTP_ROUTES.botStoreCloudListingById,
+    async (ctx) => {
+      const slugOrId = requireParam(ctx.params, "slugOrId");
+      const result = await ctx.cp.gateway.deleteCloudBotStoreListing(slugOrId);
+      return jsonResponse(result, 200);
+    },
+  ),
+
+  defineBotvisRoute(
+    "gateway.bot-store.pull",
+    "POST",
+    BOTVIS_HTTP_ROUTES.botStoreCloudPull,
+    async (ctx) => {
+      const slugOrId = requireParam(ctx.params, "slugOrId");
+      const body = ctx.readBody<{ updateExistingBotId?: string }>();
+      const result = await ctx.cp.gateway.pullCloudBotStoreListing(slugOrId, {
+        updateExistingBotId: body.updateExistingBotId,
       });
       return jsonResponse(result, 200);
     },

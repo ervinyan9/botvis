@@ -28,6 +28,12 @@ import type {
   BotAssetRelayResult,
   BotAssetUpdatePatch,
   BotChoiceSelectionMode,
+  CloudBotStoreListResult,
+  CloudBotStoreListing,
+  CloudBotStorePublishInput,
+  CloudBotStorePullResult,
+  CloudBotStoreUpdateInput,
+  CloudBotStoreVersion,
   BotvisAccountState,
   BotvisByokSlotConfig,
   BotvisCapabilityCatalog,
@@ -1356,6 +1362,69 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         fillRoute(BOTVIS_HTTP_ROUTES.botTemplateInstall, { templateId }),
         { method: "POST", body: input ?? {} },
       );
+    },
+
+    async listCloudBotStoreListings(opts?: {
+      readonly query?: string;
+      readonly category?: string;
+      readonly limit?: number;
+    }): Promise<CloudBotStoreListResult> {
+      const params = new URLSearchParams();
+      if (opts?.query?.trim()) params.set("query", opts.query.trim());
+      if (opts?.category?.trim() && opts.category !== "all") {
+        params.set("category", opts.category.trim());
+      }
+      if (opts?.limit) params.set("limit", String(opts.limit));
+      const qs = params.toString();
+      return request<CloudBotStoreListResult>(
+        `${BOTVIS_HTTP_ROUTES.botStoreCloudListings}${qs ? `?${qs}` : ""}`,
+      );
+    },
+
+    async getCloudBotStoreListing(slugOrId: string): Promise<{
+      readonly listing: CloudBotStoreListing;
+      readonly versions: CloudBotStoreVersion[];
+    }> {
+      return request(fillRoute(BOTVIS_HTTP_ROUTES.botStoreCloudListingById, { slugOrId }));
+    },
+
+    async publishBotToCloudStore(input: CloudBotStorePublishInput): Promise<{
+      readonly listing: CloudBotStoreListing;
+      readonly version: CloudBotStoreVersion;
+    }> {
+      return request(BOTVIS_HTTP_ROUTES.botStoreCloudPublish, {
+        method: "POST",
+        body: input,
+      });
+    },
+
+    async updateCloudBotStoreListing(
+      slugOrId: string,
+      input: CloudBotStoreUpdateInput,
+    ): Promise<{
+      readonly listing: CloudBotStoreListing;
+      readonly version: CloudBotStoreVersion;
+    }> {
+      return request(fillRoute(BOTVIS_HTTP_ROUTES.botStoreCloudListingById, { slugOrId }), {
+        method: "PUT",
+        body: input,
+      });
+    },
+
+    async deleteCloudBotStoreListing(slugOrId: string): Promise<{ readonly ok: true }> {
+      return request(fillRoute(BOTVIS_HTTP_ROUTES.botStoreCloudListingById, { slugOrId }), {
+        method: "DELETE",
+      });
+    },
+
+    async pullCloudBotStoreListing(
+      slugOrId: string,
+      input?: { readonly updateExistingBotId?: string },
+    ): Promise<CloudBotStorePullResult> {
+      return request(fillRoute(BOTVIS_HTTP_ROUTES.botStoreCloudPull, { slugOrId }), {
+        method: "POST",
+        body: input ?? {},
+      });
     },
 
     async createBot(input: BotUpsertInput, idempotencyKey?: string): Promise<BotRosterItem> {

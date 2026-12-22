@@ -3,8 +3,11 @@ import { useNavigate } from "@tanstack/react-router";
 import {
   AlertTriangleIcon,
   ArrowRightIcon,
+  ArrowUpCircleIcon,
   BoxesIcon,
   CheckCircle2Icon,
+  CloudIcon,
+  CloudUploadIcon,
   CpuIcon,
   DownloadIcon,
   ExternalLinkIcon,
@@ -26,11 +29,14 @@ import type {
   BotTemplateDependencyInstallResult,
   BotvisAccountState,
   BotvisCapabilityConfigMap,
+  CloudBotStoreListing,
+  LocalBotStoreLink,
 } from "@botvis/contracts";
 
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
+import { Textarea } from "~/components/ui/textarea";
 
 import { BotvisBotAvatar } from "../components/BotvisBotAvatar.tsx";
 import { BotvisShell } from "../components/BotvisShell.tsx";
@@ -46,7 +52,74 @@ import {
 } from "../context/BotvisContext.tsx";
 import { useBotvisLocale, useBotvisText } from "../i18n.ts";
 
-type StoreCategoryFilter = "all" | "clusters" | "ecommerce" | "engineering" | "general";
+type StoreCategoryFilter =
+  | "all"
+  | "community"
+  | "clusters"
+  | "ecommerce"
+  | "engineering"
+  | "general";
+
+function cloudListingToBotTemplate(listing: CloudBotStoreListing): BotTemplate {
+  const payload = listing.templatePayload ?? {};
+  return {
+    id: `cloud:${listing.slug}`,
+    kind: listing.kind === "cluster" ? "cluster" : "bot",
+    name: listing.name,
+    customRoleLabel: listing.customRoleLabel || "Cloud Bot",
+    avatar: listing.avatar || "sparkles",
+    description: listing.description,
+    overview: listing.overview || listing.description,
+    highlights: Array.isArray(payload.highlights)
+      ? payload.highlights.filter((item): item is string => typeof item === "string")
+      : [],
+    instructions:
+      typeof payload.instructions === "string" ? payload.instructions : listing.description,
+    chatIntro: typeof payload.chatIntro === "string" ? payload.chatIntro : undefined,
+    category:
+      listing.category === "ecommerce" ||
+      listing.category === "engineering" ||
+      listing.category === "media"
+        ? listing.category
+        : "general",
+    linkedCapabilities: Array.isArray(payload.linkedCapabilities)
+      ? (payload.linkedCapabilities as BotTemplate["linkedCapabilities"])
+      : undefined,
+    projectScope: { mode: "all" },
+    defaultProvider:
+      typeof payload.defaultProvider === "string" ? payload.defaultProvider : "codex",
+    defaultModel: typeof payload.defaultModel === "string" ? payload.defaultModel : "",
+    permissionMode: "workspace_write",
+    memoryPolicy: {
+      autoRecordRoutineFacts: true,
+      confirmOnConflictUpdate: true,
+      confirmOnForget: true,
+      confirmOnCrossProjectPromote: true,
+    },
+    toolWhitelist: Array.isArray(payload.toolWhitelist)
+      ? payload.toolWhitelist.filter((item): item is string => typeof item === "string")
+      : [],
+    suggestedTags: Array.isArray(payload.suggestedTags)
+      ? payload.suggestedTags.filter((item): item is string => typeof item === "string")
+      : [],
+    source: "cloud",
+    storeListingId: listing.id,
+    storeSlug: listing.slug,
+    version: listing.latestVersion,
+    authorName: listing.authorName,
+    isOwner: listing.isOwner,
+    installCount: listing.installCount,
+    updatedAt: listing.updatedAt,
+  };
+}
+
+function nextPatchVersion(version: string): string {
+  const parts = version.replace(/^v/i, "").split(".");
+  const major = Number.parseInt(parts[0] ?? "1", 10) || 1;
+  const minor = Number.parseInt(parts[1] ?? "0", 10) || 0;
+  const patch = Number.parseInt(parts[2] ?? "0", 10) || 0;
+  return `${major}.${minor}.${patch + 1}`;
+}
 
 const CAPABILITY_META: Readonly<
   Record<string, { readonly en: string; readonly zh: string; readonly descZh: string }>
@@ -822,6 +895,9 @@ export function BotvisBotStoreContent({
   const { bots } = useBotvisStore();
 
   const [templates, setTemplates] = useState<BotTemplate[]>([]);
+  const [cloudListings, setCloudListings] = useState<CloudBotStoreListing[]>([]);
+  const [localStoreLinks, setLocalStoreLinks] = useState<LocalBotStoreLink[]>([]);
+  const [cloudStoreError, setCloudStoreError] = useState<string | null>(null);
   const [accountState, setAccountState] = useState<BotvisAccountState | null>(null);
   const [capabilityConfigs, setCapabilityConfigs] = useState<BotvisCapabilityConfigMap | null>(
     null,
@@ -831,20 +907,36 @@ export function BotvisBotStoreContent({
   const [category, setCategory] = useState<StoreCategoryFilter>("all");
   const [query, setQuery] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(
     initialDetailTemplateId,
   );
+  const [publishDialogOpen, setPublishDialogOpen] = useState(false);
+  const [updatingListing, setUpdatingListing] = useState<CloudBotStoreListing | null>(null);
+  const [publishBotId, setPublishBotId] = useState<string>("");
+  const [publishSlug, setPublishSlug] = useState<string>("");
+  const [publishCategory, setPublishCategory] = useState<string>("general");
+  const [publishVersion, setPublishVersion] = useState<string>("1.0.0");
+  const [publishDescription, setPublishDescription] = useState<string>("");
+  const [publishChangelog, setPublishChangelog] = useState<string>("");
+  const [publishing, setPublishing] = useState(false);
 
   const loadTemplates = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [list, accountRes, routingRes] = await Promise.all([
+      const [list, cloudRes, accountRes, routingRes] = await Promise.all([
         api.listBotTemplates(),
+        api.listCloudBotStoreListings?.().catch(() => null) ?? Promise.resolve(null),
         api.getAccountState?.().catch(() => null) ?? Promise.resolve(null),
         api.getCapabilitiesConfig?.().catch(() => null) ?? Promise.resolve(null),
       ]);
       setTemplates(list);
+      if (cloudRes) {
+        setCloudListings(cloudRes.items ?? []);
+        setLocalStoreLinks(cloudRes.localLinks ?? []);
+        setCloudStoreError(cloudRes.remoteError ?? null);
+      }
       if (accountRes) setAccountState(accountRes);
       if (routingRes) setCapabilityConfigs(routingRes);
     } catch (err) {
@@ -856,6 +948,31 @@ export function BotvisBotStoreContent({
 
   useBotvisRefreshEffect(loadTemplates);
 
+  const allTemplates = useMemo(() => {
+    const cloudTemplates = cloudListings.map(cloudListingToBotTemplate);
+    return [...cloudTemplates, ...templates];
+  }, [cloudListings, templates]);
+
+  const installedLinkBySlug = useMemo(() => {
+    const map = new Map<string, LocalBotStoreLink>();
+    for (const link of localStoreLinks) {
+      if (link.role === "installed") {
+        map.set(link.slug, link);
+      }
+    }
+    return map;
+  }, [localStoreLinks]);
+
+  const publishedLinkBySlug = useMemo(() => {
+    const map = new Map<string, LocalBotStoreLink>();
+    for (const link of localStoreLinks) {
+      if (link.role === "published") {
+        map.set(link.slug, link);
+      }
+    }
+    return map;
+  }, [localStoreLinks]);
+
   const existingBotByName = useMemo(() => {
     const map = new Map<string, string>();
     for (const bot of bots) {
@@ -866,8 +983,10 @@ export function BotvisBotStoreContent({
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return templates.filter((tpl) => {
-      if (category === "clusters") {
+    return allTemplates.filter((tpl) => {
+      if (category === "community") {
+        if (tpl.source !== "cloud") return false;
+      } else if (category === "clusters") {
         if (tpl.kind !== "cluster") return false;
       } else if (category !== "all") {
         const cat = resolveTemplateCategory(tpl);
@@ -880,6 +999,8 @@ export function BotvisBotStoreContent({
         tpl.customRoleLabel,
         tpl.description,
         tpl.overview ?? "",
+        tpl.authorName ?? "",
+        tpl.storeSlug ?? "",
         zh?.name ?? "",
         zh?.role ?? "",
         zh?.description ?? "",
@@ -889,12 +1010,84 @@ export function BotvisBotStoreContent({
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [templates, category, query]);
+  }, [allTemplates, category, query]);
 
   const selectedTemplate = useMemo(
-    () => templates.find((tpl) => tpl.id === selectedTemplateId) ?? null,
-    [templates, selectedTemplateId],
+    () => allTemplates.find((tpl) => tpl.id === selectedTemplateId) ?? null,
+    [allTemplates, selectedTemplateId],
   );
+
+  const openPublishDialog = () => {
+    const defaultBot = bots.find((b) => b.id !== "bot-default") ?? bots[0];
+    setUpdatingListing(null);
+    setPublishBotId(defaultBot?.id ?? "");
+    setPublishSlug("");
+    setPublishCategory("general");
+    setPublishVersion("1.0.0");
+    setPublishDescription(defaultBot?.description ?? "");
+    setPublishChangelog("Initial release");
+    setPublishDialogOpen(true);
+  };
+
+  const openUpdateDialog = (listing: CloudBotStoreListing) => {
+    const linked = publishedLinkBySlug.get(listing.slug);
+    setUpdatingListing(listing);
+    setPublishBotId(linked?.botId ?? bots[0]?.id ?? "");
+    setPublishSlug(listing.slug);
+    setPublishCategory(listing.category || "general");
+    setPublishVersion(nextPatchVersion(listing.latestVersion));
+    setPublishDescription(listing.description);
+    setPublishChangelog("");
+    setPublishDialogOpen(true);
+  };
+
+  const handleSubmitPublishOrUpdate = async () => {
+    setPublishing(true);
+    setError(null);
+    setNotice(null);
+    try {
+      if (updatingListing) {
+        const res = await api.updateCloudBotStoreListing(updatingListing.slug, {
+          botId: publishBotId || undefined,
+          category: publishCategory,
+          description: publishDescription.trim() || undefined,
+          version: publishVersion.trim() || undefined,
+          changelog: publishChangelog.trim() || `Updated to v${publishVersion.trim()}`,
+        });
+        setNotice(
+          t(
+            `Updated "${res.listing.name}" to v${res.listing.latestVersion} in Bot Store.`,
+            `已将「${res.listing.name}」更新至 v${res.listing.latestVersion} 并同步至 Bot 商城。`,
+          ),
+        );
+      } else {
+        if (!publishBotId) {
+          throw new Error(t("Select a local Bot to publish.", "请选择要上架的本地 Bot。"));
+        }
+        const res = await api.publishBotToCloudStore({
+          botId: publishBotId,
+          slug: publishSlug.trim() || undefined,
+          category: publishCategory,
+          description: publishDescription.trim() || undefined,
+          version: publishVersion.trim() || "1.0.0",
+          changelog: publishChangelog.trim() || "Initial release",
+        });
+        setNotice(
+          t(
+            `Published "${res.listing.name}" (v${res.listing.latestVersion}) to Bot Store.`,
+            `已成功上架「${res.listing.name}」（v${res.listing.latestVersion}）到云端 Bot 商城。`,
+          ),
+        );
+      }
+      setPublishDialogOpen(false);
+      setUpdatingListing(null);
+      await loadTemplates();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPublishing(false);
+    }
+  };
 
   const handleOpenBot = (botId: string) => {
     selectBotvisBot(botId);
@@ -906,7 +1099,25 @@ export function BotvisBotStoreContent({
   const handleDeployTemplate = async (tpl: BotTemplate) => {
     setInstallingId(tpl.id);
     setError(null);
+    setNotice(null);
     try {
+      if (tpl.source === "cloud" && tpl.storeSlug) {
+        const installedLink = installedLinkBySlug.get(tpl.storeSlug);
+        const pulled = await api.pullCloudBotStoreListing(
+          tpl.storeSlug,
+          installedLink?.botId ? { updateExistingBotId: installedLink.botId } : undefined,
+        );
+        bumpBotvisEventVersion();
+        setSelectedTemplateId(null);
+        await loadTemplates();
+        selectBotvisBot(pulled.bot.id);
+        setBotvisDraftConversation(pulled.bot.id, true);
+        setBotvisSettingsOpen(false);
+        setBotvisWorkspaceMode("bot");
+        void navigate({ to: "/$", params: { _splat: "botvis" } });
+        return;
+      }
+
       if (typeof api.installBotTemplate === "function") {
         const installed = await api.installBotTemplate(tpl.id, {
           locale: locale === "zh" ? "zh" : "en",
@@ -988,10 +1199,35 @@ export function BotvisBotStoreContent({
             </p>
           </div>
         </div>
-        <Button size="xs" variant="outline" disabled={loading} onClick={() => void loadTemplates()}>
-          <RefreshCwIcon className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
-          <span>{t("Refresh", "刷新")}</span>
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="xs"
+            data-bot-store-publish-btn=""
+            onClick={() => {
+              if (!accountState?.connected) {
+                void navigate({ to: "/settings/botvis-account" as never });
+                return;
+              }
+              openPublishDialog();
+            }}
+          >
+            <CloudUploadIcon className="size-3.5" />
+            <span>
+              {accountState?.connected
+                ? t("Publish My Bot", "上架我的 Bot")
+                : t("Sign in to Publish", "登录后上架 Bot")}
+            </span>
+          </Button>
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={loading}
+            onClick={() => void loadTemplates()}
+          >
+            <RefreshCwIcon className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
+            <span>{t("Refresh", "刷新")}</span>
+          </Button>
+        </div>
       </section>
 
       {/* Filter & Search Bar */}
@@ -1000,6 +1236,11 @@ export function BotvisBotStoreContent({
           {(
             [
               { value: "all", en: "All Templates", zh: "全部模板" },
+              {
+                value: "community",
+                en: `Cloud Store (${cloudListings.length})`,
+                zh: `云端上架 (${cloudListings.length})`,
+              },
               { value: "clusters", en: "Bot Clusters", zh: "协同集群" },
               { value: "ecommerce", en: "E-Commerce Starter", zh: "国内电商实战" },
               { value: "engineering", en: "Dev & Ops", zh: "研发与运维" },
@@ -1033,6 +1274,21 @@ export function BotvisBotStoreContent({
         </div>
       </div>
 
+      {notice ? (
+        <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-700 dark:text-emerald-300">
+          {notice}
+        </div>
+      ) : null}
+
+      {cloudStoreError ? (
+        <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-800 dark:text-amber-300">
+          {t(
+            `Cloud Bot Store unavailable (${cloudStoreError}); showing built-in templates.`,
+            `云端 Bot 商城暂不可达（${cloudStoreError}），当前展示内置模板。`,
+          )}
+        </div>
+      ) : null}
+
       {error ? (
         <div className="rounded-lg border border-destructive/35 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive-foreground">
           {error}
@@ -1056,10 +1312,21 @@ export function BotvisBotStoreContent({
             const roleLabel = zh?.role ?? tpl.customRoleLabel;
             const description = zh?.description ?? tpl.description;
             const isCluster = tpl.kind === "cluster";
+            const isCloud = tpl.source === "cloud";
+            const cloudListing = isCloud
+              ? cloudListings.find((item) => item.slug === tpl.storeSlug)
+              : undefined;
+            const installedCloudLink =
+              isCloud && tpl.storeSlug ? installedLinkBySlug.get(tpl.storeSlug) : undefined;
+            const hasCloudUpdate = Boolean(
+              installedCloudLink && tpl.version && installedCloudLink.version !== tpl.version,
+            );
             const isEcommerce = resolveTemplateCategory(tpl) === "ecommerce";
             const clusterMembers = tpl.clusterMembers ?? [];
             const installedBotId = !isCluster
-              ? (existingBotByName.get(title.trim().toLowerCase()) ?? null)
+              ? (installedCloudLink?.botId ??
+                existingBotByName.get(title.trim().toLowerCase()) ??
+                null)
               : null;
             const depCount = tpl.dependencies?.length ?? 0;
 
@@ -1126,7 +1393,18 @@ export function BotvisBotStoreContent({
                                 )
                               : roleLabel}
                           </Badge>
-                          {installedBotId ? (
+                          {isCloud ? (
+                            <Badge variant="outline" size="sm">
+                              <CloudIcon className="mr-1 size-3" />v{tpl.version ?? "1.0.0"}
+                              {typeof tpl.installCount === "number" ? ` · ${tpl.installCount}` : ""}
+                            </Badge>
+                          ) : null}
+                          {hasCloudUpdate ? (
+                            <Badge variant="warning" size="sm">
+                              <ArrowUpCircleIcon className="mr-1 size-3" />
+                              {t("Update available", "有新版本")}
+                            </Badge>
+                          ) : installedBotId ? (
                             <Badge variant="success" size="sm">
                               <CheckCircle2Icon className="mr-1 size-3" />
                               {t("Enabled", "已启用")}
@@ -1193,6 +1471,17 @@ export function BotvisBotStoreContent({
                     <EyeIcon className="size-3" />
                     <span>{t("Details & Deps", "查看详情")}</span>
                   </Button>
+                  {cloudListing && cloudListing.isOwner ? (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      data-bot-store-update-btn={cloudListing.slug}
+                      onClick={() => openUpdateDialog(cloudListing)}
+                    >
+                      <ArrowUpCircleIcon className="size-3.5" />
+                      <span>{t("Update", "发新版")}</span>
+                    </Button>
+                  ) : null}
                   <Button
                     size="xs"
                     className="flex-1"
@@ -1202,12 +1491,18 @@ export function BotvisBotStoreContent({
                     <PlusIcon className="size-3.5" />
                     <span>
                       {installingId === tpl.id
-                        ? t("Deploying...", "部署中...")
-                        : isCluster
-                          ? t("Deploy Cluster", "一键部署")
-                          : installedBotId
-                            ? t("Create Copy", "再建一个")
-                            : t("Enable Now", "一键启用")}
+                        ? t("Deploying...", "拉取中...")
+                        : hasCloudUpdate
+                          ? t(`Update to v${tpl.version}`, `更新至 v${tpl.version}`)
+                          : isCloud
+                            ? installedBotId
+                              ? t("Re-pull Latest", "重新拉取")
+                              : t("Pull & Install", "拉取安装")
+                            : isCluster
+                              ? t("Deploy Cluster", "一键部署")
+                              : installedBotId
+                                ? t("Create Copy", "再建一个")
+                                : t("Enable Now", "一键启用")}
                     </span>
                   </Button>
                 </div>
@@ -1233,6 +1528,165 @@ export function BotvisBotStoreContent({
             void navigate({ to: "/settings/botvis-account" as never });
           }}
         />
+      ) : null}
+
+      {publishDialogOpen ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          data-bot-store-publish-dialog=""
+        >
+          <div className="flex w-full max-w-lg flex-col gap-4 rounded-2xl border border-border bg-card p-5 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <CloudUploadIcon className="size-4 text-primary" />
+                <h3 className="text-sm font-semibold text-foreground">
+                  {updatingListing
+                    ? t(
+                        `Update "${updatingListing.name}"`,
+                        `更新云端 Bot「${updatingListing.name}」`,
+                      )
+                    : t("Publish Bot to Cloud Bot Store", "上架我的 Bot 到云端商城")}
+                </h3>
+              </div>
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                onClick={() => {
+                  setPublishDialogOpen(false);
+                  setUpdatingListing(null);
+                }}
+              >
+                <XIcon className="size-4" />
+              </Button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="mb-1 block font-medium text-foreground">
+                  {t("Source Local Bot", "选择本地 Bot（将同步其指令与配置）")}
+                </label>
+                <select
+                  value={publishBotId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setPublishBotId(nextId);
+                    const picked = bots.find((b) => b.id === nextId);
+                    if (picked && !updatingListing && !publishDescription.trim()) {
+                      setPublishDescription(picked.description ?? "");
+                    }
+                  }}
+                  className="w-full rounded-lg border border-border bg-background px-2.5 py-2 text-xs text-foreground"
+                >
+                  {bots.map((bot) => (
+                    <option key={bot.id} value={bot.id}>
+                      {bot.name} ({bot.id})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="mb-1 block font-medium text-foreground">
+                    {t("Store Slug", "唯一标识 Slug")}
+                  </label>
+                  <Input
+                    size="sm"
+                    disabled={Boolean(updatingListing)}
+                    value={publishSlug}
+                    onChange={(e) => setPublishSlug(e.target.value)}
+                    placeholder="e.g. demo-growth-bot"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-medium text-foreground">
+                    {t("Version (SemVer)", "版本号 (SemVer)")}
+                  </label>
+                  <Input
+                    size="sm"
+                    value={publishVersion}
+                    onChange={(e) => setPublishVersion(e.target.value)}
+                    placeholder="1.0.0"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block font-medium text-foreground">
+                  {t("Category", "分类")}
+                </label>
+                <select
+                  value={publishCategory}
+                  onChange={(e) => setPublishCategory(e.target.value)}
+                  className="w-full rounded-lg border border-border bg-background px-2.5 py-2 text-xs text-foreground"
+                >
+                  <option value="general">{t("General", "通用助手")}</option>
+                  <option value="ecommerce">{t("E-Commerce", "国内电商实战")}</option>
+                  <option value="engineering">{t("Dev & Ops", "研发与运维")}</option>
+                  <option value="media">{t("Media & Content", "自媒体与内容")}</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block font-medium text-foreground">
+                  {t("Summary Description", "简介说明")}
+                </label>
+                <Textarea
+                  rows={2}
+                  value={publishDescription}
+                  onChange={(e) => setPublishDescription(e.target.value)}
+                  placeholder={t(
+                    "Describe what this Bot does and who it helps...",
+                    "简述这个 Bot 的核心能力与适用场景...",
+                  )}
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block font-medium text-foreground">
+                  {t("Release Changelog", "版本更新日志")}
+                </label>
+                <Input
+                  size="sm"
+                  value={publishChangelog}
+                  onChange={(e) => setPublishChangelog(e.target.value)}
+                  placeholder={t("What changed in this version?", "本次上架或升级的变更说明...")}
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-border/60 pt-3">
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={publishing}
+                onClick={() => {
+                  setPublishDialogOpen(false);
+                  setUpdatingListing(null);
+                }}
+              >
+                {t("Cancel", "取消")}
+              </Button>
+              <Button
+                size="xs"
+                disabled={publishing}
+                data-bot-store-publish-submit=""
+                onClick={() => void handleSubmitPublishOrUpdate()}
+              >
+                <CloudUploadIcon className="size-3.5" />
+                <span>
+                  {publishing
+                    ? t("Publishing...", "提交中...")
+                    : updatingListing
+                      ? t("Publish Update", "发布更新")
+                      : t("Publish to Store", "确认上架")}
+                </span>
+              </Button>
+            </div>
+          </div>
+        </div>
       ) : null}
     </div>
   );
