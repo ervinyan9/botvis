@@ -7,7 +7,12 @@ import {
   useRef,
   useState,
 } from "react";
-import { ArrowUpRightIcon, ChevronDownIcon, MessagesSquareIcon } from "lucide-react";
+import {
+  ArrowUpRightIcon,
+  CheckCheckIcon,
+  ChevronDownIcon,
+  MessagesSquareIcon,
+} from "lucide-react";
 
 import { expandCompactSidebar, SidebarCompactTooltip } from "~/adaptiveSidebar/adaptiveSidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
@@ -47,9 +52,16 @@ interface RecentSessionsProps {
   readonly model: AllBotSessionsModel;
   readonly pinnedStatus: BotSidebarStatusSummary;
   readonly onSelect: (item: AllBotSessionItem) => void;
+  readonly onMarkAllRead?: (() => void) | undefined;
 }
 
-export function RecentSessions({ compact, model, pinnedStatus, onSelect }: RecentSessionsProps) {
+export function RecentSessions({
+  compact,
+  model,
+  pinnedStatus,
+  onSelect,
+  onMarkAllRead,
+}: RecentSessionsProps) {
   const t = useBotvisText();
   const panelId = useId();
   const [expanded, setExpanded] = useState(() => {
@@ -125,7 +137,14 @@ export function RecentSessions({ compact, model, pinnedStatus, onSelect }: Recen
         <TooltipTrigger render={trigger} />
         <TooltipPopup side="right">{pinnedStatus.fullLabel}</TooltipPopup>
       </Tooltip>
-      {expanded && <RecentSessionsPanel panelId={panelId} model={model} onSelect={onSelect} />}
+      {expanded && (
+        <RecentSessionsPanel
+          panelId={panelId}
+          model={model}
+          onSelect={onSelect}
+          onMarkAllRead={onMarkAllRead}
+        />
+      )}
     </div>
   );
 }
@@ -143,7 +162,10 @@ function RecentSessionsPanel({
   panelId,
   model,
   onSelect,
-}: Pick<RecentSessionsProps, "model" | "onSelect"> & { readonly panelId: string }) {
+  onMarkAllRead,
+}: Pick<RecentSessionsProps, "model" | "onSelect" | "onMarkAllRead"> & {
+  readonly panelId: string;
+}) {
   const t = useBotvisText();
   const [order, setOrder] = useState<readonly string[]>([]);
   const [pointerInside, setPointerInside] = useState(false);
@@ -389,15 +411,52 @@ function RecentSessionsPanel({
         )}
       </div>
 
-      <button
-        type="button"
-        data-bot-interactive=""
-        onClick={openBotvisAllSessionsDialog}
-        className="flex w-full cursor-pointer items-center justify-center gap-1 rounded-md py-1.5 text-xs text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-      >
-        {t("View session history", "查看会话历史")}
-        <ArrowUpRightIcon className="size-3.5" aria-hidden="true" />
-      </button>
+      {model.unreadOnlyCount > 0 && onMarkAllRead ? (
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            data-bot-interactive=""
+            onClick={openBotvisAllSessionsDialog}
+            className="flex min-w-0 flex-1 cursor-pointer items-center justify-center gap-1 rounded-md py-1.5 text-xs text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+          >
+            <span className="truncate">{t("View session history", "查看会话历史")}</span>
+            <ArrowUpRightIcon className="size-3.5 shrink-0" aria-hidden="true" />
+          </button>
+          <span aria-hidden="true" className="h-3.5 w-px shrink-0 bg-sidebar-border/60" />
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  data-bot-interactive=""
+                  data-botvis-recent-sessions-mark-all-read=""
+                  onClick={onMarkAllRead}
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 py-1.5 text-xs text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                >
+                  <CheckCheckIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t("Mark all read", "一键已读")}</span>
+                </button>
+              }
+            />
+            <TooltipPopup side="right">
+              {t(
+                `Mark ${model.unreadOnlyCount} unread session${model.unreadOnlyCount === 1 ? "" : "s"} as read`,
+                `将 ${model.unreadOnlyCount} 条未读会话标为已读`,
+              )}
+            </TooltipPopup>
+          </Tooltip>
+        </div>
+      ) : (
+        <button
+          type="button"
+          data-bot-interactive=""
+          onClick={openBotvisAllSessionsDialog}
+          className="flex w-full cursor-pointer items-center justify-center gap-1 rounded-md py-1.5 text-xs text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+        >
+          {t("View session history", "查看会话历史")}
+          <ArrowUpRightIcon className="size-3.5" aria-hidden="true" />
+        </button>
+      )}
 
       {rows.length > 0 ? (
         <Tooltip disabled={resizing}>
