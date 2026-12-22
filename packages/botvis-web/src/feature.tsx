@@ -310,6 +310,7 @@ export const BOTVIS_WEB_FEATURE = defineExperimentalWebFeature({
     { ...BOTVIS_WEB_FEATURE_META.routes[5], load: () => import("./views/BotvisVaultView.tsx") },
     { ...BOTVIS_WEB_FEATURE_META.routes[6], load: () => import("./views/BotvisOntologyView.tsx") },
     { ...BOTVIS_WEB_FEATURE_META.routes[7], load: () => import("./views/BotvisAssetsView.tsx") },
+    { ...BOTVIS_WEB_FEATURE_META.routes[8], load: () => import("./views/BotvisBotStoreView.tsx") },
   ],
   navigation: [],
   settings: [

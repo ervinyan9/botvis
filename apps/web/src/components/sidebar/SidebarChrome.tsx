@@ -1,11 +1,4 @@
-import {
-  ArrowLeftIcon,
-  ArrowRightIcon,
-  CalendarClockIcon,
-  ChartNoAxesColumnIcon,
-  NetworkIcon,
-  SettingsIcon,
-} from "lucide-react";
+import { ArrowLeftIcon, ArrowRightIcon, ChartNoAxesColumnIcon, SettingsIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { T, useGT } from "gt-react";
 import { memo } from "react";
@@ -47,6 +40,7 @@ import { useShownPathname } from "../../hooks/useShownPathname";
 import { readIssueListPreferences } from "../issue/issueListPreferences";
 import { IssueGlyph } from "../issue/issuePresentation";
 import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
+import { BotvisSidebarMoreMenu } from "./BotvisSidebarMoreMenu";
 import { SidebarFooterNotices } from "./SidebarFooterNotices.upcomputer";
 import { SidebarHostSwitcher } from "./SidebarHostSwitcher";
 import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
@@ -323,6 +317,31 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     void navigate({ to: "/settings/usage" });
   };
 
+  const handleAccountClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/settings/botvis-account" as never });
+  };
+
+  const handleAgentSettingsClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/settings/providers" });
+  };
+
+  const handleAssetsClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/$", params: { _splat: "assets" } });
+  };
+
+  const handleBotStoreClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/$", params: { _splat: "bot-store" } });
+  };
+
+  const handleVaultClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/settings/botvis-vault" as never });
+  };
+
   const handleOntologyClick = () => {
     closeMobileSidebar();
     void navigate({ to: "/$", params: { _splat: "ontology" } });
@@ -339,82 +358,21 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   };
 
   const renderBotvisMoreMenuHeader = (close: () => void) => (
-    <div className="mb-2 flex flex-col gap-0.5 border-b border-foreground/7 pb-2">
-      <button
-        type="button"
-        data-track="sidebar.more.ontology"
-        onClick={() => {
-          close();
-          handleOntologyClick();
-        }}
-        className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs font-medium text-foreground transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-      >
-        <NetworkIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="truncate">
-          <T>Ontology &amp; Memory</T>
-        </span>
-      </button>
-      <button
-        type="button"
-        data-track="sidebar.more.schedules"
-        onClick={() => {
-          close();
-          handleSchedulesClick();
-        }}
-        className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs font-medium text-foreground transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-      >
-        <CalendarClockIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="truncate">
-          <T>Scheduled tasks</T>
-        </span>
-      </button>
-      <button
-        type="button"
-        data-track="sidebar.more.usage"
-        onClick={() => {
-          close();
-          handleUsageClick();
-        }}
-        className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs font-medium text-foreground transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-      >
-        <ChartNoAxesColumnIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="truncate">
-          <T>Usage</T>
-        </span>
-      </button>
-      {pullRequestsSupported ? (
-        <button
-          type="button"
-          data-track="sidebar.more.pull_requests"
-          onClick={() => {
-            close();
-            handlePullRequestsClick();
-          }}
-          className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs font-medium text-foreground transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-        >
-          <PullRequestGlyph.pullRequest className="size-3.5 shrink-0 text-muted-foreground" />
-          <span className="truncate">
-            <T>Pull requests</T>
-          </span>
-        </button>
-      ) : null}
-      {issuesSupported ? (
-        <button
-          type="button"
-          data-track="sidebar.more.issues"
-          onClick={() => {
-            close();
-            handleIssuesClick();
-          }}
-          className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs font-medium text-foreground transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-        >
-          <IssueGlyph.issue className="size-3.5 shrink-0 text-muted-foreground" />
-          <span className="truncate">
-            {gt("Issues", { $context: "sidebar link to the list of issues" })}
-          </span>
-        </button>
-      ) : null}
-    </div>
+    <BotvisSidebarMoreMenu
+      close={close}
+      pullRequestsSupported={pullRequestsSupported}
+      issuesSupported={issuesSupported}
+      onNavigateAccount={handleAccountClick}
+      onNavigateAgentSettings={handleAgentSettingsClick}
+      onNavigateAssets={handleAssetsClick}
+      onNavigateBotStore={handleBotStoreClick}
+      onNavigateOntology={handleOntologyClick}
+      onNavigateSchedules={handleSchedulesClick}
+      onNavigateVault={handleVaultClick}
+      onNavigateUsage={handleUsageClick}
+      onNavigatePullRequests={handlePullRequestsClick}
+      onNavigateIssues={handleIssuesClick}
+    />
   );
 
   const showViews = hasBotvisFeature && !isOnUtilityPage;
