@@ -3,10 +3,13 @@ import { describe, expect, it } from "vite-plus/test";
 
 import type { BotSidebarStatusKind } from "./BotvisSidebarSection.logic.ts";
 import {
+  closeConversationShortcutLabel,
   computeConversationMenuBadgeCount,
   computeTabStripOverflow,
   countViewportOverflowTabs,
+  matchesCloseConversationShortcut,
   partitionHiddenConversationsForMenu,
+  resolveCloseActiveConversationTabAction,
   resolveHorizontalWheelDelta,
   selectAutoHiddenTabIds,
   sortTabsForConversationMenu,
@@ -373,5 +376,109 @@ describe("BotConversationTabBar.logic", () => {
       "read-recent",
       "read-old",
     ]);
+  });
+
+  it("matches Cmd+W on macOS and Ctrl+W on non-macOS while rejecting extra modifiers", () => {
+    const base = {
+      key: "w",
+      code: "KeyW",
+      metaKey: false,
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: false,
+    };
+
+    expect(matchesCloseConversationShortcut({ ...base, metaKey: true }, "MacIntel")).toBe(true);
+    expect(matchesCloseConversationShortcut({ ...base, metaKey: true, key: "W" }, "MacIntel")).toBe(
+      true,
+    );
+    expect(matchesCloseConversationShortcut({ ...base, metaKey: true, key: "ц" }, "MacIntel")).toBe(
+      true,
+    );
+    expect(matchesCloseConversationShortcut({ ...base, ctrlKey: true }, "MacIntel")).toBe(false);
+    expect(
+      matchesCloseConversationShortcut({ ...base, metaKey: true, shiftKey: true }, "MacIntel"),
+    ).toBe(false);
+    expect(
+      matchesCloseConversationShortcut({ ...base, metaKey: true, altKey: true }, "MacIntel"),
+    ).toBe(false);
+
+    expect(matchesCloseConversationShortcut({ ...base, ctrlKey: true }, "Win32")).toBe(true);
+    expect(matchesCloseConversationShortcut({ ...base, metaKey: true }, "Win32")).toBe(false);
+    expect(
+      matchesCloseConversationShortcut({ ...base, ctrlKey: true, shiftKey: true }, "Linux x86_64"),
+    ).toBe(false);
+
+    expect(closeConversationShortcutLabel("MacIntel")).toBe("⌘W");
+    expect(closeConversationShortcutLabel("Win32")).toBe("Ctrl+W");
+  });
+
+  it("resolves close action for active draft, idle, unread, and running conversation tabs", () => {
+    const activeConversations = [makeConv("conv-1", "2026-12-20T00:00:00.000Z")];
+
+    expect(
+      resolveCloseActiveConversationTabAction({
+        isDraftConversation: true,
+        selectedConversationId: "conv-1",
+        activeConversations,
+        conversationStatusById: new Map(),
+      }),
+    ).toEqual({ kind: "close-draft" });
+
+    expect(
+      resolveCloseActiveConversationTabAction({
+        isDraftConversation: true,
+        selectedConversationId: null,
+        activeConversations,
+        conversationStatusById: new Map(),
+      }),
+    ).toEqual({ kind: "none" });
+
+    expect(
+      resolveCloseActiveConversationTabAction({
+        isDraftConversation: false,
+        selectedConversationId: "conv-1",
+        activeConversations,
+        conversationStatusById: new Map(),
+      }),
+    ).toEqual({ kind: "close-conversation", conversationId: "conv-1" });
+
+    expect(
+      resolveCloseActiveConversationTabAction({
+        isDraftConversation: false,
+        selectedConversationId: "conv-1",
+        activeConversations,
+        conversationStatusById: new Map([["conv-1", "unread"]]),
+      }),
+    ).toEqual({ kind: "close-conversation", conversationId: "conv-1" });
+
+    for (const status of ["running", "waiting", "attention"] as const) {
+      expect(
+        resolveCloseActiveConversationTabAction({
+          isDraftConversation: false,
+          selectedConversationId: "conv-1",
+          activeConversations,
+          conversationStatusById: new Map([["conv-1", status]]),
+        }),
+      ).toEqual({ kind: "blocked-active" });
+    }
+
+    expect(
+      resolveCloseActiveConversationTabAction({
+        isDraftConversation: false,
+        selectedConversationId: "missing",
+        activeConversations,
+        conversationStatusById: new Map(),
+      }),
+    ).toEqual({ kind: "none" });
+
+    expect(
+      resolveCloseActiveConversationTabAction({
+        isDraftConversation: false,
+        selectedConversationId: null,
+        activeConversations,
+        conversationStatusById: new Map(),
+      }),
+    ).toEqual({ kind: "none" });
   });
 });

@@ -3,6 +3,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -38,17 +39,24 @@ import type {
   ProjectRootGroup,
 } from "@botvis/contracts";
 
+import { isCommandPaletteOpen } from "~/commandPaletteBus";
 import { SessionErrorBoundary } from "~/components/SessionErrorBoundary";
 import { Button } from "~/components/ui/button";
 import { SlidingTabIndicator } from "~/components/ui/motion";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { subscribeDocumentReturn } from "~/lib/documentActivity";
+import { isTerminalFocused } from "~/lib/terminalFocus";
+import { isModelPickerOpen } from "~/modelPickerVisibility";
 import { useProjects } from "~/state/entities";
 import { useUiStateStore } from "~/uiStateStore";
 
 import { sortBotsByCreatedAt } from "../sorting.ts";
 import type { BotRosterItem } from "../api.ts";
 import { BotConversationTabBar } from "../components/BotConversationTabBar.tsx";
+import {
+  matchesCloseConversationShortcut,
+  resolveCloseActiveConversationTabAction,
+} from "../components/BotConversationTabBar.logic.ts";
 import { BotvisBotChatView } from "../components/BotvisBotChatView.tsx";
 
 const BotConversationHistoryDialog = lazy(() =>
@@ -830,6 +838,54 @@ function BotvisHubViewContent() {
     setStarterTemplate(null);
     closeBotvisCreateDialog();
   };
+
+  const handleCloseConversationShortcut = useEffectEvent((event: KeyboardEvent) => {
+    if (
+      event.defaultPrevented ||
+      event.isComposing ||
+      event.keyCode === 229 ||
+      workspaceMode !== "bot" ||
+      settingsOpen ||
+      !activeBot ||
+      historyDialogOpen ||
+      editorOpen ||
+      changedFilesOpen ||
+      !matchesCloseConversationShortcut(event, navigator.platform) ||
+      isCommandPaletteOpen() ||
+      isModelPickerOpen() ||
+      isTerminalFocused() ||
+      (event.target instanceof HTMLElement && event.target.closest("[data-keybinding-capture]")) ||
+      document.querySelector('[data-slot="dialog-popup"][data-open], [aria-modal="true"]') !== null
+    ) {
+      return;
+    }
+
+    const action = resolveCloseActiveConversationTabAction({
+      isDraftConversation,
+      selectedConversationId,
+      activeConversations: activeBotConversations,
+      conversationStatusById: baseConversationStatusById,
+    });
+    if (action.kind === "none") return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.repeat) return;
+
+    if (action.kind === "close-draft") {
+      setBotvisDraftConversation(activeBot.id, false);
+    } else if (action.kind === "close-conversation") {
+      closeConversationTab(activeBot.id, action.conversationId);
+    }
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to window keydown (bubble phase) so terminal.close and rightPanel.close take precedence over closing the active Bot conversation tab
+  useEffect(() => {
+    if (workspaceMode !== "bot" || settingsOpen || !activeBot) return;
+    const onKeyDown = (event: KeyboardEvent) => handleCloseConversationShortcut(event);
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeBot, settingsOpen, workspaceMode]);
 
   const handleBotSaved = (saved: BotRosterItem, keepSettingsOpen = false) => {
     setBots((prev) => {
