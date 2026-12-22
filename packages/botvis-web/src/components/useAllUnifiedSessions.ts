@@ -10,7 +10,8 @@ import { requestSidebarProjectLocate, setSidebarViewMode } from "~/sidebarViewMo
 import { useProjects, useThreadShells } from "~/state/entities";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
-import { environmentThreads } from "~/state/threads";
+import { environmentThreads, threadEnvironment } from "~/state/threads";
+import { useAtomCommand } from "~/state/use-atom-command";
 import { useUiStateStore } from "~/uiStateStore";
 
 import {
@@ -42,13 +43,16 @@ import {
   resolveMarkReadTimestamp,
 } from "./BotvisSidebarSection.logic.ts";
 import {
+  buildMarkTaskRunsReadBatch,
   buildSidebarTasksModel,
   getTaskRunActivityAt,
   type SidebarTaskRunItem,
 } from "./BotvisTasksSidebarSection.logic.ts";
 import { resolveTrayThreadProjectRef } from "./BotvisTrayUnreadCoordinator.logic.ts";
+import { buildMarkAllUnreadSessionsPlan } from "./RecentSessions.logic.ts";
 import {
   setTaskRunReadOverride,
+  setTaskRunReadOverrides,
   useBotvisSchedulesSnapshot,
   useTaskRunReadState,
 } from "./taskRunReadStateStore.ts";
@@ -95,6 +99,9 @@ export function useAllUnifiedSessions(source: "sidebar" | "dialog") {
   const threadLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
   const localRunReadState = useTaskRunReadState();
   const { schedules, occurrences } = useBotvisSchedulesSnapshot();
+  const visitThreadMutation = useAtomCommand(threadEnvironment.visit, {
+    reportFailure: false,
+  });
 
   const hostTasksQuery = useEnvironmentQuery(
     activeEnvironmentId
@@ -210,6 +217,65 @@ export function useAllUnifiedSessions(source: "sidebar" | "dialog") {
       readAt,
     });
   }, []);
+
+  const markAllRead = useCallback((): number => {
+    const plan = buildMarkAllUnreadSessionsPlan(model.unreadItems);
+    if (plan.count === 0) return 0;
+
+    const existingThreadKeys = new Set(
+      threads.map((thread) => `${thread.environmentId}:${thread.id}`),
+    );
+    const uiState = useUiStateStore.getState();
+
+    for (const botRead of plan.botReads) {
+      markBotvisBotReadOptimistic(botRead.botId, botRead.readAt);
+      void api.markBotRead(botRead.botId, { readAt: botRead.readAt }).catch(() => undefined);
+    }
+
+    const visitedThreadKeys = new Set<string>();
+    for (const visit of plan.threadVisits) {
+      const scopedKey = `${visit.environmentId}:${visit.threadId}`;
+      visitedThreadKeys.add(scopedKey);
+      uiState.markThreadVisited(scopedKey, visit.visitedAt);
+      // Bot mirrored threads are synced by api.markBotRead above; visit non-Bot threads directly.
+      if (!visit.threadId.startsWith("botvis:conv:") && existingThreadKeys.has(scopedKey)) {
+        void visitThreadMutation({
+          environmentId: visit.environmentId as EnvironmentId,
+          input: {
+            threadId: ThreadId.make(visit.threadId),
+            visitedAt: visit.visitedAt,
+          },
+        });
+      }
+    }
+
+    if (plan.taskRuns.length > 0) {
+      const batch = buildMarkTaskRunsReadBatch(plan.taskRuns);
+      if (Object.keys(batch.readOverrides).length > 0) {
+        setTaskRunReadOverrides(batch.readOverrides);
+      }
+      for (const visit of batch.threadVisits) {
+        const scopedKey = `${visit.environmentId}:${visit.threadId}`;
+        if (visitedThreadKeys.has(scopedKey)) continue;
+        visitedThreadKeys.add(scopedKey);
+        uiState.markThreadVisited(scopedKey, visit.visitedAt);
+        if (!visit.threadId.startsWith("botvis:conv:") && existingThreadKeys.has(scopedKey)) {
+          void visitThreadMutation({
+            environmentId: visit.environmentId as EnvironmentId,
+            input: {
+              threadId: ThreadId.make(visit.threadId),
+              visitedAt: visit.visitedAt,
+            },
+          });
+        }
+      }
+      if (batch.rootTaskIds.length > 0) {
+        void api.markTasksRead(batch.rootTaskIds).catch(() => undefined);
+      }
+    }
+
+    return plan.count;
+  }, [api, model.unreadItems, threads, visitThreadMutation]);
 
   const selectSession = useCallback(
     async (item: AllBotSessionItem) => {
@@ -346,6 +412,7 @@ export function useAllUnifiedSessions(source: "sidebar" | "dialog") {
   return {
     model,
     pinnedStatus,
+    markAllRead,
     selectSession,
     viewMore,
   };
