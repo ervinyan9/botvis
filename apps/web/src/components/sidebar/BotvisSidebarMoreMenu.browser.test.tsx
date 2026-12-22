@@ -80,9 +80,12 @@ it("renders signed-in account summary and dispatches secondary menu navigation",
   await userEvent.click(screen.getByText("Bot Store"));
   expect(onNavigateBotStore).toHaveBeenCalledTimes(1);
 
+  await userEvent.click(screen.getByText("Connectors"));
+  expect(onNavigateAccount).toHaveBeenCalledTimes(1);
+
   await userEvent.click(screen.getByText("Settings"));
   expect(onNavigateSettings).toHaveBeenCalledTimes(1);
 
   await userEvent.click(screen.getByText("YangKui"));
-  expect(onNavigateAccount).toHaveBeenCalledTimes(1);
+  expect(onNavigateAccount).toHaveBeenCalledTimes(2);
 });

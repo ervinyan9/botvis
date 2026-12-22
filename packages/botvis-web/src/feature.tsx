@@ -316,7 +316,7 @@ export const BOTVIS_WEB_FEATURE = defineExperimentalWebFeature({
   settings: [
     {
       ...BOTVIS_WEB_FEATURE_META.settings[0],
-      label: msg("Account & Capabilities"),
+      label: msg("Account & Connectors"),
       icon: SparklesIcon,
       load: () =>
         import("./views/BotvisAccountGatewaySettings.tsx").then((module) => ({

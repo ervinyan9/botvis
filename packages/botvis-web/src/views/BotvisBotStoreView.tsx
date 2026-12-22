@@ -240,7 +240,7 @@ function BotStoreDetailModal({
       return { ready: true, label: t("Agent Model Ready", "智能体模型已就绪") };
     }
     if (accountState?.connected) {
-      return { ready: true, label: t("Official Gateway Ready", "官方积分网关已就绪") };
+      return { ready: true, label: t("Official Connector Ready", "官方积分连接器已就绪") };
     }
     return { ready: false, label: t("Sign in or Configure BYOK", "待登录或配置 BYOK") };
   };
@@ -531,7 +531,7 @@ function BotStoreDetailModal({
                 </div>
                 <Button size="xs" variant="outline" onClick={onOpenGatewaySettings}>
                   <Settings2Icon className="size-3" />
-                  <span>{t("Configure Gateway / BYOK", "配置能力网关 / BYOK")}</span>
+                  <span>{t("Configure Connectors / BYOK", "配置连接器 / BYOK")}</span>
                 </Button>
               </div>
               <div className="grid gap-2 sm:grid-cols-2">

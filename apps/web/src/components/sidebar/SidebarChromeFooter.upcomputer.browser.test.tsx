@@ -1,6 +1,8 @@
 import { expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../../test/render";
+import { resetSidebarViewModeForTest } from "../../sidebarViewMode/sidebarViewMode";
 import {
   COMPACT_FOOTER_STATES,
   FULL_FOOTER_STATES,
@@ -142,3 +144,39 @@ it.each(STATES.map((state) => [state.name, state] as const))(
     }
   },
 );
+
+it("footer More actions opens the full secondary menu across Bot, Projects, Tasks tabs and utility pages", async () => {
+  const defaultState = FULL_FOOTER_STATES[0]!;
+  const utilityState = FULL_FOOTER_STATES.find((state) => state.options.pathname !== undefined)!;
+
+  for (const mode of ["bots", "projects", "tasks"] as const) {
+    resetSidebarViewModeForTest(mode);
+    const undo = defaultState.setup?.();
+    try {
+      await using screen = await render(defaultState.render());
+      await defaultState.settle?.(screen.container);
+      const tab = screen.container.querySelector(`[data-testid="sidebar-view-mode-${mode}"]`);
+      expect(tab?.getAttribute("aria-selected")).toBe("true");
+      await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+      await expect.element(page.getByText("Agent Settings")).toBeVisible();
+      await expect.element(page.getByText("Asset Hub")).toBeVisible();
+      await expect.element(page.getByText("Bot Store")).toBeVisible();
+      await expect.element(page.getByText("Connectors")).toBeVisible();
+      await expect.element(page.getByText("Settings")).toBeVisible();
+    } finally {
+      if (undo) await act(undo);
+    }
+  }
+
+  resetSidebarViewModeForTest("bots");
+  const undoUtility = utilityState.setup?.();
+  try {
+    await using screen = await render(utilityState.render());
+    await utilityState.settle?.(screen.container);
+    await userEvent.click(screen.getByRole("button", { name: "More" }));
+    await expect.element(page.getByText("Connectors")).toBeVisible();
+    await expect.element(page.getByText("Settings")).toBeVisible();
+  } finally {
+    if (undoUtility) await act(undoUtility);
+  }
+});

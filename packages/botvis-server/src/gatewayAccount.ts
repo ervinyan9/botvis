@@ -172,10 +172,10 @@ function buildFriendlyGatewayErrorMessage(input: {
       typeof required === "number" && typeof available === "number"
         ? `（本次需 ${required} 积分，当前可用 ${available} 积分）`
         : "";
-    return `Botvis 官方积分余额不足${suffix}。请前往 ${rechargeUrl} 充值积分，或在「设置 → 账号与能力网关」将该能力切换为自定义 API Key（BYOK）。`;
+    return `Botvis 官方积分余额不足${suffix}。请前往 ${rechargeUrl} 充值积分，或在「设置 → 账号与连接器」将该能力切换为自定义 API Key（BYOK）。`;
   }
   if (input.status === 401 || input.code === "AUTH_EXPIRED" || input.code === "UNAUTHORIZED") {
-    return `Botvis 账号授权已失效或已在官网吊销，请前往「设置 → 账号与能力网关」重新登录，或切换该能力为 BYOK 模式。`;
+    return `Botvis 账号授权已失效或已在官网吊销，请前往「设置 → 账号与连接器」重新登录，或切换该能力为 BYOK 模式。`;
   }
   if (input.status === 429 || input.code === "DAILY_LIMIT_EXCEEDED") {
     return `已达到今日积分消费上限或频率限制（${input.rawMessage || input.code}）。可在 ${input.webUrl}/account 调整每日限额或稍后重试。`;
@@ -888,7 +888,7 @@ export class BotvisGatewayService {
     if (!stored.connected || !stored.authType) {
       throw new BotvisGatewayError(
         "NOT_AUTHENTICATED",
-        `尚未登录 Botvis 账号。请前往「设置 → 账号与能力网关」登录，或将该能力切换为自定义 API Key（BYOK）。`,
+        `尚未登录 Botvis 账号。请前往「设置 → 账号与连接器」登录，或将该能力切换为自定义 API Key（BYOK）。`,
         401,
       );
     }
@@ -1360,7 +1360,7 @@ export class BotvisGatewayService {
     if (!byok.baseUrl.trim()) {
       throw new BotvisGatewayError(
         "BYOK_NOT_CONFIGURED",
-        `能力「${request.capability}」当前处于 BYOK 模式，但尚未填写 Base URL。请前往「设置 → 账号与能力网关」完善配置。`,
+        `能力「${request.capability}」当前处于 BYOK 模式，但尚未填写 Base URL。请前往「设置 → 账号与连接器」完善配置。`,
         400,
       );
     }

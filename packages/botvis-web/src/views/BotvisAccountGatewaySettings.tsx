@@ -250,7 +250,7 @@ export function BotvisAccountGatewaySettingsPage() {
       setShowApiKeyBox(false);
       setNotice({
         kind: "ok",
-        text: t("Connected with personal API key.", "已使用个人 API Key 成功连接官方能力网关。"),
+        text: t("Connected with personal API key.", "已使用个人 API Key 成功连接官方连接器。"),
       });
     } catch (err) {
       setNotice({
@@ -290,7 +290,10 @@ export function BotvisAccountGatewaySettingsPage() {
       setAccount(next);
       setNotice({
         kind: "ok",
-        text: t("Signed out and purged local gateway tokens.", "已安全退出并清除本地网关令牌。"),
+        text: t(
+          "Signed out and purged local connector tokens.",
+          "已安全退出并清除本地连接器令牌。",
+        ),
       });
     } catch (err) {
       setNotice({
@@ -361,7 +364,7 @@ export function BotvisAccountGatewaySettingsPage() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-base font-semibold tracking-tight text-foreground">
-            {t("Botvis Account & Capability Gateway", "Botvis 账号与能力网关")}
+            {t("Botvis Account & Connectors", "Botvis 账号与连接器")}
           </h1>
           <p className="mt-1 text-xs text-muted-foreground">
             {t(
@@ -372,7 +375,7 @@ export function BotvisAccountGatewaySettingsPage() {
         </div>
         <Button size="xs" variant="outline" disabled={loading} onClick={() => void loadAll()}>
           <RefreshCwIcon className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
-          <span>{t("Sync Gateway", "同步网关配置")}</span>
+          <span>{t("Sync Connectors", "同步连接器配置")}</span>
         </Button>
       </div>
 
@@ -420,7 +423,7 @@ export function BotvisAccountGatewaySettingsPage() {
               </div>
               <p className="mt-0.5 text-xs text-muted-foreground">
                 {account?.connected
-                  ? (account.user?.email ?? `${t("Gateway", "网关")}: ${account.gatewayUrl}`)
+                  ? (account.user?.email ?? `${t("Connector", "连接器")}: ${account.gatewayUrl}`)
                   : t(
                       `Authorize via ${account?.webUrl ?? "https://botvis.dev"}/auth/desktop (OAuth 2.0 + PKCE).`,
                       `通过 ${account?.webUrl ?? "https://botvis.dev"}/auth/desktop 完成 OAuth 2.0 + PKCE 安全授权。`,
@@ -610,15 +613,18 @@ export function BotvisAccountGatewaySettingsPage() {
           <div className="flex items-center gap-2">
             <SlidersHorizontalIcon className="size-4 text-muted-foreground" />
             <h2 className="text-sm font-semibold text-foreground">
-              {t("Capability Channels & BYOK Routing", "能力通道与 BYOK 双模式配置")}
+              {t("Connectors & BYOK Routing", "连接器与 BYOK 双模式配置")}
             </h2>
           </div>
           <div className="text-[11px] text-muted-foreground">
             {catalog?.error
-              ? t(`Gateway catalog notice: ${catalog.error}`, `能力目录同步提示：${catalog.error}`)
+              ? t(
+                  `Connector catalog notice: ${catalog.error}`,
+                  `连接器目录同步提示：${catalog.error}`,
+                )
               : t(
-                  `Gateway: ${catalog?.gatewayUrl ?? account?.gatewayUrl ?? "https://gateway.botvis.dev"} · 1 CNY = ${catalog?.baseCreditsPerCny ?? 100} credits`,
-                  `官方网关：${catalog?.gatewayUrl ?? account?.gatewayUrl ?? "https://gateway.botvis.dev"} · 1 元 = ${catalog?.baseCreditsPerCny ?? 100} 积分`,
+                  `Official Connector: ${catalog?.gatewayUrl ?? account?.gatewayUrl ?? "https://gateway.botvis.dev"} · 1 CNY = ${catalog?.baseCreditsPerCny ?? 100} credits`,
+                  `官方连接器：${catalog?.gatewayUrl ?? account?.gatewayUrl ?? "https://gateway.botvis.dev"} · 1 元 = ${catalog?.baseCreditsPerCny ?? 100} 积分`,
                 )}
           </div>
         </div>
@@ -667,7 +673,7 @@ export function BotvisAccountGatewaySettingsPage() {
                           : "text-muted-foreground hover:text-foreground"
                       }`}
                     >
-                      {t("Botvis Gateway", "官方积分网关")}
+                      {t("Official Connector", "官方积分连接器")}
                     </button>
                     <button
                       type="button"
@@ -704,14 +710,14 @@ export function BotvisAccountGatewaySettingsPage() {
                                 ? (catalogItem.models.find((m) => m.code === draft.gatewayModel)
                                     ?.displayName ?? draft.gatewayModel)
                                 : t(
-                                    `Gateway default (${catalogItem.defaultModelCode ?? "auto"})`,
-                                    `跟随网关默认（${catalogItem.defaultModelCode ?? "自动"}）`,
+                                    `Connector default (${catalogItem.defaultModelCode ?? "auto"})`,
+                                    `跟随连接器默认（${catalogItem.defaultModelCode ?? "自动"}）`,
                                   )}
                             </SelectValue>
                           </SelectTrigger>
                           <SelectPopup align="start">
                             <SelectItem value="__default__">
-                              {t("Gateway default", "跟随网关默认")}
+                              {t("Connector default", "跟随连接器默认")}
                             </SelectItem>
                             {catalogItem.models.map((m) => (
                               <SelectItem key={m.code} value={m.code}>
@@ -727,7 +733,7 @@ export function BotvisAccountGatewaySettingsPage() {
                           onChange={(e) =>
                             updateDraft(capability, { gatewayModel: e.target.value })
                           }
-                          placeholder={t("Auto (gateway default)", "留空使用网关默认")}
+                          placeholder={t("Auto (connector default)", "留空使用连接器默认")}
                         />
                       )}
                     </div>
@@ -785,7 +791,7 @@ export function BotvisAccountGatewaySettingsPage() {
                         <span className="font-mono font-semibold tabular-nums text-foreground">
                           {selectedModelInfo
                             ? `${selectedModelInfo.estimatedCredits} ${t("credits/call", "积分/次")}`
-                            : t("Synced on connect", "连接网关后同步")}
+                            : t("Synced on connect", "连接后同步")}
                         </span>
                         <Button
                           size="xs"
@@ -803,8 +809,8 @@ export function BotvisAccountGatewaySettingsPage() {
                       <div className="grid gap-1">
                         <label className="text-[11px] font-medium text-muted-foreground">
                           {t(
-                            "Base URL (never routes via official gateway)",
-                            "Base URL（直连不走官方网关）",
+                            "Base URL (never routes via official connector)",
+                            "Base URL（直连不走官方连接器）",
                           )}
                         </label>
                         <Input

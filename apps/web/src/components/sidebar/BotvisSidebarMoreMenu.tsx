@@ -8,8 +8,8 @@ import {
   KeyRoundIcon,
   LogInIcon,
   NetworkIcon,
+  PlugIcon,
   SettingsIcon,
-  SlidersHorizontalIcon,
   StoreIcon,
   UserRoundIcon,
 } from "lucide-react";
@@ -146,7 +146,7 @@ export function BotvisSidebarMoreMenu({
           </div>
           <p className="mt-0.5 truncate text-2xs text-muted-foreground">
             {account?.connected
-              ? (account.user?.email ?? gt("Credits & capability gateway connected"))
+              ? (account.user?.email ?? gt("Credits & connectors ready"))
               : gt("Official credits, image/video tools & BYOK")}
           </p>
         </div>
@@ -163,7 +163,7 @@ export function BotvisSidebarMoreMenu({
         )}
       </button>
 
-      {/* 2. Primary Workspace Grid (Agent Settings, Asset Hub, Bot Store, Account & Gateway) */}
+      {/* 2. Primary Workspace Grid (Agent Settings, Asset Hub, Bot Store, Connectors) */}
       <div className="grid grid-cols-2 gap-1.5">
         <button
           type="button"
@@ -233,7 +233,7 @@ export function BotvisSidebarMoreMenu({
 
         <button
           type="button"
-          data-track="sidebar.more.capabilities"
+          data-track="sidebar.more.connectors"
           onClick={() => {
             close();
             onNavigateAccount();
@@ -241,14 +241,14 @@ export function BotvisSidebarMoreMenu({
           className="flex cursor-pointer items-center gap-2 rounded-lg border border-border/60 bg-background/70 px-2.5 py-2 text-left transition-colors outline-none hover:border-border hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
           <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
-            <SlidersHorizontalIcon aria-hidden className="size-3.5" />
+            <PlugIcon aria-hidden className="size-3.5" />
           </span>
           <div className="min-w-0">
             <div className="truncate text-xs font-medium text-foreground">
-              <T>Capabilities</T>
+              <T>Connectors</T>
             </div>
             <div className="truncate text-2xs text-muted-foreground">
-              <T>Gateway &amp; BYOK</T>
+              <T>Official Credits &amp; BYOK</T>
             </div>
           </div>
         </button>

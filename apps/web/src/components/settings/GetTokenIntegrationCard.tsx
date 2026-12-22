@@ -172,9 +172,8 @@ export function GetTokenIntegrationCard({
         kind: "error",
         text: err instanceof Error ? err.message : String(err),
       });
-    } finally {
-      setExchanging(false);
     }
+    setExchanging(false);
   };
 
   const handleTest = async () => {
@@ -201,9 +200,8 @@ export function GetTokenIntegrationCard({
         kind: "error",
         text: err instanceof Error ? err.message : String(err),
       });
-    } finally {
-      setTesting(false);
     }
+    setTesting(false);
   };
 
   const handleConfigure = async () => {
@@ -242,9 +240,8 @@ export function GetTokenIntegrationCard({
         kind: "error",
         text: err instanceof Error ? err.message : String(err),
       });
-    } finally {
-      setConfiguring(false);
     }
+    setConfiguring(false);
   };
 
   const isConfigured = Boolean(

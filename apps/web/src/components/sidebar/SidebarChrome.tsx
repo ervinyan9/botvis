@@ -456,7 +456,14 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
         {/* UpComputer: the row holds only buttons; notices sit above it (SidebarFooterNotices). */}
         {!hasBotvisFeature || isOnUtilityPage ? (
           productSurface("sidebarNotifications") === "upcomputer" ? (
-            <SidebarNotifications />
+            hasBotvisFeature ? (
+              <SidebarNotifications
+                triggerKind="more"
+                moreMenuHeader={renderBotvisMoreMenuHeader}
+              />
+            ) : (
+              <SidebarNotifications />
+            )
           ) : (
             <>
               <SidebarThreadUndoNotice />

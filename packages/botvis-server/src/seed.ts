@@ -60,7 +60,7 @@ export const BOT_TEMPLATES: ReadonlyArray<BotTemplate> = [
       "面向淘宝/天猫/抖音/小红书电商团队的开箱即用多 Bot 协同集群。启用后将一次性创建「商品视觉出图 Bot」「电商卖点与详情文案 Bot」「带货音视频加工 Bot」，三者共享资产中心血缘链路：先产出高点击场景主图，再自动沉淀详情页分屏文案，最后将定稿主图与口播素材一键接力成带货短视频。",
     highlights: [
       "一次部署 3 个专职角色，自动打通资产中心跨 Bot 接力与血缘追踪",
-      "全链路原生联动 Botvis 官方积分网关（也支持按能力切换自定义 BYOK Key）",
+      "全链路原生联动 Botvis 官方积分连接器（也支持按能力切换自定义 BYOK Key）",
       "支持本机 ffmpeg / yt-dlp 依赖实时检测与在线一键安装",
       "所有主图、详情文案、人声轨与短视频自动归集、并排对比与一键打包下载",
     ],
@@ -145,7 +145,7 @@ export const BOT_TEMPLATES: ReadonlyArray<BotTemplate> = [
         name: "yt-dlp",
         kind: "binary",
         required: false,
-        description: "可选本机增强：用于离线下载与本地字幕提取（在线解析默认走官方能力网关）",
+        description: "可选本机增强：用于离线下载与本地字幕提取（在线解析默认走官方连接器）",
         checkBinary: "yt-dlp",
         checkArgs: ["--version"],
         installMethod: "brew",
@@ -475,7 +475,7 @@ export const BOT_TEMPLATES: ReadonlyArray<BotTemplate> = [
     description:
       "联动抖音/YouTube 爆款视频解析、人声/伴奏分离与带货短视频生成，承接视觉主图一键接力制作短视频素材。",
     overview:
-      "打通爆款视频拆解、干声/伴奏分离与 AI 短视频生成的全能带货音视频工坊。既可直接调用 Botvis 官方能力网关完成云端解析与生视频，也可配合本机 FFmpeg / yt-dlp 进行本地音视频合成与批量剪辑。",
+      "打通爆款视频拆解、干声/伴奏分离与 AI 短视频生成的全能带货音视频工坊。既可直接调用 Botvis 官方连接器完成云端解析与生视频，也可配合本机 FFmpeg / yt-dlp 进行本地音视频合成与批量剪辑。",
     highlights: [
       "内置抖音/YouTube 爆款链接解析，自动提取前 3 秒钩子与逐字稿",
       "一键人声/伴奏分离，分别输出纯净人声轨与 BGM 伴奏轨",
