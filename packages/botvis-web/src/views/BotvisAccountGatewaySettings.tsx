@@ -42,6 +42,7 @@ import {
   useBotvisApi,
   useBotvisRefreshEffect,
 } from "../context/BotvisContext.tsx";
+import { CreditPricingGuideCard } from "../components/CreditPricingGuideCard.tsx";
 import { CreditTopupPanel } from "../components/CreditTopupPanel.tsx";
 import { computeDaysUntilExpiry, isExpiringSoon } from "../components/CreditTopupPanel.logic.ts";
 import { OfficialCodexStatusCard } from "../components/OfficialCodexStatusCard.tsx";
@@ -773,6 +774,9 @@ export function BotvisAccountGatewaySettingsPage() {
           }}
         />
       </section>
+
+      {/* 1.6. Built-in 4-Category Credit Usage & Pricing Guide */}
+      <CreditPricingGuideCard catalog={catalog} />
 
       {/* 1.8. Official Default Codex CLI Auto-Detection & Isolated Setup */}
       <OfficialCodexStatusCard account={account} />

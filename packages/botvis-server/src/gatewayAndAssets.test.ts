@@ -1033,4 +1033,122 @@ describe("Botvis Non-Blocking Onboarding, In-App Billing Proxy & FEFO Wallet Syn
       cp.close();
     }
   });
+
+  it("enforces 5-account per-device cap with opaque busy error and sends desktop attestation headers", async () => {
+    const seenHeaders: Array<{ url: string; headers: Headers }> = [];
+    let currentUserId = "usr_1";
+
+    const mockFetch = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      seenHeaders.push({ url, headers });
+
+      if (url === "https://botvis.dev/api/v1/auth/desktop/exchange") {
+        if (currentUserId === "usr_backend_rate_limited") {
+          return new Response(
+            JSON.stringify({
+              code: "DEVICE_TRIAL_LIMIT_EXCEEDED",
+              error: "Device exceeded 5 distinct accounts",
+            }),
+            { status: 429 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            access_token: `bva_${currentUserId}`,
+            refresh_token: `bvr_${currentUserId}`,
+            expires_in: 1800,
+            session_id: `sess_${currentUserId}`,
+            user: { id: currentUserId, name: `User ${currentUserId}`, email: null },
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url === "https://botvis.dev/api/v1/account/wallet") {
+        // Real botvis.dev nested `{ wallet: {...}, nextExpiring, lots }` payload shape
+        return new Response(
+          JSON.stringify({
+            wallet: {
+              balanceCredits: 500,
+              frozenCredits: 10,
+              spentTodayCredits: 20,
+              updatedAt: "2026-12-23T09:00:00.000Z",
+            },
+            nextExpiring: { credits: 500, expiresAt: "2027-01-22T00:00:00.000Z" },
+            lots: [
+              {
+                id: `lot_${currentUserId}`,
+                sourceType: "free_trial",
+                remainingCredits: 500,
+                expiresAt: "2027-01-22T00:00:00.000Z",
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const cp = createTempControlPlane({ gatewayFetch: mockFetch });
+    try {
+      const loginAs = async (uid: string) => {
+        currentUserId = uid;
+        const started = await cp.gateway.startDesktopOAuth({
+          redirectUri: "botvis://auth/callback",
+          useLoopbackServer: false,
+        });
+        return cp.gateway.completeDesktopOAuth({
+          callbackUrl: `botvis://auth/callback?code=code_${uid}&state=${started.state}`,
+        });
+      };
+
+      // Accounts 1..5 on same device all succeed and parse nested wallet shape properly
+      for (let i = 1; i <= 5; i += 1) {
+        const acct = await loginAs(`usr_${i}`);
+        expect(acct.connected).toBe(true);
+        expect(acct.wallet?.balanceCredits).toBe(500);
+        expect(acct.wallet?.frozenCredits).toBe(10);
+        cp.gateway.logout();
+      }
+
+      // Re-login of an already-seen account (#1) is still allowed
+      const relogin = await loginAs("usr_1");
+      expect(relogin.connected).toBe(true);
+      cp.gateway.logout();
+
+      // 6th distinct account on same device MUST be blocked with opaque "系统繁忙，请稍后再试"
+      await expect(loginAs("usr_6")).rejects.toMatchObject({
+        code: "SYSTEM_BUSY",
+        message: "系统繁忙，请稍后再试",
+        status: 503,
+      });
+      // Tokens must NOT be saved when blocked
+      expect(cp.gateway.getAccountState().connected).toBe(false);
+
+      // Backend 429 / DEVICE_TRIAL_LIMIT_EXCEEDED MUST also be masked as opaque "系统繁忙，请稍后再试"
+      await expect(loginAs("usr_backend_rate_limited")).rejects.toMatchObject({
+        code: "SYSTEM_BUSY",
+        message: "系统繁忙，请稍后再试",
+        status: 503,
+      });
+
+      // Verify attestation headers were attached to /api/v1/auth/desktop/exchange
+      const exchangeCalls = seenHeaders.filter(
+        (entry) => entry.url === "https://botvis.dev/api/v1/auth/desktop/exchange",
+      );
+      expect(exchangeCalls.length).toBeGreaterThanOrEqual(6);
+      const firstHeaders = exchangeCalls[0]!.headers;
+      expect(firstHeaders.get("x-botvis-client")).toBe("botvis-desktop");
+      expect(firstHeaders.get("x-botvis-device-id")).toMatch(/^[a-f0-9]{32}$/);
+      expect(firstHeaders.get("x-botvis-timestamp")).toMatch(/^\d+$/);
+      expect(firstHeaders.get("x-botvis-nonce")).toMatch(/^[a-f0-9]{32}$/);
+      expect(firstHeaders.get("x-botvis-signature")).toMatch(/^[a-f0-9]{64}$/);
+    } finally {
+      cp.close();
+    }
+  });
 });
+

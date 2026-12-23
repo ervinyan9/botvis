@@ -2176,6 +2176,13 @@ export interface BotvisWechatQrPollResponse {
   error?: string | null | undefined;
 }
 
+export interface BotvisCapabilityPricingTier {
+  resolution?: string | null | undefined;
+  durationSec?: number | null | undefined;
+  credits: number;
+  label?: string | null | undefined;
+}
+
 export interface BotvisCapabilityModelOption {
   code: string;
   displayName: string;
@@ -2186,6 +2193,10 @@ export interface BotvisCapabilityModelOption {
   defaultDuration: number | null;
   estimatedCredits: number;
   availableChannels: number;
+  billingUnit?: string | null | undefined;
+  inputCreditsPer1M?: number | null | undefined;
+  outputCreditsPer1M?: number | null | undefined;
+  pricingTiers?: BotvisCapabilityPricingTier[] | undefined;
 }
 
 export interface BotvisCapabilityCatalogItem {

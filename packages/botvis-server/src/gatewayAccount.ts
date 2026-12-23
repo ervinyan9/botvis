@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off extendsNativeError:off
+import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
@@ -29,6 +30,7 @@ import {
   type BotvisCapabilityConfigMap,
   type BotvisCapabilityInvokeRequest,
   type BotvisCapabilityInvokeResponse,
+  type BotvisCapabilityPricingTier,
   type BotvisCapabilitySlotConfig,
   type BotvisCreditLot,
   type BotvisOAuthStartResponse,
@@ -135,6 +137,11 @@ const META_SESSION_KEY = "botvis.gateway.session.v1";
 const META_CAPABILITIES_KEY = "botvis.gateway.capabilities.v1";
 const META_BOT_STORE_LINKS_KEY = "botvis.bot_store.links.v1";
 const META_ONBOARDING_KEY = "botvis.onboarding.v1";
+const META_DEVICE_ACCOUNTS_KEY = "botvis.gateway.device_accounts.v1";
+
+export const MAX_DISTINCT_ACCOUNTS_PER_DEVICE = 5;
+export const OPAQUE_SYSTEM_BUSY_MESSAGE = "系统繁忙，请稍后再试";
+const DEFAULT_DESKTOP_ATTESTATION_KEY = "botvis-desktop-attestation-v1";
 
 export const VAULT_GATEWAY_ACCESS_TOKEN_KEY = "botvis/gateway/access_token";
 export const VAULT_GATEWAY_REFRESH_TOKEN_KEY = "botvis/gateway/refresh_token";
@@ -197,6 +204,112 @@ export interface BotvisGatewayServiceOptions {
   readonly gatewayUrl?: string | undefined;
   readonly fetchImpl?: typeof fetch | undefined;
   readonly now?: (() => Date) | undefined;
+  readonly deviceFingerprint?: string | undefined;
+  readonly attestationKey?: string | undefined;
+}
+
+let cachedStableDeviceFingerprint: string | null = null;
+
+export function computeStableDeviceFingerprint(): string {
+  if (cachedStableDeviceFingerprint) {
+    return cachedStableDeviceFingerprint;
+  }
+
+  let hardwareSeed = "";
+  const osType = NodeOS.type().toLowerCase();
+  try {
+    if (osType === "darwin") {
+      const output = NodeChildProcess.execFileSync(
+        "ioreg",
+        ["-rd1", "-c", "IOPlatformExpertDevice"],
+        { encoding: "utf8", timeout: 1500 },
+      );
+      const match = /"IOPlatformUUID"\s*=\s*"([^"]+)"/.exec(output);
+      if (match?.[1]) {
+        hardwareSeed = `darwin:${match[1].trim()}`;
+      }
+    } else if (osType === "linux") {
+      for (const idPath of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) {
+        if (NodeFS.existsSync(idPath)) {
+          const val = NodeFS.readFileSync(idPath, "utf8").trim();
+          if (val) {
+            hardwareSeed = `linux:${val}`;
+            break;
+          }
+        }
+      }
+    }
+  } catch {
+    // Fall back to deterministic OS/NIC fingerprint below.
+  }
+
+  if (!hardwareSeed) {
+    const macs: string[] = [];
+    const ifaces = NodeOS.networkInterfaces();
+    for (const entries of Object.values(ifaces)) {
+      for (const entry of entries ?? []) {
+        if (!entry.internal && entry.mac && entry.mac !== "00:00:00:00:00:00") {
+          macs.push(entry.mac.toLowerCase());
+        }
+      }
+    }
+    const sortedMacs = [...new Set(macs)].toSorted().join(",");
+    let username = "unknown";
+    try {
+      username = NodeOS.userInfo().username;
+    } catch {
+      // Ignore userInfo failure in restricted containers.
+    }
+    hardwareSeed = `fallback:${osType}:${NodeOS.machine()}:${NodeOS.hostname()}:${sortedMacs || username}`;
+  }
+
+  cachedStableDeviceFingerprint = NodeCrypto.createHash("sha256")
+    .update(`botvis-device-v1:${hardwareSeed}`, "utf8")
+    .digest("hex")
+    .slice(0, 32);
+  return cachedStableDeviceFingerprint;
+}
+
+export function buildDesktopAttestationHeaders(input: {
+  readonly method: string;
+  readonly path: string;
+  readonly bodyText: string;
+  readonly deviceFingerprint: string;
+  readonly nowMs: number;
+  readonly attestationKey?: string | undefined;
+}): Record<string, string> {
+  const timestamp = String(Math.floor(input.nowMs / 1000));
+  const nonce = NodeCrypto.randomBytes(16).toString("hex");
+  const bodyHash = NodeCrypto.createHash("sha256").update(input.bodyText, "utf8").digest("hex");
+  const signingInput = [
+    input.method.toUpperCase(),
+    input.path,
+    timestamp,
+    nonce,
+    input.deviceFingerprint,
+    bodyHash,
+  ].join("\n");
+  const secretKey =
+    input.attestationKey?.trim() ||
+    process.env.BOTVIS_DESKTOP_ATTESTATION_KEY?.trim() ||
+    DEFAULT_DESKTOP_ATTESTATION_KEY;
+  const signature = NodeCrypto.createHmac("sha256", secretKey)
+    .update(signingInput, "utf8")
+    .digest("hex");
+  return {
+    "X-Botvis-Client": "botvis-desktop",
+    "X-Botvis-Device-Id": input.deviceFingerprint,
+    "X-Botvis-Timestamp": timestamp,
+    "X-Botvis-Nonce": nonce,
+    "X-Botvis-Signature": signature,
+  };
+}
+
+function isOpaqueRiskError(status: number, code: string): boolean {
+  if (status === 429) return true;
+  return /(DEVICE_.*LIMIT|TRIAL_.*LIMIT|RISK_BLOCKED|ANTIFRAUD|TOO_MANY_ACCOUNTS|ACCOUNT_LIMIT|SYSTEM_BUSY|ATTESTATION_INVALID|CLIENT_REQUIRED)/i.test(
+    code,
+  );
 }
 
 function normalizeOrigin(raw: string | undefined, fallback: string): string {
@@ -526,6 +639,8 @@ export class BotvisGatewayService {
   private readonly gatewayUrlOverride?: string | undefined;
   private readonly fetchImpl: typeof fetch;
   private readonly now: () => Date;
+  private readonly deviceFingerprintOverride?: string | undefined;
+  private readonly attestationKeyOverride?: string | undefined;
   private readonly pendingOAuth = new Map<string, PendingPkceSession>();
   private readonly pendingWechatQr = new Map<string, PendingWechatQrSession>();
   private cachedCatalog: BotvisCapabilityCatalog | null = null;
@@ -536,6 +651,52 @@ export class BotvisGatewayService {
     this.gatewayUrlOverride = options.gatewayUrl;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.now = options.now ?? (() => new Date());
+    this.deviceFingerprintOverride = options.deviceFingerprint;
+    this.attestationKeyOverride = options.attestationKey;
+  }
+
+  getDeviceFingerprint(): string {
+    return this.deviceFingerprintOverride?.trim() || computeStableDeviceFingerprint();
+  }
+
+  private getDesktopAttestationHeaders(
+    method: string,
+    path: string,
+    bodyText: string,
+  ): Record<string, string> {
+    return buildDesktopAttestationHeaders({
+      method,
+      path,
+      bodyText,
+      deviceFingerprint: this.getDeviceFingerprint(),
+      nowMs: this.now().getTime(),
+      attestationKey: this.attestationKeyOverride,
+    });
+  }
+
+  private readDeviceAccountHistory(): string[] {
+    const raw = this.cp.store.getMeta(META_DEVICE_ACCOUNTS_KEY);
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter((item): item is string => typeof item === "string" && item.length > 0);
+    } catch {
+      return [];
+    }
+  }
+
+  private assertAndRecordDeviceAccount(accountKey: string): void {
+    const normalized = accountKey.trim().toLowerCase();
+    if (!normalized) return;
+    const history = this.readDeviceAccountHistory();
+    if (history.includes(normalized)) {
+      return;
+    }
+    if (history.length >= MAX_DISTINCT_ACCOUNTS_PER_DEVICE) {
+      throw new BotvisGatewayError("SYSTEM_BUSY", OPAQUE_SYSTEM_BUSY_MESSAGE, 503);
+    }
+    this.cp.store.setMeta(META_DEVICE_ACCOUNTS_KEY, JSON.stringify([...history, normalized]));
   }
 
   getWebUrl(): string {
@@ -919,26 +1080,33 @@ export class BotvisGatewayService {
 
     const webUrl = this.getWebUrl();
     const deviceName = input.deviceName?.trim() || `Botvis (${NodeOS.hostname()})`;
-    const deviceFingerprint = NodeCrypto.createHash("sha256")
-      .update(`${NodeOS.hostname()}:${NodeOS.type()}:${NodeOS.userInfo().username}`)
-      .digest("hex")
-      .slice(0, 32);
+    const deviceFingerprint = this.getDeviceFingerprint();
+    const exchangeBody = JSON.stringify({
+      code,
+      codeVerifier: pending.codeVerifier,
+      redirectUri: pending.redirectUri,
+      deviceName,
+      deviceFingerprint,
+    });
+    const exchangeHeaders = {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      ...this.getDesktopAttestationHeaders("POST", "/api/v1/auth/desktop/exchange", exchangeBody),
+    };
 
     const exchangeRes = await this.fetchImpl(`${webUrl}/api/v1/auth/desktop/exchange`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({
-        code,
-        codeVerifier: pending.codeVerifier,
-        redirectUri: pending.redirectUri,
-        deviceName,
-        deviceFingerprint,
-      }),
+      headers: exchangeHeaders,
+      body: exchangeBody,
     });
     const exchangePayload = parseJsonObject(await exchangeRes.text());
     if (!exchangeRes.ok) {
+      const errCode = String(exchangePayload.code ?? "EXCHANGE_FAILED");
+      if (isOpaqueRiskError(exchangeRes.status, errCode)) {
+        throw new BotvisGatewayError("SYSTEM_BUSY", OPAQUE_SYSTEM_BUSY_MESSAGE, 503);
+      }
       throw new BotvisGatewayError(
-        String(exchangePayload.code ?? "EXCHANGE_FAILED"),
+        errCode,
         String(exchangePayload.error ?? "换取登录令牌失败"),
         exchangeRes.status,
       );
@@ -962,6 +1130,9 @@ export class BotvisGatewayService {
     if (!accessToken || !refreshToken) {
       throw new BotvisGatewayError("EXCHANGE_INCOMPLETE", "登录接口未返回完整令牌", 502);
     }
+
+    const accountIdentity = String(rawUser?.id ?? rawUser?.email ?? sessionId ?? "").trim();
+    this.assertAndRecordDeviceAccount(accountIdentity);
 
     this.deleteInternalVaultSecret(VAULT_GATEWAY_API_KEY);
     this.upsertInternalVaultSecret(
@@ -1212,17 +1383,26 @@ export class BotvisGatewayService {
 
     // Complete Zero-SDK web login -> issue PKCE desktop auth code -> exchange desktop tokens
     const webUrl = this.getWebUrl();
+    const deviceFingerprint = this.getDeviceFingerprint();
+    const loginBody = JSON.stringify({ loginToken, deviceFingerprint });
     const loginRes = await this.fetchImpl(`${webUrl}/api/v1/auth/login`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ loginToken }),
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        ...this.getDesktopAttestationHeaders("POST", "/api/v1/auth/login", loginBody),
+      },
+      body: loginBody,
     });
     const loginPayload = parseJsonObject(await loginRes.text());
     if (!loginRes.ok) {
+      const errCode = String(loginPayload.code ?? "LOGIN_FAILED");
       return {
         status: "failed",
         account: null,
-        error: String(loginPayload.error ?? "登录验证失败，请重试"),
+        error: isOpaqueRiskError(loginRes.status, errCode)
+          ? OPAQUE_SYSTEM_BUSY_MESSAGE
+          : String(loginPayload.error ?? "登录验证失败，请重试"),
       };
     }
 
@@ -1244,34 +1424,50 @@ export class BotvisGatewayService {
     const startUrl = new URL(pkceStart.authorizeUrl);
     const codeChallenge = startUrl.searchParams.get("code_challenge") || "";
 
+    const authzBody = JSON.stringify({
+      clientId: "botvis-desktop",
+      redirectUri: pkceStart.redirectUri,
+      state: pkceStart.state,
+      codeChallenge,
+      codeChallengeMethod: "S256",
+      deviceFingerprint,
+    });
     const authzRes = await this.fetchImpl(`${webUrl}/api/v1/auth/desktop/authorize`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Accept: "application/json",
+        ...this.getDesktopAttestationHeaders("POST", "/api/v1/auth/desktop/authorize", authzBody),
         ...(cookieHeader ? { Cookie: cookieHeader } : {}),
       },
-      body: JSON.stringify({
-        clientId: "botvis-desktop",
-        redirectUri: pkceStart.redirectUri,
-        state: pkceStart.state,
-        codeChallenge,
-        codeChallengeMethod: "S256",
-      }),
+      body: authzBody,
     });
     const authzPayload = parseJsonObject(await authzRes.text());
     const redirectUrl =
       typeof authzPayload.redirectUrl === "string" ? authzPayload.redirectUrl.trim() : "";
     if (!authzRes.ok || !redirectUrl) {
+      const errCode = String(authzPayload.code ?? "AUTHORIZE_FAILED");
       return {
         status: "failed",
         account: null,
-        error: String(authzPayload.error ?? "签发客户端授权码失败，请重试"),
+        error: isOpaqueRiskError(authzRes.status, errCode)
+          ? OPAQUE_SYSTEM_BUSY_MESSAGE
+          : String(authzPayload.error ?? "签发客户端授权码失败，请重试"),
       };
     }
 
-    const account = await this.completeDesktopOAuth({ callbackUrl: redirectUrl });
-    return { status: "success", account, error: null };
+    try {
+      const account = await this.completeDesktopOAuth({ callbackUrl: redirectUrl });
+      return { status: "success", account, error: null };
+    } catch (err) {
+      const message =
+        err instanceof BotvisGatewayError && isOpaqueRiskError(err.status, err.code)
+          ? OPAQUE_SYSTEM_BUSY_MESSAGE
+          : err instanceof Error
+            ? err.message
+            : OPAQUE_SYSTEM_BUSY_MESSAGE;
+      return { status: "failed", account: null, error: message };
+    }
   }
 
   async connectPersonalApiKey(apiKey: string): Promise<BotvisAccountState> {
@@ -1328,10 +1524,15 @@ export class BotvisGatewayService {
       throw new BotvisGatewayError("AUTH_EXPIRED", "未找到刷新令牌，请重新登录 Botvis 账号。", 401);
     }
     const webUrl = this.getWebUrl();
+    const refreshBody = JSON.stringify({ refreshToken });
     const res = await this.fetchImpl(`${webUrl}/api/v1/auth/desktop/refresh`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ refreshToken }),
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        ...this.getDesktopAttestationHeaders("POST", "/api/v1/auth/desktop/refresh", refreshBody),
+      },
+      body: refreshBody,
     });
     const payload = parseJsonObject(await res.text());
     if (!res.ok) {
@@ -1392,7 +1593,7 @@ export class BotvisGatewayService {
     if (!stored.connected || !stored.authType) {
       throw new BotvisGatewayError(
         "NOT_AUTHENTICATED",
-        `尚未登录 Botvis 账号。请前往「设置 → 账号与连接器」登录，或将该能力切换为自定义 API Key（BYOK）。`,
+        `尚未登录 Botvis 账号，请前往「设置 → 账号」登录后继续使用。`,
         401,
       );
     }
@@ -1558,23 +1759,57 @@ export class BotvisGatewayService {
 
     const stored = this.readStoredSession();
     const nowIso = this.now().toISOString();
-    const lots = this.parseWalletLots(payload.lots);
-    const nextExpiring = this.parseNextExpiring(payload.nextExpiring, lots);
+    const walletSource =
+      payload.wallet && typeof payload.wallet === "object" && !Array.isArray(payload.wallet)
+        ? (payload.wallet as Record<string, unknown>)
+        : payload;
+    const lots = this.parseWalletLots(payload.lots ?? walletSource.lots);
+    const nextExpiring = this.parseNextExpiring(
+      payload.nextExpiring ?? walletSource.nextExpiring,
+      lots,
+    );
     const wallet: BotvisWalletSnapshot = {
-      balanceCredits: Number(payload.balanceCredits ?? 0),
-      frozenCredits: Number(payload.frozenCredits ?? 0),
-      lifetimeRecharged: Number(payload.lifetimeRecharged ?? stored.wallet?.lifetimeRecharged ?? 0),
-      lifetimeSpent: Number(payload.lifetimeSpent ?? stored.wallet?.lifetimeSpent ?? 0),
-      dailyLimitCredits: Number(payload.dailyLimitCredits ?? stored.wallet?.dailyLimitCredits ?? 0),
-      sessionDailyCreditLimit:
-        typeof payload.sessionDailyCreditLimit === "number"
-          ? payload.sessionDailyCreditLimit
-          : (stored.wallet?.sessionDailyCreditLimit ?? null),
-      spentTodayCredits: Number(payload.spentTodayCredits ?? stored.wallet?.spentTodayCredits ?? 0),
-      sessionSpentTodayCredits: Number(
-        payload.sessionSpentTodayCredits ?? stored.wallet?.sessionSpentTodayCredits ?? 0,
+      balanceCredits: Number(walletSource.balanceCredits ?? payload.balanceCredits ?? 0),
+      frozenCredits: Number(walletSource.frozenCredits ?? payload.frozenCredits ?? 0),
+      lifetimeRecharged: Number(
+        walletSource.lifetimeRecharged ??
+          payload.lifetimeRecharged ??
+          stored.wallet?.lifetimeRecharged ??
+          0,
       ),
-      updatedAt: typeof payload.updatedAt === "string" ? payload.updatedAt : nowIso,
+      lifetimeSpent: Number(
+        walletSource.lifetimeSpent ?? payload.lifetimeSpent ?? stored.wallet?.lifetimeSpent ?? 0,
+      ),
+      dailyLimitCredits: Number(
+        walletSource.dailyLimitCredits ??
+          payload.dailyLimitCredits ??
+          stored.wallet?.dailyLimitCredits ??
+          0,
+      ),
+      sessionDailyCreditLimit:
+        typeof walletSource.sessionDailyCreditLimit === "number"
+          ? walletSource.sessionDailyCreditLimit
+          : typeof payload.sessionDailyCreditLimit === "number"
+            ? payload.sessionDailyCreditLimit
+            : (stored.wallet?.sessionDailyCreditLimit ?? null),
+      spentTodayCredits: Number(
+        walletSource.spentTodayCredits ??
+          payload.spentTodayCredits ??
+          stored.wallet?.spentTodayCredits ??
+          0,
+      ),
+      sessionSpentTodayCredits: Number(
+        walletSource.sessionSpentTodayCredits ??
+          payload.sessionSpentTodayCredits ??
+          stored.wallet?.sessionSpentTodayCredits ??
+          0,
+      ),
+      updatedAt:
+        typeof walletSource.updatedAt === "string"
+          ? walletSource.updatedAt
+          : typeof payload.updatedAt === "string"
+            ? payload.updatedAt
+            : nowIso,
       nextExpiring:
         usedAccountWallet || nextExpiring !== null
           ? nextExpiring
@@ -1919,6 +2154,36 @@ export class BotvisGatewayService {
                       : null,
                   estimatedCredits: Number(m.estimatedCredits ?? 0),
                   availableChannels: Number(m.availableChannels ?? 0),
+                  billingUnit: typeof m.billingUnit === "string" ? m.billingUnit : null,
+                  inputCreditsPer1M:
+                    typeof m.inputCreditsPer1M === "number" && Number.isFinite(m.inputCreditsPer1M)
+                      ? m.inputCreditsPer1M
+                      : null,
+                  outputCreditsPer1M:
+                    typeof m.outputCreditsPer1M === "number" &&
+                    Number.isFinite(m.outputCreditsPer1M)
+                      ? m.outputCreditsPer1M
+                      : null,
+                  pricingTiers: Array.isArray(m.pricingTiers)
+                    ? m.pricingTiers
+                        .filter((tier): tier is Record<string, unknown> =>
+                          Boolean(tier && typeof tier === "object"),
+                        )
+                        .map(
+                          (tier): BotvisCapabilityPricingTier => ({
+                            resolution:
+                              typeof tier.resolution === "string" ? tier.resolution : null,
+                            durationSec:
+                              typeof tier.durationSec === "number" &&
+                              Number.isFinite(tier.durationSec)
+                                ? tier.durationSec
+                                : null,
+                            credits: Number(tier.credits ?? 0),
+                            label: typeof tier.label === "string" ? tier.label : null,
+                          }),
+                        )
+                        .filter((tier) => Number.isFinite(tier.credits) && tier.credits > 0)
+                    : undefined,
                 }))
             : [],
         }));
