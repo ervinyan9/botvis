@@ -1158,4 +1158,103 @@ describe("Botvis Non-Blocking Onboarding, In-App Billing Proxy & FEFO Wallet Syn
       cp.close();
     }
   });
+
+  it("supports long-lived Sub2API sk-* OAuth tokens, unified non-expiring balance, domestic gateway URL, and web-first Bot Store routing", async () => {
+    const seenUrls: string[] = [];
+    const mockFetch = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      seenUrls.push(url);
+
+      if (url === "https://botvis.dev/api/v1/auth/desktop/exchange") {
+        return new Response(
+          JSON.stringify({
+            token_type: "Bearer",
+            access_token: "sk-botvis-sub2api-longlived-001",
+            api_key: "sk-botvis-sub2api-longlived-001",
+            refresh_token: "bvr_sub2api_refresh_001",
+            expires_in: 365 * 24 * 60 * 60,
+            session_id: "sess_sub2api_001",
+            user: { id: "usr_sub2api", name: "Sub2API User", email: "sub2api@botvis.dev" },
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url === "https://botvis.dev/api/v1/account/wallet") {
+        return new Response(
+          JSON.stringify({
+            unifiedBalance: true,
+            wallet: {
+              balanceCredits: 53000,
+              frozenCredits: 0,
+              spentTodayCredits: 120,
+              updatedAt: "2026-12-23T11:00:00.000Z",
+            },
+            nextExpiring: null,
+            lots: [],
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url === "https://botvis.dev/v1/bot-store/bots") {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: "bs_web_1",
+                slug: "web-hosted-bot",
+                name: "Web Hosted Bot",
+                category: "general",
+                kind: "single",
+                description: "Served from botvis.dev",
+                latestVersion: "1.0.0",
+                status: "published",
+              },
+            ],
+            total: 1,
+          }),
+          { status: 200 },
+        );
+      }
+
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const cp = createTempControlPlane({
+      gatewayFetch: mockFetch,
+      gatewayUrl: "https://cn-gateway.botvis.dev",
+    });
+    try {
+      const started = await cp.gateway.startDesktopOAuth({
+        redirectUri: "botvis://auth/callback",
+        useLoopbackServer: false,
+      });
+      const acct = await cp.gateway.completeDesktopOAuth({
+        callbackUrl: `botvis://auth/callback?code=code_sub2api&state=${started.state}`,
+      });
+
+      expect(acct.connected).toBe(true);
+      expect(acct.gatewayUrl).toBe("https://cn-gateway.botvis.dev");
+      expect(acct.wallet?.balanceCredits).toBe(53000);
+      expect(acct.wallet?.lots).toEqual([]);
+      expect(acct.wallet?.nextExpiring).toBeNull();
+
+      // Long-lived sk-* key is returned directly to official Codex setup without triggering refresh
+      const llmToken = await cp.gateway.resolveOfficialLlmToken();
+      expect(llmToken).toBe("sk-botvis-sub2api-longlived-001");
+      expect(seenUrls.some((u) => u.includes("/api/v1/auth/desktop/refresh"))).toBe(false);
+
+      // Bot Store list hits botvis.dev (webUrl) directly instead of the Sub2API gateway
+      const storeList = await cp.gateway.listCloudBotStoreListings();
+      expect(storeList.remoteError).toBeNull();
+      expect(storeList.items.map((i) => i.slug)).toEqual(["web-hosted-bot"]);
+      expect(seenUrls).toContain("https://botvis.dev/v1/bot-store/bots");
+      expect(seenUrls.some((u) => u.startsWith("https://cn-gateway.botvis.dev/v1/bot-store"))).toBe(
+        false,
+      );
+    } finally {
+      cp.close();
+    }
+  });
 });

@@ -184,7 +184,11 @@ export function CreditTopupPanel({
           <div className="col-span-2 rounded-lg border border-border/60 bg-background/80 p-3 sm:col-span-1">
             <div className="flex items-center gap-1 text-[11px] text-muted-foreground">
               <ClockIcon className="size-3" />
-              <span>{t("Next Expiring", "最近即将到期")}</span>
+              <span>
+                {nextExpiring
+                  ? t("Next Expiring", "最近即将到期")
+                  : t("Balance Validity", "余额有效期")}
+              </span>
             </div>
             <div className="mt-1 text-xs font-semibold text-foreground">
               {nextExpiring ? (
@@ -199,8 +203,8 @@ export function CreditTopupPanel({
                     : formatExpiryDate(nextExpiring.expiresAt)}
                 </span>
               ) : (
-                <span className="text-muted-foreground">
-                  {t("No expiring lot", "暂无到期批次")}
+                <span className="text-emerald-600 dark:text-emerald-400">
+                  {t("Unified · Never expires", "统一余额 · 长期有效")}
                 </span>
               )}
             </div>
@@ -420,7 +424,9 @@ export function CreditTopupPanel({
                   </div>
 
                   <div className="mt-1.5 text-[11px] text-muted-foreground">
-                    {t(`Valid for ${pkg.validityDays} days`, `有效期 ${pkg.validityDays} 天`)}
+                    {pkg.validityDays > 0 && (nextExpiring || sortedLots.length > 0)
+                      ? t(`Valid for ${pkg.validityDays} days`, `有效期 ${pkg.validityDays} 天`)
+                      : t("Unified balance · Never expires", "统一余额 · 长期有效")}
                   </div>
                 </div>
 

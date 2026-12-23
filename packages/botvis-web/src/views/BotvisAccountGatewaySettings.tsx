@@ -740,7 +740,9 @@ export function BotvisAccountGatewaySettingsPage() {
             </div>
             <div className="rounded-lg border border-border/60 bg-background/70 p-3">
               <div className="text-[11px] text-muted-foreground">
-                {t("Next Expiring", "最近即将到期")}
+                {account.wallet.nextExpiring
+                  ? t("Next Expiring", "最近即将到期")
+                  : t("Balance Validity", "余额有效期")}
               </div>
               <div className="mt-1 text-sm font-semibold tabular-nums text-foreground">
                 {account.wallet.nextExpiring ? (
@@ -756,8 +758,8 @@ export function BotvisAccountGatewaySettingsPage() {
                     {t("d", "天")}
                   </span>
                 ) : (
-                  <span className="text-xs font-normal text-muted-foreground">
-                    {t("None soon", "暂无到期")}
+                  <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                    {t("Unified · Never expires", "统一余额 · 长期有效")}
                   </span>
                 )}
               </div>
@@ -798,8 +800,8 @@ export function BotvisAccountGatewaySettingsPage() {
           <div className="mt-4 space-y-2 rounded-lg border border-border bg-muted/30 p-3">
             <div className="text-xs font-medium text-foreground">
               {t(
-                "Connect with Botvis Personal API Key (bvk_live_...)",
-                "使用 Botvis 个人 API Key（bvk_live_...）连接",
+                "Connect with Botvis Personal API Key (sk-... or bvk_live_...)",
+                "使用 Botvis 个人 API Key（sk-... 或 bvk_live_...）连接",
               )}
             </div>
             <div className="flex gap-2">
@@ -809,7 +811,7 @@ export function BotvisAccountGatewaySettingsPage() {
                 font="mono"
                 value={personalApiKey}
                 onChange={(e) => setPersonalApiKey(e.target.value)}
-                placeholder="bvk_live_..."
+                placeholder="sk-... / bvk_live_..."
               />
               <Button
                 size="sm"

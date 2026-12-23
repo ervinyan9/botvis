@@ -958,9 +958,15 @@ export class BotvisGatewayService {
 
   getGatewayUrl(): string {
     return normalizeOrigin(
-      this.gatewayUrlOverride ?? process.env.BOTVIS_GATEWAY_URL,
+      this.gatewayUrlOverride ??
+        process.env.BOTVIS_GATEWAY_URL ??
+        process.env.BOTVIS_DOMESTIC_GATEWAY_URL,
       DEFAULT_BOTVIS_GATEWAY_URL,
     );
+  }
+
+  getBotStoreUrl(): string {
+    return normalizeOrigin(process.env.BOTVIS_BOT_STORE_URL, this.getWebUrl());
   }
 
   getFetchImpl(): typeof fetch {
@@ -1373,14 +1379,20 @@ export class BotvisGatewayService {
       );
     }
 
-    const accessToken =
+    const rawAccessToken =
       typeof exchangePayload.access_token === "string" ? exchangePayload.access_token.trim() : "";
+    const rawApiKey =
+      typeof exchangePayload.api_key === "string" ? exchangePayload.api_key.trim() : "";
+    const accessToken = rawAccessToken || rawApiKey;
     const refreshToken =
       typeof exchangePayload.refresh_token === "string" ? exchangePayload.refresh_token.trim() : "";
+    const isLongLivedSub2ApiKey = accessToken.startsWith("sk-");
     const expiresInSec =
       typeof exchangePayload.expires_in === "number" && Number.isFinite(exchangePayload.expires_in)
         ? exchangePayload.expires_in
-        : 1800;
+        : isLongLivedSub2ApiKey
+          ? 365 * 24 * 60 * 60
+          : 1800;
     const sessionId =
       typeof exchangePayload.session_id === "string" ? exchangePayload.session_id : null;
     const rawUser =
@@ -1388,7 +1400,7 @@ export class BotvisGatewayService {
         ? (exchangePayload.user as Record<string, unknown>)
         : null;
 
-    if (!accessToken || !refreshToken) {
+    if (!accessToken || (!refreshToken && !isLongLivedSub2ApiKey)) {
       throw new BotvisGatewayError("EXCHANGE_INCOMPLETE", "登录接口未返回完整令牌", 502);
     }
 
@@ -1401,11 +1413,15 @@ export class BotvisGatewayService {
       "Botvis Account Access Token (Isolated)",
       accessToken,
     );
-    this.upsertInternalVaultSecret(
-      VAULT_GATEWAY_REFRESH_TOKEN_KEY,
-      "Botvis Account Refresh Token (Isolated)",
-      refreshToken,
-    );
+    if (refreshToken) {
+      this.upsertInternalVaultSecret(
+        VAULT_GATEWAY_REFRESH_TOKEN_KEY,
+        "Botvis Account Refresh Token (Isolated)",
+        refreshToken,
+      );
+    } else {
+      this.deleteInternalVaultSecret(VAULT_GATEWAY_REFRESH_TOKEN_KEY);
+    }
 
     const nowMs = this.now().getTime();
     const role = normalizeUserRole(
@@ -1887,6 +1903,14 @@ export class BotvisGatewayService {
 
     const accessToken = this.resolveInternalVaultSecret(VAULT_GATEWAY_ACCESS_TOKEN_KEY);
     const expiresMs = stored.expiresAt ? Date.parse(stored.expiresAt) : Number.NaN;
+    if (
+      !forceRefresh &&
+      accessToken &&
+      accessToken.startsWith("sk-") &&
+      (!Number.isFinite(expiresMs) || expiresMs > this.now().getTime())
+    ) {
+      return accessToken;
+    }
     const isNearExpiry = !Number.isFinite(expiresMs) || expiresMs - this.now().getTime() <= 120_000;
 
     if (forceRefresh || !accessToken || isNearExpiry) {
@@ -1943,6 +1967,81 @@ export class BotvisGatewayService {
       attempt = await run(token);
     }
     return attempt;
+  }
+
+  /**
+   * Calls Bot Store endpoints on `botvis.dev` (`getBotStoreUrl()`) first so Bot Store
+   * stays cleanly decoupled from the Sub2API AI gateway, falling back to `getGatewayUrl()`
+   * only when the primary origin returns 404/501 (legacy deployments).
+   */
+  private async fetchBotStoreAuthenticated(
+    path: string,
+    init: RequestInit,
+  ): Promise<{ readonly response: Response; readonly payload: Record<string, unknown> }> {
+    const primaryUrl = this.getBotStoreUrl();
+    const fallbackUrl = this.getGatewayUrl();
+    const stored = this.readStoredSession();
+    let token = await this.resolveGatewayBearerToken(false);
+
+    const runAt = async (baseUrl: string, bearer: string) => {
+      const headers = new Headers(init.headers);
+      headers.set("Authorization", `Bearer ${bearer}`);
+      if (!headers.has("Accept")) headers.set("Accept", "application/json");
+      const response = await this.fetchImpl(`${baseUrl}${path}`, { ...init, headers });
+      const payload = parseJsonObject(await response.text());
+      return { response, payload };
+    };
+
+    const runWithRefresh = async (baseUrl: string) => {
+      let attempt = await runAt(baseUrl, token);
+      if (attempt.response.status === 401 && stored.authType === "desktop_oauth") {
+        token = await this.resolveGatewayBearerToken(true);
+        attempt = await runAt(baseUrl, token);
+      }
+      return attempt;
+    };
+
+    const primary = await runWithRefresh(primaryUrl);
+    if (
+      primaryUrl !== fallbackUrl &&
+      (primary.response.status === 404 || primary.response.status === 501)
+    ) {
+      return await runWithRefresh(fallbackUrl);
+    }
+    return primary;
+  }
+
+  private async fetchBotStoreOptionalAuth(
+    path: string,
+    init: RequestInit,
+  ): Promise<{ readonly response: Response; readonly payload: Record<string, unknown> }> {
+    const primaryUrl = this.getBotStoreUrl();
+    const fallbackUrl = this.getGatewayUrl();
+    const headers = new Headers(init.headers);
+    if (!headers.has("Accept")) headers.set("Accept", "application/json");
+    if (this.getAccountState().connected) {
+      try {
+        const token = await this.resolveGatewayBearerToken(false);
+        headers.set("Authorization", `Bearer ${token}`);
+      } catch {
+        // Proceed anonymously if token refresh fails; public store browsing still works.
+      }
+    }
+
+    const runAt = async (baseUrl: string) => {
+      const response = await this.fetchImpl(`${baseUrl}${path}`, { ...init, headers });
+      const payload = parseJsonObject(await response.text());
+      return { response, payload };
+    };
+
+    const primary = await runAt(primaryUrl);
+    if (
+      primaryUrl !== fallbackUrl &&
+      (primary.response.status === 404 || primary.response.status === 501)
+    ) {
+      return await runAt(fallbackUrl);
+    }
+    return primary;
   }
 
   private parseWalletLots(rawLots: unknown): BotvisCreditLot[] {
@@ -2047,6 +2146,10 @@ export class BotvisGatewayService {
       payload.nextExpiring ?? walletSource.nextExpiring,
       lots,
     );
+    const isUnifiedNonExpiring =
+      payload.unifiedBalance === true ||
+      walletSource.unifiedBalance === true ||
+      (Array.isArray(payload.lots) && payload.lots.length === 0 && payload.nextExpiring === null);
     const wallet: BotvisWalletSnapshot = {
       balanceCredits: Number(walletSource.balanceCredits ?? payload.balanceCredits ?? 0),
       frozenCredits: Number(walletSource.frozenCredits ?? payload.frozenCredits ?? 0),
@@ -2089,11 +2192,16 @@ export class BotvisGatewayService {
           : typeof payload.updatedAt === "string"
             ? payload.updatedAt
             : nowIso,
-      nextExpiring:
-        usedAccountWallet || nextExpiring !== null
+      nextExpiring: isUnifiedNonExpiring
+        ? null
+        : usedAccountWallet || nextExpiring !== null
           ? nextExpiring
           : (stored.wallet?.nextExpiring ?? null),
-      lots: usedAccountWallet || lots.length > 0 ? lots : (stored.wallet?.lots ?? []),
+      lots: isUnifiedNonExpiring
+        ? []
+        : usedAccountWallet || lots.length > 0
+          ? lots
+          : (stored.wallet?.lots ?? []),
     };
 
     // C3: Sync user role (user | developer | admin) and developerApplication status
@@ -3153,7 +3261,7 @@ export class BotvisGatewayService {
         manifest,
       },
     };
-    const { response, payload } = await this.fetchGatewayAuthenticated("/v1/bot-store/bots", {
+    const { response, payload } = await this.fetchBotStoreAuthenticated("/v1/bot-store/bots", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -3186,7 +3294,6 @@ export class BotvisGatewayService {
     readonly limit?: number | undefined;
   }): Promise<CloudBotStoreListResult> {
     const localLinks = this.getLocalBotStoreLinks();
-    const gatewayUrl = this.getGatewayUrl();
     const params = new URLSearchParams();
     if (opts?.query?.trim()) params.set("query", opts.query.trim());
     if (opts?.category?.trim() && opts.category !== "all") {
@@ -3197,20 +3304,9 @@ export class BotvisGatewayService {
     const path = `/v1/bot-store/bots${qs ? `?${qs}` : ""}`;
 
     try {
-      const headers = new Headers({ Accept: "application/json" });
-      if (this.getAccountState().connected) {
-        try {
-          const token = await this.resolveGatewayBearerToken(false);
-          headers.set("Authorization", `Bearer ${token}`);
-        } catch {
-          // Proceed anonymously if token refresh fails; public store browsing still works.
-        }
-      }
-      const response = await this.fetchImpl(`${gatewayUrl}${path}`, {
+      const { response, payload } = await this.fetchBotStoreOptionalAuth(path, {
         method: "GET",
-        headers,
       });
-      const payload = parseJsonObject(await response.text());
       if (!response.ok) {
         return {
           items: [],
@@ -3240,21 +3336,10 @@ export class BotvisGatewayService {
     readonly listing: CloudBotStoreListing;
     readonly versions: CloudBotStoreVersion[];
   }> {
-    const gatewayUrl = this.getGatewayUrl();
-    const headers = new Headers({ Accept: "application/json" });
-    if (this.getAccountState().connected) {
-      try {
-        const token = await this.resolveGatewayBearerToken(false);
-        headers.set("Authorization", `Bearer ${token}`);
-      } catch {
-        // Fallback to public fetch
-      }
-    }
-    const response = await this.fetchImpl(
-      `${gatewayUrl}/v1/bot-store/bots/${encodeURIComponent(slugOrId)}`,
-      { method: "GET", headers },
+    const { response, payload } = await this.fetchBotStoreOptionalAuth(
+      `/v1/bot-store/bots/${encodeURIComponent(slugOrId)}`,
+      { method: "GET" },
     );
-    const payload = parseJsonObject(await response.text());
     if (!response.ok || !payload.listing) {
       throw new BotvisGatewayError(
         String(payload.code ?? "BOT_STORE_FETCH_FAILED"),
@@ -3271,27 +3356,16 @@ export class BotvisGatewayService {
 
   /**
    * Fetches full pull payload (including protectionMode, publisherType, licenseType, and blueprint)
-   * from gateway `/v1/bot-store/bots/:slugOrId/pull` for local encrypted installation or in-memory merge.
+   * from Bot Store `/v1/bot-store/bots/:slugOrId/pull` for local encrypted installation or in-memory merge.
    * Falls back to `GET /v1/bot-store/bots/:slugOrId` if `/pull` is unavailable.
    */
   async fetchCloudBotStorePullPayload(slugOrId: string): Promise<{
     readonly listing: CloudBotStoreListing;
   }> {
-    const gatewayUrl = this.getGatewayUrl();
-    const headers = new Headers({ Accept: "application/json" });
-    if (this.getAccountState().connected) {
-      try {
-        const token = await this.resolveGatewayBearerToken(false);
-        headers.set("Authorization", `Bearer ${token}`);
-      } catch {
-        // Proceed anonymously for published public listings
-      }
-    }
-    const response = await this.fetchImpl(
-      `${gatewayUrl}/v1/bot-store/bots/${encodeURIComponent(slugOrId)}/pull`,
-      { method: "POST", headers },
+    const { response, payload } = await this.fetchBotStoreOptionalAuth(
+      `/v1/bot-store/bots/${encodeURIComponent(slugOrId)}/pull`,
+      { method: "POST" },
     );
-    const payload = parseJsonObject(await response.text());
     if (response.ok && payload.listing) {
       const baseListing = normalizeCloudListing(payload.listing);
       const protectionMode: BotPackProtectionMode =
@@ -3367,7 +3441,7 @@ export class BotvisGatewayService {
       templatePayload,
     };
 
-    const { response, payload } = await this.fetchGatewayAuthenticated("/v1/bot-store/bots", {
+    const { response, payload } = await this.fetchBotStoreAuthenticated("/v1/bot-store/bots", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -3431,7 +3505,7 @@ export class BotvisGatewayService {
     if (input.changelog?.trim()) body.changelog = input.changelog.trim();
     if (templatePayload) body.templatePayload = templatePayload;
 
-    const { response, payload } = await this.fetchGatewayAuthenticated(
+    const { response, payload } = await this.fetchBotStoreAuthenticated(
       `/v1/bot-store/bots/${encodeURIComponent(slugOrId)}`,
       {
         method: "PUT",
@@ -3472,7 +3546,7 @@ export class BotvisGatewayService {
   }
 
   async deleteCloudBotStoreListing(slugOrId: string): Promise<{ ok: true }> {
-    const { response, payload } = await this.fetchGatewayAuthenticated(
+    const { response, payload } = await this.fetchBotStoreAuthenticated(
       `/v1/bot-store/bots/${encodeURIComponent(slugOrId)}`,
       { method: "DELETE" },
     );
