@@ -431,7 +431,6 @@ async function localizedBootTips() {
         {
           status: translate(bootTips.status),
           label: translate(bootTips.label),
-          next: translate(bootTips.next),
           examples: bootTips.examples.map(translate),
         },
       ] as const;
