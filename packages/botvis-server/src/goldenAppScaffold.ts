@@ -997,10 +997,55 @@ function renderHtml() {
       }, window.location.origin);
     });
 
+    const pendingBridgeCalls = new Map();
+    window.botvisBridge = {
+      request(action, payload) {
+        return new Promise((resolve, reject) => {
+          const requestId = "br_" + Math.random().toString(36).slice(2, 10);
+          const timer = setTimeout(() => {
+            pendingBridgeCalls.delete(requestId);
+            reject(new Error("botvisBridge request timed out"));
+          }, 30000);
+          pendingBridgeCalls.set(requestId, { resolve, reject, timer });
+          window.parent.postMessage({
+            type: "botvis:bridge-request",
+            requestId,
+            appSlug: SLUG,
+            action,
+            payload: payload || {},
+          }, window.location.origin);
+        });
+      },
+      estimateCapability(capability, opts) {
+        return this.request("capability.estimate", Object.assign({ capability }, opts || {}));
+      },
+      invokeCapability(capability, params) {
+        return this.request("capability.invoke", Object.assign({ capability }, params || {}));
+      },
+      listMcpTools() {
+        return this.request("mcp.list_tools", {});
+      },
+      callMcpTool(toolName, args) {
+        return this.request("mcp.call_tool", { toolName, arguments: args || {} });
+      },
+      sendToAi(opts) {
+        return this.request("send_to_ai", opts || {});
+      },
+    };
+
     window.addEventListener("message", (event) => {
       if (event.origin !== window.location.origin) return;
       if (event.data && event.data.type === "botvis:refresh-data") {
         void load();
+      }
+      if (event.data && event.data.type === "botvis:bridge-response" && event.data.requestId) {
+        const entry = pendingBridgeCalls.get(event.data.requestId);
+        if (entry) {
+          clearTimeout(entry.timer);
+          pendingBridgeCalls.delete(event.data.requestId);
+          if (event.data.ok) entry.resolve(event.data.data);
+          else entry.reject(new Error(event.data.error || "botvisBridge denied"));
+        }
       }
     });
 
@@ -1125,11 +1170,25 @@ server.listen(PORT, "127.0.0.1", () => {
     2,
   );
 
+  const initialMigrationSql = `-- 001_init.sql · Initial schema bootstrap for ${slug}
+CREATE TABLE IF NOT EXISTS records (
+  id TEXT PRIMARY KEY,
+  collection TEXT NOT NULL DEFAULT 'default',
+  title TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active',
+  amount REAL,
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+`;
+
   const files: ReadonlyArray<readonly [string, string]> = [
     [".gitignore", gitignoreContent],
     ["botvis-app.json", `${JSON.stringify(manifest, null, 2)}\n`],
     ["package.json", `${JSON.stringify(packageJson, null, 2)}\n`],
     ["tsconfig.json", `${JSON.stringify(tsconfigJson, null, 2)}\n`],
+    ["migrations/001_init.sql", initialMigrationSql],
     ["src/db.ts", srcDbTs],
     ["src/mcp.ts", srcMcpTs],
     ["src/server.ts", srcServerTs],

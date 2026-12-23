@@ -167,6 +167,8 @@ export interface BotvisControlPlaneOptions {
   readonly gatewayWebUrl?: string | undefined;
   readonly gatewayUrl?: string | undefined;
   readonly gatewayFetch?: typeof fetch | undefined;
+  readonly managedSystemsPortPoolMin?: number | undefined;
+  readonly managedSystemsPortPoolMax?: number | undefined;
 }
 
 export class BotvisControlPlane {
@@ -286,6 +288,8 @@ export class BotvisControlPlane {
       businessDb: this.businessDb,
       dataDir: this.dataDirLayout.dataDir,
       stateDir: this.dataDirLayout.managedSystemsStateDir,
+      portPoolMin: options.managedSystemsPortPoolMin,
+      portPoolMax: options.managedSystemsPortPoolMax,
       now: options.now,
       onEvent: (eventType, systemId, payload) => {
         this.publishDomainEvent("managed_system", systemId, eventType, payload);
@@ -738,6 +742,7 @@ export class BotvisControlPlane {
         instructions,
         chatIntro: source.chatIntro ?? null,
         starterPrompts: source.starterPrompts,
+        uiSurface: source.uiSurface ?? null,
         projectScope: source.projectScope,
         defaultProvider: source.defaultProvider,
         defaultModel: source.defaultModel,
@@ -798,6 +803,7 @@ export class BotvisControlPlane {
     instructions?: string | undefined;
     chatIntro?: string | null | undefined;
     starterPrompts?: BotProfile["starterPrompts"] | undefined;
+    uiSurface?: BotProfile["uiSurface"] | undefined;
     customRoleLabel?: string | null | undefined;
     role?: BotProfile["role"] | undefined;
     projectScope?: BotProjectScope | undefined;
@@ -837,6 +843,7 @@ export class BotvisControlPlane {
       instructions: input.instructions ?? "",
       chatIntro: input.chatIntro?.trim() ? input.chatIntro.trim() : null,
       starterPrompts: input.starterPrompts ?? [],
+      uiSurface: input.uiSurface ?? null,
       customRoleLabel: input.customRoleLabel ?? null,
       role: input.role,
       projectScope: input.projectScope ?? { mode: "all" },

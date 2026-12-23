@@ -2,10 +2,12 @@ import { useCallback, useMemo, useState } from "react";
 import {
   AppWindowIcon,
   DatabaseBackupIcon,
+  DownloadIcon,
   FileDiffIcon,
   GitBranchIcon,
   GlobeIcon,
   HistoryIcon,
+  PackageIcon,
   PlayIcon,
   PlusIcon,
   RefreshCwIcon,
@@ -15,16 +17,21 @@ import {
   ServerIcon,
   SquareIcon,
   Trash2Icon,
+  UploadIcon,
   WrenchIcon,
 } from "lucide-react";
 import type {
+  BotPackPreviewResult,
   BusinessDatabaseBackupRecord,
   BusinessDatabaseStatus,
   ManagedSystem,
   ManagedSystemLogEntry,
   ManagedSystemMcpAccessPolicy,
+  ManagedSystemReleaseMetadata,
   ManagedSystemRepoDiff,
   ManagedSystemStack,
+  ManagedSystemUpgradeDecisionChoice,
+  ManagedSystemUpgradeSession,
 } from "@botvis/contracts";
 
 import { Badge } from "~/components/ui/badge";
@@ -32,6 +39,8 @@ import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { useBotvisApi, useBotvisRefreshEffect, useBotvisStore } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
+import { BotPackInstallConfirmCard } from "./BotPackInstallConfirmCard.tsx";
+import { BotSystemUpgradeDecisionCard } from "./BotSystemUpgradeDecisionCard.tsx";
 import { EmbeddedAppView } from "./EmbeddedAppView.tsx";
 
 export interface BotManagedSystemsPanelProps {
@@ -73,6 +82,17 @@ export function BotManagedSystemsPanel({
   const [confirmRevertSystemId, setConfirmRevertSystemId] = useState<string | null>(null);
   const [confirmRestoreBackupId, setConfirmRestoreBackupId] = useState<string | null>(null);
 
+  // Phase 3: Bot Pack v2 import/export, historical releases, and upgrade decision sessions
+  const [packPreview, setPackPreview] = useState<BotPackPreviewResult | null>(null);
+  const [packArchiveBase64, setPackArchiveBase64] = useState<string | null>(null);
+  const [releasesBySystem, setReleasesBySystem] = useState<
+    Record<string, ManagedSystemReleaseMetadata[]>
+  >({});
+  const [openReleasesSystemId, setOpenReleasesSystemId] = useState<string | null>(null);
+  const [pendingUpgradeBySystem, setPendingUpgradeBySystem] = useState<
+    Record<string, ManagedSystemUpgradeSession | null>
+  >({});
+
   // Create form state
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState("");
@@ -94,6 +114,20 @@ export function BotManagedSystemsPanel({
       ]);
       setSystems(list);
       setDbStatus(db);
+      const pendingPairs = await Promise.all(
+        list
+          .filter((sys) => Boolean(sys.pendingUpgradeSessionId))
+          .map(async (sys) => {
+            try {
+              const sessions = await api.listManagedSystemUpgradeSessions(sys.id);
+              const pending = sessions.find((s) => s.status === "awaiting_decision") ?? null;
+              return [sys.id, pending] as const;
+            } catch {
+              return [sys.id, null] as const;
+            }
+          }),
+      );
+      setPendingUpgradeBySystem(Object.fromEntries(pendingPairs));
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -287,16 +321,178 @@ export function BotManagedSystemsPanel({
     }
   };
 
-  const handleRollbackRelease = async (sys: ManagedSystem) => {
+  const handleRollbackRelease = async (sys: ManagedSystem, targetReleaseId?: string) => {
     setBusyId(`rollback:${sys.id}`);
     setErrorMsg(null);
     try {
-      const res = await api.rollbackManagedSystemRelease(sys.id);
+      const res = await api.rollbackManagedSystemRelease(sys.id, targetReleaseId, {
+        restoreSchema: true,
+        revertGit: true,
+      });
+      setOpenReleasesSystemId(null);
+      const schemaNote = res.restoredBackupId
+        ? t(` + schema backup ${res.restoredBackupId}`, ` + Schema 快照 ${res.restoredBackupId}`)
+        : "";
       setNoticeMsg(
         t(
-          `Rolled back ${sys.name} to ${res.release.releaseId}.`,
-          `「${sys.name}」已回滚至历史版本 ${res.release.releaseId}。`,
+          `Rolled back ${sys.name} to ${res.release.releaseId}${schemaNote}.`,
+          `「${sys.name}」已完整回滚至 ${res.release.releaseId}${schemaNote}。`,
         ),
+      );
+      await loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleToggleReleases = async (sys: ManagedSystem) => {
+    if (openReleasesSystemId === sys.id) {
+      setOpenReleasesSystemId(null);
+      return;
+    }
+    setBusyId(`releases:${sys.id}`);
+    try {
+      const list = await api.listManagedSystemReleases(sys.id);
+      setReleasesBySystem((prev) => ({ ...prev, [sys.id]: list }));
+      setOpenReleasesSystemId(sys.id);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleExportStandalone = async (sys: ManagedSystem) => {
+    setBusyId(`export:${sys.id}`);
+    setErrorMsg(null);
+    try {
+      const blob = (await api.exportManagedSystemStandalone(sys.id, {
+        format: "zip",
+        download: true,
+      })) as Blob;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${sys.slug}-standalone.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setNoticeMsg(
+        t(
+          `Exported standalone zero-lock-in deployment ZIP for ${sys.name}.`,
+          `已导出「${sys.name}」独立部署包（含源码/Dockerfile/docker-compose/Schema SQL Dump/.env.example/README）。`,
+        ),
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleExportBotPack = async (includeSource: boolean) => {
+    setBusyId("pack:export");
+    setErrorMsg(null);
+    try {
+      const packed = await api.exportBotPack({ botId, includeSource });
+      const raw = atob(packed.archiveBase64);
+      const bytes = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
+      const blob = new Blob([bytes], { type: "application/zip" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = packed.fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setNoticeMsg(
+        t(
+          `Exported Bot Pack v2 (${packed.fileName})`,
+          `已打包导出 Bot Pack v2（${packed.fileName}）`,
+        ),
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleSelectPackFile = async (files: FileList | null) => {
+    const file = files?.[0];
+    if (!file) return;
+    setBusyId("pack:preview");
+    setErrorMsg(null);
+    try {
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let binary = "";
+      for (const b of bytes) binary += String.fromCharCode(b);
+      const base64 = btoa(binary);
+      const preview = await api.previewBotPack(base64);
+      setPackArchiveBase64(base64);
+      setPackPreview(preview);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleConfirmInstallPack = async () => {
+    if (!packArchiveBase64) return;
+    setBusyId("pack:install");
+    setErrorMsg(null);
+    try {
+      const res = await api.installBotPack({
+        archiveBase64: packArchiveBase64,
+        confirmedPermissions: true,
+        autoStartNow: true,
+      });
+      setPackPreview(null);
+      setPackArchiveBase64(null);
+      setNoticeMsg(
+        t(
+          `Installed Bot Pack "${res.botName}" with ${res.systems.length} running system(s).`,
+          `已完成 Bot Pack「${res.botName}」5 步安装并拉起 ${res.systems.length} 个关联系统。`,
+        ),
+      );
+      await loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleResolveUpgrade = async (
+    sys: ManagedSystem,
+    sessionId: string,
+    input: {
+      readonly choice: ManagedSystemUpgradeDecisionChoice;
+      readonly resolutions?: Record<string, string> | undefined;
+      readonly detach?: boolean | undefined;
+    },
+  ) => {
+    setBusyId(`upgrade:${sessionId}`);
+    setErrorMsg(null);
+    try {
+      const res = await api.resolveManagedSystemUpgradeSession(sys.id, sessionId, input);
+      setNoticeMsg(
+        res.rolledOver
+          ? t(
+              `Upgraded ${sys.name} to v${res.session.targetVersion} after passing all gates.`,
+              `「${sys.name}」已通过全套门禁并切流至 v${res.session.targetVersion}。`,
+            )
+          : t(
+              `Upgrade session updated (${res.session.status}); running version untouched.`,
+              `升级会话已更新（${res.session.status}），运行中的旧版系统不受影响。`,
+            ),
       );
       await loadData();
     } catch (err) {
@@ -372,6 +568,30 @@ export function BotManagedSystemsPanel({
           </Button>
           <Button
             type="button"
+            size="xs"
+            variant="outline"
+            disabled={busyId === "pack:export"}
+            title={t("Export Bot Pack v2 (dist + repo)", "导出双交付物 Bot Pack")}
+            onClick={() => void handleExportBotPack(true)}
+          >
+            <PackageIcon className="size-3" />
+            {t("Pack", "打包")}
+          </Button>
+          <label
+            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-input bg-background px-2 text-[11px] font-medium hover:bg-accent"
+            aria-label={t("Import Bot Pack v2 (.zip)", "导入 Bot Pack (.zip)")}
+          >
+            <UploadIcon className="size-3" />
+            <span>{t("Import", "导入")}</span>
+            <input
+              type="file"
+              accept=".zip"
+              className="hidden"
+              onChange={(e) => void handleSelectPackFile(e.target.files)}
+            />
+          </label>
+          <Button
+            type="button"
             size="icon-xs"
             variant="ghost"
             title={t("Refresh", "刷新")}
@@ -402,6 +622,18 @@ export function BotManagedSystemsPanel({
           <div className="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-emerald-700 dark:text-emerald-300">
             {noticeMsg}
           </div>
+        ) : null}
+
+        {packPreview ? (
+          <BotPackInstallConfirmCard
+            preview={packPreview}
+            installing={busyId === "pack:install"}
+            onConfirmInstall={handleConfirmInstallPack}
+            onCancel={() => {
+              setPackPreview(null);
+              setPackArchiveBase64(null);
+            }}
+          />
         ) : null}
 
         {dirtySystems.length > 0 ? (
@@ -802,14 +1034,37 @@ export function BotManagedSystemsPanel({
                         type="button"
                         size="xs"
                         variant="ghost"
-                        disabled={busyId === `rollback:${sys.id}`}
-                        title={t("Roll back to previous release slot", "回滚到上一个发布槽")}
-                        onClick={() => void handleRollbackRelease(sys)}
+                        disabled={
+                          busyId === `rollback:${sys.id}` || busyId === `releases:${sys.id}`
+                        }
+                        title={t(
+                          "View release history & 1-click full rollback (Code + Release + Schema)",
+                          "查看历史版本并一键完整回滚（代码 + 产物 + Schema）",
+                        )}
+                        onClick={() => void handleToggleReleases(sys)}
                       >
                         <HistoryIcon className="size-3" />
-                        {t("Rollback", "回滚")}
+                        {t("Rollback", "版本回滚")}
                       </Button>
                     ) : null}
+
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      disabled={busyId === `export:${sys.id}`}
+                      title={t(
+                        "Export zero-lock-in standalone deployment package (ZIP)",
+                        "导出独立部署包（零 Botvis 锁定）",
+                      )}
+                      data-botvis-export-standalone-btn={sys.slug}
+                      onClick={() => void handleExportStandalone(sys)}
+                    >
+                      <DownloadIcon className="size-3" />
+                      {busyId === `export:${sys.id}`
+                        ? t("Exporting...", "导出中...")
+                        : t("Export Standalone", "导出独立部署包")}
+                    </Button>
 
                     <Button
                       type="button"
@@ -822,6 +1077,67 @@ export function BotManagedSystemsPanel({
                       <Trash2Icon className="size-3 text-destructive" />
                     </Button>
                   </div>
+
+                  {pendingUpgradeBySystem[sys.id] ? (
+                    <BotSystemUpgradeDecisionCard
+                      session={pendingUpgradeBySystem[sys.id]!}
+                      busy={busyId === `upgrade:${pendingUpgradeBySystem[sys.id]!.id}`}
+                      onResolve={(input) =>
+                        handleResolveUpgrade(sys, pendingUpgradeBySystem[sys.id]!.id, input)
+                      }
+                    />
+                  ) : null}
+
+                  {openReleasesSystemId === sys.id ? (
+                    <div
+                      className="space-y-1 rounded border border-border/70 bg-muted/30 p-2 text-[11px]"
+                      data-botvis-release-history={sys.slug}
+                    >
+                      <div className="font-medium text-foreground">
+                        {t(
+                          "Release History (1-click rollback restores Code + Release + Schema backup)",
+                          "历史发布版本（一键回滚同步回退 Git 代码 + 发布槽 + 升级前 Schema 备份）",
+                        )}
+                      </div>
+                      {(releasesBySystem[sys.id] ?? []).map((rel) => {
+                        const isActive = rel.releaseId === sys.activeReleaseId;
+                        return (
+                          <div
+                            key={rel.releaseId}
+                            className="flex flex-wrap items-center justify-between gap-1.5 rounded border border-border/60 bg-background/80 px-2 py-1"
+                          >
+                            <div className="flex flex-wrap items-center gap-1">
+                              <span className="font-mono text-[10px] text-foreground">
+                                {rel.releaseId}
+                              </span>
+                              {rel.upstreamVersion ? (
+                                <Badge variant="outline" size="sm">
+                                  v{rel.upstreamVersion}
+                                </Badge>
+                              ) : null}
+                              {isActive ? (
+                                <Badge variant="default" size="sm">
+                                  {t("Active", "当前运行")}
+                                </Badge>
+                              ) : null}
+                            </div>
+                            {!isActive ? (
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="outline"
+                                disabled={busyId === `rollback:${sys.id}`}
+                                onClick={() => void handleRollbackRelease(sys, rel.releaseId)}
+                              >
+                                <HistoryIcon className="size-3" />
+                                {t("Rollback Here", "一键回滚此版本")}
+                              </Button>
+                            ) : null}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : null}
 
                   {diffSystemId === sys.id && diffDetail ? (
                     <pre className="max-h-44 overflow-auto rounded border border-amber-500/30 bg-muted/40 p-2 font-mono text-[10px] leading-relaxed text-foreground">

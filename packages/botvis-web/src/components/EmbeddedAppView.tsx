@@ -1,10 +1,18 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeftIcon, ExternalLinkIcon, RefreshCwIcon, SparklesIcon } from "lucide-react";
+import {
+  ArrowLeftIcon,
+  ExternalLinkIcon,
+  RefreshCwIcon,
+  ShieldCheckIcon,
+  SparklesIcon,
+} from "lucide-react";
 import type { ManagedSystem } from "@botvis/contracts";
 
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
+import { useBotvisApi } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
+import { createClientBridgeResponse, validateClientBridgeMessage } from "./botvisBridge.logic.ts";
 import {
   buildEmbeddedAppRefreshMessage,
   formatEmbeddedAppSendToAiPrompt,
@@ -14,7 +22,7 @@ import {
 export interface EmbeddedAppViewProps {
   readonly system: ManagedSystem;
   readonly refreshSignal?: { readonly seq: number; readonly toolName?: string | undefined } | null;
-  readonly onBack: () => void;
+  readonly onBack?: (() => void) | undefined;
   readonly onSendToAi?: ((prompt: string, autoSend: boolean) => void) | undefined;
 }
 
@@ -25,6 +33,7 @@ export function EmbeddedAppView({
   onSendToAi,
 }: EmbeddedAppViewProps) {
   const t = useBotvisText();
+  const api = useBotvisApi();
   const isZh = t("en", "zh") === "zh";
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -32,30 +41,154 @@ export function EmbeddedAppView({
 
   const iframeSrc = `${system.proxyBasePath}/${reloadNonce > 0 ? `?r=${reloadNonce}` : ""}`;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to same-origin window postMessage events from the mounted iframe
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to same-origin window postMessage events from the mounted iframe (send-to-ai + controlled botvisBridge)
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
       if (iframeRef.current?.contentWindow && event.source !== iframeRef.current.contentWindow) {
         return;
       }
+
+      // 1. Legacy/direct send-to-ai message
       const parsed = parseEmbeddedAppSendToAiMessage({
         eventOrigin: event.origin,
         expectedOrigin: window.location.origin,
         data: event.data,
         expectedAppSlug: system.slug,
       });
-      if (!parsed) return;
-      const prompt = formatEmbeddedAppSendToAiPrompt(parsed, isZh);
-      onSendToAi?.(prompt, Boolean(parsed.autoSend));
-      setLastBridgeNotice(
-        isZh
-          ? `已将 ${parsed.records?.length ?? 0} 条记录发送到左侧 AI 对话`
-          : `Sent ${parsed.records?.length ?? 0} record(s) to Bot chat`,
-      );
+      if (parsed) {
+        const prompt = formatEmbeddedAppSendToAiPrompt(parsed, isZh);
+        onSendToAi?.(prompt, Boolean(parsed.autoSend));
+        setLastBridgeNotice(
+          isZh
+            ? `已将 ${parsed.records?.length ?? 0} 条记录发送到左侧 AI 对话`
+            : `Sent ${parsed.records?.length ?? 0} record(s) to Bot chat`,
+        );
+        return;
+      }
+
+      // 2. Controlled sandbox botvisBridge request (whitelisted capabilities & same-system /mcp only)
+      const rawData = event.data;
+      if (
+        !rawData ||
+        typeof rawData !== "object" ||
+        Array.isArray(rawData) ||
+        (rawData as Record<string, unknown>).type !== "botvis:bridge-request"
+      ) {
+        return;
+      }
+      const rawRec = rawData as Record<string, unknown>;
+      const reqId = typeof rawRec.requestId === "string" ? rawRec.requestId : "unknown";
+      const validation = validateClientBridgeMessage({
+        eventOrigin: event.origin,
+        expectedOrigin: window.location.origin,
+        data: rawData,
+        expectedAppSlug: system.slug,
+      });
+      const replyTarget = iframeRef.current?.contentWindow;
+
+      if (!validation.allowed || !validation.request) {
+        const denied = createClientBridgeResponse({
+          requestId: reqId,
+          appSlug: system.slug,
+          ok: false,
+          code: validation.code ?? "forbidden_privilege",
+          error: validation.reason ?? "Bridge request denied by sandbox policy",
+        });
+        replyTarget?.postMessage(denied, window.location.origin);
+        setLastBridgeNotice(
+          isZh
+            ? `安全沙盒已拦截越权桥接请求：${validation.reason ?? validation.code}`
+            : `Sandbox blocked bridge request: ${validation.reason ?? validation.code}`,
+        );
+        return;
+      }
+
+      const bridgeReq = validation.request;
+      if (bridgeReq.action === "send_to_ai") {
+        const payload = bridgeReq.payload ?? {};
+        const prompt = formatEmbeddedAppSendToAiPrompt(
+          {
+            type: "botvis:send-to-ai",
+            appSlug: system.slug,
+            prompt: typeof payload.prompt === "string" ? payload.prompt : undefined,
+            summary: typeof payload.summary === "string" ? payload.summary : undefined,
+            records: Array.isArray(payload.records)
+              ? (payload.records as Array<Record<string, unknown>>)
+              : undefined,
+            autoSend: Boolean(payload.autoSend),
+          },
+          isZh,
+        );
+        onSendToAi?.(prompt, Boolean(payload.autoSend));
+        replyTarget?.postMessage(
+          createClientBridgeResponse({
+            requestId: bridgeReq.requestId,
+            appSlug: system.slug,
+            ok: true,
+            data: { dispatched: true },
+          }),
+          window.location.origin,
+        );
+        setLastBridgeNotice(
+          isZh ? "已通过 botvisBridge 发送至 AI 对话" : "Dispatched to AI chat via botvisBridge",
+        );
+        return;
+      }
+
+      void api
+        .callManagedSystemBridge(system.id, {
+          requestId: bridgeReq.requestId,
+          appSlug: system.slug,
+          action: bridgeReq.action,
+          payload: bridgeReq.payload,
+        })
+        .then((res) => {
+          replyTarget?.postMessage(
+            createClientBridgeResponse({
+              requestId: bridgeReq.requestId,
+              appSlug: system.slug,
+              ok: res.ok,
+              data: res.data,
+              error: res.error,
+              code: res.code,
+            }),
+            window.location.origin,
+          );
+          if (
+            bridgeReq.action === "capability.estimate" &&
+            res.ok &&
+            res.data &&
+            typeof res.data === "object"
+          ) {
+            const credits = (res.data as { estimatedCredits?: number }).estimatedCredits;
+            setLastBridgeNotice(
+              isZh
+                ? `botvisBridge 预估积分：约 ${credits ?? "?"} 积分`
+                : `botvisBridge estimated ~${credits ?? "?"} credits`,
+            );
+          } else if (bridgeReq.action === "capability.invoke" && res.ok) {
+            setLastBridgeNotice(
+              isZh
+                ? "已通过受控沙盒调用官方积分能力"
+                : "Invoked official capability via sandbox bridge",
+            );
+          }
+        })
+        .catch((err) => {
+          replyTarget?.postMessage(
+            createClientBridgeResponse({
+              requestId: bridgeReq.requestId,
+              appSlug: system.slug,
+              ok: false,
+              error: err instanceof Error ? err.message : String(err),
+            }),
+            window.location.origin,
+          );
+        });
     };
     window.addEventListener("message", handleMessage);
     return () => window.removeEventListener("message", handleMessage);
-  }, [isZh, onSendToAi, system.slug]);
+  }, [api, isZh, onSendToAi, system.id, system.slug]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- dispatches imperative refresh postMessage to the mounted same-origin iframe
   useEffect(() => {
@@ -76,18 +209,24 @@ export function EmbeddedAppView({
     >
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 px-3 py-2">
         <div className="flex min-w-0 items-center gap-1.5">
-          <Button
-            type="button"
-            size="icon-xs"
-            variant="ghost"
-            aria-label={t("Back to systems", "返回关联系统列表")}
-            onClick={onBack}
-          >
-            <ArrowLeftIcon className="size-3.5" />
-          </Button>
+          {onBack ? (
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              aria-label={t("Back to systems", "返回关联系统列表")}
+              onClick={onBack}
+            >
+              <ArrowLeftIcon className="size-3.5" />
+            </Button>
+          ) : null}
           <span className="truncate text-xs font-semibold text-foreground">{system.name}</span>
           <Badge variant="outline" size="sm">
             {system.schemaName}
+          </Badge>
+          <Badge variant="outline" size="sm" className="gap-1">
+            <ShieldCheckIcon className="size-2.5 text-emerald-500" />
+            botvisBridge
           </Badge>
           {system.discoveredTools.length > 0 ? (
             <Badge variant="secondary" size="sm">

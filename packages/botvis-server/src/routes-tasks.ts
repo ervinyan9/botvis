@@ -180,6 +180,7 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           instructions?: string;
           chatIntro?: string | null;
           starterPrompts?: BotProfile["starterPrompts"];
+          uiSurface?: BotProfile["uiSurface"];
           customRoleLabel?: string | null;
           role?: BotProfile["role"];
           projectScope?: BotProjectScope;

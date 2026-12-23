@@ -49,7 +49,10 @@ import {
 } from "@botvis/execution";
 import { manageBotWebhook } from "./botWebhooks.ts";
 import { normalizeBotFormCard } from "./botFormCard.ts";
+import { installBotPack, packBotWithSystems } from "./botPackEngine.ts";
 import { buildGoldenAppDevGuide, resolveRepoDir, resolveRuntimeDir } from "./goldenAppScaffold.ts";
+import { exportManagedSystemStandalone } from "./managedSystemExport.ts";
+import { resolveSystemUpgradeSession, syncSystemUpstream } from "./managedSystemSync.ts";
 import { ScheduledTaskService } from "../../../apps/server/src/scheduledTasks/ScheduledTaskService.ts";
 import { OrchestratorMcpFailure, ThreadId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -4741,6 +4744,152 @@ const APP_REVERT_SCHEMA: JsonSchema.JsonSchema = {
   additionalProperties: false,
 };
 
+const APP_SYNC_UPSTREAM_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  properties: {
+    appSlug: {
+      type: "string",
+      description: "Target Managed System slug or ID.",
+    },
+    targetVersion: {
+      type: "string",
+      description: "Target upstream version string (e.g. '1.1.0').",
+    },
+    distFiles: {
+      type: "object",
+      additionalProperties: { type: "string" },
+      description: "Map of relative file paths to contents for managed_prebuilt dist updates.",
+    },
+    repoFiles: {
+      type: "object",
+      additionalProperties: { type: "string" },
+      description: "Map of relative file paths to contents for forkable_source 3-way merge.",
+    },
+    migrations: {
+      type: "object",
+      additionalProperties: { type: "string" },
+      description: "Map of numbered SQL migration filenames to SQL contents.",
+    },
+    packArchiveBase64: {
+      type: "string",
+      description: "Optional base64-encoded Bot Pack v2 ZIP containing the upstream release.",
+    },
+    allowDestructiveDdl: {
+      type: "boolean",
+      description: "Explicit opt-in required to permit DROP TABLE / TRUNCATE migrations.",
+    },
+    resolveSessionId: {
+      type: "string",
+      description: "When resolving a paused conflict session, pass its upgrade session ID.",
+    },
+    choice: {
+      type: "string",
+      enum: ["ai_intent_replay", "manual_diff_resolve", "defer_or_detach"],
+      description: "Resolution choice for a paused 3-way merge conflict session.",
+    },
+    resolutions: {
+      type: "object",
+      additionalProperties: { type: "string" },
+      description:
+        "Per-file resolutions ('ours', 'theirs', or merged content) for manual_diff_resolve.",
+    },
+    detach: {
+      type: "boolean",
+      description: "When choice='defer_or_detach', set true to detach permanently from upstream.",
+    },
+  },
+  required: ["appSlug"],
+  additionalProperties: false,
+};
+
+const APP_ROLLBACK_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  properties: {
+    appSlug: {
+      type: "string",
+      description: "Target Managed System slug or ID.",
+    },
+    targetReleaseId: {
+      type: "string",
+      description:
+        "Optional historical release ID to roll back to (defaults to previousReleaseId).",
+    },
+    restoreSchema: {
+      type: "boolean",
+      description:
+        "Also restore the pre-upgrade Business DB Schema backup snapshot (default true).",
+    },
+    revertGit: {
+      type: "boolean",
+      description:
+        "Also reset local Git repo/ back to the target release commit SHA (default true).",
+    },
+    backupId: {
+      type: "string",
+      description: "Optional explicit Business DB backup ID to restore.",
+    },
+  },
+  required: ["appSlug"],
+  additionalProperties: false,
+};
+
+const APP_EXPORT_STANDALONE_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  properties: {
+    appSlug: {
+      type: "string",
+      description: "Target Managed System slug or ID to eject/export.",
+    },
+    format: {
+      type: "string",
+      enum: ["zip", "directory"],
+      description: "Export format ('zip' default or 'directory').",
+    },
+    outputDir: {
+      type: "string",
+      description: "Optional custom output directory path.",
+    },
+  },
+  required: ["appSlug"],
+  additionalProperties: false,
+};
+
+const BOT_PACK_EXPORT_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  properties: {
+    botId: { type: "string", description: "Target Bot ID to pack." },
+    version: { type: "string", description: "Pack semantic version (default '1.0.0')." },
+    includeSource: {
+      type: "boolean",
+      description: "Include local Git repo/ source (default true; set false for managed_prebuilt).",
+    },
+    systemSlugs: {
+      type: "array",
+      items: { type: "string" },
+      description: "Optional subset of managed system slugs owned by this Bot.",
+    },
+  },
+  required: ["botId"],
+  additionalProperties: false,
+};
+
+const BOT_PACK_INSTALL_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  properties: {
+    archiveBase64: { type: "string", description: "Base64-encoded Bot Pack v2 ZIP archive." },
+    confirmedPermissions: {
+      type: "boolean",
+      description: "Must be true after user confirms local daemon + isolated Schema permissions.",
+    },
+    autoStartNow: {
+      type: "boolean",
+      description: "Start embedded systems immediately via 5-step pipeline (default true).",
+    },
+  },
+  required: ["archiveBase64", "confirmedPermissions"],
+  additionalProperties: false,
+};
+
 const BotvisAppDevGuideTool = Tool.dynamic("botvis_app_dev_guide", {
   description:
     "Load the complete on-demand Botvis Golden App Stack development, dual-form repo/ vs releases/current/ release workflow, /mcp contract, and guardrail reference.",
@@ -4796,6 +4945,61 @@ const BotvisAppRevertTool = Tool.dynamic("botvis_app_revert", {
   .addDependency(McpInvocationContext)
   .addDependency(BotvisControlPlaneService);
 
+const BotvisAppSyncUpstreamTool = Tool.dynamic("botvis_app_sync_upstream", {
+  description:
+    "Upgrade a Managed System from upstream: auto-backups Schema, audits DDL, runs blue-green hot switch (managed_prebuilt) or Shadow Staging Git 3-Way Merge + 3-choice conflict decision card + typecheck/test/build/shadow /health+/mcp gates (forkable_source).",
+  parameters: APP_SYNC_UPSTREAM_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisAppRollbackTool = Tool.dynamic("botvis_app_rollback", {
+  description:
+    "One-click full rollback of a Managed System to a historical release version, synchronously rolling back releases/current/, Git repo/ commit, and the pre-upgrade Business DB Schema backup snapshot.",
+  parameters: APP_ROLLBACK_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisAppExportStandaloneTool = Tool.dynamic("botvis_app_export_standalone", {
+  description:
+    "Eject / export a Managed System as a zero-Botvis-lock-in standalone deployment ZIP/directory containing business source, Dockerfile, docker-compose.yml (with PostgreSQL), Schema SQL Dump, redacted .env.example, and deployment README.md.",
+  parameters: APP_EXPORT_STANDALONE_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisPackExportTool = Tool.dynamic("botvis_pack_export", {
+  description:
+    "Package a Bot (with uiSurface) and its associated Managed Systems into a Dual-Artifact Bot Pack v2 ZIP (dist/ + optional repo/ + migrations/ + botvis-app.json).",
+  parameters: BOT_PACK_EXPORT_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisPackInstallTool = Tool.dynamic("botvis_pack_install", {
+  description:
+    "Install a Bot Pack v2 archive after explicit permission confirmation, executing the 5-step ready-to-run pipeline (isolated Schema -> migrations -> port/env -> dist/repo extraction -> detached start + /health & /mcp probe).",
+  parameters: BOT_PACK_INSTALL_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
 export const BotvisMcpToolkit = Toolkit.make(
   listTopics,
   getTopic,
@@ -4842,6 +5046,11 @@ export const BotvisMcpToolkit = Toolkit.make(
   BotvisAppReleaseTool,
   BotvisAppDiffTool,
   BotvisAppRevertTool,
+  BotvisAppSyncUpstreamTool,
+  BotvisAppRollbackTool,
+  BotvisAppExportStandaloneTool,
+  BotvisPackExportTool,
+  BotvisPackInstallTool,
   BotvisAppListToolsTool,
   BotvisAppCallTool,
 );
@@ -6670,6 +6879,250 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
             isError: false,
             content: [{ type: "text", text: JSON.stringify(tried.value, null, 2) }],
           });
+        }),
+      ),
+      botvis_app_sync_upstream: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const appSlug = typeof raw.appSlug === "string" ? raw.appSlug.trim() : "";
+          if (!appSlug) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [{ type: "text", text: "Field 'appSlug' is required." }],
+            });
+          }
+          return yield* Effect.tryPromise({
+            try: async () => {
+              if (typeof raw.resolveSessionId === "string" && raw.resolveSessionId.trim()) {
+                const choice = raw.choice;
+                if (
+                  choice !== "ai_intent_replay" &&
+                  choice !== "manual_diff_resolve" &&
+                  choice !== "defer_or_detach"
+                ) {
+                  throw new Error(
+                    "Field 'choice' must be ai_intent_replay, manual_diff_resolve, or defer_or_detach",
+                  );
+                }
+                return resolveSystemUpgradeSession(cp, appSlug, raw.resolveSessionId.trim(), {
+                  choice,
+                  resolutions:
+                    raw.resolutions && typeof raw.resolutions === "object"
+                      ? (raw.resolutions as Record<string, string>)
+                      : undefined,
+                  detach: raw.detach === true,
+                  allowDestructiveDdl: raw.allowDestructiveDdl === true,
+                });
+              }
+              const targetVersion =
+                typeof raw.targetVersion === "string" ? raw.targetVersion.trim() : "";
+              if (!targetVersion) {
+                throw new Error("Field 'targetVersion' is required.");
+              }
+              return syncSystemUpstream(cp, appSlug, {
+                targetVersion,
+                distFiles:
+                  raw.distFiles && typeof raw.distFiles === "object"
+                    ? (raw.distFiles as Record<string, string>)
+                    : undefined,
+                repoFiles:
+                  raw.repoFiles && typeof raw.repoFiles === "object"
+                    ? (raw.repoFiles as Record<string, string>)
+                    : undefined,
+                migrations:
+                  raw.migrations && typeof raw.migrations === "object"
+                    ? (raw.migrations as Record<string, string>)
+                    : undefined,
+                packArchiveBase64:
+                  typeof raw.packArchiveBase64 === "string" ? raw.packArchiveBase64 : undefined,
+                allowDestructiveDdl: raw.allowDestructiveDdl === true,
+              });
+            },
+            catch: (err) => ({
+              _tag: "BotvisManagedSystemToolError" as const,
+              message: err instanceof Error ? err.message : String(err),
+            }),
+          }).pipe(
+            Effect.match({
+              onSuccess: (result) =>
+                new McpSchema.CallToolResult({
+                  isError: false,
+                  content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+                }),
+              onFailure: (err) =>
+                new McpSchema.CallToolResult({
+                  isError: true,
+                  content: [{ type: "text", text: err.message }],
+                }),
+            }),
+          );
+        }),
+      ),
+      botvis_app_rollback: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const appSlug = typeof raw.appSlug === "string" ? raw.appSlug.trim() : "";
+          if (!appSlug) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [{ type: "text", text: "Field 'appSlug' is required." }],
+            });
+          }
+          return yield* Effect.tryPromise({
+            try: () =>
+              cp.managedSystems.rollbackRelease(
+                appSlug,
+                typeof raw.targetReleaseId === "string" ? raw.targetReleaseId : undefined,
+                {
+                  restoreSchema: raw.restoreSchema !== false,
+                  revertGit: raw.revertGit !== false,
+                  backupId: typeof raw.backupId === "string" ? raw.backupId : undefined,
+                },
+              ),
+            catch: (err) => ({
+              _tag: "BotvisManagedSystemToolError" as const,
+              message: err instanceof Error ? err.message : String(err),
+            }),
+          }).pipe(
+            Effect.match({
+              onSuccess: (result) =>
+                new McpSchema.CallToolResult({
+                  isError: false,
+                  content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+                }),
+              onFailure: (err) =>
+                new McpSchema.CallToolResult({
+                  isError: true,
+                  content: [{ type: "text", text: err.message }],
+                }),
+            }),
+          );
+        }),
+      ),
+      botvis_app_export_standalone: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.sync(() => {
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const appSlug = typeof raw.appSlug === "string" ? raw.appSlug.trim() : "";
+          if (!appSlug) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [{ type: "text", text: "Field 'appSlug' is required." }],
+            });
+          }
+          const tried = trySyncValue(() =>
+            exportManagedSystemStandalone(cp, appSlug, {
+              format: raw.format === "directory" ? "directory" : "zip",
+              outputDir: typeof raw.outputDir === "string" ? raw.outputDir : undefined,
+            }),
+          );
+          if (!tried.ok) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [{ type: "text", text: tried.error.message }],
+            });
+          }
+          return new McpSchema.CallToolResult({
+            isError: false,
+            content: [{ type: "text", text: JSON.stringify(tried.value.result, null, 2) }],
+          });
+        }),
+      ),
+      botvis_pack_export: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.sync(() => {
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const botId = typeof raw.botId === "string" ? raw.botId.trim() : "";
+          if (!botId) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [{ type: "text", text: "Field 'botId' is required." }],
+            });
+          }
+          const tried = trySyncValue(() =>
+            packBotWithSystems(cp, {
+              botId,
+              version: typeof raw.version === "string" ? raw.version : undefined,
+              includeSource: raw.includeSource !== false,
+              systemSlugs: Array.isArray(raw.systemSlugs) ? raw.systemSlugs.map(String) : undefined,
+            }),
+          );
+          if (!tried.ok) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [{ type: "text", text: tried.error.message }],
+            });
+          }
+          return new McpSchema.CallToolResult({
+            isError: false,
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify(
+                  {
+                    manifest: tried.value.manifest,
+                    fileName: tried.value.fileName,
+                    byteSize: tried.value.archiveBuffer.byteLength,
+                    archiveFiles: tried.value.archiveFiles,
+                    archiveBase64: tried.value.archiveBuffer.toString("base64"),
+                  },
+                  null,
+                  2,
+                ),
+              },
+            ],
+          });
+        }),
+      ),
+      botvis_pack_install: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const archiveBase64 =
+            typeof raw.archiveBase64 === "string" ? raw.archiveBase64.trim() : "";
+          if (!archiveBase64) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [{ type: "text", text: "Field 'archiveBase64' is required." }],
+            });
+          }
+          return yield* Effect.tryPromise({
+            try: () =>
+              installBotPack(cp, {
+                archiveBuffer: Buffer.from(archiveBase64, "base64"),
+                confirmedPermissions: raw.confirmedPermissions === true,
+                autoStartNow: raw.autoStartNow !== false,
+              }),
+            catch: (err) => ({
+              _tag: "BotvisManagedSystemToolError" as const,
+              message: err instanceof Error ? err.message : String(err),
+            }),
+          }).pipe(
+            Effect.match({
+              onSuccess: (result) =>
+                new McpSchema.CallToolResult({
+                  isError: false,
+                  content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+                }),
+              onFailure: (err) =>
+                new McpSchema.CallToolResult({
+                  isError: true,
+                  content: [{ type: "text", text: err.message }],
+                }),
+            }),
+          );
         }),
       ),
       botvis_app_list_tools: McpToolAccess.reads((rawArgs: unknown) =>

@@ -1,5 +1,6 @@
 // @effect-diagnostics globalDate:off
-import type { BotFormCard, BotSystemReleaseCard } from "@botvis/contracts";
+import type { BotFormCard, BotSystemReleaseCard, BotUiSurfaceConfig } from "@botvis/contracts";
+export type { BotUiSurfaceConfig };
 import type * as NodeSqlite from "node:sqlite";
 import { id } from "./id.ts";
 import type { QuickCommandProposal } from "./quick-command-store.ts";
@@ -573,6 +574,7 @@ export interface BotProfile {
   triggerStatuses?: TaskStatus[] | undefined;
   fallbackBotId?: string | null | undefined;
   tapFirstInteractive?: boolean | undefined;
+  uiSurface?: BotUiSurfaceConfig | null | undefined;
   createdAt?: string | undefined;
   updatedAt?: string | undefined;
 }

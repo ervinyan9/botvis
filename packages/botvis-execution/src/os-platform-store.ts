@@ -4,11 +4,18 @@ import type {
   BusinessDatabaseBackupRecord,
   BusinessDatabaseDriver,
   BusinessDatabaseSchemaRecord,
+  DdlSafetyAuditResult,
   ManagedSystem,
+  ManagedSystemDistributionMode,
   ManagedSystemMcpAccessPolicy,
   ManagedSystemMcpTool,
+  ManagedSystemMergeConflictBlock,
   ManagedSystemStack,
   ManagedSystemStatus,
+  ManagedSystemUpgradeDecisionOption,
+  ManagedSystemUpgradeGateResult,
+  ManagedSystemUpgradeSession,
+  ManagedSystemUpgradeSessionStatus,
   RunStreamEvent,
 } from "@botvis/contracts";
 import { id } from "./id.ts";
@@ -44,6 +51,9 @@ export interface UpsertManagedSystemInput {
   lastError?: string | null | undefined;
   lastHealthAt?: string | null | undefined;
   startedAt?: string | null | undefined;
+  distributionMode?: ManagedSystemDistributionMode | undefined;
+  upstreamVersion?: string | null | undefined;
+  detachedFromUpstream?: boolean | undefined;
 }
 
 export interface StoredManagedSystemRow extends ManagedSystem {
@@ -86,6 +96,38 @@ function rowToManagedSystem(row: Record<string, unknown>): StoredManagedSystemRo
     lastError: row.last_error ? String(row.last_error) : null,
     lastHealthAt: row.last_health_at ? String(row.last_health_at) : null,
     startedAt: row.started_at ? String(row.started_at) : null,
+    distributionMode: (row.distribution_mode === "managed_prebuilt"
+      ? "managed_prebuilt"
+      : "forkable_source") as ManagedSystemDistributionMode,
+    upstreamVersion: row.upstream_version ? String(row.upstream_version) : null,
+    detachedFromUpstream: Boolean(row.detached_from_upstream),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function rowToUpgradeSession(row: Record<string, unknown>): ManagedSystemUpgradeSession {
+  return {
+    id: String(row.id),
+    systemId: String(row.system_id),
+    slug: String(row.slug),
+    distributionMode: (row.distribution_mode === "managed_prebuilt"
+      ? "managed_prebuilt"
+      : "forkable_source") as ManagedSystemDistributionMode,
+    fromVersion: row.from_version ? String(row.from_version) : null,
+    targetVersion: String(row.target_version),
+    status: String(row.status) as ManagedSystemUpgradeSessionStatus,
+    preUpgradeBackupId: row.pre_upgrade_backup_id ? String(row.pre_upgrade_backup_id) : null,
+    ddlAudit: parseJson<DdlSafetyAuditResult>(row.ddl_audit_json, {
+      safe: true,
+      blockedStatements: [],
+    }),
+    conflicts: parseJson<ManagedSystemMergeConflictBlock[]>(row.conflicts_json, []),
+    gates: parseJson<ManagedSystemUpgradeGateResult[]>(row.gates_json, []),
+    decisionOptions: parseJson<ManagedSystemUpgradeDecisionOption[]>(row.decision_options_json, []),
+    shadowStagingDir: row.shadow_staging_dir ? String(row.shadow_staging_dir) : null,
+    releaseId: row.release_id ? String(row.release_id) : null,
+    error: row.error ? String(row.error) : null,
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };
@@ -158,14 +200,14 @@ export class OsPlatformStore {
           health_path, mcp_path, port, pid, status, reattached, embeddable,
           auto_start, lan_exposed, lan_passcode_hash, mcp_access_policy,
           mcp_allowed_bot_ids, discovered_tools_json, proxy_base_path,
-          last_error, last_health_at, started_at, created_at, updated_at
+          last_error, last_health_at, started_at, distribution_mode, upstream_version, detached_from_upstream, created_at, updated_at
         ) VALUES (
           ?, ?, ?, ?, ?, ?, ?, ?,
           ?, ?, ?, ?,
           ?, ?, ?, ?, ?, ?, ?,
           ?, ?, ?, ?,
           ?, ?, ?,
-          ?, ?, ?, ?, ?
+          ?, ?, ?, ?, ?, ?, ?, ?
         )
         ON CONFLICT(id) DO UPDATE SET
           bot_id = excluded.bot_id,
@@ -196,6 +238,9 @@ export class OsPlatformStore {
           last_error = excluded.last_error,
           last_health_at = excluded.last_health_at,
           started_at = excluded.started_at,
+          distribution_mode = excluded.distribution_mode,
+          upstream_version = excluded.upstream_version,
+          detached_from_upstream = excluded.detached_from_upstream,
           updated_at = excluded.updated_at`,
       )
       .run(
@@ -232,6 +277,11 @@ export class OsPlatformStore {
         input.lastError !== undefined ? input.lastError : (existing?.lastError ?? null),
         input.lastHealthAt !== undefined ? input.lastHealthAt : (existing?.lastHealthAt ?? null),
         input.startedAt !== undefined ? input.startedAt : (existing?.startedAt ?? null),
+        input.distributionMode ?? existing?.distributionMode ?? "forkable_source",
+        input.upstreamVersion !== undefined
+          ? input.upstreamVersion
+          : (existing?.upstreamVersion ?? null),
+        (input.detachedFromUpstream ?? existing?.detachedFromUpstream ?? false) ? 1 : 0,
         createdAt,
         nowIso,
       );
@@ -478,5 +528,74 @@ export class OsPlatformStore {
       )
       .get(runId) as { max_seq?: number } | undefined;
     return Number(row?.max_seq ?? 0);
+  }
+
+  saveUpgradeSession(
+    input: Omit<ManagedSystemUpgradeSession, "id" | "createdAt" | "updatedAt"> & {
+      id?: string | undefined;
+      createdAt?: string | undefined;
+    },
+  ): ManagedSystemUpgradeSession {
+    const existing = input.id ? this.getUpgradeSession(input.id) : null;
+    const sessionId = existing?.id ?? input.id ?? id("upg");
+    const nowIso = this.now().toISOString();
+    const createdAt = existing?.createdAt ?? input.createdAt ?? nowIso;
+
+    this.db
+      .prepare(
+        `INSERT INTO managed_system_upgrade_sessions (
+          id, system_id, slug, distribution_mode, from_version, target_version, status,
+          pre_upgrade_backup_id, ddl_audit_json, conflicts_json, gates_json,
+          decision_options_json, shadow_staging_dir, release_id, error, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          status = excluded.status,
+          pre_upgrade_backup_id = excluded.pre_upgrade_backup_id,
+          ddl_audit_json = excluded.ddl_audit_json,
+          conflicts_json = excluded.conflicts_json,
+          gates_json = excluded.gates_json,
+          decision_options_json = excluded.decision_options_json,
+          shadow_staging_dir = excluded.shadow_staging_dir,
+          release_id = excluded.release_id,
+          error = excluded.error,
+          updated_at = excluded.updated_at`,
+      )
+      .run(
+        sessionId,
+        input.systemId,
+        input.slug,
+        input.distributionMode,
+        input.fromVersion ?? null,
+        input.targetVersion,
+        input.status,
+        input.preUpgradeBackupId ?? null,
+        JSON.stringify(input.ddlAudit),
+        JSON.stringify(input.conflicts),
+        JSON.stringify(input.gates),
+        JSON.stringify(input.decisionOptions),
+        input.shadowStagingDir ?? null,
+        input.releaseId ?? null,
+        input.error ?? null,
+        createdAt,
+        nowIso,
+      );
+    return this.getUpgradeSession(sessionId)!;
+  }
+
+  getUpgradeSession(sessionId: string): ManagedSystemUpgradeSession | null {
+    const row = this.db
+      .prepare("SELECT * FROM managed_system_upgrade_sessions WHERE id = ?")
+      .get(sessionId) as Record<string, unknown> | undefined;
+    return row ? rowToUpgradeSession(row) : null;
+  }
+
+  listUpgradeSessions(systemId: string, limit = 20): ManagedSystemUpgradeSession[] {
+    const safeLimit = Math.max(1, Math.min(200, limit));
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM managed_system_upgrade_sessions WHERE system_id = ? ORDER BY created_at DESC LIMIT ?",
+      )
+      .all(systemId, safeLimit) as Array<Record<string, unknown>>;
+    return rows.map(rowToUpgradeSession);
   }
 }

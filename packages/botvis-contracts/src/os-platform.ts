@@ -1,5 +1,8 @@
-// Botvis OS Phase 1 & Phase 2 contracts: BotFormCard, UI hot-reload bundles,
-// resumable run streams, Multi-Schema business DB, Golden App Stack & Managed Systems.
+// Botvis OS Phase 1, Phase 2 & Phase 3 contracts: BotFormCard, UI hot-reload bundles,
+// resumable run streams, Multi-Schema business DB, Golden App Stack, Managed Systems,
+// Hybrid AI App uiSurface + botvisBridge, Dual-Artifact Bot Pack v2, Git 3-Way Upgrade & Eject.
+
+import type { BotvisCapabilityCode } from "./domain.ts";
 
 export type BotFormFieldType =
   | "text"
@@ -185,20 +188,25 @@ export interface BusinessDatabaseStatus {
 export type ManagedSystemStack = "botvis-golden-v1" | "custom";
 export type ManagedSystemStatus = "stopped" | "starting" | "running" | "unhealthy" | "error";
 export type ManagedSystemMcpAccessPolicy = "workspace" | "owner_only" | "allowlist";
+export type ManagedSystemDistributionMode = "forkable_source" | "managed_prebuilt";
 
 export interface BotvisAppManifest {
   slug: string;
   name: string;
   description?: string | undefined;
+  version?: string | undefined;
   stack: ManagedSystemStack;
   schema: string;
   buildCommand: string;
   startCommand: string;
+  typecheckCommand?: string | undefined;
+  testCommand?: string | undefined;
   healthPath: string;
   mcpPath: string;
   lanExposed: boolean;
   embeddable: boolean;
   autoStart: boolean;
+  distributionMode?: ManagedSystemDistributionMode | undefined;
 }
 
 export interface ManagedSystemMcpTool {
@@ -247,6 +255,10 @@ export interface ManagedSystem {
   activeReleaseCommitSha?: string | null | undefined;
   hasUnreleasedChanges?: boolean | undefined;
   unreleasedFileCount?: number | undefined;
+  distributionMode?: ManagedSystemDistributionMode | undefined;
+  upstreamVersion?: string | null | undefined;
+  detachedFromUpstream?: boolean | undefined;
+  pendingUpgradeSessionId?: string | null | undefined;
 }
 
 export interface ManagedSystemReleaseMetadata {
@@ -258,6 +270,9 @@ export interface ManagedSystemReleaseMetadata {
   healthPath: string;
   buildSkipped?: boolean | undefined;
   verifiedPort?: number | undefined;
+  preUpgradeBackupId?: string | null | undefined;
+  upstreamVersion?: string | null | undefined;
+  distributionMode?: ManagedSystemDistributionMode | undefined;
 }
 
 export interface ManagedSystemRepoDirtyStatus {
@@ -288,6 +303,9 @@ export interface ManagedSystemReleaseResult {
   verifiedHealth: boolean;
   restarted: boolean;
   buildOutput?: string | undefined;
+  restoredBackupId?: string | null | undefined;
+  restoredSchema?: string | null | undefined;
+  revertedGitCommitSha?: string | null | undefined;
 }
 
 export interface BotSystemReleaseCardItem {
@@ -361,4 +379,284 @@ export interface EmbeddedAppRefreshPayload {
   toolName?: string | undefined;
   reason?: string | undefined;
   timestamp: string;
+}
+
+export type BotUiSurfaceMode = "chat" | "workspace_app" | "split";
+export type BotUiSurfaceKind = "declarative_schema" | "embedded_app";
+
+export interface BotDeclarativeStyleCardOption {
+  id: string;
+  label: string;
+  description?: string | undefined;
+  promptFragment?: string | undefined;
+  badge?: string | undefined;
+  previewColor?: string | undefined;
+  values?: Record<string, unknown> | undefined;
+}
+
+export interface BotDeclarativeWorkbenchTab {
+  id: string;
+  label: string;
+  description?: string | undefined;
+  capabilityCode?: BotvisCapabilityCode | undefined;
+  mcpTarget?:
+    | {
+        appSlug: string;
+        toolName: string;
+      }
+    | undefined;
+  estimatedCredits?: number | undefined;
+  modelCreditsMap?: Record<string, number> | undefined;
+  resolutionCreditsMap?: Record<string, number> | undefined;
+  styleCards?: BotDeclarativeStyleCardOption[] | undefined;
+  fields: BotFormField[];
+  presets?: BotFormPreset[] | undefined;
+  submitLabel?: string | undefined;
+  assetFilterKinds?: ReadonlyArray<string> | undefined;
+}
+
+export interface BotDeclarativeWorkbenchSchema {
+  title: string;
+  subtitle?: string | undefined;
+  tabs: BotDeclarativeWorkbenchTab[];
+  showAssetGallery?: boolean | undefined;
+  chatDrawerTitle?: string | undefined;
+}
+
+export interface BotUiSurfaceConfig {
+  defaultView: BotUiSurfaceMode;
+  kind?: BotUiSurfaceKind | undefined;
+  declarativeSchema?: BotDeclarativeWorkbenchSchema | undefined;
+  embeddedAppSlug?: string | undefined;
+  allowViewSwitch?: boolean | undefined;
+}
+
+export type BotvisBridgeAction =
+  | "capability.estimate"
+  | "capability.invoke"
+  | "mcp.list_tools"
+  | "mcp.call_tool"
+  | "send_to_ai";
+
+export interface BotvisBridgeRequestMessage {
+  type: "botvis:bridge-request";
+  requestId: string;
+  appSlug: string;
+  action: BotvisBridgeAction;
+  payload?: Record<string, unknown> | undefined;
+}
+
+export interface BotvisBridgeResponseMessage {
+  type: "botvis:bridge-response";
+  requestId: string;
+  appSlug: string;
+  ok: boolean;
+  data?: unknown;
+  error?: string | undefined;
+  code?: string | undefined;
+}
+
+export interface BotvisBridgeValidationResult {
+  allowed: boolean;
+  request?: BotvisBridgeRequestMessage | undefined;
+  code?:
+    | "invalid_origin"
+    | "invalid_format"
+    | "app_slug_mismatch"
+    | "action_not_whitelisted"
+    | "forbidden_privilege"
+    | "cross_system_denied"
+    | undefined;
+  reason?: string | undefined;
+}
+
+export interface BotPackEmbeddedSystemPermissions {
+  startsLocalDaemon: true;
+  allocatesDatabaseSchema: true;
+  schemaName: string;
+  lanExposed: boolean;
+  embeddable: boolean;
+  healthPath: string;
+  mcpPath: string;
+}
+
+export interface BotPackEmbeddedSystemManifest {
+  slug: string;
+  name: string;
+  description?: string | undefined;
+  version: string;
+  stack: ManagedSystemStack;
+  distributionMode: ManagedSystemDistributionMode;
+  includeSource: boolean;
+  hasDist: boolean;
+  hasRepo: boolean;
+  migrations: string[];
+  manifest: BotvisAppManifest;
+  permissions: BotPackEmbeddedSystemPermissions;
+}
+
+export interface BotPackBotSnapshot {
+  id?: string | undefined;
+  name: string;
+  avatar?: string | null | undefined;
+  description?: string | undefined;
+  instructions?: string | undefined;
+  chatIntro?: string | null | undefined;
+  starterPrompts?: Array<{ label: string; prompt: string }> | undefined;
+  customRoleLabel?: string | null | undefined;
+  tags?: string[] | undefined;
+  capabilities?: string[] | undefined;
+  defaultProvider?: string | undefined;
+  defaultModel?: string | undefined;
+  tapFirstInteractive?: boolean | undefined;
+  uiSurface?: BotUiSurfaceConfig | null | undefined;
+}
+
+export interface BotPackManifestV2 {
+  schemaVersion: 2;
+  packId: string;
+  name: string;
+  version: string;
+  description?: string | undefined;
+  createdAt: string;
+  bot: BotPackBotSnapshot;
+  uiSurface?: BotUiSurfaceConfig | null | undefined;
+  embeddedSystems: BotPackEmbeddedSystemManifest[];
+}
+
+export interface BotPackPreviewResult {
+  manifest: BotPackManifestV2;
+  requiresPermissionConfirmation: boolean;
+  permissionSummary: {
+    startsLocalDaemon: boolean;
+    allocatesDatabaseSchemas: string[];
+    lanExposedByDefault: boolean;
+    systems: BotPackEmbeddedSystemManifest[];
+  };
+  archiveFiles: string[];
+}
+
+export type BotPackInstallPipelineStepKey =
+  | "provision_schema"
+  | "run_migrations"
+  | "allocate_port_and_env"
+  | "extract_dist_and_repo"
+  | "start_probe_and_register";
+
+export interface BotPackInstallPipelineStep {
+  step: 1 | 2 | 3 | 4 | 5;
+  key: BotPackInstallPipelineStepKey;
+  status: "completed" | "failed" | "skipped";
+  detail: string;
+}
+
+export interface BotPackInstalledSystemReport {
+  slug: string;
+  systemId: string;
+  distributionMode: ManagedSystemDistributionMode;
+  steps: BotPackInstallPipelineStep[];
+  migrationsApplied: string[];
+  upstreamTag: string | null;
+  activeReleaseId: string | null;
+  discoveredToolCount: number;
+}
+
+export interface BotPackInstallResult {
+  botId: string;
+  botName: string;
+  uiSurface: BotUiSurfaceConfig | null;
+  systems: ManagedSystem[];
+  pipelines: BotPackInstalledSystemReport[];
+}
+
+export interface DdlSafetyAuditBlockedItem {
+  file: string;
+  statement: string;
+  reason: string;
+}
+
+export interface DdlSafetyAuditResult {
+  safe: boolean;
+  blockedStatements: DdlSafetyAuditBlockedItem[];
+}
+
+export interface ManagedSystemMergeConflictBlock {
+  file: string;
+  ours: string;
+  theirs: string;
+  rawConflictText: string;
+}
+
+export type ManagedSystemUpgradeGateName =
+  | "ddl_audit"
+  | "typecheck_syntax"
+  | "test"
+  | "build"
+  | "shadow_health"
+  | "shadow_mcp";
+
+export interface ManagedSystemUpgradeGateResult {
+  gate: ManagedSystemUpgradeGateName;
+  passed: boolean;
+  output?: string | undefined;
+  error?: string | undefined;
+}
+
+export type ManagedSystemUpgradeDecisionChoice =
+  | "ai_intent_replay"
+  | "manual_diff_resolve"
+  | "defer_or_detach";
+
+export interface ManagedSystemUpgradeDecisionOption {
+  choice: ManagedSystemUpgradeDecisionChoice;
+  label: string;
+  description: string;
+}
+
+export type ManagedSystemUpgradeSessionStatus =
+  | "completed"
+  | "awaiting_decision"
+  | "aborted"
+  | "deferred"
+  | "detached";
+
+export interface ManagedSystemUpgradeSession {
+  id: string;
+  systemId: string;
+  slug: string;
+  distributionMode: ManagedSystemDistributionMode;
+  fromVersion: string | null;
+  targetVersion: string;
+  status: ManagedSystemUpgradeSessionStatus;
+  preUpgradeBackupId: string | null;
+  ddlAudit: DdlSafetyAuditResult;
+  conflicts: ManagedSystemMergeConflictBlock[];
+  gates: ManagedSystemUpgradeGateResult[];
+  decisionOptions: ManagedSystemUpgradeDecisionOption[];
+  shadowStagingDir?: string | null | undefined;
+  releaseId?: string | null | undefined;
+  error?: string | null | undefined;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ManagedSystemSyncUpstreamResult {
+  session: ManagedSystemUpgradeSession;
+  system: ManagedSystem;
+  rolledOver: boolean;
+  release?: ManagedSystemReleaseMetadata | undefined;
+  requiresUserDecision: boolean;
+}
+
+export interface ManagedSystemStandaloneExportResult {
+  systemId: string;
+  slug: string;
+  format: "zip" | "directory";
+  outputPath: string;
+  zipFileName: string;
+  byteSize: number;
+  includedFiles: string[];
+  schemaDumpFile: string;
+  redactedSecretsCount: number;
+  exportedAt: string;
 }

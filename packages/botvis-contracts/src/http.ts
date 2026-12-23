@@ -230,7 +230,18 @@ export const BOTVIS_HTTP_ROUTES = {
   managedSystemDiff: `${BOTVIS_HTTP_BASE_PATH}/managed-systems/:systemId/diff`,
   managedSystemRevert: `${BOTVIS_HTTP_BASE_PATH}/managed-systems/:systemId/revert`,
   managedSystemRollback: `${BOTVIS_HTTP_BASE_PATH}/managed-systems/:systemId/rollback`,
+  managedSystemReleases: `${BOTVIS_HTTP_BASE_PATH}/managed-systems/:systemId/releases`,
+  managedSystemSyncUpstream: `${BOTVIS_HTTP_BASE_PATH}/managed-systems/:systemId/sync-upstream`,
+  managedSystemUpgradeSessions: `${BOTVIS_HTTP_BASE_PATH}/managed-systems/:systemId/upgrade-sessions`,
+  managedSystemUpgradeResolve: `${BOTVIS_HTTP_BASE_PATH}/managed-systems/:systemId/upgrade-sessions/:sessionId/resolve`,
+  managedSystemExportStandalone: `${BOTVIS_HTTP_BASE_PATH}/managed-systems/:systemId/export-standalone`,
+  managedSystemBridge: `${BOTVIS_HTTP_BASE_PATH}/managed-systems/:systemId/bridge`,
   managedSystemAppProxy: `${BOTVIS_HTTP_BASE_PATH}/apps/*`,
+
+  // Botvis OS Phase 3: Dual-Artifact Bot Pack v2 Export, Preview & 5-Step Install
+  botPackExport: `${BOTVIS_HTTP_BASE_PATH}/bot-packs/export`,
+  botPackPreview: `${BOTVIS_HTTP_BASE_PATH}/bot-packs/preview`,
+  botPackInstall: `${BOTVIS_HTTP_BASE_PATH}/bot-packs/install`,
 } as const;
 
 export type BotvisHttpRoute = (typeof BOTVIS_HTTP_ROUTES)[keyof typeof BOTVIS_HTTP_ROUTES];

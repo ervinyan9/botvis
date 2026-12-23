@@ -138,7 +138,7 @@ export type PermissionMode = "read_only" | "workspace_write" | "approval_require
 
 export type ConversationScope = "bot" | "global" | "portfolio" | "project";
 
-import type { BotFormCard, BotSystemReleaseCard } from "./os-platform.ts";
+import type { BotFormCard, BotSystemReleaseCard, BotUiSurfaceConfig } from "./os-platform.ts";
 
 export type BotProjectScopeMode = "all" | "filter" | "explicit";
 
@@ -215,6 +215,7 @@ export interface BotProfile {
   triggerStatuses?: TaskStatus[] | undefined;
   fallbackBotId?: string | null | undefined;
   tapFirstInteractive?: boolean | undefined;
+  uiSurface?: BotUiSurfaceConfig | null | undefined;
   createdAt?: string | undefined;
   updatedAt?: string | undefined;
 }
@@ -321,6 +322,7 @@ export interface BotTemplate {
   instructions: string;
   chatIntro?: string | undefined;
   starterPrompts?: BotStarterPrompt[] | undefined;
+  uiSurface?: BotUiSurfaceConfig | null | undefined;
   category?: "general" | "engineering" | "ecommerce" | "media" | undefined;
   linkedCapabilities?: BotvisCapabilityCode[] | undefined;
   demoVideo?: BotTemplateDemoVideo | undefined;

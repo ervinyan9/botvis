@@ -10,6 +10,8 @@ import type {
   BusinessDatabaseDriver,
   BusinessDatabaseSchemaRecord,
   BusinessDatabaseStatus,
+  DdlSafetyAuditBlockedItem,
+  DdlSafetyAuditResult,
 } from "@botvis/contracts";
 import type { BotvisProjectionsStore, SecretVaultService } from "@botvis/execution";
 import { NotFoundError, ValidationError } from "./errors.ts";
@@ -87,6 +89,75 @@ export function secretKeyForAppDatabase(slug: string): string {
 
 function escapeSqlLiteral(value: string): string {
   return value.replaceAll("'", "''");
+}
+
+function stripSqlCommentsAndStrings(sql: string): string {
+  return sql
+    .replace(/--[^\r\n]*/g, " ")
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/'(?:''|[^'])*'/g, "''");
+}
+
+/**
+ * DDL safety audit for migrations (Phase 3 Data Iron Rule).
+ * Automatically intercepts undeclared destructive DDL (DROP TABLE, DROP SCHEMA, TRUNCATE,
+ * ALTER TABLE ... DROP COLUMN) unless explicitly permitted via `-- botvis:allow-destructive-ddl`
+ * or `allowDestructiveDdl: true`.
+ */
+export function auditMigrationSqlSafety(
+  migrations: ReadonlyArray<{ readonly fileName: string; readonly sql: string }>,
+  options?: { readonly allowDestructiveDdl?: boolean | undefined },
+): DdlSafetyAuditResult {
+  if (options?.allowDestructiveDdl) {
+    return { safe: true, blockedStatements: [] };
+  }
+  const blockedStatements: DdlSafetyAuditBlockedItem[] = [];
+  const destructiveRules: ReadonlyArray<{ readonly regex: RegExp; readonly reason: string }> = [
+    {
+      regex: /\bDROP\s+TABLE\b/i,
+      reason: "Destructive DROP TABLE detected without explicit destructive DDL approval",
+    },
+    {
+      regex: /\bDROP\s+SCHEMA\b/i,
+      reason: "Destructive DROP SCHEMA detected without explicit destructive DDL approval",
+    },
+    {
+      regex: /\bTRUNCATE\s+(?:TABLE\s+)?[a-zA-Z0-9_."`]+/i,
+      reason: "Destructive TRUNCATE detected without explicit destructive DDL approval",
+    },
+    {
+      regex: /\bALTER\s+TABLE\b[\s\S]*?\bDROP\s+COLUMN\b/i,
+      reason: "Destructive ALTER TABLE ... DROP COLUMN detected without explicit approval",
+    },
+  ];
+
+  for (const mig of migrations) {
+    if (/--\s*botvis:allow-destructive-ddl\b/i.test(mig.sql)) {
+      continue;
+    }
+    const sanitized = stripSqlCommentsAndStrings(mig.sql);
+    const statements = sanitized
+      .split(";")
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    for (const stmt of statements) {
+      for (const rule of destructiveRules) {
+        if (rule.regex.test(stmt)) {
+          blockedStatements.push({
+            file: mig.fileName,
+            statement: stmt.slice(0, 240),
+            reason: rule.reason,
+          });
+          break;
+        }
+      }
+    }
+  }
+
+  return {
+    safe: blockedStatements.length === 0,
+    blockedStatements,
+  };
 }
 
 /** Generates PostgreSQL Multi-Schema isolation DDL with least-privilege role and search_path. */
@@ -347,6 +418,236 @@ export class BusinessDatabaseService {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * Executes numbered incremental SQL migrations (`001_*.sql`, `002_*.sql`, ...) in sorted order
+   * with idempotent `_botvis_migrations` tracking and mandatory DDL safety audit.
+   */
+  applyMigrations(
+    rawSlug: string,
+    migrations: ReadonlyArray<{ readonly fileName: string; readonly sql: string }>,
+    options?: { readonly allowDestructiveDdl?: boolean | undefined },
+  ): {
+    readonly applied: string[];
+    readonly skipped: string[];
+    readonly audit: DdlSafetyAuditResult;
+  } {
+    const slug = normalizeAppSlug(rawSlug);
+    const schema = this.store.osPlatform.getBusinessDbSchema(slug);
+    if (!schema) {
+      throw new NotFoundError(`Business database schema for "${slug}" not found`);
+    }
+
+    const sorted = [...migrations].sort((a, b) => a.fileName.localeCompare(b.fileName));
+    const audit = auditMigrationSqlSafety(sorted, options);
+    if (!audit.safe) {
+      const summary = audit.blockedStatements
+        .map((item) => `[${item.file}] ${item.reason}: ${item.statement}`)
+        .join("; ");
+      throw new ValidationError(`Migration blocked by DDL safety audit: ${summary}`);
+    }
+
+    const applied: string[] = [];
+    const skipped: string[] = [];
+    const nowIso = this.now().toISOString();
+
+    if (this.getDriver() === "postgresql" && this.postgresAdminUrl && this.postgresBinary) {
+      this.execSync(
+        this.postgresBinary,
+        [
+          this.postgresAdminUrl,
+          "-v",
+          "ON_ERROR_STOP=1",
+          "-c",
+          `SET search_path TO ${schema.schemaName}; CREATE TABLE IF NOT EXISTS _botvis_migrations (file_name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW());`,
+        ],
+        { encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "pipe"] },
+      );
+      const existingOut = this.execSync(
+        this.postgresBinary,
+        [
+          this.postgresAdminUrl,
+          "-t",
+          "-A",
+          "-c",
+          `SET search_path TO ${schema.schemaName}; SELECT file_name FROM _botvis_migrations;`,
+        ],
+        { encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "pipe"] },
+      );
+      const alreadyApplied = new Set(
+        existingOut
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean),
+      );
+      for (const mig of sorted) {
+        if (alreadyApplied.has(mig.fileName)) {
+          skipped.push(mig.fileName);
+          continue;
+        }
+        const safeName = escapeSqlLiteral(mig.fileName);
+        const batchSql = `BEGIN;\nSET search_path TO ${schema.schemaName};\n${mig.sql}\nINSERT INTO _botvis_migrations (file_name) VALUES ('${safeName}');\nCOMMIT;\n`;
+        this.execSync(this.postgresBinary, [this.postgresAdminUrl, "-v", "ON_ERROR_STOP=1"], {
+          input: batchSql,
+          encoding: "utf8",
+          timeout: 30_000,
+        });
+        applied.push(mig.fileName);
+      }
+      return { applied, skipped, audit };
+    }
+
+    const dbPath = this.getLocalSchemaDbPath(slug);
+    if (!NodeFS.existsSync(dbPath)) {
+      this.ensureLocalSchemaDb(slug, schema.schemaName, []);
+    }
+    const db = new NodeSqlite.DatabaseSync(dbPath);
+    try {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS _botvis_migrations (
+          file_name TEXT PRIMARY KEY,
+          applied_at TEXT NOT NULL
+        );
+      `);
+      const existingRows = db.prepare("SELECT file_name FROM _botvis_migrations").all() as Array<{
+        file_name: string;
+      }>;
+      const alreadyApplied = new Set(existingRows.map((r) => String(r.file_name)));
+
+      for (const mig of sorted) {
+        if (alreadyApplied.has(mig.fileName)) {
+          skipped.push(mig.fileName);
+          continue;
+        }
+        // Normalize minor PostgreSQL syntax constructs for local isolated SQLite execution
+        const sqliteFriendlySql = mig.sql
+          .replace(/\bTIMESTAMPTZ\b/gi, "TEXT")
+          .replace(/\bJSONB\b/gi, "TEXT")
+          .replace(/\bDOUBLE\s+PRECISION\b/gi, "REAL")
+          .replace(/::jsonb\b/gi, "")
+          .replace(/\bNOW\(\)/gi, "CURRENT_TIMESTAMP");
+        db.exec("BEGIN IMMEDIATE");
+        try {
+          if (sqliteFriendlySql.trim()) {
+            db.exec(sqliteFriendlySql);
+          }
+          db.prepare("INSERT INTO _botvis_migrations (file_name, applied_at) VALUES (?, ?)").run(
+            mig.fileName,
+            nowIso,
+          );
+          db.exec("COMMIT");
+          applied.push(mig.fileName);
+        } catch (err) {
+          db.exec("ROLLBACK");
+          throw new ValidationError(
+            `Migration "${mig.fileName}" failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+    } finally {
+      db.close();
+    }
+
+    return { applied, skipped, audit };
+  }
+
+  /**
+   * Produces a portable PostgreSQL-compatible SQL dump of a single system's schema + data
+   * for zero-lock-in standalone deployment (P3-4).
+   */
+  exportSchemaSqlDump(rawSlug: string): string {
+    const slug = normalizeAppSlug(rawSlug);
+    const schema = this.store.osPlatform.getBusinessDbSchema(slug);
+    if (!schema) {
+      throw new NotFoundError(`Business database schema for "${slug}" not found`);
+    }
+
+    if (this.getDriver() === "postgresql" && this.postgresAdminUrl && this.pgDumpBinary) {
+      return this.execSync(
+        this.pgDumpBinary,
+        [this.postgresAdminUrl, "-n", schema.schemaName, "--no-owner", "--no-privileges"],
+        { encoding: "utf8", timeout: 60_000, maxBuffer: 64 * 1024 * 1024 },
+      );
+    }
+
+    const payload = this.exportLocalSchemaPayload(slug, schema.schemaName);
+    const tables =
+      payload.tables && typeof payload.tables === "object" && !Array.isArray(payload.tables)
+        ? (payload.tables as Record<string, Array<Record<string, unknown>>>)
+        : {};
+    const lines: string[] = [
+      `-- Botvis Standalone Schema SQL Dump`,
+      `-- System slug: ${slug}`,
+      `-- Schema: ${schema.schemaName}`,
+      `-- Exported at: ${this.now().toISOString()}`,
+      ``,
+      `CREATE SCHEMA IF NOT EXISTS ${schema.schemaName};`,
+      `SET search_path TO ${schema.schemaName}, public;`,
+      ``,
+      `CREATE TABLE IF NOT EXISTS records (`,
+      `  id TEXT PRIMARY KEY,`,
+      `  collection TEXT NOT NULL DEFAULT 'default',`,
+      `  title TEXT NOT NULL,`,
+      `  status TEXT NOT NULL DEFAULT 'active',`,
+      `  amount DOUBLE PRECISION,`,
+      `  payload_json JSONB NOT NULL DEFAULT '{}'::jsonb,`,
+      `  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),`,
+      `  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`,
+      `);`,
+      `CREATE INDEX IF NOT EXISTS idx_records_collection_updated ON records(collection, updated_at DESC);`,
+      ``,
+    ];
+
+    const sqlVal = (v: unknown): string => {
+      if (v === null || v === undefined) return "NULL";
+      if (typeof v === "number") return Number.isFinite(v) ? String(v) : "NULL";
+      if (typeof v === "boolean") return v ? "TRUE" : "FALSE";
+      return `'${escapeSqlLiteral(String(v))}'`;
+    };
+
+    const records = Array.isArray(tables.records) ? tables.records : [];
+    for (const rec of records) {
+      lines.push(
+        `INSERT INTO records (id, collection, title, status, amount, payload_json, created_at, updated_at) VALUES (${sqlVal(rec.id)}, ${sqlVal(rec.collection ?? "default")}, ${sqlVal(rec.title ?? "")}, ${sqlVal(rec.status ?? "active")}, ${sqlVal(rec.amount)}, ${sqlVal(typeof rec.payload_json === "string" ? rec.payload_json : JSON.stringify(rec.payload_json ?? {}))}::jsonb, ${sqlVal(rec.created_at ?? this.now().toISOString())}, ${sqlVal(rec.updated_at ?? this.now().toISOString())}) ON CONFLICT (id) DO NOTHING;`,
+      );
+    }
+
+    // Export any extra custom tables created by migrations
+    const dbPath = this.getLocalSchemaDbPath(slug);
+    if (NodeFS.existsSync(dbPath)) {
+      const db = new NodeSqlite.DatabaseSync(dbPath, { readOnly: true });
+      try {
+        const extraTables = db
+          .prepare(
+            "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('_botvis_schema_meta', '_botvis_migrations', 'records') ORDER BY name ASC",
+          )
+          .all() as Array<{ name: string; sql: string | null }>;
+        for (const tbl of extraTables) {
+          if (!/^[a-zA-Z0-9_]+$/.test(tbl.name)) continue;
+          if (tbl.sql) {
+            lines.push(
+              "",
+              `${tbl.sql.replace(/^CREATE TABLE\s+/i, "CREATE TABLE IF NOT EXISTS ")};`,
+            );
+          }
+          const rows = tables[tbl.name] ?? [];
+          for (const row of rows) {
+            const cols = Object.keys(row).filter((c) => /^[a-zA-Z0-9_]+$/.test(c));
+            if (cols.length === 0) continue;
+            const vals = cols.map((c) => sqlVal(row[c]));
+            lines.push(
+              `INSERT INTO ${tbl.name} (${cols.join(", ")}) VALUES (${vals.join(", ")}) ON CONFLICT DO NOTHING;`,
+            );
+          }
+        }
+      } finally {
+        db.close();
+      }
+    }
+
+    lines.push("");
+    return lines.join("\n");
   }
 
   private exportLocalSchemaPayload(slug: string, schemaName: string): Record<string, unknown> {

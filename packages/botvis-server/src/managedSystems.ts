@@ -367,6 +367,9 @@ export class ManagedSystemService {
       ? detectLanIpv4Addresses().map((ip) => `http://${ip}:${this.serverPort}${row.proxyBasePath}/`)
       : [];
     const quick = this.computeQuickDirtySummary(row);
+    const pendingSession = this.store.osPlatform
+      .listUpgradeSessions(row.id, 10)
+      .find((s) => s.status === "awaiting_decision");
     return {
       ...rest,
       lanUrls,
@@ -374,6 +377,7 @@ export class ManagedSystemService {
       activeReleaseCommitSha: quick.activeReleaseCommitSha,
       hasUnreleasedChanges: quick.hasUnreleasedChanges,
       unreleasedFileCount: quick.unreleasedFileCount,
+      pendingUpgradeSessionId: pendingSession?.id ?? null,
     };
   }
 
@@ -1316,9 +1320,206 @@ export class ManagedSystemService {
     return status;
   }
 
+  listReleases(systemIdOrSlug: string): ManagedSystemReleaseMetadata[] {
+    const row = this.resolveSystemRowOrThrow(systemIdOrSlug);
+    const releasesDir = NodePath.join(row.rootDir, "releases");
+    if (!NodeFS.existsSync(releasesDir)) return [];
+    const results: ManagedSystemReleaseMetadata[] = [];
+    for (const entry of NodeFS.readdirSync(releasesDir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name === "current") continue;
+      const metaPath = NodePath.join(releasesDir, entry.name, RELEASE_METADATA_FILE);
+      if (!NodeFS.existsSync(metaPath)) continue;
+      try {
+        const parsed = JSON.parse(
+          NodeFS.readFileSync(metaPath, "utf8"),
+        ) as ManagedSystemReleaseMetadata;
+        if (parsed && typeof parsed.releaseId === "string") {
+          results.push(parsed);
+        }
+      } catch {
+        // Ignore malformed release metadata.
+      }
+    }
+    return results.sort((a, b) => b.releasedAt.localeCompare(a.releasedAt));
+  }
+
+  /**
+   * P3-3 Verification Gate: Spawns a candidate release slot on an ephemeral shadow port
+   * and verifies BOTH `/health` AND `/mcp` (`initialize` + `tools/list`) before cutover!
+   */
+  async probeReleaseSlotHealthAndMcp(
+    systemIdOrSlug: string,
+    releaseDir: string,
+    timeoutMs = 10_000,
+  ): Promise<{
+    readonly healthy: boolean;
+    readonly mcpHealthy: boolean;
+    readonly port: number;
+    readonly toolCount: number;
+    readonly error?: string | undefined;
+    readonly mcpError?: string | undefined;
+  }> {
+    const row = this.resolveSystemRowOrThrow(systemIdOrSlug);
+    const port = await this.allocatePort();
+    const databaseUrl = this.businessDb.resolveSchemaDatabaseUrl(row.slug, row.botId) ?? "";
+    const mcpAuth = this.ensureMcpToken(row.slug, row.botId);
+    const dataDirPath = NodePath.join(row.rootDir, ".data");
+    NodeFS.mkdirSync(dataDirPath, { recursive: true });
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      PORT: String(port),
+      HOST: "127.0.0.1",
+      DATABASE_URL: databaseUrl,
+      BOTVIS_APP_SLUG: row.slug,
+      BOTVIS_APP_SCHEMA: row.schemaName,
+      BOTVIS_APP_BASE_PATH: row.proxyBasePath,
+      BOTVIS_APP_MCP_TOKEN: mcpAuth.token,
+      BOTVIS_APP_ROOT_DIR: row.rootDir,
+      BOTVIS_APP_REPO_DIR: resolveRepoDir(row.rootDir),
+      BOTVIS_APP_DATA_DIR: dataDirPath,
+    };
+    let child: NodeChildProcess.ChildProcess | null = null;
+    try {
+      const simpleNodeMatch = /^node\s+([^\s"'|&;<>]+)$/.exec(row.startCommand.trim());
+      child = simpleNodeMatch
+        ? NodeChildProcess.spawn(process.execPath, [simpleNodeMatch[1]!], {
+            cwd: releaseDir,
+            env,
+            detached: true,
+            stdio: ["ignore", "pipe", "pipe"],
+          })
+        : NodeChildProcess.spawn(row.startCommand, {
+            cwd: releaseDir,
+            env,
+            shell: true,
+            detached: true,
+            stdio: ["ignore", "pipe", "pipe"],
+          });
+      let stderrTail = "";
+      let exitedEarly: number | null = null;
+      child.stderr?.on("data", (chunk: Buffer) => {
+        stderrTail = `${stderrTail}${chunk.toString("utf8")}`.slice(-1000);
+      });
+      child.once("exit", (code) => {
+        exitedEarly = code ?? 1;
+      });
+
+      const deadline = Date.now() + timeoutMs;
+      let healthy = false;
+      while (Date.now() < deadline) {
+        if (exitedEarly !== null) break;
+        if (await this.probeHealth(port, row.healthPath, 1000)) {
+          healthy = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 120));
+      }
+
+      if (!healthy) {
+        return {
+          healthy: false,
+          mcpHealthy: false,
+          port,
+          toolCount: 0,
+          error:
+            stderrTail.trim() ||
+            (exitedEarly !== null
+              ? `Shadow process exited with code ${exitedEarly}`
+              : `Shadow health probe timed out on ${row.healthPath}`),
+        };
+      }
+
+      // Probe /mcp JSON-RPC initialize + tools/list on the shadow port
+      const mcpPath = row.mcpPath.startsWith("/") ? row.mcpPath : `/${row.mcpPath}`;
+      const token = this.resolveMcpToken(row);
+      const headers: Record<string, string> = {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        ...(token ? { authorization: `Bearer ${token}`, "x-botvis-mcp-token": token } : {}),
+      };
+      try {
+        const initRes = await this.fetchImpl(`http://127.0.0.1:${port}${mcpPath}`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: "shadow-init",
+            method: "initialize",
+            params: {
+              protocolVersion: "2025-03-26",
+              clientInfo: { name: "botvis-shadow-gate", version: "1.0.0" },
+              capabilities: {},
+            },
+          }),
+        });
+        if (!initRes.ok) {
+          return {
+            healthy: true,
+            mcpHealthy: false,
+            port,
+            toolCount: 0,
+            mcpError: `Shadow /mcp initialize returned HTTP ${initRes.status}`,
+          };
+        }
+        const listRes = await this.fetchImpl(`http://127.0.0.1:${port}${mcpPath}`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: "shadow-tools",
+            method: "tools/list",
+            params: {},
+          }),
+        });
+        if (!listRes.ok) {
+          return {
+            healthy: true,
+            mcpHealthy: false,
+            port,
+            toolCount: 0,
+            mcpError: `Shadow /mcp tools/list returned HTTP ${listRes.status}`,
+          };
+        }
+        const listJson = (await listRes.json()) as { result?: { tools?: unknown[] } };
+        const toolCount = Array.isArray(listJson.result?.tools) ? listJson.result.tools.length : 0;
+        return { healthy: true, mcpHealthy: true, port, toolCount };
+      } catch (err) {
+        return {
+          healthy: true,
+          mcpHealthy: false,
+          port,
+          toolCount: 0,
+          mcpError: err instanceof Error ? err.message : String(err),
+        };
+      }
+    } finally {
+      if (child?.pid && isProcessAlive(child.pid)) {
+        try {
+          child.kill("SIGTERM");
+        } catch {
+          // Ignore already exited shadow process.
+        }
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        if (child.pid && isProcessAlive(child.pid)) {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            // Ignore.
+          }
+        }
+      }
+      this.reservedPorts.delete(port);
+    }
+  }
+
   async rollbackRelease(
     systemIdOrSlug: string,
     targetReleaseId?: string,
+    options?: {
+      readonly restoreSchema?: boolean | undefined;
+      readonly revertGit?: boolean | undefined;
+      readonly backupId?: string | undefined;
+    },
   ): Promise<ManagedSystemReleaseResult> {
     const row = this.resolveSystemRowOrThrow(systemIdOrSlug);
     const releasesDir = NodePath.join(row.rootDir, "releases");
@@ -1350,7 +1551,49 @@ export class ManagedSystemService {
       );
     }
 
+    // 1. Switch releases/current back to historical release slot
     switchCurrentReleaseSlot(releasesDir, candidateReleaseId);
+
+    // 2. Synchronize local Git repo/ commit when available
+    let revertedGitCommitSha: string | null = null;
+    const repoDir = resolveRepoDir(row.rootDir);
+    if (options?.revertGit !== false && this.hasGitRepo(repoDir) && targetMeta.commitSha) {
+      try {
+        this.runGitSync(repoDir, ["reset", "--hard", targetMeta.commitSha]);
+        this.runGitSync(repoDir, ["clean", "-fd"]);
+        revertedGitCommitSha = this.runGitSync(repoDir, ["rev-parse", "HEAD"]);
+      } catch {
+        // Best-effort if commit was pruned; release slot rollback still succeeds.
+      }
+    }
+
+    // 3. Synchronize Business DB Schema with pre-upgrade backup snapshot when available
+    let restoredBackupId: string | null = null;
+    let restoredSchema: string | null = null;
+    if (options?.restoreSchema !== false) {
+      const candidateBackupId =
+        options?.backupId?.trim() ||
+        activeMeta?.preUpgradeBackupId ||
+        this.store.osPlatform.listBusinessDbBackups({
+          slug: row.slug,
+          scope: "schema",
+          limit: 1,
+        })[0]?.id ||
+        null;
+      if (candidateBackupId) {
+        const restored = this.businessDb.restoreBackup(candidateBackupId, row.slug);
+        restoredBackupId = restored.backup.id;
+        restoredSchema = restored.restoredSchema;
+      }
+    }
+
+    if (targetMeta.upstreamVersion !== undefined) {
+      this.store.osPlatform.saveManagedSystem({
+        ...row,
+        upstreamVersion: targetMeta.upstreamVersion ?? null,
+      });
+    }
+
     const wasRunning = row.status === "running" || Boolean(row.pid && isProcessAlive(row.pid));
     const updatedSystem = wasRunning
       ? await this.restartSystem(row.id)
@@ -1361,6 +1604,8 @@ export class ManagedSystemService {
       slug: row.slug,
       release: targetMeta,
       fromReleaseId: activeMeta?.releaseId ?? null,
+      restoredBackupId,
+      revertedGitCommitSha,
     });
 
     return {
@@ -1370,6 +1615,9 @@ export class ManagedSystemService {
       commitSha: targetMeta.commitSha,
       verifiedHealth: true,
       restarted: wasRunning,
+      restoredBackupId,
+      restoredSchema,
+      revertedGitCommitSha,
     };
   }
 

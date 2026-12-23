@@ -2,8 +2,10 @@
 import {
   BOTVIS_EXTENSION_OWNER_ID,
   BOTVIS_HTTP_ROUTES,
+  type BotvisCapabilityCode,
   type ManagedSystemMcpAccessPolicy,
   type ManagedSystemStack,
+  type ManagedSystemUpgradeDecisionChoice,
   type RunStreamEvent,
   type RunStreamResumeSnapshot,
 } from "@botvis/contracts";
@@ -17,6 +19,12 @@ import {
   type HttpRouteContribution,
 } from "../../../apps/server/src/extensionApi.ts";
 import { normalizeBotFormCard, validateBotFormSubmission } from "./botFormCard.ts";
+import { installBotPack, packBotWithSystems, previewBotPack } from "./botPackEngine.ts";
+import {
+  buildBotvisBridgeResponse,
+  estimateBotvisCapabilityCredits,
+  validateBotvisBridgeRequest,
+} from "./botvisBridge.ts";
 import { ConflictError, mapErrorToHttp, NotFoundError, ValidationError } from "./errors.ts";
 import { evaluateManagedSystemStackPolicy } from "./goldenAppScaffold.ts";
 import {
@@ -26,6 +34,8 @@ import {
   jsonResponse,
   requireParam,
 } from "./httpHelpers.ts";
+import { exportManagedSystemStandalone } from "./managedSystemExport.ts";
+import { resolveSystemUpgradeSession, syncSystemUpstream } from "./managedSystemSync.ts";
 import { BotvisControlPlaneService } from "./runtime.ts";
 
 const SSE_HEARTBEAT_INTERVAL = Duration.seconds(20);
@@ -649,11 +659,357 @@ export const BOTVIS_OS_PLATFORM_ROUTES: ReadonlyArray<HttpRouteContribution> = [
     BOTVIS_HTTP_ROUTES.managedSystemRollback,
     async (ctx) => {
       const systemId = requireParam(ctx.params, "systemId");
-      const body = ctx.readBody<{ targetReleaseId?: string }>();
-      const result = await ctx.cp.managedSystems.rollbackRelease(systemId, body.targetReleaseId);
+      const body = ctx.readBody<{
+        targetReleaseId?: string;
+        restoreSchema?: boolean;
+        revertGit?: boolean;
+        backupId?: string;
+      }>();
+      const result = await ctx.cp.managedSystems.rollbackRelease(systemId, body.targetReleaseId, {
+        restoreSchema: body.restoreSchema,
+        revertGit: body.revertGit,
+        backupId: body.backupId,
+      });
       return jsonResponse(result);
     },
   ),
+
+  defineBotvisRoute(
+    "managed-systems.releases",
+    "GET",
+    BOTVIS_HTTP_ROUTES.managedSystemReleases,
+    ({ cp, params }) => {
+      const systemId = requireParam(params, "systemId");
+      const releases = cp.managedSystems.listReleases(systemId);
+      return jsonResponse({ releases });
+    },
+  ),
+
+  // P3-1: Controlled sandbox botvisBridge HTTP endpoint (whitelist-only, zero token/secret exposure)
+  defineBotvisRoute(
+    "managed-systems.bridge",
+    "POST",
+    BOTVIS_HTTP_ROUTES.managedSystemBridge,
+    async (ctx) => {
+      const systemId = requireParam(ctx.params, "systemId");
+      const system = ctx.cp.managedSystems.getSystem(systemId);
+      if (!system) throw new NotFoundError(`Managed system "${systemId}" not found`);
+      const body = ctx.readBody<Record<string, unknown>>();
+      const requestId =
+        typeof body.requestId === "string" && body.requestId.trim()
+          ? body.requestId.trim()
+          : "bridge-req";
+      const validation = validateBotvisBridgeRequest({
+        data: body,
+        expectedAppSlug: system.slug,
+      });
+      if (!validation.allowed || !validation.request) {
+        return jsonResponse(
+          buildBotvisBridgeResponse({
+            requestId,
+            appSlug: system.slug,
+            ok: false,
+            code: validation.code ?? "forbidden_privilege",
+            error: validation.reason ?? "Bridge request denied",
+          }),
+          403,
+        );
+      }
+      const req = validation.request;
+      const payload = req.payload ?? {};
+
+      if (req.action === "capability.estimate") {
+        const capability =
+          typeof payload.capability === "string" ? payload.capability : "image.generate";
+        const estimate = estimateBotvisCapabilityCredits({
+          capability,
+          resolution: typeof payload.resolution === "string" ? payload.resolution : undefined,
+          duration: typeof payload.duration === "number" ? payload.duration : undefined,
+          count: typeof payload.count === "number" ? payload.count : undefined,
+        });
+        return jsonResponse(
+          buildBotvisBridgeResponse({
+            requestId: req.requestId,
+            appSlug: system.slug,
+            ok: true,
+            data: estimate,
+          }),
+        );
+      }
+
+      if (req.action === "capability.invoke") {
+        const capability = typeof payload.capability === "string" ? payload.capability : "";
+        if (!capability) {
+          return jsonResponse(
+            buildBotvisBridgeResponse({
+              requestId: req.requestId,
+              appSlug: system.slug,
+              ok: false,
+              error: "Field 'capability' is required",
+            }),
+            400,
+          );
+        }
+        const invoked = await ctx.cp.gateway.invokeCapability({
+          capability: capability as BotvisCapabilityCode,
+          model: typeof payload.model === "string" ? payload.model : undefined,
+          resolution: typeof payload.resolution === "string" ? payload.resolution : undefined,
+          duration: typeof payload.duration === "number" ? payload.duration : undefined,
+          params:
+            payload.params && typeof payload.params === "object" && !Array.isArray(payload.params)
+              ? (payload.params as Record<string, unknown>)
+              : payload,
+          botId: system.botId,
+          autoRegisterAsset: true,
+        });
+        return jsonResponse(
+          buildBotvisBridgeResponse({
+            requestId: req.requestId,
+            appSlug: system.slug,
+            ok: true,
+            data: invoked,
+          }),
+        );
+      }
+
+      if (req.action === "mcp.list_tools") {
+        return jsonResponse(
+          buildBotvisBridgeResponse({
+            requestId: req.requestId,
+            appSlug: system.slug,
+            ok: true,
+            data: { tools: system.discoveredTools },
+          }),
+        );
+      }
+
+      if (req.action === "mcp.call_tool") {
+        const toolName = typeof payload.toolName === "string" ? payload.toolName.trim() : "";
+        if (!toolName) {
+          return jsonResponse(
+            buildBotvisBridgeResponse({
+              requestId: req.requestId,
+              appSlug: system.slug,
+              ok: false,
+              error: "Field 'toolName' is required",
+            }),
+            400,
+          );
+        }
+        const toolArgs =
+          payload.arguments &&
+          typeof payload.arguments === "object" &&
+          !Array.isArray(payload.arguments)
+            ? (payload.arguments as Record<string, unknown>)
+            : {};
+        const invoked = await ctx.cp.managedSystems.invokeMcpTool({
+          appSlug: system.slug,
+          toolName,
+          arguments: toolArgs,
+          callerBotId: system.botId,
+        });
+        return jsonResponse(
+          buildBotvisBridgeResponse({
+            requestId: req.requestId,
+            appSlug: system.slug,
+            ok: !invoked.isError,
+            data: invoked,
+          }),
+        );
+      }
+
+      return jsonResponse(
+        buildBotvisBridgeResponse({
+          requestId: req.requestId,
+          appSlug: system.slug,
+          ok: true,
+          data: { accepted: true },
+        }),
+      );
+    },
+  ),
+
+  // P3-3: Upstream sync, Shadow Git 3-Way Merge, Decision Card & Gates
+  defineBotvisRoute(
+    "managed-systems.sync-upstream",
+    "POST",
+    BOTVIS_HTTP_ROUTES.managedSystemSyncUpstream,
+    async (ctx) => {
+      const systemId = requireParam(ctx.params, "systemId");
+      const body = ctx.readBody<{
+        targetVersion?: string;
+        distFiles?: Record<string, string>;
+        repoFiles?: Record<string, string>;
+        migrations?: Record<string, string>;
+        packArchiveBase64?: string;
+        allowDestructiveDdl?: boolean;
+        typecheckCommand?: string;
+        testCommand?: string;
+        buildCommand?: string;
+        healthTimeoutMs?: number;
+      }>();
+      if (!body.targetVersion?.trim()) {
+        throw new ValidationError("Field 'targetVersion' is required");
+      }
+      const result = await syncSystemUpstream(ctx.cp, systemId, {
+        targetVersion: body.targetVersion,
+        distFiles: body.distFiles,
+        repoFiles: body.repoFiles,
+        migrations: body.migrations,
+        packArchiveBase64: body.packArchiveBase64,
+        allowDestructiveDdl: body.allowDestructiveDdl,
+        typecheckCommand: body.typecheckCommand,
+        testCommand: body.testCommand,
+        buildCommand: body.buildCommand,
+        healthTimeoutMs: body.healthTimeoutMs,
+      });
+      return jsonResponse(result);
+    },
+  ),
+
+  defineBotvisRoute(
+    "managed-systems.upgrade-sessions.list",
+    "GET",
+    BOTVIS_HTTP_ROUTES.managedSystemUpgradeSessions,
+    ({ cp, params }) => {
+      const systemId = requireParam(params, "systemId");
+      const sys = cp.managedSystems.getSystem(systemId);
+      if (!sys) throw new NotFoundError(`Managed system "${systemId}" not found`);
+      const sessions = cp.store.osPlatform.listUpgradeSessions(sys.id, 30);
+      return jsonResponse({ sessions });
+    },
+  ),
+
+  defineBotvisRoute(
+    "managed-systems.upgrade-sessions.resolve",
+    "POST",
+    BOTVIS_HTTP_ROUTES.managedSystemUpgradeResolve,
+    async (ctx) => {
+      const systemId = requireParam(ctx.params, "systemId");
+      const sessionId = requireParam(ctx.params, "sessionId");
+      const body = ctx.readBody<{
+        choice?: ManagedSystemUpgradeDecisionChoice;
+        resolutions?: Record<string, string>;
+        replayedFiles?: Record<string, string>;
+        detach?: boolean;
+        allowDestructiveDdl?: boolean;
+        typecheckCommand?: string;
+        testCommand?: string;
+        buildCommand?: string;
+      }>();
+      if (
+        body.choice !== "ai_intent_replay" &&
+        body.choice !== "manual_diff_resolve" &&
+        body.choice !== "defer_or_detach"
+      ) {
+        throw new ValidationError(
+          "Field 'choice' must be one of: ai_intent_replay, manual_diff_resolve, defer_or_detach",
+        );
+      }
+      const result = await resolveSystemUpgradeSession(ctx.cp, systemId, sessionId, {
+        choice: body.choice,
+        resolutions: body.resolutions,
+        replayedFiles: body.replayedFiles,
+        detach: body.detach,
+        allowDestructiveDdl: body.allowDestructiveDdl,
+        typecheckCommand: body.typecheckCommand,
+        testCommand: body.testCommand,
+        buildCommand: body.buildCommand,
+      });
+      return jsonResponse(result);
+    },
+  ),
+
+  // P3-4: Standalone Export (Eject / Zero Botvis Lock-in)
+  defineBotvisRoute(
+    "managed-systems.export-standalone",
+    "POST",
+    BOTVIS_HTTP_ROUTES.managedSystemExportStandalone,
+    (ctx) => {
+      const systemId = requireParam(ctx.params, "systemId");
+      const body = ctx.readBody<{ format?: "zip" | "directory"; outputDir?: string }>();
+      const exported = exportManagedSystemStandalone(ctx.cp, systemId, {
+        format: body.format,
+        outputDir: body.outputDir,
+      });
+      const wantsDownload =
+        ctx.query.get("download") === "1" || ctx.query.get("download") === "true";
+      if (wantsDownload && exported.zipBuffer) {
+        return HttpServerResponse.uint8Array(new Uint8Array(exported.zipBuffer), {
+          status: 200,
+          headers: {
+            "content-type": "application/zip",
+            "content-disposition": `attachment; filename="${exported.result.zipFileName}"`,
+            "cache-control": "no-store",
+          },
+        });
+      }
+      return jsonResponse({ export: exported.result }, 201);
+    },
+  ),
+
+  // P3-2: Dual-Artifact Bot Pack v2 Export, Preview & 5-Step Ready-to-Run Install
+  defineBotvisRoute("bot-packs.export", "POST", BOTVIS_HTTP_ROUTES.botPackExport, (ctx) => {
+    const body = ctx.readBody<{
+      botId?: string;
+      version?: string;
+      includeSource?: boolean;
+      systemSlugs?: string[];
+      packName?: string;
+      description?: string;
+    }>();
+    if (!body.botId?.trim()) {
+      throw new ValidationError("Field 'botId' is required");
+    }
+    const packed = packBotWithSystems(ctx.cp, {
+      botId: body.botId.trim(),
+      version: body.version,
+      includeSource: body.includeSource,
+      systemSlugs: body.systemSlugs,
+      packName: body.packName,
+      description: body.description,
+    });
+    return jsonResponse(
+      {
+        manifest: packed.manifest,
+        fileName: packed.fileName,
+        byteSize: packed.archiveBuffer.byteLength,
+        archiveFiles: packed.archiveFiles,
+        archiveBase64: packed.archiveBuffer.toString("base64"),
+      },
+      201,
+    );
+  }),
+
+  defineBotvisRoute("bot-packs.preview", "POST", BOTVIS_HTTP_ROUTES.botPackPreview, (ctx) => {
+    const body = ctx.readBody<{ archiveBase64?: string }>();
+    if (!body.archiveBase64?.trim()) {
+      throw new ValidationError("Field 'archiveBase64' is required");
+    }
+    const preview = previewBotPack(Buffer.from(body.archiveBase64.trim(), "base64"));
+    return jsonResponse(preview);
+  }),
+
+  defineBotvisRoute("bot-packs.install", "POST", BOTVIS_HTTP_ROUTES.botPackInstall, async (ctx) => {
+    const body = ctx.readBody<{
+      archiveBase64?: string;
+      confirmedPermissions?: boolean;
+      autoStartNow?: boolean;
+      allowDestructiveDdl?: boolean;
+      targetBotId?: string;
+    }>();
+    if (!body.archiveBase64?.trim()) {
+      throw new ValidationError("Field 'archiveBase64' is required");
+    }
+    const installed = await installBotPack(ctx.cp, {
+      archiveBuffer: Buffer.from(body.archiveBase64.trim(), "base64"),
+      confirmedPermissions: body.confirmedPermissions === true,
+      autoStartNow: body.autoStartNow,
+      allowDestructiveDdl: body.allowDestructiveDdl,
+      targetBotId: body.targetBotId,
+    });
+    return jsonResponse(installed, 201);
+  }),
 
   // Unified reverse proxy for Managed Systems: /api/extensions/botvis.core/apps/*
   makeManagedSystemProxyRoute("GET"),

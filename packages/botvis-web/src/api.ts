@@ -29,16 +29,25 @@ import type {
   BotAssetUpdatePatch,
   BotChoiceSelectionMode,
   BotFormCard,
+  BotPackInstallResult,
+  BotPackPreviewResult,
+  BotvisBridgeAction,
+  BotvisBridgeResponseMessage,
   BusinessDatabaseBackupRecord,
   BusinessDatabaseStatus,
   ManagedSystem,
   ManagedSystemLogEntry,
   ManagedSystemMcpAccessPolicy,
   ManagedSystemMcpTool,
+  ManagedSystemReleaseMetadata,
   ManagedSystemReleaseResult,
   ManagedSystemRepoDiff,
   ManagedSystemRepoDirtyStatus,
   ManagedSystemStack,
+  ManagedSystemStandaloneExportResult,
+  ManagedSystemSyncUpstreamResult,
+  ManagedSystemUpgradeDecisionChoice,
+  ManagedSystemUpgradeSession,
   RunStreamEvent,
   RunStreamResumeSnapshot,
   UiBundleState,
@@ -4647,14 +4656,159 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
     async rollbackManagedSystemRelease(
       systemId: string,
       targetReleaseId?: string,
+      opts?: { readonly restoreSchema?: boolean; readonly revertGit?: boolean },
     ): Promise<ManagedSystemReleaseResult> {
       return request<ManagedSystemReleaseResult>(
         fillRoute(BOTVIS_HTTP_ROUTES.managedSystemRollback, { systemId }),
         {
           method: "POST",
-          body: targetReleaseId ? { targetReleaseId } : {},
+          body: {
+            ...(targetReleaseId ? { targetReleaseId } : {}),
+            ...(opts?.restoreSchema !== undefined ? { restoreSchema: opts.restoreSchema } : {}),
+            ...(opts?.revertGit !== undefined ? { revertGit: opts.revertGit } : {}),
+          },
         },
       );
+    },
+
+    async listManagedSystemReleases(systemId: string): Promise<ManagedSystemReleaseMetadata[]> {
+      const raw = await request<{ releases: ManagedSystemReleaseMetadata[] }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.managedSystemReleases, { systemId }),
+      );
+      return unwrapArray<ManagedSystemReleaseMetadata>(raw, "releases");
+    },
+
+    async callManagedSystemBridge(
+      systemId: string,
+      input: {
+        readonly requestId: string;
+        readonly appSlug: string;
+        readonly action: BotvisBridgeAction;
+        readonly payload?: Record<string, unknown> | undefined;
+      },
+    ): Promise<BotvisBridgeResponseMessage> {
+      return request<BotvisBridgeResponseMessage>(
+        fillRoute(BOTVIS_HTTP_ROUTES.managedSystemBridge, { systemId }),
+        {
+          method: "POST",
+          body: {
+            type: "botvis:bridge-request",
+            ...input,
+          },
+        },
+      );
+    },
+
+    async syncManagedSystemUpstream(
+      systemId: string,
+      input: {
+        readonly targetVersion: string;
+        readonly distFiles?: Record<string, string> | undefined;
+        readonly repoFiles?: Record<string, string> | undefined;
+        readonly migrations?: Record<string, string> | undefined;
+        readonly packArchiveBase64?: string | undefined;
+        readonly allowDestructiveDdl?: boolean | undefined;
+      },
+    ): Promise<ManagedSystemSyncUpstreamResult> {
+      return request<ManagedSystemSyncUpstreamResult>(
+        fillRoute(BOTVIS_HTTP_ROUTES.managedSystemSyncUpstream, { systemId }),
+        { method: "POST", body: input },
+      );
+    },
+
+    async listManagedSystemUpgradeSessions(
+      systemId: string,
+    ): Promise<ManagedSystemUpgradeSession[]> {
+      const raw = await request<{ sessions: ManagedSystemUpgradeSession[] }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.managedSystemUpgradeSessions, { systemId }),
+      );
+      return unwrapArray<ManagedSystemUpgradeSession>(raw, "sessions");
+    },
+
+    async resolveManagedSystemUpgradeSession(
+      systemId: string,
+      sessionId: string,
+      input: {
+        readonly choice: ManagedSystemUpgradeDecisionChoice;
+        readonly resolutions?: Record<string, string> | undefined;
+        readonly detach?: boolean | undefined;
+        readonly allowDestructiveDdl?: boolean | undefined;
+      },
+    ): Promise<ManagedSystemSyncUpstreamResult> {
+      return request<ManagedSystemSyncUpstreamResult>(
+        fillRoute(BOTVIS_HTTP_ROUTES.managedSystemUpgradeResolve, { systemId, sessionId }),
+        { method: "POST", body: input },
+      );
+    },
+
+    async exportManagedSystemStandalone(
+      systemId: string,
+      input?: {
+        readonly format?: "zip" | "directory" | undefined;
+        readonly download?: boolean | undefined;
+      },
+    ): Promise<ManagedSystemStandaloneExportResult | Blob> {
+      if (input?.download) {
+        const headers: Record<string, string> = {
+          "Content-Type": "application/json",
+          ...(options.headers ? options.headers() : {}),
+        };
+        const res = await fetchImpl(
+          `${baseUrl}${fillRoute(BOTVIS_HTTP_ROUTES.managedSystemExportStandalone, { systemId })}?download=1`,
+          {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ format: "zip" }),
+          },
+        );
+        if (!res.ok) {
+          const text = await res.text().catch(() => "");
+          throw new Error(text || `Standalone export failed (HTTP ${res.status})`);
+        }
+        return res.blob();
+      }
+      const raw = await request<{ export: ManagedSystemStandaloneExportResult }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.managedSystemExportStandalone, { systemId }),
+        { method: "POST", body: input ?? { format: "zip" } },
+      );
+      return raw.export;
+    },
+
+    async exportBotPack(input: {
+      readonly botId: string;
+      readonly version?: string | undefined;
+      readonly includeSource?: boolean | undefined;
+      readonly systemSlugs?: ReadonlyArray<string> | undefined;
+    }): Promise<{
+      readonly archiveBase64: string;
+      readonly fileName: string;
+      readonly byteSize: number;
+      readonly manifest: BotPackPreviewResult["manifest"];
+    }> {
+      return request<{
+        readonly archiveBase64: string;
+        readonly fileName: string;
+        readonly byteSize: number;
+        readonly manifest: BotPackPreviewResult["manifest"];
+      }>(BOTVIS_HTTP_ROUTES.botPackExport, { method: "POST", body: input });
+    },
+
+    async previewBotPack(archiveBase64: string): Promise<BotPackPreviewResult> {
+      return request<BotPackPreviewResult>(BOTVIS_HTTP_ROUTES.botPackPreview, {
+        method: "POST",
+        body: { archiveBase64 },
+      });
+    },
+
+    async installBotPack(input: {
+      readonly archiveBase64: string;
+      readonly confirmedPermissions: boolean;
+      readonly autoStartNow?: boolean | undefined;
+    }): Promise<BotPackInstallResult> {
+      return request<BotPackInstallResult>(BOTVIS_HTTP_ROUTES.botPackInstall, {
+        method: "POST",
+        body: input,
+      });
     },
 
     subscribeEvents(handlers: {

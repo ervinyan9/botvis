@@ -3,18 +3,23 @@ import {
   ArchiveIcon,
   ArchiveRestoreIcon,
   ClipboardListIcon,
+  Columns2Icon,
   FileArchiveIcon,
   FileDiffIcon,
   GitBranchIcon,
+  LayoutGridIcon,
+  MessageSquareIcon,
   RocketIcon,
   RotateCcwIcon,
   ServerIcon,
   SparklesIcon,
+  XIcon,
 } from "lucide-react";
 import { botConversationThreadId } from "@botvis/contracts";
 import type {
   BotProjectExecutionMode,
   BotStarterPrompt,
+  BotUiSurfaceMode,
   Conversation,
   ManagedSystem,
   ManagedSystemRepoDiff,
@@ -52,7 +57,10 @@ import { BotChatChangedFilesDrawer } from "./BotChatChangedFilesDrawer.tsx";
 import { aggregateThreadChangedFiles } from "./BotChatChangedFilesDrawer.logic.ts";
 import { isThreadStatusRunning } from "./botLiveStatus.logic.ts";
 import { BotProjectActionDialog } from "./BotProjectActionDialog.tsx";
+import { BotDeclarativeWorkbench } from "./BotDeclarativeWorkbench.tsx";
 import { BotSystemOnboardingCard } from "./BotSystemOnboardingCard.tsx";
+import { resolveBotUiSurface } from "./botvisBridge.logic.ts";
+import { EmbeddedAppView } from "./EmbeddedAppView.tsx";
 import { RunStreamResumeStrip, useRunStreamResume } from "./useRunStreamResume.tsx";
 import { dismissScheduleAlertKeys } from "./BotTaskStatusBar.logic.ts";
 import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
@@ -151,6 +159,10 @@ export function BotvisBotChatView({
   const [systemsBarBusy, setSystemsBarBusy] = useState<string | null>(null);
   const [systemsBarDiff, setSystemsBarDiff] = useState<ManagedSystemRepoDiff | null>(null);
   const [systemsBarNotice, setSystemsBarNotice] = useState<string | null>(null);
+  const [surfaceViewOverrideByBot, setSurfaceViewOverrideByBot] = useState<
+    Record<string, BotUiSurfaceMode>
+  >({});
+  const [chatDrawerOpen, setChatDrawerOpen] = useState(false);
 
   const loadBotSystems = useCallback(async () => {
     try {
@@ -162,6 +174,23 @@ export function BotvisBotChatView({
   }, [activeBot.id, api]);
 
   useBotvisRefreshEffect(loadBotSystems);
+
+  const resolvedSurface = useMemo(
+    () => resolveBotUiSurface(activeBot.uiSurface, botSystems),
+    [activeBot.uiSurface, botSystems],
+  );
+  const activeSurfaceMode: BotUiSurfaceMode = resolvedSurface.hasCustomSurface
+    ? (surfaceViewOverrideByBot[activeBot.id] ?? resolvedSurface.defaultView)
+    : "chat";
+  const setActiveSurfaceMode = useCallback(
+    (mode: BotUiSurfaceMode) => {
+      setSurfaceViewOverrideByBot((prev) => ({ ...prev, [activeBot.id]: mode }));
+      if (mode !== "workspace_app") {
+        setChatDrawerOpen(false);
+      }
+    },
+    [activeBot.id],
+  );
 
   const dirtyBotSystems = useMemo(
     () => botSystems.filter((sys) => Boolean(sys.hasUnreleasedChanges)),
@@ -789,6 +818,66 @@ export function BotvisBotChatView({
     );
   }
 
+  const chatEngineElement = (
+    <SessionErrorBoundary
+      resetKeys={[
+        activeBot.id,
+        effectiveConversationId,
+        isDraft ? `draft:${draftId}` : `server:${activeThreadId}`,
+      ]}
+    >
+      {isDraft ? (
+        <ChatView
+          environmentId={primaryEnvId}
+          threadId={draftThreadId}
+          draftId={draftId}
+          routeKind="draft"
+          botMode={botModeConfig}
+        />
+      ) : (
+        <ChatView
+          environmentId={primaryEnvId}
+          threadId={activeThreadId}
+          routeKind="server"
+          botMode={botModeConfig}
+        />
+      )}
+    </SessionErrorBoundary>
+  );
+
+  const customSurfaceElement =
+    resolvedSurface.hasCustomSurface &&
+    resolvedSurface.kind === "declarative_schema" &&
+    activeBot.uiSurface?.declarativeSchema ? (
+      <BotDeclarativeWorkbench
+        botId={activeBot.id}
+        botName={activeBot.name}
+        conversationId={effectiveConversationId}
+        schema={activeBot.uiSurface.declarativeSchema}
+        onSendToAi={(prompt) => {
+          applyStarterPrompt(prompt);
+          if (activeSurfaceMode === "workspace_app") {
+            setChatDrawerOpen(true);
+          }
+        }}
+        onOpenChatDrawer={
+          activeSurfaceMode === "workspace_app" ? () => setChatDrawerOpen(true) : undefined
+        }
+      />
+    ) : resolvedSurface.hasCustomSurface &&
+      resolvedSurface.kind === "embedded_app" &&
+      resolvedSurface.embeddedSystem ? (
+      <EmbeddedAppView
+        system={resolvedSurface.embeddedSystem}
+        onSendToAi={(prompt) => {
+          applyStarterPrompt(prompt);
+          if (activeSurfaceMode === "workspace_app") {
+            setChatDrawerOpen(true);
+          }
+        }}
+      />
+    ) : null;
+
   return (
     <div
       className="flex min-h-0 flex-1 overflow-hidden"
@@ -797,6 +886,55 @@ export function BotvisBotChatView({
     >
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <RunStreamResumeStrip progress={resumedRunProgress} />
+        {resolvedSurface.hasCustomSurface && resolvedSurface.allowViewSwitch ? (
+          <div
+            className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/25 px-3 py-1.5 text-xs"
+            data-botvis-ui-surface-switcher={activeSurfaceMode}
+          >
+            <div className="flex items-center gap-1">
+              <Button
+                type="button"
+                size="xs"
+                variant={activeSurfaceMode === "workspace_app" ? "default" : "ghost"}
+                onClick={() => setActiveSurfaceMode("workspace_app")}
+              >
+                <LayoutGridIcon className="size-3" />
+                {t("Workspace", "自定义工作台")}
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant={activeSurfaceMode === "split" ? "default" : "ghost"}
+                onClick={() => setActiveSurfaceMode("split")}
+              >
+                <Columns2Icon className="size-3" />
+                {t("Split", "同屏分屏")}
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant={activeSurfaceMode === "chat" ? "default" : "ghost"}
+                onClick={() => setActiveSurfaceMode("chat")}
+              >
+                <MessageSquareIcon className="size-3" />
+                {t("Chat", "传统对话")}
+              </Button>
+            </div>
+            {activeSurfaceMode === "workspace_app" ? (
+              <Button
+                type="button"
+                size="xs"
+                variant={chatDrawerOpen ? "secondary" : "outline"}
+                onClick={() => setChatDrawerOpen((open) => !open)}
+              >
+                <MessageSquareIcon className="size-3" />
+                {chatDrawerOpen
+                  ? t("Hide AI Chat", "收起 AI 对话")
+                  : t("AI Chat Drawer", "呼出 AI 对话")}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
         {dirtyBotSystems.length > 0 ? (
           <div
             className="space-y-1.5 border-b border-amber-500/35 bg-amber-500/8 px-3 py-1.5 text-xs"
@@ -1012,31 +1150,45 @@ export function BotvisBotChatView({
               ) : null}
             </div>
           </div>
-        ) : (
-          <SessionErrorBoundary
-            resetKeys={[
-              activeBot.id,
-              effectiveConversationId,
-              isDraft ? `draft:${draftId}` : `server:${activeThreadId}`,
-            ]}
+        ) : activeSurfaceMode === "workspace_app" && customSurfaceElement ? (
+          <div className="relative flex min-h-0 flex-1 overflow-hidden">
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col">{customSurfaceElement}</div>
+            {chatDrawerOpen ? (
+              <div
+                className="flex h-full w-[420px] max-w-[48%] shrink-0 flex-col border-l border-border/80 bg-background shadow-lg"
+                data-botvis-workspace-chat-drawer=""
+              >
+                <div className="flex shrink-0 items-center justify-between border-b border-border/70 px-3 py-1.5 text-xs">
+                  <span className="font-medium text-foreground">
+                    {activeBot.uiSurface?.declarativeSchema?.chatDrawerTitle ??
+                      t("AI Assistant Chat", "AI 助手对话")}
+                  </span>
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    variant="ghost"
+                    aria-label={t("Close chat drawer", "关闭对话抽屉")}
+                    onClick={() => setChatDrawerOpen(false)}
+                  >
+                    <XIcon className="size-3.5" />
+                  </Button>
+                </div>
+                <div className="flex min-h-0 flex-1 flex-col">{chatEngineElement}</div>
+              </div>
+            ) : null}
+          </div>
+        ) : activeSurfaceMode === "split" && customSurfaceElement ? (
+          <div
+            className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-border/70 overflow-hidden lg:grid-cols-2 lg:divide-x lg:divide-y-0"
+            data-botvis-ui-surface-split=""
           >
-            {isDraft ? (
-              <ChatView
-                environmentId={primaryEnvId}
-                threadId={draftThreadId}
-                draftId={draftId}
-                routeKind="draft"
-                botMode={botModeConfig}
-              />
-            ) : (
-              <ChatView
-                environmentId={primaryEnvId}
-                threadId={activeThreadId}
-                routeKind="server"
-                botMode={botModeConfig}
-              />
-            )}
-          </SessionErrorBoundary>
+            <div className="flex min-h-0 min-w-0 flex-col overflow-hidden">
+              {customSurfaceElement}
+            </div>
+            <div className="flex min-h-0 min-w-0 flex-col overflow-hidden">{chatEngineElement}</div>
+          </div>
+        ) : (
+          chatEngineElement
         )}
       </div>
 

@@ -654,10 +654,35 @@ CREATE TABLE IF NOT EXISTS managed_systems (
   last_error TEXT,
   last_health_at TEXT,
   started_at TEXT,
+  distribution_mode TEXT NOT NULL DEFAULT 'forkable_source',
+  upstream_version TEXT,
+  detached_from_upstream INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_managed_systems_bot ON managed_systems(bot_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS managed_system_upgrade_sessions (
+  id TEXT PRIMARY KEY,
+  system_id TEXT NOT NULL,
+  slug TEXT NOT NULL,
+  distribution_mode TEXT NOT NULL DEFAULT 'forkable_source',
+  from_version TEXT,
+  target_version TEXT NOT NULL,
+  status TEXT NOT NULL,
+  pre_upgrade_backup_id TEXT,
+  ddl_audit_json TEXT NOT NULL DEFAULT '{}',
+  conflicts_json TEXT NOT NULL DEFAULT '[]',
+  gates_json TEXT NOT NULL DEFAULT '[]',
+  decision_options_json TEXT NOT NULL DEFAULT '[]',
+  shadow_staging_dir TEXT,
+  release_id TEXT,
+  error TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_managed_system_upgrade_sessions_sys
+  ON managed_system_upgrade_sessions(system_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS business_db_schemas (
   slug TEXT PRIMARY KEY,
@@ -942,6 +967,14 @@ export class BotvisDatabase {
     this.ensureColumn("bot_memory_proposals", "source_ref", "TEXT");
     this.ensureColumn("bot_memory_proposals", "linked_entity_ids", "TEXT NOT NULL DEFAULT '[]'");
     this.ensureColumn("bots", "tap_first_interactive", "INTEGER NOT NULL DEFAULT 1");
+    this.ensureColumn("bots", "ui_surface_json", "TEXT");
+    this.ensureColumn(
+      "managed_systems",
+      "distribution_mode",
+      "TEXT NOT NULL DEFAULT 'forkable_source'",
+    );
+    this.ensureColumn("managed_systems", "upstream_version", "TEXT");
+    this.ensureColumn("managed_systems", "detached_from_upstream", "INTEGER NOT NULL DEFAULT 0");
     if (priorVersion < 7) this.transaction(() => this.memoryHistory.migrate());
     const nowIso = new Date().toISOString();
     if (priorVersion > 0 && priorVersion < 8) {

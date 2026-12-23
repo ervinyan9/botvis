@@ -26,6 +26,7 @@ import {
   type ArtifactRecord,
   type BotMemoryEntry,
   type BotMemoryPolicy,
+  type BotUiSurfaceConfig,
   type BotProfile,
   type BotProjectScope,
   type BotStarterPrompt,
@@ -265,6 +266,7 @@ function rowToBot(row: Record<string, unknown>): BotProfile {
       row.tap_first_interactive === undefined || row.tap_first_interactive === null
         ? true
         : Boolean(row.tap_first_interactive),
+    uiSurface: parseJson<BotUiSurfaceConfig | null>(row.ui_surface_json, null),
     createdAt: row.created_at ? String(row.created_at) : undefined,
     updatedAt: row.updated_at ? String(row.updated_at) : undefined,
   };
@@ -617,14 +619,15 @@ export class BotvisProjectionsStore {
         bot.tapFirstInteractive !== undefined
           ? bot.tapFirstInteractive
           : (existing?.tapFirstInteractive ?? true),
+      uiSurface: bot.uiSurface !== undefined ? bot.uiSurface : (existing?.uiSurface ?? null),
       createdAt: existing?.createdAt ?? bot.createdAt ?? nowIso,
       updatedAt: nowIso,
     };
     this.sqliteHandle
       .prepare(
         `INSERT INTO bots
-          (id, name, role, enabled, avatar, description, instructions, chat_intro, starter_prompts, custom_role_label, project_scope_json, skill_ids, memory_policy_json, default_instance_id, default_provider, default_model, default_model_options_json, policy_ref, tags, capabilities, provider, model, allowed_root_group_ids, allowed_tags, tool_whitelist, skills, permission_mode, trigger_statuses, fallback_bot_id, tap_first_interactive, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          (id, name, role, enabled, avatar, description, instructions, chat_intro, starter_prompts, custom_role_label, project_scope_json, skill_ids, memory_policy_json, default_instance_id, default_provider, default_model, default_model_options_json, policy_ref, tags, capabilities, provider, model, allowed_root_group_ids, allowed_tags, tool_whitelist, skills, permission_mode, trigger_statuses, fallback_bot_id, tap_first_interactive, ui_surface_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
           name = excluded.name,
           role = excluded.role,
@@ -655,6 +658,7 @@ export class BotvisProjectionsStore {
           trigger_statuses = excluded.trigger_statuses,
           fallback_bot_id = excluded.fallback_bot_id,
           tap_first_interactive = excluded.tap_first_interactive,
+          ui_surface_json = excluded.ui_surface_json,
           updated_at = excluded.updated_at`,
       )
       .run(
@@ -688,6 +692,7 @@ export class BotvisProjectionsStore {
         JSON.stringify(stored.triggerStatuses ?? []),
         stored.fallbackBotId ?? null,
         stored.tapFirstInteractive !== false ? 1 : 0,
+        stored.uiSurface ? JSON.stringify(stored.uiSurface) : null,
         stored.createdAt ?? nowIso,
         nowIso,
       );
