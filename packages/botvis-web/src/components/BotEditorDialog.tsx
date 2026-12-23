@@ -1,6 +1,13 @@
 import { useState } from "react";
 import { useGT, useMessages } from "gt-react";
-import { ShuffleIcon, Trash2Icon } from "lucide-react";
+import {
+  ChevronDownIcon,
+  ChevronRightIcon,
+  LockIcon,
+  ShuffleIcon,
+  SparklesIcon,
+  Trash2Icon,
+} from "lucide-react";
 import type {
   BotMemoryPolicy,
   BotProjectScope,
@@ -197,6 +204,8 @@ export function BotEditorForm({
     bot?.instructions ?? initialTemplate?.instructions ?? "",
   );
   const [localOverride, setLocalOverride] = useState(bot?.localOverride ?? "");
+  const [protectedBlueprintExpanded, setProtectedBlueprintExpanded] = useState(false);
+  const isStoreProtected = bot?.protectionMode === "store_protected";
   const [executorSelection, setExecutorSelection] = useState<ScheduleExecutorSelection | null>(() =>
     botToExecutorSelection(bot, initialTemplate),
   );
@@ -270,7 +279,7 @@ export function BotEditorForm({
           ? BOTVIS_BRAND_AVATAR
           : encodeBotAvatar(avatarShape, avatarColor),
       description: description.trim(),
-      instructions: instructions.trim(),
+      ...(!isStoreProtected ? { instructions: instructions.trim() } : {}),
       localOverride: localOverride.trim(),
       customRoleLabel: customRoleLabel.trim() || null,
       defaultInstanceId: executorSelection?.instanceId?.trim() ?? "",
@@ -595,20 +604,69 @@ export function BotEditorForm({
         />
       </label>
 
-      <label className="block space-y-1 text-xs">
-        <span className="font-medium text-foreground">
-          {t("Instructions & Behavior", "基础指令与行为准则")}
-        </span>
-        <Textarea
-          rows={3}
-          value={instructions}
-          onChange={(e) => setInstructions(e.target.value)}
-          placeholder={t(
-            "Define goals, coding conventions, tone, and delegation rules...",
-            "定义该 Bot 的目标、工程规范、回复风格与执行者派发原则...",
-          )}
-        />
-      </label>
+      {isStoreProtected ? (
+        <div
+          data-protected-blueprint-card=""
+          className="rounded-xl border border-amber-500/35 bg-amber-500/5 p-3 text-xs"
+        >
+          <button
+            type="button"
+            onClick={() => setProtectedBlueprintExpanded((prev) => !prev)}
+            className="flex w-full cursor-pointer items-center justify-between gap-2 text-left"
+          >
+            <span className="flex flex-wrap items-center gap-2 font-medium text-foreground">
+              <LockIcon className="size-3.5 text-amber-600 dark:text-amber-400" />
+              <span>
+                {t(
+                  "Protected Store Blueprint (Read-Only · Source Hidden)",
+                  "受保护商城蓝图（只读不可见原文）",
+                )}
+              </span>
+              <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                {bot?.publisherType === "official"
+                  ? t("👑 Official", "👑 官方出品")
+                  : t("🟦 Certified Developer", "🟦 认证开发者")}
+              </span>
+            </span>
+            {protectedBlueprintExpanded ? (
+              <ChevronDownIcon className="size-3.5 text-muted-foreground" />
+            ) : (
+              <ChevronRightIcon className="size-3.5 text-muted-foreground" />
+            )}
+          </button>
+          {protectedBlueprintExpanded ? (
+            <div className="mt-2 space-y-1.5 border-t border-amber-500/20 pt-2 text-[11px] leading-relaxed text-muted-foreground">
+              <p>
+                {t(
+                  "This Bot was installed from Botvis Store as a closed-source protected package. Original instructions, bundled SKILL.md files, and scripts are AES-256-GCM encrypted on disk and decrypted only in memory at runtime.",
+                  "该 Bot 来自 Botvis 商城闭源受保护包：原版系统指令、内置 Skill 与脚本在本机采用 AES-256-GCM 加密封存，仅运行态内存中按需解密执行，不支持查看、复制、导出 .botpack 或二次上架。",
+                )}
+              </p>
+              <p className="text-foreground">
+                {t(
+                  "Want to personalize behavior? Use Local Override Rules below and the Memory tab: both remain 100% editable and upgrade-safe.",
+                  "如需按个人习惯微调，请直接使用下方「本地追加规则（Local Override）」与「Memory 记忆层」，两者 100% 开放且升级无冲突保留。",
+                )}
+              </p>
+            </div>
+          ) : null}
+        </div>
+      ) : (
+        <label className="block space-y-1 text-xs">
+          <span className="font-medium text-foreground">
+            {t("Instructions & Behavior", "基础指令与行为准则")}
+          </span>
+          <Textarea
+            rows={3}
+            value={instructions}
+            onChange={(e) => setInstructions(e.target.value)}
+            placeholder={t(
+              "Define goals, coding conventions, tone, and delegation rules...",
+              "定义该 Bot 的目标、工程规范、回复风格与执行者派发原则...",
+            )}
+          />
+        </label>
+      )}
 
       {bot?.packUpstreamRemoved ? (
         <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
@@ -619,24 +677,45 @@ export function BotEditorForm({
         </div>
       ) : null}
 
-      <label className="block space-y-1 text-xs">
-        <span className="flex items-center justify-between font-medium text-foreground">
-          <span>
-            {t("Local Override Rules (Upgrade-Safe)", "本地追加规则区（升级无冲突保留）")}
+      <label
+        className={`block space-y-1.5 text-xs ${
+          isStoreProtected ? "rounded-xl border border-primary/40 bg-primary/[0.04] p-3" : ""
+        }`}
+      >
+        <span className="flex flex-wrap items-center justify-between gap-1 font-medium text-foreground">
+          <span className="inline-flex items-center gap-1.5">
+            {isStoreProtected ? <SparklesIcon className="size-3.5 text-primary" /> : null}
+            {t(
+              "Local Override Rules (Upgrade-Safe)",
+              "本地追加规则区（Local Override · 升级无冲突保留）",
+            )}
           </span>
           <span className="text-[11px] font-normal text-muted-foreground">
-            {t("Preserved 100% during Bot Pack updates", "上游更新时 100% 跳过保留")}
+            {isStoreProtected
+              ? t(
+                  "Recommended way to customize + Memory layer",
+                  "推荐在此微调个人习惯，并配合 Memory 记忆层使用",
+                )
+              : t("Preserved 100% during Bot Pack updates", "上游更新时 100% 跳过保留")}
           </span>
         </span>
         <Textarea
-          rows={3}
+          rows={isStoreProtected ? 4 : 3}
           value={localOverride}
           onChange={(e) => setLocalOverride(e.target.value)}
           placeholder={t(
             "Put personal tuning rules, tone tweaks, or private conventions here so upstream Bot Pack updates never conflict...",
-            "把你的个人调教规则、语气偏好或专属约束写在这里，后续 Bot Pack 升级时将 100% 独立保留并自动生效...",
+            "把你的个人调教规则、语气偏好、输出格式或专属约束写在这里；运行态优先级高于商城默认蓝图，且后续升级 100% 保留...",
           )}
         />
+        {isStoreProtected ? (
+          <p className="text-[11px] text-muted-foreground">
+            {t(
+              "Tip: Pair Local Override with the Bot's Memory tab to persist long-term preferences, glossary, and workflow habits.",
+              "提示：搭配该 Bot 的「Memory 记忆层」标签页，可持续沉淀你的长期偏好、业务术语与工作流习惯。",
+            )}
+          </p>
+        ) : null}
       </label>
 
       <div className="space-y-3">

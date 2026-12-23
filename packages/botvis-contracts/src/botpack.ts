@@ -16,6 +16,17 @@ export type BotPackOsTarget = "darwin" | "win32" | "linux";
 
 export type BotPackModelTier = "reasoning" | "coding" | "fast";
 
+export type BotPackProtectionMode = "local_share" | "store_protected";
+
+export type BotPackPublisherType = "official" | "developer";
+
+export const BOTVIS_STORE_PROPRIETARY_LICENSE = "botvis-store-proprietary" as const;
+
+export const PROTECTED_STORE_PACK_NON_EXPORTABLE_CODE =
+  "PROTECTED_STORE_PACK_NON_EXPORTABLE" as const;
+
+export const DEVELOPER_ROLE_REQUIRED_CODE = "DEVELOPER_ROLE_REQUIRED" as const;
+
 export interface BotPackSecretRequirement {
   readonly key: string;
   readonly label?: string | undefined;
@@ -170,6 +181,9 @@ export interface BotPackManifestV2 {
   readonly migrations?: ReadonlyArray<BotPackMigrationHook> | undefined;
   readonly demoVideo?: BotTemplateDemoVideo | undefined;
   readonly securityAudit?: BotPackSecurityAuditSummary | undefined;
+  readonly protectionMode?: BotPackProtectionMode | undefined;
+  readonly publisherType?: BotPackPublisherType | undefined;
+  readonly licenseType?: string | undefined;
 }
 
 export interface BotPackFileBundle {
@@ -263,6 +277,10 @@ export interface BotPackLockRecord {
   readonly installedAt: string;
   readonly updatedAt: string;
   readonly detached: boolean;
+  readonly protectionMode?: BotPackProtectionMode | undefined;
+  readonly publisherType?: BotPackPublisherType | null | undefined;
+  readonly licenseType?: string | null | undefined;
+  readonly protectedContainerPath?: string | null | undefined;
   readonly dataDir: string;
   readonly baseSnapshotDir: string;
   readonly memberMap: Readonly<Record<string, BotPackMemberLockEntry>>;
@@ -286,6 +304,9 @@ export interface BotPackInstallInput {
   readonly allowIncompatibleOs?: boolean | undefined;
   readonly slotBindings?: Readonly<Record<string, BotPackCapabilitySlotBinding>> | undefined;
   readonly locale?: "zh" | "en" | undefined;
+  readonly protectionMode?: BotPackProtectionMode | undefined;
+  readonly publisherType?: BotPackPublisherType | undefined;
+  readonly licenseType?: string | undefined;
 }
 
 export interface BotPackInstallResult {
@@ -350,6 +371,7 @@ export interface BotPackUpdatePlan {
   readonly currentVersion: string;
   readonly targetVersion: string;
   readonly detached: boolean;
+  readonly protectionMode?: BotPackProtectionMode | undefined;
   readonly userPrivateProtected: ReadonlyArray<string>;
   readonly managedFiles: ReadonlyArray<BotPackManagedFilePlanItem>;
   readonly autoMergedSectionsCount: number;

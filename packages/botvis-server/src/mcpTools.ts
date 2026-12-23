@@ -5270,7 +5270,7 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
           const execCtx = yield* Effect.serviceOption(McpInvocationContext);
           const execCaller = yield* resolveCallerContext(
             cp,
-            Option.isSome(execCtx) ? execCtx.value.threadId : undefined,
+            Option.isSome(execCtx) ? execCtx.value.thread?.threadId : undefined,
           );
           const execBot = execCaller.botId ? cp.store.getBot(execCaller.botId) : null;
           if (
@@ -5333,7 +5333,7 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
           const readCtx = yield* Effect.serviceOption(McpInvocationContext);
           const readCaller = yield* resolveCallerContext(
             cp,
-            Option.isSome(readCtx) ? readCtx.value.threadId : undefined,
+            Option.isSome(readCtx) ? readCtx.value.thread?.threadId : undefined,
           );
           const readGuard = trySyncValue(() => {
             if (

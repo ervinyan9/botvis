@@ -193,6 +193,10 @@ export interface BotProfile {
   packInstanceId?: string | null | undefined;
   packLogicalKey?: string | null | undefined;
   packUpstreamRemoved?: boolean | undefined;
+  /** C1/C2: Protection mode for closed-source store packages ("store_protected" vs "local_share"). */
+  protectionMode?: "local_share" | "store_protected" | undefined;
+  publisherType?: "official" | "developer" | null | undefined;
+  licenseType?: string | null | undefined;
   /** B5: Explicit connector/capability slots checked for this Bot (used for dynamic tool schema pruning). */
   enabledConnectorSlots?: string[] | undefined;
   /** B3: Safety guardrails (turn limits, subtask caps, schedule consecutive failure limit). */
@@ -361,7 +365,16 @@ export interface BotTemplate {
   installCount?: number | undefined;
   changelog?: string | undefined;
   updatedAt?: string | undefined;
+  publisherType?: "official" | "developer" | undefined;
+  protectionMode?: "local_share" | "store_protected" | undefined;
+  licenseType?: string | undefined;
+  listingStatus?: "published" | "pending_review" | "rejected" | "unlisted" | "archived" | undefined;
+  reviewStatus?: "pending_review" | "approved" | "rejected" | undefined;
+  reviewNote?: string | null | undefined;
+  pendingVersion?: string | null | undefined;
 }
+
+export type CloudBotStoreReviewStatus = "pending_review" | "approved" | "rejected";
 
 export interface CloudBotStoreListing {
   readonly id: string;
@@ -376,7 +389,17 @@ export interface CloudBotStoreListing {
   readonly description: string;
   readonly overview: string;
   readonly latestVersion: string;
-  readonly status: "published" | "unlisted" | "archived";
+  readonly status: "published" | "pending_review" | "rejected" | "unlisted" | "archived";
+  readonly publisherType?: "official" | "developer" | undefined;
+  readonly distributionMode?: string | undefined;
+  readonly licenseType?: string | undefined;
+  readonly protectionMode?: "local_share" | "store_protected" | undefined;
+  readonly reviewStatus?: CloudBotStoreReviewStatus | undefined;
+  readonly reviewNote?: string | null | undefined;
+  readonly reviewedBy?: string | null | undefined;
+  readonly reviewedAt?: string | null | undefined;
+  readonly pendingVersion?: string | null | undefined;
+  readonly latestVersionReviewStatus?: CloudBotStoreReviewStatus | undefined;
   readonly templatePayload: Record<string, unknown>;
   readonly installCount: number;
   readonly isOwner: boolean;
@@ -389,6 +412,9 @@ export interface CloudBotStoreVersion {
   readonly listingId: string;
   readonly version: string;
   readonly changelog: string;
+  readonly reviewStatus?: CloudBotStoreReviewStatus | undefined;
+  readonly reviewNote?: string | null | undefined;
+  readonly reviewedAt?: string | null | undefined;
   readonly templatePayload: Record<string, unknown>;
   readonly createdAt: string;
 }
@@ -1260,6 +1286,7 @@ export interface BotSkill {
   parameters?: Record<string, string> | undefined;
   secretRefs?: string[] | undefined;
   enabled: boolean;
+  protected?: boolean | undefined;
   createdAt: string;
   updatedAt: string;
 }
@@ -1993,6 +2020,7 @@ export const BOTVIS_INTERNAL_VAULT_PREFIXES = [
   "botvis/byok/",
   "botvis/gettoken/",
   "botvis/feishu/",
+  "botvis/packs/",
 ] as const;
 
 /**
@@ -2007,11 +2035,26 @@ export function isReservedBotvisInternalSecretKey(key: string): boolean {
   return BOTVIS_INTERNAL_VAULT_PREFIXES.some((prefix) => normalized.startsWith(prefix));
 }
 
+export type BotvisUserRole = "user" | "developer" | "admin";
+
+export type BotvisDeveloperApplicationStatus = "none" | "pending" | "approved" | "rejected";
+
+export interface BotvisDeveloperApplicationSummary {
+  id?: string | undefined;
+  status: BotvisDeveloperApplicationStatus;
+  displayName?: string | null | undefined;
+  reviewNote?: string | null | undefined;
+  reviewedAt?: string | null | undefined;
+  createdAt?: string | null | undefined;
+}
+
 export interface BotvisAccountUser {
   id: string;
   name: string;
   email: string | null;
   avatarUrl: string | null;
+  role?: BotvisUserRole | undefined;
+  isAdmin?: boolean | undefined;
 }
 
 export interface BotvisCreditLot {
@@ -2149,6 +2192,9 @@ export interface BotvisAccountState {
   sessionId: string | null;
   expiresAt: string | null;
   user: BotvisAccountUser | null;
+  role?: BotvisUserRole | undefined;
+  developerApplication?: BotvisDeveloperApplicationSummary | null | undefined;
+  developerApplyUrl?: string | undefined;
   wallet: BotvisWalletSnapshot | null;
   lastSyncedAt: string | null;
   lastError: string | null;

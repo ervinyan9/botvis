@@ -47,6 +47,7 @@ import { CreditTopupPanel } from "../components/CreditTopupPanel.tsx";
 import { computeDaysUntilExpiry, isExpiringSoon } from "../components/CreditTopupPanel.logic.ts";
 import { OfficialCodexStatusCard } from "../components/OfficialCodexStatusCard.tsx";
 import { useBotvisText } from "../i18n.ts";
+import { resolveEffectiveUserRole } from "./botStoreRoles.logic.ts";
 
 const CAPABILITY_META: Readonly<
   Record<
@@ -537,7 +538,7 @@ export function BotvisAccountGatewaySettingsPage() {
               </div>
             )}
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm font-semibold text-foreground">
                   {account?.connected
                     ? (account.user?.name ?? t("Botvis Account", "Botvis 账号"))
@@ -550,6 +551,25 @@ export function BotvisAccountGatewaySettingsPage() {
                       : t("OAuth Connected", "已登录")
                     : t("Not signed in", "未登录")}
                 </Badge>
+                {account?.connected ? (
+                  <Badge
+                    data-account-role-badge=""
+                    variant={
+                      resolveEffectiveUserRole(account) === "admin"
+                        ? "default"
+                        : resolveEffectiveUserRole(account) === "developer"
+                          ? "info"
+                          : "outline"
+                    }
+                    size="sm"
+                  >
+                    {resolveEffectiveUserRole(account) === "admin"
+                      ? t("👑 Official Admin", "👑 官方管理员")
+                      : resolveEffectiveUserRole(account) === "developer"
+                        ? t("🟦 Certified Developer", "🟦 认证开发者")
+                        : t("Standard User", "普通用户")}
+                  </Badge>
+                ) : null}
               </div>
               <p className="mt-0.5 text-xs text-muted-foreground">
                 {account?.connected
@@ -560,6 +580,36 @@ export function BotvisAccountGatewaySettingsPage() {
                       "通过官网安全快捷登录，即享 500 体验积分并实时同步您的账户余额。",
                     )}
               </p>
+              {account?.connected && resolveEffectiveUserRole(account) === "user" ? (
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                  {account.developerApplication?.status === "pending" ? (
+                    <Badge variant="warning" size="sm">
+                      {t("Developer Application: Pending Review", "认证开发者申请：审核中")}
+                    </Badge>
+                  ) : account.developerApplication?.status === "rejected" ? (
+                    <Badge variant="error" size="sm">
+                      {t(
+                        `Developer Application Rejected${account.developerApplication.reviewNote ? `: ${account.developerApplication.reviewNote}` : ""}`,
+                        `认证开发者申请已驳回${account.developerApplication.reviewNote ? `：${account.developerApplication.reviewNote}` : ""}`,
+                      )}
+                    </Badge>
+                  ) : null}
+                  <a
+                    href={account.developerApplyUrl || `${account.webUrl}/account`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+                  >
+                    <span>
+                      {t(
+                        "Apply to become a Certified Developer on /account",
+                        "前往官网 /account 申请认证开发者（解锁商城上架权限）",
+                      )}
+                    </span>
+                    <ExternalLinkIcon className="size-3" />
+                  </a>
+                </div>
+              ) : null}
             </div>
           </div>
 

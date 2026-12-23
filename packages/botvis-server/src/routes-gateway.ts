@@ -29,6 +29,7 @@ import {
   builtinTemplateToManifestV2,
   cloudListingToManifestV2,
   detachBotPack,
+  getCachedPendingUpdateManifest,
   getInstalledBotPack,
   installBotPack,
   listInstalledBotPacks,
@@ -40,6 +41,16 @@ import {
   runBotPackSmokeTest,
   uninstallBotPack,
 } from "./botPackEngine.ts";
+import {
+  assertBotsExportable,
+  assertManifestExportable,
+  isStoreProtectedPack,
+  sanitizeBotForClient,
+  sanitizeCloudListingForClient,
+  sanitizeCloudVersionForClient,
+  sanitizePreflightReportForClient,
+  sanitizeUpdatePlanForClient,
+} from "./botPackProtection.ts";
 import {
   buildSanitizedBotPack,
   parseBotPackBundle,
@@ -622,7 +633,13 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         category: query.get("category") || undefined,
         limit: query.get("limit") ? Number(query.get("limit")) : undefined,
       });
-      return jsonResponse(result, 200);
+      return jsonResponse(
+        {
+          ...result,
+          items: result.items.map(sanitizeCloudListingForClient),
+        },
+        200,
+      );
     },
   ),
 
@@ -633,7 +650,13 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
     async (ctx) => {
       const slugOrId = requireParam(ctx.params, "slugOrId");
       const result = await ctx.cp.gateway.getCloudBotStoreListing(slugOrId);
-      return jsonResponse(result, 200);
+      return jsonResponse(
+        {
+          listing: sanitizeCloudListingForClient(result.listing),
+          versions: result.versions.map(sanitizeCloudVersionForClient),
+        },
+        200,
+      );
     },
   ),
 
@@ -646,6 +669,7 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       if (!body.botId?.trim()) {
         throw new ValidationError("Field 'botId' is required");
       }
+      assertBotsExportable(ctx.cp, [body.botId.trim()]);
       const result = await ctx.cp.gateway.publishBotToCloudStore({
         botId: body.botId.trim(),
         slug: body.slug,
@@ -670,6 +694,9 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
     async (ctx) => {
       const slugOrId = requireParam(ctx.params, "slugOrId");
       const body = ctx.readBody() as CloudBotStoreUpdateInput;
+      if (body.botId?.trim()) {
+        assertBotsExportable(ctx.cp, [body.botId.trim()]);
+      }
       const result = await ctx.cp.gateway.updateCloudBotStoreListing(slugOrId, body);
       return jsonResponse(result, 200);
     },
@@ -696,7 +723,14 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       const result = await ctx.cp.gateway.pullCloudBotStoreListing(slugOrId, {
         updateExistingBotId: body.updateExistingBotId,
       });
-      return jsonResponse(result, 200);
+      return jsonResponse(
+        {
+          ...result,
+          listing: sanitizeCloudListingForClient(result.listing),
+          bot: sanitizeBotForClient(ctx.cp, result.bot),
+        },
+        200,
+      );
     },
   ),
 
@@ -731,7 +765,7 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       throw new ValidationError("Provide one of 'manifest', 'templateId', or 'cloudSlug'");
     }
     const report = await preflightBotPack(ctx.cp, manifest);
-    return jsonResponse({ report }, 200);
+    return jsonResponse({ report: sanitizePreflightReportForClient(report) }, 200);
   }),
 
   defineBotvisRoute("packs.install", "POST", BOTVIS_HTTP_ROUTES.botPackInstall, async (ctx) => {
@@ -743,6 +777,9 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       readonly id: string;
       readonly slug: string;
       readonly latestVersion: string;
+      readonly protectionMode?: "local_share" | "store_protected" | undefined;
+      readonly publisherType?: "official" | "developer" | undefined;
+      readonly licenseType?: string | undefined;
     } | null = null;
     if (body.manifest) {
       manifest = body.manifest;
@@ -751,11 +788,11 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       manifest = builtinTemplateToManifestV2(ctx.cp.getBotTemplate(body.templateId));
       source = "builtin";
     } else if (body.cloudSlug) {
-      const detail = await ctx.cp.gateway.getCloudBotStoreListing(body.cloudSlug);
-      manifest = cloudListingToManifestV2(detail.listing);
+      const pulled = await ctx.cp.gateway.fetchCloudBotStorePullPayload(body.cloudSlug);
+      manifest = cloudListingToManifestV2(pulled.listing);
       source = "cloud";
-      listingId = detail.listing.id;
-      cloudListing = detail.listing;
+      listingId = pulled.listing.id;
+      cloudListing = pulled.listing;
     } else {
       throw new ValidationError("Provide one of 'manifest', 'templateId', or 'cloudSlug'");
     }
@@ -766,6 +803,12 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       allowIncompatibleOs: body.allowIncompatibleOs,
       slotBindings: body.slotBindings,
       locale: body.locale,
+      protectionMode:
+        body.protectionMode ??
+        cloudListing?.protectionMode ??
+        (source === "cloud" ? "store_protected" : undefined),
+      publisherType: body.publisherType ?? cloudListing?.publisherType,
+      licenseType: body.licenseType ?? cloudListing?.licenseType,
     });
     if (cloudListing) {
       ctx.cp.gateway.recordInstalledCloudStoreLink({
@@ -775,7 +818,13 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         version: cloudListing.latestVersion,
       });
     }
-    return jsonResponse(result, 201);
+    return jsonResponse(
+      {
+        ...result,
+        bots: result.bots.map((b) => sanitizeBotForClient(ctx.cp, b)),
+      },
+      201,
+    );
   }),
 
   defineBotvisRoute(
@@ -790,11 +839,11 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       let targetManifest = body.targetManifest;
       if (!targetManifest) {
         const slug = body.cloudSlug?.trim() || lock.slug;
-        const detail = await ctx.cp.gateway.getCloudBotStoreListing(slug);
-        targetManifest = cloudListingToManifestV2(detail.listing);
+        const pulled = await ctx.cp.gateway.fetchCloudBotStorePullPayload(slug);
+        targetManifest = cloudListingToManifestV2(pulled.listing);
       }
       const plan = await planBotPackUpdate(ctx.cp, packInstanceId, targetManifest);
-      return jsonResponse({ plan }, 200);
+      return jsonResponse({ plan: sanitizeUpdatePlanForClient(plan) }, 200);
     },
   ),
 
@@ -808,7 +857,20 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       const lock = getInstalledBotPack(ctx.cp, packInstanceId);
       if (!lock) throw new NotFoundError(`Installed Bot Pack "${packInstanceId}" not found`);
       let targetManifest = body.targetManifest;
-      if (!targetManifest) {
+      if (isStoreProtectedPack(lock)) {
+        // C2 + C4: Never trust a client-supplied redacted manifest for store_protected packs.
+        // Prefer server-side cached unredacted manifest from planBotPackUpdate, or re-fetch via cloud pull.
+        const cached = targetManifest?.version
+          ? getCachedPendingUpdateManifest(packInstanceId, targetManifest.version)
+          : null;
+        if (cached) {
+          targetManifest = cached;
+        } else if (!targetManifest || targetManifest.bots.every((m) => !m.instructions.trim())) {
+          const slug = body.cloudSlug?.trim() || lock.slug;
+          const pulled = await ctx.cp.gateway.fetchCloudBotStorePullPayload(slug);
+          targetManifest = cloudListingToManifestV2(pulled.listing);
+        }
+      } else if (!targetManifest) {
         const slug = body.cloudSlug?.trim() || lock.slug;
         const detail = await ctx.cp.gateway.getCloudBotStoreListing(slug);
         targetManifest = cloudListingToManifestV2(detail.listing);
@@ -828,7 +890,13 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           });
         }
       }
-      return jsonResponse(result, 200);
+      return jsonResponse(
+        {
+          ...result,
+          updatedBots: result.updatedBots.map((b) => sanitizeBotForClient(ctx.cp, b)),
+        },
+        200,
+      );
     },
   ),
 
@@ -872,7 +940,7 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
     return jsonResponse({ result }, 200);
   }),
 
-  // B4: Sanitizer preview, .botpack export/import, and Pack v2 cloud publish
+  // B4 + C2: Sanitizer preview, .botpack export/import, and Pack v2 cloud publish (with store_protected 403 guards)
   defineBotvisRoute(
     "packs.export.preview",
     "POST",
@@ -882,6 +950,7 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       if (!Array.isArray(body.botIds) || body.botIds.length === 0) {
         throw new ValidationError("Field 'botIds' must be a non-empty array");
       }
+      assertBotsExportable(ctx.cp, body.botIds);
       const preview = buildSanitizedBotPack(ctx.cp, {
         ...(body as BotPackSanitizePreviewInput),
         botIds: body.botIds,
@@ -894,12 +963,19 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
     const body = ctx.readBody<
       Partial<BotPackSanitizePreviewInput> & { manifest?: BotPackManifestV2 }
     >();
+    if (Array.isArray(body.botIds) && body.botIds.length > 0) {
+      assertBotsExportable(ctx.cp, body.botIds);
+    }
+    if (body.manifest) {
+      assertManifestExportable(body.manifest);
+    }
     const manifest =
       body.manifest ??
       buildSanitizedBotPack(ctx.cp, {
         ...(body as BotPackSanitizePreviewInput),
         botIds: body.botIds ?? [],
       }).manifest;
+    assertManifestExportable(manifest);
     const bundle = serializeBotPackBundle(manifest);
     return jsonResponse({ bundle, filename: `${manifest.slug}-v${manifest.version}.botpack` }, 200);
   }),
@@ -920,12 +996,19 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
     const body = ctx.readBody<
       Partial<BotPackSanitizePreviewInput> & { manifest?: BotPackManifestV2 }
     >();
+    if (Array.isArray(body.botIds) && body.botIds.length > 0) {
+      assertBotsExportable(ctx.cp, body.botIds);
+    }
+    if (body.manifest) {
+      assertManifestExportable(body.manifest);
+    }
     const manifest =
       body.manifest ??
       buildSanitizedBotPack(ctx.cp, {
         ...(body as BotPackSanitizePreviewInput),
         botIds: body.botIds ?? [],
       }).manifest;
+    assertManifestExportable(manifest);
     const published = await ctx.cp.gateway.publishBotPackToCloudStore(manifest);
     return jsonResponse(published, 201);
   }),

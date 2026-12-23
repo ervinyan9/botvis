@@ -78,6 +78,7 @@ import {
 import { dispatchBotvisBotTask, dispatchBotvisProjectTask } from "./mcpTools.ts";
 import { BotvisControlPlaneService } from "./runtime.ts";
 import { resolveBotvisThreadTarget } from "./turnContext.ts";
+import { sanitizeBotForClient } from "./botPackProtection.ts";
 
 const VALID_BATCH_ACTIONS = new Set<string>([
   "mark_read",
@@ -1945,7 +1946,7 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
 
         const context = {
           mode,
-          bot,
+          bot: bot ? sanitizeBotForClient(cp, bot) : null,
           project,
           conversationId,
           tasks,

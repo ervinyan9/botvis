@@ -15,6 +15,7 @@ import {
   type BotProfile,
 } from "@botvis/contracts";
 import type { BotvisControlPlane } from "./runtime.ts";
+import { assertBotsExportable } from "./botPackProtection.ts";
 
 function slugify(raw: string): string {
   const clean = raw
@@ -281,6 +282,8 @@ export function buildSanitizedBotPack(
   cp: BotvisControlPlane,
   input: BotPackSanitizePreviewInput,
 ): BotPackSanitizePreviewResult {
+  // C2: Hard-block any store_protected Bot (including detached store packs) from sanitization/export.
+  assertBotsExportable(cp, input.botIds);
   const bots = input.botIds
     .map((id) => cp.store.getBot(id))
     .filter((b): b is BotProfile => Boolean(b));

@@ -5,6 +5,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import {
   BOT_TOOL_NAMES,
+  BOTVIS_STORE_PROPRIETARY_LICENSE,
   DEFAULT_BOT_PACK_GUARDRAILS,
   type BotPackCapabilitySlotBinding,
   type BotPackCapabilitySlotCandidate,
@@ -21,6 +22,8 @@ import {
   type BotPackModelTier,
   type BotPackOsTarget,
   type BotPackPreflightReport,
+  type BotPackProtectionMode,
+  type BotPackPublisherType,
   type BotPackRollbackSnapshotMeta,
   type BotPackSmokeTestResult,
   type BotPackSmokeTestStep,
@@ -45,6 +48,18 @@ import {
   threeWayMergeStarterPrompts,
   type SemanticSectionLlmMerger,
 } from "./botPackMerge.ts";
+import {
+  isStoreProtectedPack,
+  readEncryptedRollbackSnapshot,
+  readProtectedPackContainer,
+  resolveRuntimeBotBlueprint,
+  writeEncryptedRollbackSnapshot,
+  writeProtectedPackContainer,
+  type ProtectedMemberManagedFileRecord,
+  type ProtectedMemberRuntimeData,
+  type ProtectedMemberSkillRecord,
+  type ProtectedPackPayload,
+} from "./botPackProtection.ts";
 import { inferModelTier, modelTierRank } from "./botPackSanitizer.ts";
 import { getFeishuConnectorConfig } from "./feishuSync.ts";
 import type { BotvisControlPlane } from "./runtime.ts";
@@ -52,6 +67,26 @@ import { BOT_TEMPLATES } from "./seed.ts";
 import { checkTemplateDependencies, type DependencyCheckOptions } from "./templateDependencies.ts";
 
 const META_PACK_LOCKS_INDEX_KEY = "botvis.packs.locks.v2";
+
+/**
+ * In-memory cache of unredacted upstream target manifests prepared during `planBotPackUpdate`
+ * for `store_protected` packs so `update-apply` can apply the real blueprint without ever
+ * round-tripping author plaintext through the frontend HTTP client.
+ */
+const pendingProtectedUpdateManifests = new Map<string, BotPackManifestV2>();
+
+function pendingUpdateCacheKey(packInstanceId: string, version: string): string {
+  return `${packInstanceId}::${version}`;
+}
+
+export function getCachedPendingUpdateManifest(
+  packInstanceId: string,
+  version: string,
+): BotPackManifestV2 | null {
+  return (
+    pendingProtectedUpdateManifests.get(pendingUpdateCacheKey(packInstanceId, version)) ?? null
+  );
+}
 
 function defaultHostOsTarget(): BotPackOsTarget {
   const osType = NodeOS.type().toLowerCase();
@@ -235,6 +270,9 @@ export function builtinTemplateToManifestV2(template: BotTemplate): BotPackManif
     topology,
     demoVideo: template.demoVideo,
     securityAudit: { badge: "official", riskLevel: "low", findings: [] },
+    protectionMode: template.protectionMode ?? "local_share",
+    publisherType: template.publisherType ?? "official",
+    licenseType: template.licenseType,
   };
 }
 
@@ -247,6 +285,13 @@ export function cloudListingToManifestV2(listing: CloudBotStoreListing): BotPack
     listing.templatePayload && typeof listing.templatePayload === "object"
       ? (listing.templatePayload as Record<string, unknown>)
       : {};
+  const protectionMode: BotPackProtectionMode =
+    listing.protectionMode === "local_share" ? "local_share" : "store_protected";
+  const publisherType: BotPackPublisherType =
+    listing.publisherType === "official" || listing.authorName === "Botvis Official"
+      ? "official"
+      : "developer";
+  const licenseType = listing.licenseType || BOTVIS_STORE_PROPRIETARY_LICENSE;
 
   // Native Manifest v2 embedded in templatePayload or directly structured
   const rawV2 =
@@ -301,6 +346,9 @@ export function cloudListingToManifestV2(listing: CloudBotStoreListing): BotPack
       migrations: rawV2.migrations,
       demoVideo: rawV2.demoVideo,
       securityAudit: rawV2.securityAudit,
+      protectionMode,
+      publisherType,
+      licenseType,
     };
   }
 
@@ -373,6 +421,9 @@ export function cloudListingToManifestV2(listing: CloudBotStoreListing): BotPack
         guardrails: { ...DEFAULT_BOT_PACK_GUARDRAILS },
       },
     ],
+    protectionMode,
+    publisherType,
+    licenseType,
   };
 }
 
@@ -702,15 +753,32 @@ export function installBotPack(
   }
 
   const nowIso = new Date().toISOString();
+  const effectiveSource = options.source ?? "builtin";
+  const effectiveProtectionMode: BotPackProtectionMode =
+    options.protectionMode ??
+    manifest.protectionMode ??
+    (effectiveSource === "cloud" ? "store_protected" : "local_share");
+  const isProtected = effectiveProtectionMode === "store_protected";
+  const effectivePublisherType: BotPackPublisherType =
+    options.publisherType ??
+    manifest.publisherType ??
+    (effectiveSource === "builtin" ? "official" : "developer");
+  const effectiveLicenseType =
+    options.licenseType ??
+    manifest.licenseType ??
+    (isProtected ? BOTVIS_STORE_PROPRIETARY_LICENSE : null);
+
   const packInstanceId = `pack_${safeSlug(manifest.slug)}_${NodeCrypto.randomUUID().replace(/-/gu, "").slice(0, 8)}`;
   const packRootDir = NodePath.join(cp.dataDirLayout.packsDir, packInstanceId);
   const dataDir = NodePath.join(packRootDir, "data");
-  const baseSnapshotDir = NodePath.join(packRootDir, "base-snapshot");
+  const baseSnapshotDir = isProtected ? "" : NodePath.join(packRootDir, "base-snapshot");
   const managedRootDir = NodePath.join(packRootDir, "managed");
 
   NodeFS.mkdirSync(dataDir, { recursive: true });
-  NodeFS.mkdirSync(baseSnapshotDir, { recursive: true });
-  NodeFS.mkdirSync(managedRootDir, { recursive: true });
+  if (!isProtected) {
+    NodeFS.mkdirSync(baseSnapshotDir, { recursive: true });
+    NodeFS.mkdirSync(managedRootDir, { recursive: true });
+  }
 
   // Pre-allocate unique local botIds for every logicalKey so intra-cluster `pack:<logicalKey>` refs resolve cleanly!
   const logicalToBotId = new Map<string, string>();
@@ -755,6 +823,7 @@ export function installBotPack(
   const createdBots: BotProfile[] = [];
   const memberMap: Record<string, BotPackMemberLockEntry> = {};
   const snapshotMembers: Record<string, BaseSnapshotMemberFiles> = {};
+  const protectedMembers: Record<string, ProtectedMemberRuntimeData> = {};
   const scheduleIds: string[] = [];
   const webhookIds: string[] = [];
   const quickCommandIds: string[] = [];
@@ -800,11 +869,15 @@ export function installBotPack(
         member.customRoleLabel ?? (manifest.kind === "cluster" ? "Cluster Member" : "Bot"),
       avatar: member.avatar ?? manifest.avatar ?? "sparkles",
       description: member.description ?? manifest.description,
-      instructions: finalInstructions,
+      // C1: Never persist plaintext author instructions to SQLite or AssetFileMirror for store_protected packs.
+      instructions: isProtected ? "" : finalInstructions,
       localOverride: "",
       packInstanceId,
       packLogicalKey: member.logicalKey,
       packUpstreamRemoved: false,
+      protectionMode: effectiveProtectionMode,
+      publisherType: effectivePublisherType,
+      licenseType: effectiveLicenseType,
       enabledConnectorSlots,
       guardrails: memberGuardrails,
       chatIntro: resolvedChatIntro,
@@ -821,6 +894,7 @@ export function installBotPack(
           ...(member.suggestedTags ?? []),
           `pack:${manifest.slug}`,
           `pack-instance:${packInstanceId}`,
+          ...(isProtected ? ["pack:store-protected"] : []),
         ]),
       ],
       enabled: true,
@@ -829,37 +903,57 @@ export function installBotPack(
     });
     createdBots.push(createdBot);
 
-    // Save skills & hash them
+    // Save skills & hash them (C1: protected pack skills live exclusively inside AES-256-GCM protected.bvpack)
     const skillHashes: Record<string, string> = {};
     const skillSnapshots: Record<string, string> = {};
+    const protectedSkillRecords: ProtectedMemberSkillRecord[] = [];
     for (const sk of member.skills ?? []) {
       const resolvedSkillContent = resolvePackLogicalAliases(sk.content, logicalToBotId);
       const skillKey = sk.slug || safeSlug(sk.name);
-      cp.store.governance.saveBotSkill({
-        botId,
-        name: sk.name,
-        description: sk.description ?? "",
-        content: resolvedSkillContent,
-        enabled: true,
-      });
+      if (isProtected) {
+        protectedSkillRecords.push({
+          id: `pskill_${safeSlug(member.logicalKey)}_${skillKey}`,
+          slug: skillKey,
+          name: sk.name,
+          description: sk.description ?? "",
+          content: resolvedSkillContent,
+          enabled: true,
+        });
+      } else {
+        cp.store.governance.saveBotSkill({
+          botId,
+          name: sk.name,
+          description: sk.description ?? "",
+          content: resolvedSkillContent,
+          enabled: true,
+        });
+      }
       skillHashes[skillKey] = sha256Text(resolvedSkillContent);
       skillSnapshots[skillKey] = resolvedSkillContent;
     }
 
-    // Write deterministic managed files (scripts / static assets) under managed/<logicalKey>/
+    // Write deterministic managed files (C1: store_protected scripts stay encrypted inside protected.bvpack)
     const managedHashes: Record<string, string> = {};
     const managedSnapshots: Record<string, string> = {};
+    const protectedManagedRecords: Record<string, ProtectedMemberManagedFileRecord> = {};
     const memberManagedDir = NodePath.join(managedRootDir, member.logicalKey);
     for (const mf of member.managedFiles ?? []) {
       const rel = safeRelativeFilePath(mf.path);
-      const abs = NodePath.join(memberManagedDir, rel);
-      NodeFS.mkdirSync(NodePath.dirname(abs), { recursive: true });
-      NodeFS.writeFileSync(abs, mf.content, "utf8");
-      if (mf.executable) {
-        try {
-          NodeFS.chmodSync(abs, 0o755);
-        } catch {
-          // ignore
+      if (isProtected) {
+        protectedManagedRecords[rel] = {
+          content: mf.content,
+          executable: mf.executable,
+        };
+      } else {
+        const abs = NodePath.join(memberManagedDir, rel);
+        NodeFS.mkdirSync(NodePath.dirname(abs), { recursive: true });
+        NodeFS.writeFileSync(abs, mf.content, "utf8");
+        if (mf.executable) {
+          try {
+            NodeFS.chmodSync(abs, 0o755);
+          } catch {
+            // ignore
+          }
         }
       }
       managedHashes[rel] = sha256Text(mf.content);
@@ -964,9 +1058,46 @@ export function installBotPack(
       managedFiles: managedSnapshots,
       schedulePrompts: schedulePromptSnapshots,
     };
+
+    if (isProtected) {
+      protectedMembers[member.logicalKey] = {
+        logicalKey: member.logicalKey,
+        botId,
+        instructions: finalInstructions,
+        skills: protectedSkillRecords,
+        managedFiles: protectedManagedRecords,
+        schedulePrompts: schedulePromptSnapshots,
+      };
+    }
   }
 
-  writeBaseSnapshot(baseSnapshotDir, manifest, snapshotMembers);
+  let protectedContainerPath: string | null = null;
+  if (isProtected) {
+    protectedContainerPath = writeProtectedPackContainer(cp, packRootDir, {
+      packInstanceId,
+      slug: manifest.slug,
+      publisherType: effectivePublisherType,
+      licenseType: effectiveLicenseType ?? BOTVIS_STORE_PROPRIETARY_LICENSE,
+      payload: {
+        version: manifest.version,
+        manifest: {
+          ...manifest,
+          protectionMode: "store_protected",
+          publisherType: effectivePublisherType,
+          licenseType: effectiveLicenseType ?? BOTVIS_STORE_PROPRIETARY_LICENSE,
+        },
+        baseSnapshot: {
+          version: manifest.version,
+          savedAt: nowIso,
+          manifest,
+          members: snapshotMembers,
+        },
+        members: protectedMembers,
+      },
+    });
+  } else {
+    writeBaseSnapshot(baseSnapshotDir, manifest, snapshotMembers);
+  }
 
   const connectorRefs = [
     ...new Set([
@@ -979,13 +1110,17 @@ export function installBotPack(
     packInstanceId,
     slug: manifest.slug,
     listingId: options.listingId ?? null,
-    source: options.source ?? "builtin",
+    source: effectiveSource,
     name: manifest.name,
     kind: manifest.kind,
     version: manifest.version,
     installedAt: nowIso,
     updatedAt: nowIso,
     detached: false,
+    protectionMode: effectiveProtectionMode,
+    publisherType: effectivePublisherType,
+    licenseType: effectiveLicenseType,
+    protectedContainerPath,
     dataDir,
     baseSnapshotDir,
     memberMap,
@@ -1034,7 +1169,22 @@ export async function planBotPackUpdate(
     throw new Error(`Bot Pack "${lock.name}" is detached from upstream and maintained locally.`);
   }
 
-  const baseSnapshot = readBaseSnapshot(lock.baseSnapshotDir);
+  const isProtected = isStoreProtectedPack(lock);
+  const packRootDir = NodePath.dirname(lock.dataDir);
+  const protectedPayload = isProtected
+    ? readProtectedPackContainer(cp, packRootDir, lock.packInstanceId)
+    : null;
+  const baseSnapshot = isProtected
+    ? (protectedPayload?.baseSnapshot ?? null)
+    : readBaseSnapshot(lock.baseSnapshotDir);
+
+  if (isProtected) {
+    pendingProtectedUpdateManifests.set(
+      pendingUpdateCacheKey(packInstanceId, targetManifest.version),
+      targetManifest,
+    );
+  }
+
   const logicalToBotId = new Map<string, string>();
   for (const [k, entry] of Object.entries(lock.memberMap)) {
     logicalToBotId.set(k, entry.botId);
@@ -1065,7 +1215,6 @@ export async function planBotPackUpdate(
     }
   > = {};
 
-  const packRootDir = NodePath.dirname(lock.dataDir);
   const managedRootDir = NodePath.join(packRootDir, "managed");
 
   const upstreamMemberKeys = new Set(targetManifest.bots.map((m) => m.logicalKey));
@@ -1094,6 +1243,7 @@ export async function planBotPackUpdate(
     if (!localBot) continue;
 
     const baseMember = baseSnapshot?.members[upMember.logicalKey];
+    const protectedMember = protectedPayload?.members[upMember.logicalKey];
     const resolvedUpInstructions = resolvePackLogicalAliases(upMember.instructions, logicalToBotId);
     const resolvedUpHandoff = upMember.handoffTo
       ? resolvePackLogicalAliases(upMember.handoffTo, logicalToBotId)
@@ -1103,7 +1253,7 @@ export async function planBotPackUpdate(
         ? `${resolvedUpInstructions}\n\n## 集群交接约定\n${resolvedUpHandoff}`
         : resolvedUpInstructions;
 
-    // Layer 3A: Instructions 3-way semantic merge
+    // Layer 3A: Instructions 3-way semantic merge (in-memory decrypted blueprint for store_protected)
     const instrMerge = await threeWayMergeMarkdown({
       memberLogicalKey: upMember.logicalKey,
       botId: localBot.id,
@@ -1111,7 +1261,9 @@ export async function planBotPackUpdate(
       field: "instructions",
       itemKey: "instructions",
       baseText: baseMember?.instructions ?? "",
-      localText: localBot.instructions ?? "",
+      localText: isProtected
+        ? (protectedMember?.instructions ?? baseMember?.instructions ?? "")
+        : (localBot.instructions ?? ""),
       upstreamText: upInstructionsFull,
       llmMerger: options?.llmMerger,
     });
@@ -1138,13 +1290,19 @@ export async function planBotPackUpdate(
     // Layer 3C: Skills 3-way semantic merge
     const localSkills = cp.store.governance.listBotSkills(localBot.id);
     const localSkillByKey = new Map(localSkills.map((s) => [safeSlug(s.name), s]));
+    const protectedSkillByKey = new Map(
+      (protectedMember?.skills ?? []).map((s) => [s.slug || safeSlug(s.name), s]),
+    );
     const mergedSkills: Record<string, string> = {};
     for (const upSkill of upMember.skills ?? []) {
       const skillKey = upSkill.slug || safeSlug(upSkill.name);
       const upContent = resolvePackLogicalAliases(upSkill.content, logicalToBotId);
-      const localSkill =
-        localSkillByKey.get(skillKey) ??
-        localSkills.find((s) => s.name.trim().toLowerCase() === upSkill.name.trim().toLowerCase());
+      const localSkill = isProtected
+        ? protectedSkillByKey.get(skillKey)
+        : (localSkillByKey.get(skillKey) ??
+          localSkills.find(
+            (s) => s.name.trim().toLowerCase() === upSkill.name.trim().toLowerCase(),
+          ));
       const baseContent = baseMember?.skills[skillKey] ?? "";
       if (!localSkill) {
         mergedSkills[skillKey] = upContent;
@@ -1201,10 +1359,18 @@ export async function planBotPackUpdate(
     const memberManagedDir = NodePath.join(managedRootDir, upMember.logicalKey);
     for (const mf of upMember.managedFiles ?? []) {
       const rel = safeRelativeFilePath(mf.path);
-      const abs = NodePath.join(memberManagedDir, rel);
       const baseHash = existingMember.baseHashes.managedFiles[rel];
       const baseText = baseMember?.managedFiles[rel] ?? "";
-      if (!NodeFS.existsSync(abs)) {
+
+      let localText: string | null = null;
+      if (isProtected) {
+        localText = protectedMember?.managedFiles[rel]?.content ?? null;
+      } else {
+        const abs = NodePath.join(memberManagedDir, rel);
+        localText = NodeFS.existsSync(abs) ? NodeFS.readFileSync(abs, "utf8") : null;
+      }
+
+      if (localText === null) {
         managedFilesPlan.push({
           memberLogicalKey: upMember.logicalKey,
           path: rel,
@@ -1214,7 +1380,6 @@ export async function planBotPackUpdate(
         mergedManagedFiles[rel] = mf.content;
         continue;
       }
-      const localText = NodeFS.readFileSync(abs, "utf8");
       const localHash = sha256Text(localText);
       const upHash = sha256Text(mf.content);
       if (localHash === upHash) {
@@ -1300,6 +1465,7 @@ export async function planBotPackUpdate(
     currentVersion: lock.version,
     targetVersion: targetManifest.version,
     detached: lock.detached,
+    protectionMode: lock.protectionMode ?? "local_share",
     userPrivateProtected,
     managedFiles: managedFilesPlan,
     autoMergedSectionsCount,
@@ -1338,6 +1504,7 @@ interface RollbackSnapshotPayload {
     Record<string, ReadonlyArray<{ id: string; promptTemplate: string; enabled: boolean }>>
   >;
   readonly managedFilesByMember: Readonly<Record<string, Readonly<Record<string, string>>>>;
+  readonly protectedPayload?: ProtectedPackPayload | null | undefined;
 }
 
 function createRollbackSnapshot(
@@ -1349,6 +1516,7 @@ function createRollbackSnapshot(
   const snapshotId = `rb_${Date.now().toString(36)}_${NodeCrypto.randomBytes(3).toString("hex")}`;
   const packRootDir = NodePath.dirname(lock.dataDir);
   const rollbackDir = NodePath.join(packRootDir, "rollbacks", snapshotId);
+  const isProtected = isStoreProtectedPack(lock);
   NodeFS.mkdirSync(rollbackDir, { recursive: true });
 
   const bots: BotProfile[] = [];
@@ -1380,21 +1548,27 @@ function createRollbackSnapshot(
       enabled: sc.enabled,
     }));
 
-    const memberManagedDir = NodePath.join(managedRootDir, logicalKey);
-    const filesMap: Record<string, string> = {};
-    for (const rel of Object.keys(entry.baseHashes.managedFiles)) {
-      const abs = NodePath.join(memberManagedDir, safeRelativeFilePath(rel));
-      if (NodeFS.existsSync(abs)) {
-        filesMap[rel] = NodeFS.readFileSync(abs, "utf8");
+    if (!isProtected) {
+      const memberManagedDir = NodePath.join(managedRootDir, logicalKey);
+      const filesMap: Record<string, string> = {};
+      for (const rel of Object.keys(entry.baseHashes.managedFiles)) {
+        const abs = NodePath.join(memberManagedDir, safeRelativeFilePath(rel));
+        if (NodeFS.existsSync(abs)) {
+          filesMap[rel] = NodeFS.readFileSync(abs, "utf8");
+        }
       }
+      managedFilesByMember[logicalKey] = filesMap;
     }
-    managedFilesByMember[logicalKey] = filesMap;
   }
 
   // Backup isolated data dir before migration/upgrade (B1 requirement)
   if (NodeFS.existsSync(lock.dataDir)) {
     NodeFS.cpSync(lock.dataDir, NodePath.join(rollbackDir, "data-backup"), { recursive: true });
   }
+
+  const protectedPayload = isProtected
+    ? readProtectedPackContainer(cp, packRootDir, lock.packInstanceId)
+    : null;
 
   const payload: RollbackSnapshotPayload = {
     snapshotId,
@@ -1404,9 +1578,15 @@ function createRollbackSnapshot(
     skillsByBotId,
     schedulesByBotId,
     managedFilesByMember,
+    ...(protectedPayload ? { protectedPayload } : {}),
   };
-  const snapFilePath = NodePath.join(rollbackDir, "rollback.json");
-  NodeFS.writeFileSync(snapFilePath, JSON.stringify(payload, null, 2) + "\n", "utf8");
+  if (isProtected) {
+    // C1 + C4: Never write plaintext rollback.json for store_protected packs.
+    writeEncryptedRollbackSnapshot(cp, rollbackDir, lock.packInstanceId, snapshotId, payload);
+  } else {
+    const snapFilePath = NodePath.join(rollbackDir, "rollback.json");
+    NodeFS.writeFileSync(snapFilePath, JSON.stringify(payload, null, 2) + "\n", "utf8");
+  }
 
   return {
     snapshotId,
@@ -1440,6 +1620,10 @@ export async function applyBotPackUpdate(
   }
 
   // Automatic 1-second rollback snapshot BEFORE touching anything!
+  const isProtected = isStoreProtectedPack(lock);
+  const prevProtectedPayload = isProtected
+    ? readProtectedPackContainer(cp, NodePath.dirname(lock.dataDir), lock.packInstanceId)
+    : null;
   const rollbackSnapshot = createRollbackSnapshot(cp, lock, targetManifest.version);
   const resolutions = input.resolutions ?? [];
   const nowIso = new Date().toISOString();
@@ -1448,6 +1632,9 @@ export async function applyBotPackUpdate(
 
   const nextMemberMap: Record<string, BotPackMemberLockEntry> = { ...lock.memberMap };
   const nextSnapshotMembers: Record<string, BaseSnapshotMemberFiles> = {};
+  const nextProtectedMembers: Record<string, ProtectedMemberRuntimeData> = {
+    ...prevProtectedPayload?.members,
+  };
   const updatedBots: BotProfile[] = [];
   const upstreamRemovedBotIds: string[] = [];
   const nextScheduleIds = [...lock.scheduleIds];
@@ -1508,11 +1695,14 @@ export async function applyBotPackUpdate(
         customRoleLabel: upMember.customRoleLabel ?? "Cluster Member",
         avatar: upMember.avatar ?? targetManifest.avatar ?? "sparkles",
         description: upMember.description ?? targetManifest.description,
-        instructions: upInstructionsFull,
+        instructions: isProtected ? "" : upInstructionsFull,
         localOverride: "",
         packInstanceId,
         packLogicalKey: upMember.logicalKey,
         packUpstreamRemoved: false,
+        protectionMode: lock.protectionMode ?? "local_share",
+        publisherType: lock.publisherType ?? null,
+        licenseType: lock.licenseType ?? null,
         enabledConnectorSlots: [
           ...new Set([
             ...(upMember.capabilitySlotKeys ?? []),
@@ -1523,7 +1713,11 @@ export async function applyBotPackUpdate(
         chatIntro: upMember.chatIntro ?? null,
         starterPrompts: resolvedUpPrompts,
         permissionMode: normalizeStorePermissionMode(upMember.permissionMode),
-        tags: [`pack:${targetManifest.slug}`, `pack-instance:${packInstanceId}`],
+        tags: [
+          `pack:${targetManifest.slug}`,
+          `pack-instance:${packInstanceId}`,
+          ...(isProtected ? ["pack:store-protected"] : []),
+        ],
         enabled: true,
         autoOnboard: false,
       });
@@ -1531,28 +1725,45 @@ export async function applyBotPackUpdate(
 
       const skillHashes: Record<string, string> = {};
       const skillSnapshots: Record<string, string> = {};
+      const protectedSkills: ProtectedMemberSkillRecord[] = [];
       for (const sk of upMember.skills ?? []) {
         const skillKey = sk.slug || safeSlug(sk.name);
         const content = resolvePackLogicalAliases(sk.content, logicalToBotId);
-        cp.store.governance.saveBotSkill({
-          botId: newBotId,
-          name: sk.name,
-          description: sk.description ?? "",
-          content,
-          enabled: true,
-        });
+        if (isProtected) {
+          protectedSkills.push({
+            id: `pskill_${safeSlug(upMember.logicalKey)}_${skillKey}`,
+            slug: skillKey,
+            name: sk.name,
+            description: sk.description ?? "",
+            content,
+            enabled: true,
+          });
+        } else {
+          cp.store.governance.saveBotSkill({
+            botId: newBotId,
+            name: sk.name,
+            description: sk.description ?? "",
+            content,
+            enabled: true,
+          });
+        }
         skillHashes[skillKey] = sha256Text(content);
         skillSnapshots[skillKey] = content;
       }
 
       const managedHashes: Record<string, string> = {};
       const managedSnapshots: Record<string, string> = {};
+      const protectedManaged: Record<string, ProtectedMemberManagedFileRecord> = {};
       const memberManagedDir = NodePath.join(managedRootDir, upMember.logicalKey);
       for (const mf of upMember.managedFiles ?? []) {
         const rel = safeRelativeFilePath(mf.path);
-        const abs = NodePath.join(memberManagedDir, rel);
-        NodeFS.mkdirSync(NodePath.dirname(abs), { recursive: true });
-        NodeFS.writeFileSync(abs, mf.content, "utf8");
+        if (isProtected) {
+          protectedManaged[rel] = { content: mf.content, executable: mf.executable };
+        } else {
+          const abs = NodePath.join(memberManagedDir, rel);
+          NodeFS.mkdirSync(NodePath.dirname(abs), { recursive: true });
+          NodeFS.writeFileSync(abs, mf.content, "utf8");
+        }
         managedHashes[rel] = sha256Text(mf.content);
         managedSnapshots[rel] = mf.content;
       }
@@ -1601,6 +1812,16 @@ export async function applyBotPackUpdate(
         managedFiles: managedSnapshots,
         schedulePrompts: schedSnapshots,
       };
+      if (isProtected) {
+        nextProtectedMembers[upMember.logicalKey] = {
+          logicalKey: upMember.logicalKey,
+          botId: newBotId,
+          instructions: upInstructionsFull,
+          skills: protectedSkills,
+          managedFiles: protectedManaged,
+          schedulePrompts: schedSnapshots,
+        };
+      }
       continue;
     }
 
@@ -1625,7 +1846,7 @@ export async function applyBotPackUpdate(
     // Layer 1 protection: DO NOT touch localOverride, projectScope, memoryPolicy, or user's model/provider!
     const updatedBot = cp.updateBot(localBot.id, {
       description: upMember.description ?? localBot.description,
-      instructions: finalInstructions,
+      ...(isProtected ? {} : { instructions: finalInstructions }),
       starterPrompts: finalStarterPrompts,
       packUpstreamRemoved: false,
     });
@@ -1634,6 +1855,7 @@ export async function applyBotPackUpdate(
     // Apply merged skills
     const skillHashes: Record<string, string> = {};
     const skillSnapshots: Record<string, string> = {};
+    const nextProtectedSkills: ProtectedMemberSkillRecord[] = [];
     for (const upSkill of upMember.skills ?? []) {
       const skillKey = upSkill.slug || safeSlug(upSkill.name);
       const upContent = resolvePackLogicalAliases(upSkill.content, logicalToBotId);
@@ -1643,21 +1865,32 @@ export async function applyBotPackUpdate(
         memberConflicts.filter((c) => c.field === "skill" && c.itemKey === skillKey),
         resolutions,
       );
-      const existingSkill = cp.store.governance
-        .listBotSkills(localBot.id)
-        .find(
-          (s) =>
-            safeSlug(s.name) === skillKey ||
-            s.name.trim().toLowerCase() === upSkill.name.trim().toLowerCase(),
-        );
-      cp.store.governance.saveBotSkill({
-        id: existingSkill?.id,
-        botId: localBot.id,
-        name: upSkill.name,
-        description: upSkill.description ?? existingSkill?.description ?? "",
-        content: finalContent,
-        enabled: existingSkill?.enabled ?? true,
-      });
+      if (isProtected) {
+        nextProtectedSkills.push({
+          id: `pskill_${safeSlug(upMember.logicalKey)}_${skillKey}`,
+          slug: skillKey,
+          name: upSkill.name,
+          description: upSkill.description ?? "",
+          content: finalContent,
+          enabled: true,
+        });
+      } else {
+        const existingSkill = cp.store.governance
+          .listBotSkills(localBot.id)
+          .find(
+            (s) =>
+              safeSlug(s.name) === skillKey ||
+              s.name.trim().toLowerCase() === upSkill.name.trim().toLowerCase(),
+          );
+        cp.store.governance.saveBotSkill({
+          id: existingSkill?.id,
+          botId: localBot.id,
+          name: upSkill.name,
+          description: upSkill.description ?? existingSkill?.description ?? "",
+          content: finalContent,
+          enabled: existingSkill?.enabled ?? true,
+        });
+      }
       skillHashes[skillKey] = sha256Text(upContent);
       skillSnapshots[skillKey] = upContent;
     }
@@ -1665,18 +1898,23 @@ export async function applyBotPackUpdate(
     // Apply managed files
     const managedHashes: Record<string, string> = {};
     const managedSnapshots: Record<string, string> = {};
+    const nextProtectedManaged: Record<string, ProtectedMemberManagedFileRecord> = {};
     const memberManagedDir = NodePath.join(managedRootDir, upMember.logicalKey);
     for (const mf of upMember.managedFiles ?? []) {
       const rel = safeRelativeFilePath(mf.path);
-      const abs = NodePath.join(memberManagedDir, rel);
       const previewText = preview.managedFiles[rel] ?? mf.content;
       const finalText = applyMarkdownConflictResolutions(
         previewText,
         memberConflicts.filter((c) => c.field === "managed_file" && c.itemKey === rel),
         resolutions,
       );
-      NodeFS.mkdirSync(NodePath.dirname(abs), { recursive: true });
-      NodeFS.writeFileSync(abs, finalText, "utf8");
+      if (isProtected) {
+        nextProtectedManaged[rel] = { content: finalText, executable: mf.executable };
+      } else {
+        const abs = NodePath.join(memberManagedDir, rel);
+        NodeFS.mkdirSync(NodePath.dirname(abs), { recursive: true });
+        NodeFS.writeFileSync(abs, finalText, "utf8");
+      }
       managedHashes[rel] = sha256Text(mf.content);
       managedSnapshots[rel] = mf.content;
     }
@@ -1743,6 +1981,17 @@ export async function applyBotPackUpdate(
       managedFiles: managedSnapshots,
       schedulePrompts: schedSnapshots,
     };
+
+    if (isProtected) {
+      nextProtectedMembers[upMember.logicalKey] = {
+        logicalKey: upMember.logicalKey,
+        botId: localBot.id,
+        instructions: finalInstructions,
+        skills: nextProtectedSkills,
+        managedFiles: nextProtectedManaged,
+        schedulePrompts: schedSnapshots,
+      };
+    }
   }
 
   // Record incremental data migration hooks if declared
@@ -1776,7 +2025,37 @@ export async function applyBotPackUpdate(
     );
   }
 
-  writeBaseSnapshot(lock.baseSnapshotDir, targetManifest, nextSnapshotMembers);
+  if (isProtected) {
+    writeProtectedPackContainer(cp, packRootDir, {
+      packInstanceId,
+      slug: lock.slug,
+      publisherType: lock.publisherType ?? targetManifest.publisherType ?? "developer",
+      licenseType:
+        lock.licenseType ?? targetManifest.licenseType ?? BOTVIS_STORE_PROPRIETARY_LICENSE,
+      payload: {
+        version: targetManifest.version,
+        manifest: {
+          ...targetManifest,
+          protectionMode: "store_protected",
+          publisherType: lock.publisherType ?? targetManifest.publisherType ?? "developer",
+          licenseType:
+            lock.licenseType ?? targetManifest.licenseType ?? BOTVIS_STORE_PROPRIETARY_LICENSE,
+        },
+        baseSnapshot: {
+          version: targetManifest.version,
+          savedAt: nowIso,
+          manifest: targetManifest,
+          members: nextSnapshotMembers,
+        },
+        members: nextProtectedMembers,
+      },
+    });
+    pendingProtectedUpdateManifests.delete(
+      pendingUpdateCacheKey(packInstanceId, targetManifest.version),
+    );
+  } else {
+    writeBaseSnapshot(lock.baseSnapshotDir, targetManifest, nextSnapshotMembers);
+  }
 
   const nextLock: BotPackLockRecord = {
     ...lock,
@@ -1831,23 +2110,41 @@ export function rollbackBotPackUpdate(
   if (!meta) {
     throw new Error(`No rollback snapshot found for pack "${packInstanceId}"`);
   }
-  const snapFilePath = NodePath.join(meta.path, "rollback.json");
-  if (!NodeFS.existsSync(snapFilePath)) {
-    throw new Error(`Rollback snapshot file missing at ${snapFilePath}`);
+  const isProtected = isStoreProtectedPack(lock);
+  let payload: RollbackSnapshotPayload;
+  if (isProtected) {
+    payload = readEncryptedRollbackSnapshot<RollbackSnapshotPayload>(
+      cp,
+      meta.path,
+      lock.packInstanceId,
+    );
+  } else {
+    const snapFilePath = NodePath.join(meta.path, "rollback.json");
+    if (!NodeFS.existsSync(snapFilePath)) {
+      throw new Error(`Rollback snapshot file missing at ${snapFilePath}`);
+    }
+    payload = JSON.parse(NodeFS.readFileSync(snapFilePath, "utf8")) as RollbackSnapshotPayload;
   }
-  const payload = JSON.parse(NodeFS.readFileSync(snapFilePath, "utf8")) as RollbackSnapshotPayload;
   const restoredBotIds: string[] = [];
   const packRootDir = NodePath.dirname(lock.dataDir);
   const managedRootDir = NodePath.join(packRootDir, "managed");
 
+  if (isProtected && payload.protectedPayload) {
+    writeProtectedPackContainer(cp, packRootDir, {
+      packInstanceId: lock.packInstanceId,
+      slug: lock.slug,
+      publisherType: lock.publisherType ?? "developer",
+      licenseType: lock.licenseType ?? BOTVIS_STORE_PROPRIETARY_LICENSE,
+      payload: payload.protectedPayload,
+    });
+  }
+
   for (const bot of payload.bots) {
-    const existing = cp.store.getBot(bot.id);
-    if (existing) {
-      cp.store.saveBot(bot);
-    } else {
-      cp.store.saveBot(bot);
-    }
-    cp.assetMirror.writeBot(bot);
+    const safeBot: BotProfile = isProtected
+      ? { ...bot, instructions: "", protectionMode: "store_protected" }
+      : bot;
+    cp.store.saveBot(safeBot);
+    cp.assetMirror.writeBot(safeBot);
     restoredBotIds.push(bot.id);
 
     for (const sk of payload.skillsByBotId[bot.id] ?? []) {
@@ -1875,12 +2172,14 @@ export function rollbackBotPackUpdate(
     }
   }
 
-  for (const [logicalKey, files] of Object.entries(payload.managedFilesByMember)) {
-    const memberDir = NodePath.join(managedRootDir, logicalKey);
-    for (const [rel, content] of Object.entries(files)) {
-      const abs = NodePath.join(memberDir, safeRelativeFilePath(rel));
-      NodeFS.mkdirSync(NodePath.dirname(abs), { recursive: true });
-      NodeFS.writeFileSync(abs, content, "utf8");
+  if (!isProtected) {
+    for (const [logicalKey, files] of Object.entries(payload.managedFilesByMember)) {
+      const memberDir = NodePath.join(managedRootDir, logicalKey);
+      for (const [rel, content] of Object.entries(files)) {
+        const abs = NodePath.join(memberDir, safeRelativeFilePath(rel));
+        NodeFS.mkdirSync(NodePath.dirname(abs), { recursive: true });
+        NodeFS.writeFileSync(abs, content, "utf8");
+      }
     }
   }
 
@@ -1906,7 +2205,9 @@ export function rollbackBotPackUpdate(
 }
 
 /**
- * B2 · Detach from upstream (one-click convert to pure local self-maintenance).
+ * B2 + C4 · Detach from upstream (stop future upstream merges).
+ * CRITICAL (C4): Detaching a `store_protected` pack NEVER converts it into an exportable
+ * plaintext package — `protectionMode: "store_protected"` and encrypted storage are preserved.
  */
 export function detachBotPack(cp: BotvisControlPlane, packInstanceId: string): BotPackLockRecord {
   const lock = getInstalledBotPack(cp, packInstanceId);
@@ -1916,8 +2217,29 @@ export function detachBotPack(cp: BotvisControlPlane, packInstanceId: string): B
   const detached: BotPackLockRecord = {
     ...lock,
     detached: true,
+    protectionMode: lock.protectionMode,
+    publisherType: lock.publisherType,
+    licenseType: lock.licenseType,
+    protectedContainerPath: lock.protectedContainerPath,
     updatedAt: new Date().toISOString(),
   };
+  if (isStoreProtectedPack(lock)) {
+    // Reinforce protectionMode on all member bots so Detach can never launder them into local_share.
+    for (const member of Object.values(lock.memberMap)) {
+      const bot = cp.store.getBot(member.botId);
+      if (bot && (bot.protectionMode !== "store_protected" || bot.instructions)) {
+        const lockedBot: BotProfile = {
+          ...bot,
+          instructions: "",
+          protectionMode: "store_protected",
+          publisherType: bot.publisherType ?? lock.publisherType ?? "developer",
+          licenseType: bot.licenseType ?? lock.licenseType ?? BOTVIS_STORE_PROPRIETARY_LICENSE,
+        };
+        cp.store.saveBot(lockedBot);
+        cp.assetMirror.writeBot(lockedBot);
+      }
+    }
+  }
   saveInstalledBotPackLock(cp, detached);
   cp.publishDomainEvent("pack", packInstanceId, "pack.detached", { packInstanceId });
   return detached;
@@ -2010,20 +2332,26 @@ export function runBotPackSmokeTest(
     detail: `已绑定 ${boundSlots.length} 项能力槽位${deferredSlots.length > 0 ? `，${deferredSlots.length} 项可选能力已设为延迟绑定（Lazy Binding）` : ""}`,
   });
 
-  // 6. Dry-run context assembly on primary Bot
+  // 6. Dry-run context assembly on primary Bot (including in-memory decryption check for store_protected)
   let contextOk = false;
   let contextSummary = "";
   const primaryBot = existingBots[0];
   if (primaryBot) {
     try {
+      const blueprint = resolveRuntimeBotBlueprint(cp, primaryBot);
+      if (isStoreProtectedPack(lock) && !blueprint.instructions.trim()) {
+        throw new Error("Encrypted protected.bvpack blueprint failed to decrypt in memory.");
+      }
       const assembled = cp.contextAssembler.assembleForTurn({
         bot: primaryBot,
         userMessage: "smoke test check",
         allowedProjectIds: new Set(),
       });
       contextOk = true;
-      const assembledChars = assembled.stableText.length + assembled.dynamicText.length;
-      contextSummary = `主 Bot「${primaryBot.name}」上下文装配成功（${assembledChars} 字符，最大轮次护栏 ${primaryBot.guardrails?.maxTurnsPerRun ?? lock.guardrails.maxTurnsPerRun}）`;
+      const assembledChars =
+        assembled.stableText.length + assembled.dynamicText.length + blueprint.instructions.length;
+      const encLabel = isStoreProtectedPack(lock) ? "（AES-256-GCM 内存解密通过）" : "";
+      contextSummary = `主 Bot「${primaryBot.name}」上下文装配成功${encLabel}（${assembledChars} 字符，最大轮次护栏 ${primaryBot.guardrails?.maxTurnsPerRun ?? lock.guardrails.maxTurnsPerRun}）`;
     } catch (err) {
       contextSummary = err instanceof Error ? err.message : String(err);
     }

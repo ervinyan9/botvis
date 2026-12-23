@@ -8,10 +8,14 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import {
   BOTVIS_CAPABILITY_CODES,
+  BOTVIS_STORE_PROPRIETARY_LICENSE,
   BOT_TOOL_NAMES,
+  DEVELOPER_ROLE_REQUIRED_CODE,
   type BotAssetKind,
   type BotAssetRecord,
   type BotPackManifestV2,
+  type BotPackProtectionMode,
+  type BotPackPublisherType,
   type BotProfile,
   type BotvisAccountState,
   type BotvisAccountUser,
@@ -33,8 +37,11 @@ import {
   type BotvisCapabilityPricingTier,
   type BotvisCapabilitySlotConfig,
   type BotvisCreditLot,
+  type BotvisDeveloperApplicationStatus,
+  type BotvisDeveloperApplicationSummary,
   type BotvisOAuthStartResponse,
   type BotvisOnboardingState,
+  type BotvisUserRole,
   type BotvisWalletNextExpiring,
   type BotvisWalletSnapshot,
   type BotvisWechatQrPollResponse,
@@ -43,6 +50,7 @@ import {
   type CloudBotStoreListing,
   type CloudBotStorePublishInput,
   type CloudBotStorePullResult,
+  type CloudBotStoreReviewStatus,
   type CloudBotStoreUpdateInput,
   type CloudBotStoreVersion,
   type LocalBotStoreLink,
@@ -54,6 +62,12 @@ import {
   installBotPack,
   listInstalledBotPacks,
 } from "./botPackEngine.ts";
+import {
+  assertBotsExportable,
+  assertManifestExportable,
+  sanitizeBotForClient,
+  sanitizeCloudListingForClient,
+} from "./botPackProtection.ts";
 import type { BotvisControlPlane } from "./runtime.ts";
 
 export const DEFAULT_BOTVIS_WEB_URL = "https://botvis.dev";
@@ -176,9 +190,162 @@ interface StoredGatewaySession {
   sessionId: string | null;
   expiresAt: string | null;
   user: BotvisAccountUser | null;
+  role: BotvisUserRole;
+  developerApplication: BotvisDeveloperApplicationSummary | null;
   wallet: BotvisWalletSnapshot | null;
   lastSyncedAt: string | null;
   lastError: string | null;
+}
+
+function normalizeUserRole(rawRole: unknown, isAdminRaw?: unknown): BotvisUserRole {
+  if (rawRole === "admin" || isAdminRaw === true) return "admin";
+  if (rawRole === "developer") return "developer";
+  return "user";
+}
+
+function normalizeDeveloperApplication(raw: unknown): BotvisDeveloperApplicationSummary | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const rawStatus = typeof rec.status === "string" ? rec.status.trim().toLowerCase() : "";
+  const status: BotvisDeveloperApplicationStatus =
+    rawStatus === "pending" || rawStatus === "approved" || rawStatus === "rejected"
+      ? rawStatus
+      : "none";
+  if (status === "none" && !rec.id) return null;
+  return {
+    ...(typeof rec.id === "string" ? { id: rec.id } : {}),
+    status,
+    displayName:
+      typeof rec.displayName === "string"
+        ? rec.displayName
+        : typeof rec.display_name === "string"
+          ? rec.display_name
+          : null,
+    reviewNote:
+      typeof rec.reviewNote === "string"
+        ? rec.reviewNote
+        : typeof rec.review_note === "string"
+          ? rec.review_note
+          : null,
+    reviewedAt:
+      typeof rec.reviewedAt === "string"
+        ? rec.reviewedAt
+        : typeof rec.reviewed_at === "string"
+          ? rec.reviewed_at
+          : null,
+    createdAt:
+      typeof rec.createdAt === "string"
+        ? rec.createdAt
+        : typeof rec.created_at === "string"
+          ? rec.created_at
+          : null,
+  };
+}
+
+function normalizeReviewStatus(raw: unknown): CloudBotStoreReviewStatus | undefined {
+  if (raw === "pending_review" || raw === "approved" || raw === "rejected") {
+    return raw;
+  }
+  return undefined;
+}
+
+function normalizeCloudListing(raw: unknown): CloudBotStoreListing {
+  const rec = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const rawPublisher = rec.publisherType ?? rec.publisher_type;
+  const publisherType: BotPackPublisherType =
+    rawPublisher === "official" || rec.authorName === "Botvis Official" ? "official" : "developer";
+  const rawProtection = rec.protectionMode ?? rec.protection_mode;
+  const protectionMode: BotPackProtectionMode =
+    rawProtection === "local_share" ? "local_share" : "store_protected";
+  const rawStatus = typeof rec.status === "string" ? rec.status : "published";
+  const status: CloudBotStoreListing["status"] =
+    rawStatus === "pending_review" ||
+    rawStatus === "rejected" ||
+    rawStatus === "unlisted" ||
+    rawStatus === "archived"
+      ? rawStatus
+      : "published";
+  const reviewStatus =
+    normalizeReviewStatus(rec.reviewStatus ?? rec.review_status) ??
+    (status === "pending_review"
+      ? "pending_review"
+      : status === "rejected"
+        ? "rejected"
+        : status === "published"
+          ? "approved"
+          : undefined);
+  const reviewNote =
+    typeof rec.reviewNote === "string"
+      ? rec.reviewNote
+      : typeof rec.review_note === "string"
+        ? rec.review_note
+        : null;
+  const pendingVersion =
+    typeof rec.pendingVersion === "string"
+      ? rec.pendingVersion
+      : typeof rec.pending_version === "string"
+        ? rec.pending_version
+        : null;
+  const latestVersionReviewStatus = normalizeReviewStatus(
+    rec.latestVersionReviewStatus ?? rec.latest_version_review_status,
+  );
+  return {
+    ...(rec as unknown as CloudBotStoreListing),
+    status,
+    publisherType,
+    protectionMode,
+    distributionMode:
+      typeof rec.distributionMode === "string"
+        ? rec.distributionMode
+        : typeof rec.distribution_mode === "string"
+          ? rec.distribution_mode
+          : "managed_store",
+    licenseType:
+      typeof rec.licenseType === "string"
+        ? rec.licenseType
+        : typeof rec.license_type === "string"
+          ? rec.license_type
+          : BOTVIS_STORE_PROPRIETARY_LICENSE,
+    ...(reviewStatus ? { reviewStatus } : {}),
+    reviewNote,
+    reviewedBy:
+      typeof rec.reviewedBy === "string"
+        ? rec.reviewedBy
+        : typeof rec.reviewed_by === "string"
+          ? rec.reviewed_by
+          : null,
+    reviewedAt:
+      typeof rec.reviewedAt === "string"
+        ? rec.reviewedAt
+        : typeof rec.reviewed_at === "string"
+          ? rec.reviewed_at
+          : null,
+    pendingVersion,
+    ...(latestVersionReviewStatus ? { latestVersionReviewStatus } : {}),
+  };
+}
+
+function normalizeCloudVersion(raw: unknown): CloudBotStoreVersion {
+  const rec = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const reviewStatus = normalizeReviewStatus(rec.reviewStatus ?? rec.review_status);
+  const reviewNote =
+    typeof rec.reviewNote === "string"
+      ? rec.reviewNote
+      : typeof rec.review_note === "string"
+        ? rec.review_note
+        : null;
+  const reviewedAt =
+    typeof rec.reviewedAt === "string"
+      ? rec.reviewedAt
+      : typeof rec.reviewed_at === "string"
+        ? rec.reviewed_at
+        : null;
+  return {
+    ...(rec as unknown as CloudBotStoreVersion),
+    ...(reviewStatus ? { reviewStatus } : {}),
+    reviewNote,
+    reviewedAt,
+  };
 }
 
 interface PendingPkceSession {
@@ -398,6 +565,9 @@ function buildFriendlyGatewayErrorMessage(input: {
         ? `（本次需 ${required} 积分，当前可用 ${available} 积分）`
         : "";
     return `Botvis 官方积分余额不足${suffix}。请前往 ${rechargeUrl} 充值积分，或在「设置 → 账号与连接器」将该能力切换为自定义 API Key（BYOK）。`;
+  }
+  if (input.status === 403 && input.code === DEVELOPER_ROLE_REQUIRED_CODE) {
+    return `仅认证开发者可上架 Bot 到官方商城。你仍可导出本地 .botpack 离线分享，或前往 ${input.webUrl}/account 申请成为认证开发者。`;
   }
   if (input.status === 401 || input.code === "AUTH_EXPIRED" || input.code === "UNAUTHORIZED") {
     return `Botvis 账号授权已失效或已在官网吊销，请前往「设置 → 账号与连接器」重新登录，或切换该能力为 BYOK 模式。`;
@@ -735,6 +905,8 @@ export class BotvisGatewayService {
         sessionId: null,
         expiresAt: null,
         user: null,
+        role: "user",
+        developerApplication: null,
         wallet: null,
         lastSyncedAt: null,
         lastError: null,
@@ -742,6 +914,8 @@ export class BotvisGatewayService {
     }
     try {
       const parsed = JSON.parse(raw) as Partial<StoredGatewaySession>;
+      const user = parsed.user ?? null;
+      const role = normalizeUserRole(parsed.role ?? user?.role, user?.isAdmin);
       return {
         connected: Boolean(parsed.connected),
         authType:
@@ -750,7 +924,9 @@ export class BotvisGatewayService {
             : null,
         sessionId: typeof parsed.sessionId === "string" ? parsed.sessionId : null,
         expiresAt: typeof parsed.expiresAt === "string" ? parsed.expiresAt : null,
-        user: parsed.user ?? null,
+        user: user ? { ...user, role, isAdmin: role === "admin" } : null,
+        role,
+        developerApplication: normalizeDeveloperApplication(parsed.developerApplication),
         wallet: parsed.wallet ?? null,
         lastSyncedAt: typeof parsed.lastSyncedAt === "string" ? parsed.lastSyncedAt : null,
         lastError: typeof parsed.lastError === "string" ? parsed.lastError : null,
@@ -762,6 +938,8 @@ export class BotvisGatewayService {
         sessionId: null,
         expiresAt: null,
         user: null,
+        role: "user",
+        developerApplication: null,
         wallet: null,
         lastSyncedAt: null,
         lastError: null,
@@ -924,6 +1102,9 @@ export class BotvisGatewayService {
       sessionId: hasCredential ? stored.sessionId : null,
       expiresAt: hasCredential ? stored.expiresAt : null,
       user: hasCredential ? stored.user : null,
+      role: hasCredential ? stored.role : "user",
+      developerApplication: hasCredential ? stored.developerApplication : null,
+      developerApplyUrl: `${webUrl}/account`,
       wallet: hasCredential ? stored.wallet : null,
       lastSyncedAt: stored.lastSyncedAt,
       lastError: stored.lastError,
@@ -1147,12 +1328,24 @@ export class BotvisGatewayService {
     );
 
     const nowMs = this.now().getTime();
+    const role = normalizeUserRole(
+      rawUser?.role ?? exchangePayload.role,
+      rawUser?.isAdmin ?? rawUser?.is_admin ?? exchangePayload.isAdmin ?? exchangePayload.is_admin,
+    );
+    const developerApplication = normalizeDeveloperApplication(
+      exchangePayload.developerApplication ??
+        exchangePayload.developer_application ??
+        rawUser?.developerApplication ??
+        rawUser?.developer_application,
+    );
     const user: BotvisAccountUser | null = rawUser
       ? {
           id: String(rawUser.id ?? ""),
           name: String(rawUser.name ?? rawUser.email ?? "Botvis User"),
           email: typeof rawUser.email === "string" ? rawUser.email : null,
           avatarUrl: typeof rawUser.avatarUrl === "string" ? rawUser.avatarUrl : null,
+          role,
+          isAdmin: role === "admin",
         }
       : null;
 
@@ -1162,6 +1355,8 @@ export class BotvisGatewayService {
       sessionId,
       expiresAt: new Date(nowMs + expiresInSec * 1000).toISOString(),
       user,
+      role,
+      developerApplication,
       wallet: null,
       lastSyncedAt: new Date(nowMs).toISOString(),
       lastError: null,
@@ -1488,6 +1683,8 @@ export class BotvisGatewayService {
       sessionId: null,
       expiresAt: null,
       user: null,
+      role: "user",
+      developerApplication: null,
       wallet: null,
       lastSyncedAt: null,
       lastError: null,
@@ -1511,6 +1708,8 @@ export class BotvisGatewayService {
       sessionId: null,
       expiresAt: null,
       user: null,
+      role: "user",
+      developerApplication: null,
       wallet: null,
       lastSyncedAt: this.now().toISOString(),
       lastError: null,
@@ -1817,6 +2016,68 @@ export class BotvisGatewayService {
       lots: usedAccountWallet || lots.length > 0 ? lots : (stored.wallet?.lots ?? []),
     };
 
+    // C3: Sync user role (user | developer | admin) and developerApplication status
+    // from wallet payload or best-effort GET /api/v1/auth/me (or fallback /v1/me/profile).
+    let syncedRole: BotvisUserRole | null =
+      payload.role !== undefined || payload.isAdmin !== undefined || payload.is_admin !== undefined
+        ? normalizeUserRole(payload.role, payload.isAdmin ?? payload.is_admin)
+        : null;
+    let syncedDevApp: BotvisDeveloperApplicationSummary | null | undefined =
+      payload.developerApplication !== undefined || payload.developer_application !== undefined
+        ? normalizeDeveloperApplication(
+            payload.developerApplication ?? payload.developer_application,
+          )
+        : undefined;
+
+    if (syncedRole === null || syncedDevApp === undefined) {
+      const tryProfileSync = async () => {
+        try {
+          const meRes = await this.fetchWebAuthenticated("/api/v1/auth/me", { method: "GET" });
+          if (meRes.response.ok) return meRes.payload;
+        } catch {
+          // ignore
+        }
+        try {
+          const gwRes = await this.fetchGatewayAuthenticated("/v1/me/profile", { method: "GET" });
+          if (gwRes.response.ok) return gwRes.payload;
+        } catch {
+          // ignore
+        }
+        return null;
+      };
+      const profilePayload = await tryProfileSync();
+      if (profilePayload) {
+        const profileUser =
+          profilePayload.user && typeof profilePayload.user === "object"
+            ? (profilePayload.user as Record<string, unknown>)
+            : profilePayload;
+        if (
+          syncedRole === null &&
+          (profileUser.role !== undefined ||
+            profileUser.isAdmin !== undefined ||
+            profileUser.is_admin !== undefined)
+        ) {
+          syncedRole = normalizeUserRole(
+            profileUser.role,
+            profileUser.isAdmin ?? profileUser.is_admin,
+          );
+        }
+        if (syncedDevApp === undefined) {
+          const rawDevApp =
+            profilePayload.developerApplication ??
+            profilePayload.developer_application ??
+            profileUser.developerApplication ??
+            profileUser.developer_application;
+          if (rawDevApp !== undefined) {
+            syncedDevApp = normalizeDeveloperApplication(rawDevApp);
+          }
+        }
+      }
+    }
+
+    const effectiveRole: BotvisUserRole = syncedRole ?? stored.role ?? "user";
+    const effectiveDevApp = syncedDevApp !== undefined ? syncedDevApp : stored.developerApplication;
+
     const user: BotvisAccountUser = {
       id: typeof payload.userId === "string" ? payload.userId : (stored.user?.id ?? ""),
       name:
@@ -1825,6 +2086,8 @@ export class BotvisGatewayService {
           : (stored.user?.name ?? "Botvis User"),
       email: stored.user?.email ?? null,
       avatarUrl: stored.user?.avatarUrl ?? null,
+      role: effectiveRole,
+      isAdmin: effectiveRole === "admin",
     };
 
     this.writeStoredSession({
@@ -1832,6 +2095,8 @@ export class BotvisGatewayService {
       connected: true,
       sessionId: typeof payload.sessionId === "string" ? payload.sessionId : stored.sessionId,
       user,
+      role: effectiveRole,
+      developerApplication: effectiveDevApp,
       wallet,
       lastSyncedAt: nowIso,
       lastError: null,
@@ -2169,19 +2434,16 @@ export class BotvisGatewayService {
                         .filter((tier): tier is Record<string, unknown> =>
                           Boolean(tier && typeof tier === "object"),
                         )
-                        .map(
-                          (tier): BotvisCapabilityPricingTier => ({
-                            resolution:
-                              typeof tier.resolution === "string" ? tier.resolution : null,
-                            durationSec:
-                              typeof tier.durationSec === "number" &&
-                              Number.isFinite(tier.durationSec)
-                                ? tier.durationSec
-                                : null,
-                            credits: Number(tier.credits ?? 0),
-                            label: typeof tier.label === "string" ? tier.label : null,
-                          }),
-                        )
+                        .map((tier): BotvisCapabilityPricingTier => ({
+                          resolution: typeof tier.resolution === "string" ? tier.resolution : null,
+                          durationSec:
+                            typeof tier.durationSec === "number" &&
+                            Number.isFinite(tier.durationSec)
+                              ? tier.durationSec
+                              : null,
+                          credits: Number(tier.credits ?? 0),
+                          label: typeof tier.label === "string" ? tier.label : null,
+                        }))
                         .filter((tier) => Number.isFinite(tier.credits) && tier.credits > 0)
                     : undefined,
                 }))
@@ -2793,6 +3055,7 @@ export class BotvisGatewayService {
     readonly listing: CloudBotStoreListing;
     readonly version: CloudBotStoreVersion;
   }> {
+    assertManifestExportable(manifest);
     const body = {
       slug: manifest.slug,
       name: manifest.name,
@@ -2816,15 +3079,24 @@ export class BotvisGatewayService {
       body: JSON.stringify(body),
     });
     if (!response.ok || !payload.listing) {
+      const code = String(payload.code ?? "BOT_STORE_PUBLISH_FAILED");
       throw new BotvisGatewayError(
-        String(payload.code ?? "BOT_STORE_PUBLISH_FAILED"),
-        String(payload.error ?? `Failed to publish Bot Pack (HTTP ${response.status})`),
+        code,
+        buildFriendlyGatewayErrorMessage({
+          status: response.status,
+          code,
+          rawMessage: String(
+            payload.error ?? `Failed to publish Bot Pack (HTTP ${response.status})`,
+          ),
+          webUrl: this.getWebUrl(),
+          details: payload,
+        }),
         response.status,
         payload,
       );
     }
-    const listing = payload.listing as CloudBotStoreListing;
-    const version = payload.version as CloudBotStoreVersion;
+    const listing = normalizeCloudListing(payload.listing);
+    const version = normalizeCloudVersion(payload.version);
     return { listing, version };
   }
 
@@ -2867,7 +3139,7 @@ export class BotvisGatewayService {
           remoteError: String(payload.error ?? `HTTP ${response.status}`),
         };
       }
-      const items = Array.isArray(payload.items) ? (payload.items as CloudBotStoreListing[]) : [];
+      const items = Array.isArray(payload.items) ? payload.items.map(normalizeCloudListing) : [];
       return {
         items,
         total: Number(payload.total ?? items.length),
@@ -2912,15 +3184,83 @@ export class BotvisGatewayService {
       );
     }
     return {
-      listing: payload.listing as CloudBotStoreListing,
-      versions: Array.isArray(payload.versions) ? (payload.versions as CloudBotStoreVersion[]) : [],
+      listing: normalizeCloudListing(payload.listing),
+      versions: Array.isArray(payload.versions) ? payload.versions.map(normalizeCloudVersion) : [],
     };
+  }
+
+  /**
+   * Fetches full pull payload (including protectionMode, publisherType, licenseType, and blueprint)
+   * from gateway `/v1/bot-store/bots/:slugOrId/pull` for local encrypted installation or in-memory merge.
+   * Falls back to `GET /v1/bot-store/bots/:slugOrId` if `/pull` is unavailable.
+   */
+  async fetchCloudBotStorePullPayload(slugOrId: string): Promise<{
+    readonly listing: CloudBotStoreListing;
+  }> {
+    const gatewayUrl = this.getGatewayUrl();
+    const headers = new Headers({ Accept: "application/json" });
+    if (this.getAccountState().connected) {
+      try {
+        const token = await this.resolveGatewayBearerToken(false);
+        headers.set("Authorization", `Bearer ${token}`);
+      } catch {
+        // Proceed anonymously for published public listings
+      }
+    }
+    const response = await this.fetchImpl(
+      `${gatewayUrl}/v1/bot-store/bots/${encodeURIComponent(slugOrId)}/pull`,
+      { method: "POST", headers },
+    );
+    const payload = parseJsonObject(await response.text());
+    if (response.ok && payload.listing) {
+      const baseListing = normalizeCloudListing(payload.listing);
+      const protectionMode: BotPackProtectionMode =
+        payload.protectionMode === "local_share" || payload.protection_mode === "local_share"
+          ? "local_share"
+          : (baseListing.protectionMode ?? "store_protected");
+      const rawPub = payload.publisherType ?? payload.publisher_type;
+      const publisherType: BotPackPublisherType =
+        rawPub === "official" || rawPub === "developer"
+          ? rawPub
+          : (baseListing.publisherType ?? "developer");
+      const licenseType =
+        typeof payload.licenseType === "string"
+          ? payload.licenseType
+          : typeof payload.license_type === "string"
+            ? payload.license_type
+            : (baseListing.licenseType ?? BOTVIS_STORE_PROPRIETARY_LICENSE);
+      const mergedListing: CloudBotStoreListing = {
+        ...baseListing,
+        protectionMode,
+        publisherType,
+        licenseType,
+        ...(payload.templatePayload &&
+        typeof payload.templatePayload === "object" &&
+        !Array.isArray(payload.templatePayload)
+          ? { templatePayload: payload.templatePayload as Record<string, unknown> }
+          : {}),
+      };
+      return { listing: mergedListing };
+    }
+
+    if (response.status === 403 || response.status === 401) {
+      throw new BotvisGatewayError(
+        String(payload.code ?? "BOT_STORE_PULL_FORBIDDEN"),
+        String(payload.error ?? `Failed to pull Bot from store (HTTP ${response.status})`),
+        response.status,
+        payload,
+      );
+    }
+
+    const detail = await this.getCloudBotStoreListing(slugOrId);
+    return { listing: detail.listing };
   }
 
   async publishBotToCloudStore(input: CloudBotStorePublishInput): Promise<{
     readonly listing: CloudBotStoreListing;
     readonly version: CloudBotStoreVersion;
   }> {
+    assertBotsExportable(this.cp, [input.botId]);
     const bot = this.cp.store.getBot(input.botId);
     if (!bot) {
       throw new BotvisGatewayError("BOT_NOT_FOUND", `Local Bot "${input.botId}" not found`, 404);
@@ -2953,15 +3293,22 @@ export class BotvisGatewayService {
       body: JSON.stringify(body),
     });
     if (!response.ok || !payload.listing) {
+      const code = String(payload.code ?? "BOT_STORE_PUBLISH_FAILED");
       throw new BotvisGatewayError(
-        String(payload.code ?? "BOT_STORE_PUBLISH_FAILED"),
-        String(payload.error ?? `Failed to publish Bot (HTTP ${response.status})`),
+        code,
+        buildFriendlyGatewayErrorMessage({
+          status: response.status,
+          code,
+          rawMessage: String(payload.error ?? `Failed to publish Bot (HTTP ${response.status})`),
+          webUrl: this.getWebUrl(),
+          details: payload,
+        }),
         response.status,
         payload,
       );
     }
-    const listing = payload.listing as CloudBotStoreListing;
-    const version = payload.version as CloudBotStoreVersion;
+    const listing = normalizeCloudListing(payload.listing);
+    const version = normalizeCloudVersion(payload.version);
     this.upsertLocalBotStoreLink({
       botId: bot.id,
       role: "published",
@@ -2980,6 +3327,9 @@ export class BotvisGatewayService {
     readonly listing: CloudBotStoreListing;
     readonly version: CloudBotStoreVersion;
   }> {
+    if (input.botId?.trim()) {
+      assertBotsExportable(this.cp, [input.botId.trim()]);
+    }
     const bot = input.botId ? this.cp.store.getBot(input.botId) : null;
     const templatePayload = bot
       ? this.buildTemplatePayloadFromBot(bot, {
@@ -3010,15 +3360,24 @@ export class BotvisGatewayService {
       },
     );
     if (!response.ok || !payload.listing) {
+      const code = String(payload.code ?? "BOT_STORE_UPDATE_FAILED");
       throw new BotvisGatewayError(
-        String(payload.code ?? "BOT_STORE_UPDATE_FAILED"),
-        String(payload.error ?? `Failed to update Bot Store listing (HTTP ${response.status})`),
+        code,
+        buildFriendlyGatewayErrorMessage({
+          status: response.status,
+          code,
+          rawMessage: String(
+            payload.error ?? `Failed to update Bot Store listing (HTTP ${response.status})`,
+          ),
+          webUrl: this.getWebUrl(),
+          details: payload,
+        }),
         response.status,
         payload,
       );
     }
-    const listing = payload.listing as CloudBotStoreListing;
-    const version = payload.version as CloudBotStoreVersion;
+    const listing = normalizeCloudListing(payload.listing);
+    const version = normalizeCloudVersion(payload.version);
     if (bot) {
       this.upsertLocalBotStoreLink({
         botId: bot.id,
@@ -3053,42 +3412,14 @@ export class BotvisGatewayService {
     slugOrId: string,
     opts?: { readonly updateExistingBotId?: string | undefined },
   ): Promise<CloudBotStorePullResult> {
-    const gatewayUrl = this.getGatewayUrl();
-    const response = await this.fetchImpl(
-      `${gatewayUrl}/v1/bot-store/bots/${encodeURIComponent(slugOrId)}/pull`,
-      {
-        method: "POST",
-        headers: { Accept: "application/json" },
-      },
-    );
-    const payload = parseJsonObject(await response.text());
-    if (!response.ok || !payload.listing) {
-      throw new BotvisGatewayError(
-        String(payload.code ?? "BOT_STORE_PULL_FAILED"),
-        String(payload.error ?? `Failed to pull Bot from store (HTTP ${response.status})`),
-        response.status,
-        payload,
-      );
-    }
-
-    const listing = payload.listing as CloudBotStoreListing;
-    const mergedListing: CloudBotStoreListing =
-      payload.templatePayload &&
-      typeof payload.templatePayload === "object" &&
-      !Array.isArray(payload.templatePayload)
-        ? {
-            ...listing,
-            templatePayload: payload.templatePayload as Record<string, unknown>,
-          }
-        : listing;
+    const { listing: mergedListing } = await this.fetchCloudBotStorePullPayload(slugOrId);
     const manifest = cloudListingToManifestV2(mergedListing);
 
-    // B1/B2/B3: Use unified Pack v2 engine instead of violent overwrite!
-    // Check if an installed Pack already exists for this slug/botId.
+    // B1/B2/B3 + C1/C4: Use unified Pack v2 engine with AES-256-GCM encrypted storage for store_protected packs!
     const installedPacks = listInstalledBotPacks(this.cp);
     const matchingPack = installedPacks.find(
       (pack) =>
-        (pack.slug === listing.slug || pack.listingId === listing.id) &&
+        (pack.slug === mergedListing.slug || pack.listingId === mergedListing.id) &&
         (!opts?.updateExistingBotId ||
           Object.values(pack.memberMap).some((m) => m.botId === opts.updateExistingBotId)),
     );
@@ -3109,25 +3440,28 @@ export class BotvisGatewayService {
       const existingBot = this.cp.store.getBot(opts.updateExistingBotId)!;
       const primaryMember = manifest.bots[0]!;
       bot = this.cp.updateBot(existingBot.id, {
-        name: listing.name,
-        customRoleLabel: listing.customRoleLabel || existingBot.customRoleLabel,
-        avatar: listing.avatar || existingBot.avatar,
-        description: listing.description,
+        name: mergedListing.name,
+        customRoleLabel: mergedListing.customRoleLabel || existingBot.customRoleLabel,
+        avatar: mergedListing.avatar || existingBot.avatar,
+        description: mergedListing.description,
         instructions: primaryMember.instructions,
         chatIntro: primaryMember.chatIntro ?? existingBot.chatIntro,
         starterPrompts: primaryMember.starterPrompts
           ? [...primaryMember.starterPrompts]
           : existingBot.starterPrompts,
         permissionMode: existingBot.permissionMode ?? "approval_required",
-        tags: [...new Set([...(existingBot.tags ?? []), `store:${listing.slug}`])],
+        tags: [...new Set([...(existingBot.tags ?? []), `store:${mergedListing.slug}`])],
       });
       action = "updated";
     } else {
       const installed = installBotPack(this.cp, manifest, {
         source: "cloud",
-        listingId: listing.id,
+        listingId: mergedListing.id,
         acceptPermissions: true,
         allowIncompatibleOs: true,
+        protectionMode: mergedListing.protectionMode ?? "store_protected",
+        publisherType: mergedListing.publisherType ?? "developer",
+        licenseType: mergedListing.licenseType ?? BOTVIS_STORE_PROPRIETARY_LICENSE,
       });
       bot = installed.bots[0]!;
       action = "installed";
@@ -3136,17 +3470,17 @@ export class BotvisGatewayService {
     this.upsertLocalBotStoreLink({
       botId: bot.id,
       role: "installed",
-      listingId: listing.id,
-      slug: listing.slug,
-      version: listing.latestVersion,
+      listingId: mergedListing.id,
+      slug: mergedListing.slug,
+      version: mergedListing.latestVersion,
       syncedAt: this.now().toISOString(),
     });
 
     return {
-      listing,
-      bot,
+      listing: sanitizeCloudListingForClient(mergedListing),
+      bot: sanitizeBotForClient(this.cp, bot),
       action,
-      installedVersion: listing.latestVersion,
+      installedVersion: mergedListing.latestVersion,
     };
   }
 }

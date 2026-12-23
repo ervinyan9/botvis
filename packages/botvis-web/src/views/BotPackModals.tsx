@@ -5,6 +5,8 @@ import {
   CheckCircle2Icon,
   CloudUploadIcon,
   DownloadIcon,
+  ExternalLinkIcon,
+  LockIcon,
   PlayIcon,
   RotateCcwIcon,
   ShieldAlertIcon,
@@ -20,6 +22,7 @@ import type {
   BotPackSmokeTestResult,
   BotPackUninstallPlan,
   BotPackUpdatePlan,
+  BotvisAccountState,
 } from "@botvis/contracts";
 
 import { Badge } from "~/components/ui/badge";
@@ -29,7 +32,12 @@ import { Textarea } from "~/components/ui/textarea";
 
 import type { BotRosterItem } from "../api.ts";
 import { useBotvisApi } from "../context/BotvisContext.tsx";
-import { useBotvisText } from "../i18n.ts";
+import { useBotvisLocale, useBotvisText } from "../i18n.ts";
+import {
+  buildStorePublishSuccessNotice,
+  partitionExportableBots,
+  resolveStorePublishCapability,
+} from "./botStoreRoles.logic.ts";
 
 // B2 · 3-Way Semantic Merge Conflict Decision Card & Rollback / Detach Modal
 
@@ -63,6 +71,9 @@ export function BotPackUpdateMergeModal({
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const isProtectedPack =
+    plan.protectionMode === "store_protected" || pack.protectionMode === "store_protected";
+
   const handleApply = async () => {
     setBusy("apply");
     setError(null);
@@ -73,7 +84,9 @@ export function BotPackUpdateMergeModal({
         customText: choices[c.id] === "custom" ? customTexts[c.id] : undefined,
       }));
       await api.applyBotPackUpdate(pack.packInstanceId, {
-        targetManifest: plan.targetManifest,
+        ...(isProtectedPack
+          ? { cloudSlug: pack.slug, targetManifest: plan.targetManifest }
+          : { targetManifest: plan.targetManifest }),
         resolutions,
         confirmStructuralChanges: confirmStructural,
       });
@@ -142,6 +155,26 @@ export function BotPackUpdateMergeModal({
             <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-2.5 text-destructive-foreground">
               {error}
             </div>
+          ) : null}
+
+          {isProtectedPack ? (
+            <section className="flex items-start gap-2 rounded-xl border border-amber-500/35 bg-amber-500/8 p-3 text-amber-800 dark:text-amber-300">
+              <LockIcon className="mt-0.5 size-3.5 shrink-0" />
+              <div>
+                <div className="font-semibold">
+                  {t(
+                    "Encrypted Protected Blueprint Merge (Source Hidden)",
+                    "加密受保护蓝图内存合并（不暴露作者原文）",
+                  )}
+                </div>
+                <p className="mt-0.5 text-[11px] leading-relaxed">
+                  {t(
+                    "The encrypted blueprint will be decrypted in local server memory to merge upstream updates while keeping your Local Override rules and Memory 100% untouched. Detaching stops future updates but keeps the package non-exportable.",
+                    "本次升级将在本地服务端内存中解密加密蓝图并完成增量融合，你的「本地追加规则 (Local Override)」与「Memory 记忆层」100% 保留。脱离上游仅停止同步更新，不会转为可导出的明文包。",
+                  )}
+                </p>
+              </div>
+            </section>
           ) : null}
 
           {/* Layer 1: User-Private Protection */}
@@ -587,19 +620,26 @@ export function BotPackSmokeTestModal({
 export function BotPackExportPublishModal({
   bots,
   canPublishCloud,
+  accountState,
   onClose,
   onPublished,
 }: {
   readonly bots: ReadonlyArray<BotRosterItem>;
   readonly canPublishCloud: boolean;
+  readonly accountState?: BotvisAccountState | null | undefined;
   readonly onClose: () => void;
   readonly onPublished: (message: string) => Promise<void>;
 }) {
   const api = useBotvisApi();
+  const locale = useBotvisLocale();
   const t = useBotvisText();
 
+  const { exportable, protectedBots } = partitionExportableBots(bots);
+  const publishCapability = resolveStorePublishCapability(accountState);
+  const allowCloudPublish = accountState ? publishCapability.canPublish : canPublishCloud;
+
   const [selectedBotIds, setSelectedBotIds] = useState<string[]>(() => {
-    const first = bots.find((b) => b.id !== "bot-default") ?? bots[0];
+    const first = exportable.find((b) => b.id !== "bot-default") ?? exportable[0];
     return first ? [first.id] : [];
   });
   const [name, setName] = useState("");
@@ -681,10 +721,13 @@ export function BotPackExportPublishModal({
         preview ? { manifest: preview.manifest } : { botIds: selectedBotIds },
       );
       await onPublished(
-        t(
-          `Published Bot Pack "${res.listing.name}" (v${res.listing.latestVersion}) to Cloud Store.`,
-          `已将脱敏后的 Bot Pack「${res.listing.name}」（v${res.listing.latestVersion}）上架至云端商城。`,
-        ),
+        buildStorePublishSuccessNotice({
+          listing: res.listing,
+          version: res.version,
+          role: publishCapability.role,
+          isUpdate: false,
+          locale: locale === "zh" ? "zh" : "en",
+        }),
       );
       onClose();
     } catch (err) {
@@ -727,26 +770,103 @@ export function BotPackExportPublishModal({
           <div className="space-y-1.5">
             <div className="font-medium text-foreground">
               {t(
-                `Select Bots to Package (${selectedBotIds.length} selected, choose 2+ for Multi-Bot Cluster)`,
-                `选择要打包的 Bot（已选 ${selectedBotIds.length} 个；多选自动打包为多 Bot 协同集群）`,
+                `Select Local Bots to Package (${selectedBotIds.length} selected, choose 2+ for Multi-Bot Cluster)`,
+                `选择要打包的本地 Bot（已选 ${selectedBotIds.length} 个；多选自动打包为多 Bot 协同集群）`,
               )}
             </div>
-            <div className="flex flex-wrap gap-1.5">
-              {bots.map((bot) => {
-                const active = selectedBotIds.includes(bot.id);
-                return (
-                  <Button
-                    key={bot.id}
-                    size="xs"
-                    variant={active ? "default" : "outline"}
-                    onClick={() => toggleBot(bot.id)}
-                  >
+            {exportable.length === 0 ? (
+              <div className="rounded-lg border border-border bg-muted/30 p-2.5 text-[11px] text-muted-foreground">
+                {t(
+                  "No exportable local Bots available. Protected store packages cannot be exported or republished.",
+                  "暂无可导出的本地自建 Bot（商城受保护包禁止导出或二次发布）。",
+                )}
+              </div>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {exportable.map((bot) => {
+                  const active = selectedBotIds.includes(bot.id);
+                  return (
+                    <Button
+                      key={bot.id}
+                      size="xs"
+                      variant={active ? "default" : "outline"}
+                      onClick={() => toggleBot(bot.id)}
+                    >
+                      {bot.name}
+                    </Button>
+                  );
+                })}
+              </div>
+            )}
+            {protectedBots.length > 0 ? (
+              <div
+                data-protected-bots-non-exportable=""
+                className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px] text-muted-foreground"
+              >
+                <span className="inline-flex items-center gap-1 font-medium">
+                  <LockIcon className="size-3 text-amber-500" />
+                  {t("Locked Store Packs (Non-Exportable):", "商城受保护包（禁止导出/再发布）：")}
+                </span>
+                {protectedBots.map((bot) => (
+                  <Badge key={bot.id} variant="outline" size="sm" className="opacity-70">
+                    <LockIcon className="mr-1 size-2.5" />
                     {bot.name}
-                  </Button>
-                );
-              })}
-            </div>
+                  </Badge>
+                ))}
+              </div>
+            ) : null}
           </div>
+
+          {accountState && publishCapability.mode === "developer_role_required" ? (
+            <div
+              data-developer-role-required-banner=""
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/35 bg-amber-500/8 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-300"
+            >
+              <div>
+                <span className="font-semibold">
+                  {t(
+                    "Store publishing requires Certified Developer status.",
+                    "仅认证开发者可上架到官方商城（普通用户仍可自由导出 .botpack 离线分享）。",
+                  )}
+                </span>
+                {publishCapability.developerApplication?.status === "pending" ? (
+                  <span className="ml-1.5">
+                    {t("Application status: Pending Review.", "认证申请状态：待审核。")}
+                  </span>
+                ) : publishCapability.developerApplication?.status === "rejected" ? (
+                  <span className="ml-1.5">
+                    {t(
+                      `Application rejected: ${publishCapability.developerApplication.reviewNote ?? "see account"}`,
+                      `认证已驳回：${publishCapability.developerApplication.reviewNote ?? "请前往官网查看"}`,
+                    )}
+                  </span>
+                ) : null}
+              </div>
+              <a
+                href={publishCapability.applyUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-background px-2 py-1 font-medium text-foreground hover:bg-accent"
+              >
+                <span>{t("Apply at /account", "前往官网 /account 申请认证")}</span>
+                <ExternalLinkIcon className="size-3" />
+              </a>
+            </div>
+          ) : accountState && publishCapability.mode === "review_required" ? (
+            <div className="rounded-lg border border-primary/25 bg-primary/5 px-3 py-2 text-[11px] text-muted-foreground">
+              {t(
+                "🟦 Certified Developer: Submissions enter admin review before going live (existing published versions stay unaffected).",
+                "🟦 认证开发者：提交上架/更新后将进入管理员审核（审核期间线上旧版不受影响）。",
+              )}
+            </div>
+          ) : accountState && publishCapability.mode === "official_direct" ? (
+            <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/8 px-3 py-2 text-[11px] text-emerald-700 dark:text-emerald-300">
+              {t(
+                "👑 Official Admin: Direct publish enabled without review as Botvis Official.",
+                "👑 官方管理员：支持免审直发「👑 官方出品」包。",
+              )}
+            </div>
+          ) : null}
 
           <div className="grid gap-2.5 sm:grid-cols-3">
             <Input
@@ -873,14 +993,18 @@ export function BotPackExportPublishModal({
             </Button>
             <Button
               size="xs"
-              disabled={busy !== null || selectedBotIds.length === 0 || !canPublishCloud}
+              disabled={busy !== null || selectedBotIds.length === 0 || !allowCloudPublish}
               onClick={() => void handlePublishCloud()}
             >
               <CloudUploadIcon className="size-3.5" />
               <span>
-                {canPublishCloud
-                  ? t("Publish Pack to Cloud Store", "上架完整 Pack 到云端商城")
-                  : t("Sign in to Publish", "登录后可上架云端")}
+                {allowCloudPublish
+                  ? publishCapability.mode === "official_direct"
+                    ? t("Publish Official Pack", "免审直发 👑 官方出品")
+                    : t("Submit Pack for Review", "提交商城审核上架")
+                  : publishCapability.mode === "developer_role_required"
+                    ? t("Certified Developers Only", "仅认证开发者可上架")
+                    : t("Sign in to Publish", "登录后可上架云端")}
               </span>
             </Button>
           </div>

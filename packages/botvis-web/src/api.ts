@@ -855,6 +855,16 @@ function normalizeBotRosterItem(raw: Record<string, unknown>, idx = 0): BotRoste
     avatar: typeof raw.avatar === "string" ? raw.avatar : null,
     description: typeof raw.description === "string" ? raw.description : undefined,
     instructions: typeof raw.instructions === "string" ? raw.instructions : undefined,
+    localOverride: typeof raw.localOverride === "string" ? raw.localOverride : undefined,
+    packInstanceId: typeof raw.packInstanceId === "string" ? raw.packInstanceId : null,
+    packLogicalKey: typeof raw.packLogicalKey === "string" ? raw.packLogicalKey : null,
+    packUpstreamRemoved: Boolean(raw.packUpstreamRemoved),
+    protectionMode: raw.protectionMode === "store_protected" ? "store_protected" : "local_share",
+    publisherType:
+      raw.publisherType === "official" || raw.publisherType === "developer"
+        ? raw.publisherType
+        : null,
+    licenseType: typeof raw.licenseType === "string" ? raw.licenseType : null,
     chatIntro:
       typeof raw.chatIntro === "string" && raw.chatIntro.trim() ? raw.chatIntro.trim() : null,
     starterPrompts: normalizeBotStarterPrompts(raw.starterPrompts),

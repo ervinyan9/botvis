@@ -222,7 +222,9 @@ export class AssetFileMirror {
 
   writeBot(bot: BotProfile): string {
     const filePath = NodePath.join(this.layout.botsAssetsDir, `${safeFileSlug(bot.id)}.json`);
-    NodeFS.writeFileSync(filePath, JSON.stringify(bot, null, 2) + "\n", "utf8");
+    const safeBot: BotProfile =
+      bot.protectionMode === "store_protected" ? { ...bot, instructions: "" } : bot;
+    NodeFS.writeFileSync(filePath, JSON.stringify(safeBot, null, 2) + "\n", "utf8");
     return filePath;
   }
 
@@ -350,6 +352,15 @@ export class AssetFileMirror {
   }
 
   writeSkill(skill: BotSkill): string {
+    if (skill.protected) {
+      // C1: Protected store pack skills must never be mirrored in plaintext on disk.
+      return NodePath.join(
+        this.layout.skillsAssetsDir,
+        safeFileSlug(skill.botId),
+        safeFileSlug(skill.id),
+        "SKILL.md",
+      );
+    }
     const skillDir = NodePath.join(
       this.layout.skillsAssetsDir,
       safeFileSlug(skill.botId),

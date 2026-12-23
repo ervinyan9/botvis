@@ -13,6 +13,7 @@ import {
   ExternalLinkIcon,
   EyeIcon,
   FolderUpIcon,
+  LockIcon,
   PlayCircleIcon,
   PlayIcon,
   PlusIcon,
@@ -80,6 +81,16 @@ import {
   resolveBotStoreCardAction,
   resolveSelectedSlotOptionValue,
 } from "./botStoreInstall.logic.ts";
+import {
+  type StorePublisherFilter,
+  buildStorePublishSuccessNotice,
+  matchesPublisherFilter,
+  partitionExportableBots,
+  resolveListingReviewDisplay,
+  resolveStorePublishCapability,
+  resolveTemplateProtectionMode,
+  resolveTemplatePublisherType,
+} from "./botStoreRoles.logic.ts";
 
 type StoreCategoryFilter =
   | "all"
@@ -139,6 +150,13 @@ function cloudListingToBotTemplate(listing: CloudBotStoreListing): BotTemplate {
     isOwner: listing.isOwner,
     installCount: listing.installCount,
     updatedAt: listing.updatedAt,
+    publisherType: listing.publisherType,
+    protectionMode: listing.protectionMode ?? "store_protected",
+    licenseType: listing.licenseType,
+    listingStatus: listing.status,
+    reviewStatus: listing.reviewStatus,
+    reviewNote: listing.reviewNote,
+    pendingVersion: listing.pendingVersion,
   };
 }
 
@@ -281,6 +299,8 @@ function BotStoreDetailModal({
   const roleLabel = zh?.role ?? template.customRoleLabel;
   const description = zh?.description ?? template.description;
   const isCluster = template.kind === "cluster";
+  const publisherType = resolveTemplatePublisherType(template);
+  const isStoreProtected = resolveTemplateProtectionMode(template) === "store_protected";
   const chapters = template.demoVideo?.chapters ?? [];
   const activeChapter = chapters[activeChapterIdx] ?? chapters[0] ?? null;
 
@@ -453,6 +473,21 @@ function BotStoreDetailModal({
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="text-base font-semibold text-foreground">{title}</h3>
+                <Badge
+                  data-publisher-badge={publisherType}
+                  variant={publisherType === "official" ? "default" : "info"}
+                  size="sm"
+                >
+                  {publisherType === "official"
+                    ? t("👑 Official", "👑 官方出品")
+                    : t("🟦 Certified Developer", "🟦 认证开发者")}
+                </Badge>
+                {isStoreProtected ? (
+                  <Badge variant="warning" size="sm">
+                    <LockIcon className="mr-1 size-3" />
+                    {t("Store Protected", "闭源受保护")}
+                  </Badge>
+                ) : null}
                 <Badge variant={isCluster ? "default" : "secondary"} size="sm">
                   {isCluster ? (
                     <BoxesIcon className="mr-1 size-3" />
@@ -662,6 +697,20 @@ function BotStoreDetailModal({
             <div className="text-xs font-semibold text-foreground">
               {t("Overview & Highlights", "模板说明与核心亮点")}
             </div>
+            {isStoreProtected ? (
+              <div
+                data-store-protected-notice=""
+                className="flex items-start gap-2 rounded-lg border border-amber-500/35 bg-amber-500/8 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-300"
+              >
+                <LockIcon className="mt-0.5 size-3.5 shrink-0" />
+                <span>
+                  {t(
+                    "Closed-source protected Botvis Store package: encrypted locally via AES-256-GCM (non-exportable, source hidden). You can freely customize personal habits via Local Override Rules and the Memory layer.",
+                    "商城闭源受保护包：安装后核心蓝图在本机 AES-256-GCM 加密封存，不可导出或查看原版指令；完整开放「本地追加规则 (Local Override)」与「Memory 记忆层」供你按个人习惯微调。",
+                  )}
+                </span>
+              </div>
+            ) : null}
             <p className="text-xs leading-relaxed text-muted-foreground">
               {template.overview ?? description}
             </p>
@@ -1228,6 +1277,7 @@ export function BotvisBotStoreContent({
   const [loading, setLoading] = useState(true);
   const [installingId, setInstallingId] = useState<string | null>(null);
   const [category, setCategory] = useState<StoreCategoryFilter>("all");
+  const [publisherFilter, setPublisherFilter] = useState<StorePublisherFilter>("all");
   const [query, setQuery] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -1422,9 +1472,26 @@ export function BotvisBotStoreContent({
     }
   };
 
+  const publishCapability = useMemo(
+    () => resolveStorePublishCapability(accountState),
+    [accountState],
+  );
+
+  const { exportable: exportableBots, protectedBots } = useMemo(
+    () => partitionExportableBots(bots),
+    [bots],
+  );
+
+  const myPublishedListings = useMemo(
+    () => cloudListings.filter((item) => item.isOwner),
+    [cloudListings],
+  );
+
   const allTemplates = useMemo(() => {
-    const cloudTemplates = cloudListings.map(cloudListingToBotTemplate);
-    return [...cloudTemplates, ...templates];
+    const publicCloud = cloudListings
+      .filter((item) => item.status === "published" || item.isOwner)
+      .map(cloudListingToBotTemplate);
+    return [...publicCloud, ...templates];
   }, [cloudListings, templates]);
 
   const installedLinkBySlug = useMemo(() => {
@@ -1458,6 +1525,7 @@ export function BotvisBotStoreContent({
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return allTemplates.filter((tpl) => {
+      if (!matchesPublisherFilter(tpl, publisherFilter)) return false;
       if (category === "community") {
         if (tpl.source !== "cloud") return false;
       } else if (category === "clusters") {
@@ -1484,7 +1552,7 @@ export function BotvisBotStoreContent({
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [allTemplates, category, query]);
+  }, [allTemplates, category, publisherFilter, query]);
 
   const selectedTemplate = useMemo(
     () => allTemplates.find((tpl) => tpl.id === selectedTemplateId) ?? null,
@@ -1492,7 +1560,7 @@ export function BotvisBotStoreContent({
   );
 
   const openPublishDialog = () => {
-    const defaultBot = bots.find((b) => b.id !== "bot-default") ?? bots[0];
+    const defaultBot = exportableBots.find((b) => b.id !== "bot-default") ?? exportableBots[0];
     setUpdatingListing(null);
     setPublishBotId(defaultBot?.id ?? "");
     setPublishSlug("");
@@ -1505,8 +1573,9 @@ export function BotvisBotStoreContent({
 
   const openUpdateDialog = (listing: CloudBotStoreListing) => {
     const linked = publishedLinkBySlug.get(listing.slug);
+    const linkedExportable = linked ? exportableBots.find((b) => b.id === linked.botId) : undefined;
     setUpdatingListing(listing);
-    setPublishBotId(linked?.botId ?? bots[0]?.id ?? "");
+    setPublishBotId(linkedExportable?.id ?? exportableBots[0]?.id ?? "");
     setPublishSlug(listing.slug);
     setPublishCategory(listing.category || "general");
     setPublishVersion(nextPatchVersion(listing.latestVersion));
@@ -1516,9 +1585,19 @@ export function BotvisBotStoreContent({
   };
 
   const handleSubmitPublishOrUpdate = async () => {
+    if (!publishCapability.canPublish) {
+      setError(
+        t(
+          "Only Certified Developers or Admins can publish to Bot Store. Apply at botvis.dev/account or export an offline .botpack instead.",
+          "仅认证开发者或管理员可上架到官方商城。你可以前往官网 /account 申请认证开发者，或使用本地 .botpack 离线导出分享。",
+        ),
+      );
+      return;
+    }
     setPublishing(true);
     setError(null);
     setNotice(null);
+    const uiLocale: "zh" | "en" = locale === "zh" ? "zh" : "en";
     try {
       if (updatingListing) {
         const res = await api.updateCloudBotStoreListing(updatingListing.slug, {
@@ -1529,14 +1608,19 @@ export function BotvisBotStoreContent({
           changelog: publishChangelog.trim() || `Updated to v${publishVersion.trim()}`,
         });
         setNotice(
-          t(
-            `Updated "${res.listing.name}" to v${res.listing.latestVersion} in Bot Store.`,
-            `已将「${res.listing.name}」更新至 v${res.listing.latestVersion} 并同步至 Bot 商城。`,
-          ),
+          buildStorePublishSuccessNotice({
+            listing: res.listing,
+            version: res.version,
+            role: publishCapability.role,
+            isUpdate: true,
+            locale: uiLocale,
+          }),
         );
       } else {
         if (!publishBotId) {
-          throw new Error(t("Select a local Bot to publish.", "请选择要上架的本地 Bot。"));
+          throw new Error(
+            t("Select an exportable local Bot to publish.", "请选择要上架的本地自建 Bot。"),
+          );
         }
         const res = await api.publishBotToCloudStore({
           botId: publishBotId,
@@ -1547,10 +1631,13 @@ export function BotvisBotStoreContent({
           changelog: publishChangelog.trim() || "Initial release",
         });
         setNotice(
-          t(
-            `Published "${res.listing.name}" (v${res.listing.latestVersion}) to Bot Store.`,
-            `已成功上架「${res.listing.name}」（v${res.listing.latestVersion}）到云端 Bot 商城。`,
-          ),
+          buildStorePublishSuccessNotice({
+            listing: res.listing,
+            version: res.version,
+            role: publishCapability.role,
+            isUpdate: false,
+            locale: uiLocale,
+          }),
         );
       }
       setPublishDialogOpen(false);
@@ -1726,24 +1813,38 @@ export function BotvisBotStoreContent({
             <DownloadIcon className="size-3.5" />
             <span>{t("Sanitize & Export Pack", "脱敏打包 / 导出")}</span>
           </Button>
-          <Button
-            size="xs"
-            data-bot-store-publish-btn=""
-            onClick={() => {
-              if (!accountState?.connected) {
-                void navigate({ to: "/settings/botvis-account" as never });
-                return;
-              }
-              openPublishDialog();
-            }}
-          >
-            <CloudUploadIcon className="size-3.5" />
-            <span>
-              {accountState?.connected
-                ? t("Publish My Bot", "上架我的 Bot")
-                : t("Sign in to Publish", "登录后上架 Bot")}
-            </span>
-          </Button>
+          {publishCapability.mode === "developer_role_required" ? (
+            <Button
+              size="xs"
+              variant="outline"
+              data-bot-store-publish-locked=""
+              onClick={() => openPublishDialog()}
+            >
+              <LockIcon className="size-3.5 text-amber-500" />
+              <span>{t("Certified Developers Only", "申请认证开发者上架")}</span>
+            </Button>
+          ) : (
+            <Button
+              size="xs"
+              data-bot-store-publish-btn=""
+              onClick={() => {
+                if (!accountState?.connected) {
+                  void navigate({ to: "/settings/botvis-account" as never });
+                  return;
+                }
+                openPublishDialog();
+              }}
+            >
+              <CloudUploadIcon className="size-3.5" />
+              <span>
+                {!accountState?.connected
+                  ? t("Sign in to Publish", "登录后上架 Bot")
+                  : publishCapability.mode === "official_direct"
+                    ? t("Publish Official Bot", "免审上架 👑 官方包")
+                    : t("Submit Bot for Review", "提交上架审核")}
+              </span>
+            </Button>
+          )}
           <Button
             size="xs"
             variant="outline"
@@ -1755,6 +1856,140 @@ export function BotvisBotStoreContent({
           </Button>
         </div>
       </section>
+
+      {/* C3 · Role Status & My Publications Review Tracking */}
+      {accountState?.connected && publishCapability.mode === "developer_role_required" ? (
+        <section
+          data-store-user-role-banner=""
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-amber-500/8 px-4 py-3 text-xs"
+        >
+          <div className="space-y-0.5">
+            <div className="flex flex-wrap items-center gap-2 font-semibold text-foreground">
+              <LockIcon className="size-3.5 text-amber-600 dark:text-amber-400" />
+              <span>
+                {t(
+                  "Standard User · Local .botpack Export Enabled, Store Publishing Locked",
+                  "当前身份：普通用户（可自由导出/导入本地 .botpack 分享；上架官方商城需认证开发者）",
+                )}
+              </span>
+              {publishCapability.developerApplication?.status === "pending" ? (
+                <Badge variant="warning" size="sm">
+                  {t("Application Pending", "开发者认证审核中")}
+                </Badge>
+              ) : publishCapability.developerApplication?.status === "rejected" ? (
+                <Badge variant="error" size="sm">
+                  {t("Application Rejected", "认证申请已驳回")}
+                </Badge>
+              ) : null}
+            </div>
+            {publishCapability.developerApplication?.status === "rejected" &&
+            publishCapability.developerApplication.reviewNote ? (
+              <p className="text-[11px] text-destructive-foreground">
+                {t("Rejection note: ", "驳回理由：")}
+                {publishCapability.developerApplication.reviewNote}
+              </p>
+            ) : null}
+          </div>
+          <a
+            href={publishCapability.applyUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-amber-500/40 bg-background px-2.5 text-xs font-medium text-foreground hover:bg-accent"
+          >
+            <span>{t("Apply at /account", "前往官网 /account 申请认证开发者")}</span>
+            <ExternalLinkIcon className="size-3" />
+          </a>
+        </section>
+      ) : null}
+
+      {accountState?.connected && myPublishedListings.length > 0 ? (
+        <section
+          data-my-publications-section=""
+          className="space-y-2.5 rounded-xl border border-border bg-card p-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+              <CloudUploadIcon className="size-4 text-primary" />
+              <span>
+                {t(
+                  `My Publications (${myPublishedListings.length})`,
+                  `我的发布与审核状态（${myPublishedListings.length}）`,
+                )}
+              </span>
+              <Badge variant={publishCapability.role === "admin" ? "default" : "info"} size="sm">
+                {publishCapability.role === "admin"
+                  ? t("👑 Admin · Direct Official Publish", "👑 管理员 · 免审直发官方出品")
+                  : t(
+                      "🟦 Certified Developer · Reviewed Publish",
+                      "🟦 认证开发者 · 提交后进入审核",
+                    )}
+              </Badge>
+            </div>
+          </div>
+          <div className="grid gap-2.5 md:grid-cols-2">
+            {myPublishedListings.map((listing) => {
+              const review = resolveListingReviewDisplay(listing);
+              const isOfficial = listing.publisherType === "official";
+              return (
+                <div
+                  key={listing.id}
+                  data-my-publication-card={listing.slug}
+                  className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-border/80 bg-background/60 px-3 py-2.5 text-xs"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-semibold text-foreground">{listing.name}</span>
+                      <Badge variant="outline" size="sm">
+                        v{listing.latestVersion}
+                      </Badge>
+                      <Badge variant={isOfficial ? "default" : "info"} size="sm">
+                        {isOfficial
+                          ? t("👑 Official", "👑 官方出品")
+                          : t("🟦 Developer", "🟦 认证开发者")}
+                      </Badge>
+                      {review.status === "pending_review" ? (
+                        <Badge variant="warning" size="sm">
+                          {t("Pending Review", "待审核")}
+                        </Badge>
+                      ) : review.status === "rejected" ? (
+                        <Badge variant="error" size="sm">
+                          {t("Rejected", "已驳回")}
+                        </Badge>
+                      ) : review.status === "published" ? (
+                        <Badge variant="success" size="sm">
+                          {t("Published", "已上架")}
+                        </Badge>
+                      ) : (
+                        <Badge variant="secondary" size="sm">
+                          {listing.status}
+                        </Badge>
+                      )}
+                      {review.hasPendingUpdate && review.pendingVersion ? (
+                        <Badge variant="warning" size="sm">
+                          {t(
+                            `v${review.pendingVersion} under review`,
+                            `新版 v${review.pendingVersion} 待审核（旧版不受影响）`,
+                          )}
+                        </Badge>
+                      ) : null}
+                    </div>
+                    {review.status === "rejected" && review.reviewNote ? (
+                      <div className="text-[11px] text-destructive-foreground">
+                        {t("Rejection reason: ", "驳回理由：")}
+                        {review.reviewNote}
+                      </div>
+                    ) : null}
+                  </div>
+                  <Button size="xs" variant="outline" onClick={() => openUpdateDialog(listing)}>
+                    <ArrowUpCircleIcon className="size-3" />
+                    <span>{t("Submit Update", "发新版")}</span>
+                  </Button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
 
       {/* B1/B2/B3 · Installed Bot Packs Management Bar */}
       {installedPacks.length > 0 ? (
@@ -1798,6 +2033,14 @@ export function BotvisBotStoreContent({
                       <Badge variant="secondary" size="sm">
                         {t(`${memberCount} Bot(s)`, `${memberCount} 个成员`)}
                       </Badge>
+                      {pack.protectionMode === "store_protected" ? (
+                        <Badge variant="warning" size="sm">
+                          <LockIcon className="mr-1 size-2.5" />
+                          {pack.publisherType === "official"
+                            ? t("👑 Protected", "👑 加密受保护")
+                            : t("🟦 Protected", "🟦 加密受保护")}
+                        </Badge>
+                      ) : null}
                       {pack.detached ? (
                         <Badge variant="warning" size="sm">
                           <UnlinkIcon className="mr-1 size-2.5" />
@@ -1860,34 +2103,63 @@ export function BotvisBotStoreContent({
 
       {/* Filter & Search Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1 rounded-lg border border-border bg-card p-1 text-xs">
-          {(
-            [
-              { value: "all", en: "All Templates", zh: "全部模板" },
-              {
-                value: "community",
-                en: `Cloud Store (${cloudListings.length})`,
-                zh: `云端上架 (${cloudListings.length})`,
-              },
-              { value: "clusters", en: "Bot Clusters", zh: "协同集群" },
-              { value: "ecommerce", en: "E-Commerce Starter", zh: "国内电商实战" },
-              { value: "engineering", en: "Dev & Ops", zh: "研发与运维" },
-              { value: "general", en: "General", zh: "通用助手" },
-            ] as const
-          ).map((item) => (
-            <button
-              key={item.value}
-              type="button"
-              onClick={() => setCategory(item.value)}
-              className={`cursor-pointer rounded-md px-2.5 py-1 transition-colors ${
-                category === item.value
-                  ? "bg-primary font-medium text-primary-foreground"
-                  : "text-muted-foreground hover:bg-accent hover:text-foreground"
-              }`}
-            >
-              {t(item.en, item.zh)}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1 rounded-lg border border-border bg-card p-1 text-xs">
+            {(
+              [
+                { value: "all", en: "All Templates", zh: "全部模板" },
+                {
+                  value: "community",
+                  en: `Cloud Store (${cloudListings.length})`,
+                  zh: `云端上架 (${cloudListings.length})`,
+                },
+                { value: "clusters", en: "Bot Clusters", zh: "协同集群" },
+                { value: "ecommerce", en: "E-Commerce Starter", zh: "国内电商实战" },
+                { value: "engineering", en: "Dev & Ops", zh: "研发与运维" },
+                { value: "general", en: "General", zh: "通用助手" },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.value}
+                type="button"
+                onClick={() => setCategory(item.value)}
+                className={`cursor-pointer rounded-md px-2.5 py-1 transition-colors ${
+                  category === item.value
+                    ? "bg-primary font-medium text-primary-foreground"
+                    : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                }`}
+              >
+                {t(item.en, item.zh)}
+              </button>
+            ))}
+          </div>
+
+          <div
+            data-bot-store-publisher-filter=""
+            className="flex flex-wrap items-center gap-1 rounded-lg border border-border bg-card p-1 text-xs"
+          >
+            {(
+              [
+                { value: "all", en: "All Sources", zh: "全部来源" },
+                { value: "official", en: "👑 Official", zh: "👑 官方出品" },
+                { value: "developer", en: "🟦 Certified Dev", zh: "🟦 认证开发者" },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.value}
+                type="button"
+                data-publisher-filter-btn={item.value}
+                onClick={() => setPublisherFilter(item.value)}
+                className={`cursor-pointer rounded-md px-2 py-1 transition-colors ${
+                  publisherFilter === item.value
+                    ? "bg-primary font-medium text-primary-foreground"
+                    : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                }`}
+              >
+                {t(item.en, item.zh)}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="relative w-full max-w-xs">
@@ -1941,6 +2213,8 @@ export function BotvisBotStoreContent({
             const description = zh?.description ?? tpl.description;
             const isCluster = tpl.kind === "cluster";
             const isCloud = tpl.source === "cloud";
+            const publisherType = resolveTemplatePublisherType(tpl);
+            const isProtectedStoreTpl = resolveTemplateProtectionMode(tpl) === "store_protected";
             const cloudListing = isCloud
               ? cloudListings.find((item) => item.slug === tpl.storeSlug)
               : undefined;
@@ -2014,6 +2288,15 @@ export function BotvisBotStoreContent({
                         </button>
                         <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
                           <Badge
+                            data-card-publisher-badge={publisherType}
+                            variant={publisherType === "official" ? "default" : "info"}
+                            size="sm"
+                          >
+                            {publisherType === "official"
+                              ? t("👑 Official", "👑 官方出品")
+                              : t("🟦 Certified Dev", "🟦 认证开发者")}
+                          </Badge>
+                          <Badge
                             variant={isCluster || isEcommerce ? "default" : "secondary"}
                             size="sm"
                           >
@@ -2035,6 +2318,12 @@ export function BotvisBotStoreContent({
                             <Badge variant="outline" size="sm">
                               <CloudIcon className="mr-1 size-3" />v{tpl.version ?? "1.0.0"}
                               {typeof tpl.installCount === "number" ? ` · ${tpl.installCount}` : ""}
+                            </Badge>
+                          ) : null}
+                          {isProtectedStoreTpl ? (
+                            <Badge variant="outline" size="sm">
+                              <LockIcon className="mr-1 size-2.5 text-amber-500" />
+                              {t("Protected", "受保护")}
                             </Badge>
                           ) : null}
                           {hasCloudUpdate ? (
@@ -2210,98 +2499,173 @@ export function BotvisBotStoreContent({
             </div>
 
             <div className="space-y-3 text-xs">
-              <div>
-                <label className="mb-1 block font-medium text-foreground">
-                  {t("Source Local Bot", "选择本地 Bot（将同步其指令与配置）")}
-                </label>
-                <select
-                  value={publishBotId}
-                  onChange={(e) => {
-                    const nextId = e.target.value;
-                    setPublishBotId(nextId);
-                    const picked = bots.find((b) => b.id === nextId);
-                    if (picked && !updatingListing && !publishDescription.trim()) {
-                      setPublishDescription(picked.description ?? "");
-                    }
-                  }}
-                  className="w-full rounded-lg border border-border bg-background px-2.5 py-2 text-xs text-foreground"
+              {publishCapability.mode === "developer_role_required" ? (
+                <div
+                  data-publish-dialog-role-locked=""
+                  className="space-y-2.5 rounded-xl border border-amber-500/35 bg-amber-500/8 p-3.5"
                 >
-                  {bots.map((bot) => (
-                    <option key={bot.id} value={bot.id}>
-                      {bot.name} ({bot.id})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2.5">
-                <div>
-                  <label className="mb-1 block font-medium text-foreground">
-                    {t("Store Slug", "唯一标识 Slug")}
-                  </label>
-                  <Input
-                    size="sm"
-                    disabled={Boolean(updatingListing)}
-                    value={publishSlug}
-                    onChange={(e) => setPublishSlug(e.target.value)}
-                    placeholder="e.g. demo-growth-bot"
-                  />
+                  <div className="flex items-center gap-2 font-semibold text-foreground">
+                    <LockIcon className="size-4 text-amber-600 dark:text-amber-400" />
+                    <span>
+                      {t(
+                        "Store Publishing Requires Certified Developer Role",
+                        "仅认证开发者可上架到 Botvis 官方商城",
+                      )}
+                    </span>
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-muted-foreground">
+                    {t(
+                      "As a standard user, you can still freely export and share your own local Bots as offline .botpack files. To list on Botvis Store, submit a developer certification application on /account.",
+                      "普通用户可继续使用「脱敏打包 / 导出」功能导出本地自建 Bot 的 .botpack 文件离线分享给他人；如需上架到官方商城，请先前往官网 /account 申请认证开发者。",
+                    )}
+                  </p>
+                  {publishCapability.developerApplication?.status === "pending" ? (
+                    <Badge variant="warning" size="sm">
+                      {t(
+                        "Current Application: Pending Admin Review",
+                        "当前状态：开发者认证申请审核中",
+                      )}
+                    </Badge>
+                  ) : publishCapability.developerApplication?.status === "rejected" ? (
+                    <div className="text-[11px] text-destructive-foreground">
+                      {t("Previous application rejected: ", "上次申请已驳回：")}
+                      {publishCapability.developerApplication.reviewNote || "-"}
+                    </div>
+                  ) : null}
+                  <div className="pt-1">
+                    <a
+                      href={publishCapability.applyUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90"
+                    >
+                      <span>
+                        {t("Go to /account to Apply", "前往官网 /account 申请认证开发者")}
+                      </span>
+                      <ExternalLinkIcon className="size-3.5" />
+                    </a>
+                  </div>
                 </div>
-                <div>
-                  <label className="mb-1 block font-medium text-foreground">
-                    {t("Version (SemVer)", "版本号 (SemVer)")}
-                  </label>
-                  <Input
-                    size="sm"
-                    value={publishVersion}
-                    onChange={(e) => setPublishVersion(e.target.value)}
-                    placeholder="1.0.0"
-                  />
-                </div>
-              </div>
+              ) : (
+                <>
+                  {publishCapability.mode === "review_required" ? (
+                    <div className="rounded-lg border border-primary/25 bg-primary/5 px-3 py-2 text-[11px] text-muted-foreground">
+                      {t(
+                        "🟦 Certified Developer: Submissions enter admin review before publication. Existing live versions remain unaffected during review.",
+                        "🟦 认证开发者：提交后将进入管理员审核（审核期间线上旧版不受影响），可在「我的发布」查看审核状态。",
+                      )}
+                    </div>
+                  ) : publishCapability.mode === "official_direct" ? (
+                    <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/8 px-3 py-2 text-[11px] text-emerald-700 dark:text-emerald-300">
+                      {t(
+                        "👑 Official Admin: Publishes directly without review as Botvis Official.",
+                        "👑 管理员免审通道：提交后直接以「👑 官方出品」身份生效上架。",
+                      )}
+                    </div>
+                  ) : null}
 
-              <div>
-                <label className="mb-1 block font-medium text-foreground">
-                  {t("Category", "分类")}
-                </label>
-                <select
-                  value={publishCategory}
-                  onChange={(e) => setPublishCategory(e.target.value)}
-                  className="w-full rounded-lg border border-border bg-background px-2.5 py-2 text-xs text-foreground"
-                >
-                  <option value="general">{t("General", "通用助手")}</option>
-                  <option value="ecommerce">{t("E-Commerce", "国内电商实战")}</option>
-                  <option value="engineering">{t("Dev & Ops", "研发与运维")}</option>
-                  <option value="media">{t("Media & Content", "自媒体与内容")}</option>
-                </select>
-              </div>
+                  <div>
+                    <label className="mb-1 block font-medium text-foreground">
+                      {t("Source Local Bot", "选择本地自建 Bot（受保护商城包禁止二次上架）")}
+                    </label>
+                    <select
+                      value={publishBotId}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        setPublishBotId(nextId);
+                        const picked = exportableBots.find((b) => b.id === nextId);
+                        if (picked && !updatingListing && !publishDescription.trim()) {
+                          setPublishDescription(picked.description ?? "");
+                        }
+                      }}
+                      className="w-full rounded-lg border border-border bg-background px-2.5 py-2 text-xs text-foreground"
+                    >
+                      {exportableBots.map((bot) => (
+                        <option key={bot.id} value={bot.id}>
+                          {bot.name} ({bot.id})
+                        </option>
+                      ))}
+                      {protectedBots.map((bot) => (
+                        <option key={bot.id} value={bot.id} disabled>
+                          🔒 {bot.name} ({t("Protected · Non-Exportable", "受保护包 · 不可再发布")})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
 
-              <div>
-                <label className="mb-1 block font-medium text-foreground">
-                  {t("Summary Description", "简介说明")}
-                </label>
-                <Textarea
-                  rows={2}
-                  value={publishDescription}
-                  onChange={(e) => setPublishDescription(e.target.value)}
-                  placeholder={t(
-                    "Describe what this Bot does and who it helps...",
-                    "简述这个 Bot 的核心能力与适用场景...",
-                  )}
-                />
-              </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="mb-1 block font-medium text-foreground">
+                        {t("Store Slug", "唯一标识 Slug")}
+                      </label>
+                      <Input
+                        size="sm"
+                        disabled={Boolean(updatingListing)}
+                        value={publishSlug}
+                        onChange={(e) => setPublishSlug(e.target.value)}
+                        placeholder="e.g. demo-growth-bot"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block font-medium text-foreground">
+                        {t("Version (SemVer)", "版本号 (SemVer)")}
+                      </label>
+                      <Input
+                        size="sm"
+                        value={publishVersion}
+                        onChange={(e) => setPublishVersion(e.target.value)}
+                        placeholder="1.0.0"
+                      />
+                    </div>
+                  </div>
 
-              <div>
-                <label className="mb-1 block font-medium text-foreground">
-                  {t("Release Changelog", "版本更新日志")}
-                </label>
-                <Input
-                  size="sm"
-                  value={publishChangelog}
-                  onChange={(e) => setPublishChangelog(e.target.value)}
-                  placeholder={t("What changed in this version?", "本次上架或升级的变更说明...")}
-                />
-              </div>
+                  <div>
+                    <label className="mb-1 block font-medium text-foreground">
+                      {t("Category", "分类")}
+                    </label>
+                    <select
+                      value={publishCategory}
+                      onChange={(e) => setPublishCategory(e.target.value)}
+                      className="w-full rounded-lg border border-border bg-background px-2.5 py-2 text-xs text-foreground"
+                    >
+                      <option value="general">{t("General", "通用助手")}</option>
+                      <option value="ecommerce">{t("E-Commerce", "国内电商实战")}</option>
+                      <option value="engineering">{t("Dev & Ops", "研发与运维")}</option>
+                      <option value="media">{t("Media & Content", "自媒体与内容")}</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block font-medium text-foreground">
+                      {t("Summary Description", "简介说明")}
+                    </label>
+                    <Textarea
+                      rows={2}
+                      value={publishDescription}
+                      onChange={(e) => setPublishDescription(e.target.value)}
+                      placeholder={t(
+                        "Describe what this Bot does and who it helps...",
+                        "简述这个 Bot 的核心能力与适用场景...",
+                      )}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block font-medium text-foreground">
+                      {t("Release Changelog", "版本更新日志")}
+                    </label>
+                    <Input
+                      size="sm"
+                      value={publishChangelog}
+                      onChange={(e) => setPublishChangelog(e.target.value)}
+                      placeholder={t(
+                        "What changed in this version?",
+                        "本次上架或升级的变更说明...",
+                      )}
+                    />
+                  </div>
+                </>
+              )}
             </div>
 
             <div className="flex justify-end gap-2 border-t border-border/60 pt-3">
@@ -2316,21 +2680,27 @@ export function BotvisBotStoreContent({
               >
                 {t("Cancel", "取消")}
               </Button>
-              <Button
-                size="xs"
-                disabled={publishing}
-                data-bot-store-publish-submit=""
-                onClick={() => void handleSubmitPublishOrUpdate()}
-              >
-                <CloudUploadIcon className="size-3.5" />
-                <span>
-                  {publishing
-                    ? t("Publishing...", "提交中...")
-                    : updatingListing
-                      ? t("Publish Update", "发布更新")
-                      : t("Publish to Store", "确认上架")}
-                </span>
-              </Button>
+              {publishCapability.canPublish ? (
+                <Button
+                  size="xs"
+                  disabled={publishing || (!updatingListing && !publishBotId)}
+                  data-bot-store-publish-submit=""
+                  onClick={() => void handleSubmitPublishOrUpdate()}
+                >
+                  <CloudUploadIcon className="size-3.5" />
+                  <span>
+                    {publishing
+                      ? t("Submitting...", "提交中...")
+                      : publishCapability.mode === "official_direct"
+                        ? updatingListing
+                          ? t("Publish Official Update", "免审发布官方新版")
+                          : t("Publish Official Pack", "免审上架 👑 官方出品")
+                        : updatingListing
+                          ? t("Submit Update for Review", "提交新版审核")
+                          : t("Submit for Review", "提交上架审核")}
+                  </span>
+                </Button>
+              ) : null}
             </div>
           </div>
         </div>
@@ -2339,7 +2709,8 @@ export function BotvisBotStoreContent({
       {exportWizardOpen ? (
         <BotPackExportPublishModal
           bots={bots}
-          canPublishCloud={Boolean(accountState?.connected)}
+          canPublishCloud={publishCapability.canPublish}
+          accountState={accountState}
           onClose={() => setExportWizardOpen(false)}
           onPublished={async (msg) => {
             setNotice(msg);

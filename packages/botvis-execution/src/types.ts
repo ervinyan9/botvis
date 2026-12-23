@@ -550,6 +550,9 @@ export interface BotProfile {
   packInstanceId?: string | null | undefined;
   packLogicalKey?: string | null | undefined;
   packUpstreamRemoved?: boolean | undefined;
+  protectionMode?: "local_share" | "store_protected" | undefined;
+  publisherType?: "official" | "developer" | null | undefined;
+  licenseType?: string | null | undefined;
   enabledConnectorSlots?: string[] | undefined;
   guardrails?:
     | {
@@ -920,6 +923,7 @@ export interface BotSkill {
   parameters?: Record<string, string> | undefined;
   secretRefs?: string[] | undefined;
   enabled: boolean;
+  protected?: boolean | undefined;
   createdAt: string;
   updatedAt: string;
 }

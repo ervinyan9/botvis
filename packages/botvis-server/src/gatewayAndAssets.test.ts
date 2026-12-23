@@ -13,6 +13,7 @@ import {
 } from "./gatewayAccount.ts";
 import { listBotvisSecrets, resolveBotvisSecret, saveBotvisSecret } from "./mcpTools.ts";
 import { BotvisControlPlane } from "./runtime.ts";
+import { resolveRuntimeBotBlueprint } from "./botPackProtection.ts";
 
 const tempDirs: string[] = [];
 
@@ -596,7 +597,11 @@ describe("Asset Hub Auto-Collection, Filtering, ZIP Bundle & E-Commerce Template
       const pulled1 = await cpNewUser.gateway.pullCloudBotStoreListing("crossborder-radar");
       expect(pulled1.action).toBe("installed");
       expect(pulled1.installedVersion).toBe("1.0.0");
-      expect(pulled1.bot.instructions).toContain("v1");
+      expect(pulled1.bot.protectionMode).toBe("store_protected");
+      expect(pulled1.bot.instructions).toBe("");
+      expect(
+        resolveRuntimeBotBlueprint(cpNewUser, cpNewUser.store.getBot(pulled1.bot.id)!).instructions,
+      ).toContain("v1");
 
       // 3. Author updates local Bot and publishes v1.1.0 to store
       cpAuthor.updateBot(localBot.id, {
@@ -615,7 +620,10 @@ describe("Asset Hub Auto-Collection, Filtering, ZIP Bundle & E-Commerce Template
       expect(pulled2.action).toBe("updated");
       expect(pulled2.bot.id).toBe(pulled1.bot.id);
       expect(pulled2.installedVersion).toBe("1.1.0");
-      expect(pulled2.bot.instructions).toContain("v1.1");
+      expect(pulled2.bot.instructions).toBe("");
+      expect(
+        resolveRuntimeBotBlueprint(cpNewUser, cpNewUser.store.getBot(pulled2.bot.id)!).instructions,
+      ).toContain("v1.1");
       expect(pulled2.listing.installCount).toBe(2);
     } finally {
       cpAuthor.close();
@@ -1151,4 +1159,3 @@ describe("Botvis Non-Blocking Onboarding, In-App Billing Proxy & FEFO Wallet Syn
     }
   });
 });
-

@@ -7,6 +7,7 @@ export * from "./httpRoutes.ts";
 export * from "./rpc.ts";
 export * from "./serverFeature.ts";
 export * from "./botPackMerge.ts";
+export * from "./botPackProtection.ts";
 export * from "./botPackSanitizer.ts";
 export * from "./botPackEngine.ts";
 export * from "./botToolPruning.ts";

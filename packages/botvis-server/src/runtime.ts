@@ -83,6 +83,7 @@ import * as Layer from "effect/Layer";
 import { ServerConfig } from "../../../apps/server/src/config.ts";
 import { registerExternalBotSyncListener } from "../../../apps/server/src/extensionApi.ts";
 import { hasBotResponsibilityPatchChanged } from "./botChatProfile.ts";
+import { isStoreProtectedBot, sanitizeBotForClient } from "./botPackProtection.ts";
 import { buildBotOnboardingPrompt, resolveOnboardingLocale } from "./botOnboarding.ts";
 import {
   reconcileStaleBotvisChatMessages,
@@ -558,7 +559,9 @@ export class BotvisControlPlane {
   }
 
   listBotRoster() {
-    return buildBotRoster(this.store, this.orchestrator);
+    return buildBotRoster(this.store, this.orchestrator).map((item) =>
+      sanitizeBotForClient(this, item),
+    );
   }
 
   getBotSidebarPreferences(): BotSidebarPreferences {
@@ -747,6 +750,9 @@ export class BotvisControlPlane {
     packInstanceId?: string | null | undefined;
     packLogicalKey?: string | null | undefined;
     packUpstreamRemoved?: boolean | undefined;
+    protectionMode?: BotProfile["protectionMode"] | undefined;
+    publisherType?: BotProfile["publisherType"] | undefined;
+    licenseType?: string | null | undefined;
     enabledConnectorSlots?: string[] | undefined;
     guardrails?: BotProfile["guardrails"] | undefined;
     chatIntro?: string | null | undefined;
@@ -794,6 +800,9 @@ export class BotvisControlPlane {
       ...(input.packUpstreamRemoved !== undefined
         ? { packUpstreamRemoved: input.packUpstreamRemoved }
         : {}),
+      ...(input.protectionMode !== undefined ? { protectionMode: input.protectionMode } : {}),
+      ...(input.publisherType !== undefined ? { publisherType: input.publisherType } : {}),
+      ...(input.licenseType !== undefined ? { licenseType: input.licenseType } : {}),
       ...(input.enabledConnectorSlots !== undefined
         ? { enabledConnectorSlots: input.enabledConnectorSlots }
         : {}),
@@ -929,21 +938,34 @@ export class BotvisControlPlane {
       const avatarError = validateBotAvatarValue(patch.avatar);
       if (avatarError) throw new ValidationError(avatarError);
     }
-    const shouldResetChatProfile =
-      patch.chatIntro === undefined &&
-      patch.starterPrompts === undefined &&
-      hasBotResponsibilityPatchChanged(existing, patch);
-    const effectivePatch = shouldResetChatProfile
-      ? { ...patch, chatIntro: null, starterPrompts: [] }
+    // C2: Protect store_protected Bots from overwriting original instructions or downgrading protectionMode.
+    // Users remain free to customize localOverride, Memory, description, model, scope, and permissions.
+    const isProtected = isStoreProtectedBot(this, existing);
+    const guardedPatch = isProtected
+      ? {
+          ...patch,
+          instructions: "",
+          protectionMode: "store_protected" as const,
+          publisherType: existing.publisherType ?? patch.publisherType ?? "developer",
+          licenseType: existing.licenseType ?? patch.licenseType ?? null,
+        }
       : patch;
+    const shouldResetChatProfile =
+      guardedPatch.chatIntro === undefined &&
+      guardedPatch.starterPrompts === undefined &&
+      hasBotResponsibilityPatchChanged(existing, guardedPatch);
+    const effectivePatch = shouldResetChatProfile
+      ? { ...guardedPatch, chatIntro: null, starterPrompts: [] }
+      : guardedPatch;
     const updated = this.store.updateBot(botId, effectivePatch);
     if (existing.name.trim() !== updated.name.trim()) {
       this.store.inbox.renameDefaultBotConversations(updated.id, existing.name, updated.name);
     }
     this.assetMirror.writeBot(updated);
     this.syncBotOntologyEntity(updated);
-    this.publishDomainEvent("bot", updated.id, "bot.updated", { bot: updated });
-    return updated;
+    const safeUpdated = sanitizeBotForClient(this, updated);
+    this.publishDomainEvent("bot", updated.id, "bot.updated", { bot: safeUpdated });
+    return safeUpdated;
   }
 
   deleteBot(botId: string, reason: "user" | "sync" = "user"): { ok: true; deletedId: string } {
