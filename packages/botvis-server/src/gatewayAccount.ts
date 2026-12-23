@@ -57,6 +57,7 @@ import {
   type PermissionMode,
 } from "@botvis/contracts";
 import {
+  adoptExistingBotIntoBotPack,
   applyBotPackUpdate,
   cloudListingToManifestV2,
   installBotPack,
@@ -65,6 +66,7 @@ import {
 import {
   assertBotsExportable,
   assertManifestExportable,
+  findPackLockForBotFast,
   sanitizeBotForClient,
   sanitizeCloudListingForClient,
 } from "./botPackProtection.ts";
@@ -289,8 +291,35 @@ function normalizeCloudListing(raw: unknown): CloudBotStoreListing {
   const latestVersionReviewStatus = normalizeReviewStatus(
     rec.latestVersionReviewStatus ?? rec.latest_version_review_status,
   );
+  const rawTemplatePayload =
+    rec.templatePayload &&
+    typeof rec.templatePayload === "object" &&
+    !Array.isArray(rec.templatePayload)
+      ? (rec.templatePayload as Record<string, unknown>)
+      : rec.template_payload &&
+          typeof rec.template_payload === "object" &&
+          !Array.isArray(rec.template_payload)
+        ? (rec.template_payload as Record<string, unknown>)
+        : undefined;
+  const { template_payload: _droppedListingTemplatePayload, ...restRec } = rec;
   return {
-    ...(rec as unknown as CloudBotStoreListing),
+    ...(restRec as unknown as CloudBotStoreListing),
+    ...(typeof rec.customRoleLabel === "string"
+      ? {}
+      : typeof rec.custom_role_label === "string"
+        ? { customRoleLabel: rec.custom_role_label }
+        : {}),
+    ...(typeof rec.authorName === "string"
+      ? {}
+      : typeof rec.author_name === "string"
+        ? { authorName: rec.author_name }
+        : {}),
+    ...(typeof rec.latestVersion === "string"
+      ? {}
+      : typeof rec.latest_version === "string"
+        ? { latestVersion: rec.latest_version }
+        : {}),
+    ...(rawTemplatePayload ? { templatePayload: rawTemplatePayload } : {}),
     status,
     publisherType,
     protectionMode,
@@ -340,8 +369,20 @@ function normalizeCloudVersion(raw: unknown): CloudBotStoreVersion {
       : typeof rec.reviewed_at === "string"
         ? rec.reviewed_at
         : null;
+  const rawTemplatePayload =
+    rec.templatePayload &&
+    typeof rec.templatePayload === "object" &&
+    !Array.isArray(rec.templatePayload)
+      ? (rec.templatePayload as Record<string, unknown>)
+      : rec.template_payload &&
+          typeof rec.template_payload === "object" &&
+          !Array.isArray(rec.template_payload)
+        ? (rec.template_payload as Record<string, unknown>)
+        : undefined;
+  const { template_payload: _droppedVersionTemplatePayload, ...restRec } = rec;
   return {
-    ...(rec as unknown as CloudBotStoreVersion),
+    ...(restRec as unknown as CloudBotStoreVersion),
+    ...(rawTemplatePayload ? { templatePayload: rawTemplatePayload } : {}),
     ...(reviewStatus ? { reviewStatus } : {}),
     reviewNote,
     reviewedAt,
@@ -3453,8 +3494,16 @@ export class BotvisGatewayService {
   ): Promise<CloudBotStorePullResult> {
     const { listing: mergedListing } = await this.fetchCloudBotStorePullPayload(slugOrId);
     const manifest = cloudListingToManifestV2(mergedListing);
+    const effectiveProtectionMode: BotPackProtectionMode =
+      mergedListing.protectionMode ?? manifest.protectionMode ?? "store_protected";
+    const effectivePublisherType: BotPackPublisherType =
+      mergedListing.publisherType ?? manifest.publisherType ?? "developer";
+    const effectiveLicenseType =
+      mergedListing.licenseType ??
+      manifest.licenseType ??
+      (effectiveProtectionMode === "store_protected" ? BOTVIS_STORE_PROPRIETARY_LICENSE : null);
 
-    // B1/B2/B3 + C1/C4: Use unified Pack v2 engine with AES-256-GCM encrypted storage for store_protected packs!
+    // B1/B2/B3 + C1/C2/C4: Use unified Pack v2 engine with AES-256-GCM encrypted storage for store_protected packs!
     const installedPacks = listInstalledBotPacks(this.cp);
     const matchingPack = installedPacks.find(
       (pack) =>
@@ -3462,6 +3511,13 @@ export class BotvisGatewayService {
         (!opts?.updateExistingBotId ||
           Object.values(pack.memberMap).some((m) => m.botId === opts.updateExistingBotId)),
     );
+    const existingTargetBot = opts?.updateExistingBotId
+      ? this.cp.store.getBot(opts.updateExistingBotId)
+      : null;
+    const existingTargetPack = existingTargetBot
+      ? (matchingPack ??
+        findPackLockForBotFast(this.cp, existingTargetBot.id, existingTargetBot.packInstanceId))
+      : null;
 
     let bot: BotProfile;
     let action: "installed" | "updated";
@@ -3474,23 +3530,34 @@ export class BotvisGatewayService {
         opts?.updateExistingBotId ?? Object.values(updated.pack.memberMap)[0]?.botId;
       bot = (primaryId ? this.cp.store.getBot(primaryId) : null) ?? updated.updatedBots[0]!;
       action = "updated";
-    } else if (opts?.updateExistingBotId && this.cp.store.getBot(opts.updateExistingBotId)) {
-      // Legacy installed bot without pack lock: preserve localOverride & user permissionMode!
-      const existingBot = this.cp.store.getBot(opts.updateExistingBotId)!;
-      const primaryMember = manifest.bots[0]!;
-      bot = this.cp.updateBot(existingBot.id, {
-        name: mergedListing.name,
-        customRoleLabel: mergedListing.customRoleLabel || existingBot.customRoleLabel,
-        avatar: mergedListing.avatar || existingBot.avatar,
-        description: mergedListing.description,
-        instructions: primaryMember.instructions,
-        chatIntro: primaryMember.chatIntro ?? existingBot.chatIntro,
-        starterPrompts: primaryMember.starterPrompts
-          ? [...primaryMember.starterPrompts]
-          : existingBot.starterPrompts,
-        permissionMode: existingBot.permissionMode ?? "approval_required",
-        tags: [...new Set([...(existingBot.tags ?? []), `store:${mergedListing.slug}`])],
+    } else if (existingTargetBot && existingTargetPack && !existingTargetPack.detached) {
+      const updated = await applyBotPackUpdate(
+        this.cp,
+        existingTargetPack.packInstanceId,
+        manifest,
+        {
+          confirmStructuralChanges: true,
+        },
+      );
+      bot = this.cp.store.getBot(existingTargetBot.id) ?? updated.updatedBots[0]!;
+      action = "updated";
+    } else if (existingTargetBot && existingTargetPack?.detached) {
+      throw new BotvisGatewayError(
+        "PACK_DETACHED",
+        `Bot Pack "${existingTargetPack.name}" is detached from upstream and cannot be overwritten in-place.`,
+        409,
+      );
+    } else if (existingTargetBot) {
+      // C1 + C2: Legacy installed bot without a Pack v2 lock — adopt into Pack v2 so store_protected
+      // blueprints are encrypted in AES-256-GCM protected.bvpack and NEVER written in plaintext.
+      const adopted = adoptExistingBotIntoBotPack(this.cp, existingTargetBot.id, manifest, {
+        source: "cloud",
+        listingId: mergedListing.id,
+        protectionMode: effectiveProtectionMode,
+        publisherType: effectivePublisherType,
+        licenseType: effectiveLicenseType,
       });
+      bot = adopted.bot;
       action = "updated";
     } else {
       const installed = installBotPack(this.cp, manifest, {
@@ -3498,9 +3565,9 @@ export class BotvisGatewayService {
         listingId: mergedListing.id,
         acceptPermissions: true,
         allowIncompatibleOs: true,
-        protectionMode: mergedListing.protectionMode ?? "store_protected",
-        publisherType: mergedListing.publisherType ?? "developer",
-        licenseType: mergedListing.licenseType ?? BOTVIS_STORE_PROPRIETARY_LICENSE,
+        protectionMode: effectiveProtectionMode,
+        publisherType: effectivePublisherType,
+        licenseType: effectiveLicenseType ?? undefined,
       });
       bot = installed.bots[0]!;
       action = "installed";

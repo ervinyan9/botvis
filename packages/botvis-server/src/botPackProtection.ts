@@ -662,16 +662,22 @@ export function sanitizeCloudListingForClient(listing: CloudBotStoreListing): Cl
   if (protectionMode !== "store_protected") {
     return listing;
   }
+  const { template_payload: _droppedSnakePayload, ...rest } = listing as CloudBotStoreListing & {
+    readonly template_payload?: unknown;
+  };
   return {
-    ...listing,
+    ...rest,
     protectionMode: "store_protected",
     templatePayload: redactTemplatePayloadObject(listing.templatePayload ?? {}),
   };
 }
 
 export function sanitizeCloudVersionForClient(version: CloudBotStoreVersion): CloudBotStoreVersion {
+  const { template_payload: _droppedSnakePayload, ...rest } = version as CloudBotStoreVersion & {
+    readonly template_payload?: unknown;
+  };
   return {
-    ...version,
+    ...rest,
     templatePayload: redactTemplatePayloadObject(version.templatePayload ?? {}),
   };
 }

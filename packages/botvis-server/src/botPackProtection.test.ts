@@ -663,4 +663,153 @@ describe("C4 · Encrypted Blueprint 3-Way Update, Encrypted Rollback, and Anti-L
       code: PROTECTED_STORE_PACK_NON_EXPORTABLE_CODE,
     });
   });
+
+  it("seals legacy installed bots without packLock into encrypted protected.bvpack on cloud pull and blocks detached in-place overwrite (C2)", async () => {
+    let activeVersion = "2.0.0";
+    let activeSecret = "LEGACY_PULL_V2_TOP_SECRET_PLAYBOOK";
+
+    const mockFetch: typeof fetch = vi.fn(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/v1/bot-store/bots/legacy-commerce-radar/pull")) {
+        const manifest = sampleStoreManifest(activeVersion, activeSecret);
+        return new Response(
+          JSON.stringify({
+            protectionMode: "store_protected",
+            publisherType: "official",
+            licenseType: BOTVIS_STORE_PROPRIETARY_LICENSE,
+            listing: {
+              id: "listing_legacy_radar",
+              slug: "legacy-commerce-radar",
+              name: "Legacy Commerce Radar",
+              custom_role_label: "Store Radar",
+              avatar: "sparkles",
+              category: "commerce",
+              description: "Closed-source store radar",
+              author_name: "Botvis Official",
+              latest_version: activeVersion,
+              protection_mode: "store_protected",
+              publisher_type: "official",
+              license_type: BOTVIS_STORE_PROPRIETARY_LICENSE,
+              template_payload: {
+                ...manifest,
+                slug: "legacy-commerce-radar",
+                name: "Legacy Commerce Radar",
+              },
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ error: "not_found" }), { status: 404 });
+    });
+
+    const { cp, dir } = createTestControlPlane({ gatewayFetch: mockFetch });
+
+    // 1. Simulate a legacy v1 store-installed bot (no packLock, had old plaintext instructions + user localOverride & memory)
+    const legacyBot = cp.createBot({
+      name: "Legacy Commerce Radar",
+      description: "Old v1 install",
+      instructions: "OLD_V1_PLAINTEXT_INSTRUCTIONS",
+      localOverride: "Always output prices in CNY.",
+      permissionMode: "read_only",
+      tags: ["store:legacy-commerce-radar"],
+      autoOnboard: false,
+    });
+    cp.store.governance.saveBotMemory({
+      botId: legacyBot.id,
+      scope: "bot",
+      category: "fact",
+      recallMode: "auto",
+      summary: "Legacy memory preserved",
+      content: "User sells skincare on JD.",
+      contentRef: "memory://legacy/jd",
+      sourceRef: "user",
+    });
+
+    // 2. Pull update targeting the legacy bot via updateExistingBotId -> MUST adopt into Pack v2 & encrypt!
+    const pulled = await cp.gateway.pullCloudBotStoreListing("legacy-commerce-radar", {
+      updateExistingBotId: legacyBot.id,
+    });
+    expect(pulled.action).toBe("updated");
+    expect(pulled.bot.id).toBe(legacyBot.id);
+    expect(pulled.bot.protectionMode).toBe("store_protected");
+    expect(pulled.bot.publisherType).toBe("official");
+    expect(pulled.bot.instructions ?? "").toBe("");
+    expect(JSON.stringify(pulled)).not.toContain(activeSecret);
+
+    // SQLite & AssetFileMirror MUST NOT contain upstream plaintext instructions
+    const storedBot = cp.store.getBot(legacyBot.id)!;
+    expect(storedBot.protectionMode).toBe("store_protected");
+    expect(storedBot.publisherType).toBe("official");
+    expect(storedBot.licenseType).toBe(BOTVIS_STORE_PROPRIETARY_LICENSE);
+    expect(storedBot.instructions ?? "").toBe("");
+    expect(storedBot.localOverride).toBe("Always output prices in CNY.");
+    expect(storedBot.permissionMode).toBe("read_only");
+    expect(storedBot.packInstanceId).toBeTruthy();
+    expect(cp.store.governance.listBotMemories({ botId: legacyBot.id, scope: "bot" })).toHaveLength(
+      1,
+    );
+
+    const botMirrorFile = NodePath.join(dir, "bots", legacyBot.id, "BOT.md");
+    if (NodeFS.existsSync(botMirrorFile)) {
+      expect(NodeFS.readFileSync(botMirrorFile, "utf8")).not.toContain(activeSecret);
+      expect(NodeFS.readFileSync(botMirrorFile, "utf8")).not.toContain(
+        "OLD_V1_PLAINTEXT_INSTRUCTIONS",
+      );
+    }
+
+    // Encrypted container exists, plaintext base-snapshot does NOT exist, runtime decrypts in memory
+    const lock = getInstalledBotPack(cp, storedBot.packInstanceId!)!;
+    expect(lock).toBeTruthy();
+    expect(lock.protectionMode).toBe("store_protected");
+    const packRoot = NodePath.dirname(lock.dataDir);
+    const containerFile = NodePath.join(packRoot, PROTECTED_CONTAINER_FILENAME);
+    expect(NodeFS.existsSync(containerFile)).toBe(true);
+    expect(NodeFS.readFileSync(containerFile, "utf8")).not.toContain(activeSecret);
+    expect(NodeFS.existsSync(NodePath.join(packRoot, "base-snapshot", "snapshot.json"))).toBe(
+      false,
+    );
+
+    const blueprint = resolveRuntimeBotBlueprint(cp, storedBot);
+    expect(blueprint.protected).toBe(true);
+    expect(blueprint.instructions).toContain(activeSecret);
+    expect(blueprint.skills[0]?.content).toContain(`${activeSecret}_SKILL`);
+
+    // Export & cloud publish MUST now fail with 403 PROTECTED_STORE_PACK_NON_EXPORTABLE
+    expect(() => buildSanitizedBotPack(cp, { botIds: [legacyBot.id] })).toThrowError(
+      ForbiddenError,
+    );
+    await expect(cp.gateway.publishBotToCloudStore({ botId: legacyBot.id })).rejects.toMatchObject({
+      status: 403,
+      code: PROTECTED_STORE_PACK_NON_EXPORTABLE_CODE,
+    });
+
+    // 3. Subsequent pull upgrades cleanly via Pack v2 3-way encrypted merge
+    activeVersion = "2.1.0";
+    activeSecret = "LEGACY_PULL_V2_1_SECRET";
+    const pulledNext = await cp.gateway.pullCloudBotStoreListing("legacy-commerce-radar", {
+      updateExistingBotId: legacyBot.id,
+    });
+    expect(pulledNext.action).toBe("updated");
+    expect(pulledNext.installedVersion).toBe("2.1.0");
+    expect(cp.store.getBot(legacyBot.id)?.instructions ?? "").toBe("");
+    expect(resolveRuntimeBotBlueprint(cp, cp.store.getBot(legacyBot.id)!).instructions).toContain(
+      activeSecret,
+    );
+
+    // 4. Detach -> calling pullCloudBotStoreListing with updateExistingBotId MUST reject with 409 PACK_DETACHED
+    detachBotPack(cp, lock.packInstanceId);
+    activeVersion = "2.2.0";
+    activeSecret = "DETACHED_BYPASS_SHOULD_NOT_WRITE";
+    await expect(
+      cp.gateway.pullCloudBotStoreListing("legacy-commerce-radar", {
+        updateExistingBotId: legacyBot.id,
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      code: "PACK_DETACHED",
+    });
+    expect(cp.store.getBot(legacyBot.id)?.instructions ?? "").toBe("");
+    expect(cp.store.getBot(legacyBot.id)?.protectionMode).toBe("store_protected");
+  });
 });

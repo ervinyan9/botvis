@@ -49,6 +49,8 @@ import {
   type SemanticSectionLlmMerger,
 } from "./botPackMerge.ts";
 import {
+  findPackLockForBotFast,
+  isStoreProtectedBot,
   isStoreProtectedPack,
   readEncryptedRollbackSnapshot,
   readProtectedPackContainer,
@@ -1150,6 +1152,331 @@ export function installBotPack(
     createdWebhookCount: webhookIds.length,
     createdQuickCommandCount: quickCommandIds.length,
     warnings,
+  };
+}
+
+/**
+ * Adopts a legacy Bot without a Pack v2 lock in-place while preserving botId, localOverride,
+ * memories, and permissionMode; store_protected blueprints are sealed in AES-256-GCM protected.bvpack.
+ */
+export function adoptExistingBotIntoBotPack(
+  cp: BotvisControlPlane,
+  existingBotId: string,
+  manifest: BotPackManifestV2,
+  options: {
+    readonly source?: BotPackLockRecord["source"] | undefined;
+    readonly listingId?: string | null | undefined;
+    readonly protectionMode?: BotPackProtectionMode | undefined;
+    readonly publisherType?: BotPackPublisherType | undefined;
+    readonly licenseType?: string | null | undefined;
+  } = {},
+): {
+  readonly pack: BotPackLockRecord;
+  readonly bot: BotProfile;
+} {
+  const existingBot = cp.store.getBot(existingBotId);
+  if (!existingBot) {
+    throw new Error(`Existing Bot "${existingBotId}" not found.`);
+  }
+  const existingLock = findPackLockForBotFast(cp, existingBot.id, existingBot.packInstanceId);
+  if (existingLock?.detached) {
+    throw new Error(
+      `Bot Pack "${existingLock.name}" is detached from upstream and maintained locally.`,
+    );
+  }
+  const primaryMember = manifest.bots[0];
+  if (!primaryMember) {
+    throw new Error("Bot Pack manifest must declare at least one bot member.");
+  }
+
+  const nowIso = new Date().toISOString();
+  const effectiveSource = options.source ?? "cloud";
+  const alreadyProtected = isStoreProtectedBot(cp, existingBot);
+  const effectiveProtectionMode: BotPackProtectionMode = alreadyProtected
+    ? "store_protected"
+    : (options.protectionMode ??
+      manifest.protectionMode ??
+      (effectiveSource === "cloud" ? "store_protected" : "local_share"));
+  const isProtected = effectiveProtectionMode === "store_protected";
+  const effectivePublisherType: BotPackPublisherType =
+    options.publisherType ??
+    manifest.publisherType ??
+    existingBot.publisherType ??
+    (effectiveSource === "builtin" ? "official" : "developer");
+  const effectiveLicenseType =
+    options.licenseType ??
+    manifest.licenseType ??
+    existingBot.licenseType ??
+    (isProtected ? BOTVIS_STORE_PROPRIETARY_LICENSE : null);
+
+  const packInstanceId = `pack_${safeSlug(manifest.slug)}_${NodeCrypto.randomUUID().replace(/-/gu, "").slice(0, 8)}`;
+  const packRootDir = NodePath.join(cp.dataDirLayout.packsDir, packInstanceId);
+  const dataDir = NodePath.join(packRootDir, "data");
+  const baseSnapshotDir = isProtected ? "" : NodePath.join(packRootDir, "base-snapshot");
+  const managedRootDir = NodePath.join(packRootDir, "managed");
+
+  NodeFS.mkdirSync(dataDir, { recursive: true });
+  if (!isProtected) {
+    NodeFS.mkdirSync(baseSnapshotDir, { recursive: true });
+    NodeFS.mkdirSync(managedRootDir, { recursive: true });
+  }
+
+  const logicalToBotId = new Map<string, string>([[primaryMember.logicalKey, existingBot.id]]);
+  const resolvedInstructions = resolvePackLogicalAliases(
+    primaryMember.instructions,
+    logicalToBotId,
+  );
+  const resolvedHandoff = primaryMember.handoffTo
+    ? resolvePackLogicalAliases(primaryMember.handoffTo, logicalToBotId)
+    : undefined;
+  const finalInstructions =
+    resolvedHandoff && !resolvedInstructions.includes(resolvedHandoff)
+      ? `${resolvedInstructions}\n\n## 集群交接约定\n${resolvedHandoff}`
+      : resolvedInstructions;
+  const resolvedChatIntro = primaryMember.chatIntro
+    ? resolvePackLogicalAliases(primaryMember.chatIntro, logicalToBotId)
+    : null;
+  const resolvedStarterPrompts = (primaryMember.starterPrompts ?? []).map((sp) => ({
+    label: sp.label,
+    prompt: resolvePackLogicalAliases(sp.prompt, logicalToBotId),
+  }));
+
+  const skillHashes: Record<string, string> = {};
+  const skillSnapshots: Record<string, string> = {};
+  const protectedSkillRecords: ProtectedMemberSkillRecord[] = [];
+  for (const sk of primaryMember.skills ?? []) {
+    const resolvedSkillContent = resolvePackLogicalAliases(sk.content, logicalToBotId);
+    const skillKey = sk.slug || safeSlug(sk.name);
+    if (isProtected) {
+      protectedSkillRecords.push({
+        id: `pskill_${safeSlug(primaryMember.logicalKey)}_${skillKey}`,
+        slug: skillKey,
+        name: sk.name,
+        description: sk.description ?? "",
+        content: resolvedSkillContent,
+        enabled: true,
+      });
+    } else {
+      const existingSkill = cp.store.governance
+        .listBotSkills(existingBot.id)
+        .find(
+          (s) =>
+            safeSlug(s.name) === skillKey ||
+            s.name.trim().toLowerCase() === sk.name.trim().toLowerCase(),
+        );
+      cp.store.governance.saveBotSkill({
+        id: existingSkill?.id,
+        botId: existingBot.id,
+        name: sk.name,
+        description: sk.description ?? existingSkill?.description ?? "",
+        content: resolvedSkillContent,
+        enabled: existingSkill?.enabled ?? true,
+      });
+    }
+    skillHashes[skillKey] = sha256Text(resolvedSkillContent);
+    skillSnapshots[skillKey] = resolvedSkillContent;
+  }
+
+  const managedHashes: Record<string, string> = {};
+  const managedSnapshots: Record<string, string> = {};
+  const protectedManagedRecords: Record<string, ProtectedMemberManagedFileRecord> = {};
+  const memberManagedDir = NodePath.join(managedRootDir, primaryMember.logicalKey);
+  for (const mf of primaryMember.managedFiles ?? []) {
+    const rel = safeRelativeFilePath(mf.path);
+    if (isProtected) {
+      protectedManagedRecords[rel] = {
+        content: mf.content,
+        executable: mf.executable,
+      };
+    } else {
+      const abs = NodePath.join(memberManagedDir, rel);
+      NodeFS.mkdirSync(NodePath.dirname(abs), { recursive: true });
+      NodeFS.writeFileSync(abs, mf.content, "utf8");
+      if (mf.executable) {
+        try {
+          NodeFS.chmodSync(abs, 0o755);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    managedHashes[rel] = sha256Text(mf.content);
+    managedSnapshots[rel] = mf.content;
+  }
+
+  const scheduleIds: string[] = [];
+  const schedulePromptHashes: Record<string, string> = {};
+  const schedulePromptSnapshots: Record<string, string> = {};
+  const existingSchedules = cp.store.schedules.listSchedules(existingBot.id);
+  for (const sched of primaryMember.schedules ?? []) {
+    const resolvedPrompt = resolvePackLogicalAliases(sched.promptTemplate, logicalToBotId);
+    const existingSched = existingSchedules.find((s) => s.name === sched.name);
+    if (existingSched) {
+      scheduleIds.push(existingSched.id);
+    } else {
+      const createdSchedule = cp.store.schedules.createSchedule({
+        name: sched.name,
+        promptTemplate: resolvedPrompt,
+        cron: sched.cron,
+        timezone: sched.timezone ?? "Asia/Shanghai",
+        enabled: false,
+        targetScope: "bot",
+        projectScopeMode: "inherit_bot",
+        targetProjectIds: [],
+        botId: existingBot.id,
+        concurrencyPolicy: "skip",
+        misfirePolicy: "skip",
+        notifyPolicy: sched.notifyPolicy ?? "on_failure",
+        maxActiveOccurrences: 1,
+      });
+      scheduleIds.push(createdSchedule.id);
+    }
+    schedulePromptHashes[sched.logicalKey] = sha256Text(resolvedPrompt);
+    schedulePromptSnapshots[sched.logicalKey] = resolvedPrompt;
+  }
+
+  const memberMap: Record<string, BotPackMemberLockEntry> = {
+    [primaryMember.logicalKey]: {
+      logicalKey: primaryMember.logicalKey,
+      botId: existingBot.id,
+      installedName: manifest.name || primaryMember.name,
+      baseHashes: {
+        instructions: sha256Text(finalInstructions),
+        starterPrompts: sha256Text(JSON.stringify(resolvedStarterPrompts)),
+        skills: skillHashes,
+        managedFiles: managedHashes,
+        schedulePrompts: schedulePromptHashes,
+      },
+    },
+  };
+
+  const snapshotMembers: Record<string, BaseSnapshotMemberFiles> = {
+    [primaryMember.logicalKey]: {
+      logicalKey: primaryMember.logicalKey,
+      instructions: finalInstructions,
+      starterPrompts: resolvedStarterPrompts,
+      skills: skillSnapshots,
+      managedFiles: managedSnapshots,
+      schedulePrompts: schedulePromptSnapshots,
+    },
+  };
+
+  let protectedContainerPath: string | null = null;
+  if (isProtected) {
+    const protectedMembers: Record<string, ProtectedMemberRuntimeData> = {
+      [primaryMember.logicalKey]: {
+        logicalKey: primaryMember.logicalKey,
+        botId: existingBot.id,
+        instructions: finalInstructions,
+        skills: protectedSkillRecords,
+        managedFiles: protectedManagedRecords,
+        schedulePrompts: schedulePromptSnapshots,
+      },
+    };
+    protectedContainerPath = writeProtectedPackContainer(cp, packRootDir, {
+      packInstanceId,
+      slug: manifest.slug,
+      publisherType: effectivePublisherType,
+      licenseType: effectiveLicenseType ?? BOTVIS_STORE_PROPRIETARY_LICENSE,
+      payload: {
+        version: manifest.version,
+        manifest: {
+          ...manifest,
+          protectionMode: "store_protected",
+          publisherType: effectivePublisherType,
+          licenseType: effectiveLicenseType ?? BOTVIS_STORE_PROPRIETARY_LICENSE,
+        },
+        baseSnapshot: {
+          version: manifest.version,
+          savedAt: nowIso,
+          manifest,
+          members: snapshotMembers,
+        },
+        members: protectedMembers,
+      },
+    });
+  } else {
+    writeBaseSnapshot(baseSnapshotDir, manifest, snapshotMembers);
+  }
+
+  const connectorRefs = [
+    ...new Set([
+      ...manifest.permissions.connectors,
+      ...manifest.capabilitySlots.map((s) => s.slotKey),
+    ]),
+  ];
+
+  const lock: BotPackLockRecord = {
+    packInstanceId,
+    slug: manifest.slug,
+    listingId: options.listingId ?? null,
+    source: effectiveSource,
+    name: manifest.name,
+    kind: manifest.kind,
+    version: manifest.version,
+    installedAt: nowIso,
+    updatedAt: nowIso,
+    detached: false,
+    protectionMode: effectiveProtectionMode,
+    publisherType: effectivePublisherType,
+    licenseType: effectiveLicenseType,
+    protectedContainerPath,
+    dataDir,
+    baseSnapshotDir,
+    memberMap,
+    scheduleIds,
+    webhookIds: [],
+    quickCommandIds: [],
+    connectorRefs,
+    slotBindings: {},
+    permissionsAccepted: manifest.permissions,
+    guardrails: { ...DEFAULT_BOT_PACK_GUARDRAILS, ...primaryMember.guardrails },
+    rollbackSnapshots: [],
+  };
+
+  // Persist lock BEFORE updateBot so protection guards immediately classify this Bot as store_protected.
+  saveInstalledBotPackLock(cp, lock);
+
+  const updatedBot = cp.updateBot(existingBot.id, {
+    name: manifest.name || existingBot.name,
+    customRoleLabel:
+      manifest.customRoleLabel || primaryMember.customRoleLabel || existingBot.customRoleLabel,
+    avatar: manifest.avatar || primaryMember.avatar || existingBot.avatar,
+    description: manifest.description || primaryMember.description || existingBot.description,
+    // C1 + C2: Never write plaintext author instructions into SQLite or AssetFileMirror for store_protected packs.
+    instructions: isProtected ? "" : finalInstructions,
+    packInstanceId,
+    packLogicalKey: primaryMember.logicalKey,
+    packUpstreamRemoved: false,
+    protectionMode: effectiveProtectionMode,
+    publisherType: effectivePublisherType,
+    licenseType: effectiveLicenseType,
+    chatIntro: resolvedChatIntro ?? existingBot.chatIntro,
+    starterPrompts:
+      resolvedStarterPrompts.length > 0 ? resolvedStarterPrompts : existingBot.starterPrompts,
+    permissionMode: existingBot.permissionMode ?? "approval_required",
+    tags: [
+      ...new Set([
+        ...(existingBot.tags ?? []),
+        `store:${manifest.slug}`,
+        `pack:${manifest.slug}`,
+        `pack-instance:${packInstanceId}`,
+        ...(isProtected ? ["pack:store-protected"] : []),
+      ]),
+    ],
+  });
+
+  cp.publishDomainEvent("pack", packInstanceId, "pack.installed", {
+    packInstanceId,
+    slug: manifest.slug,
+    version: manifest.version,
+    botIds: [updatedBot.id],
+    adoptedLegacyBot: true,
+  });
+
+  return {
+    pack: lock,
+    bot: updatedBot,
   };
 }
 
