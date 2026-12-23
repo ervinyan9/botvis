@@ -17,6 +17,7 @@ import {
   ChevronRightIcon,
   FolderIcon,
   FolderOpenIcon,
+  GiftIcon,
   Loader2Icon,
   PanelLeftOpenIcon,
   PinIcon,
@@ -106,6 +107,7 @@ import {
   openBotvisAttentionDrawer,
   openBotvisBotSettings,
   openBotvisCreateDialog,
+  openBotvisWelcomeOnboarding,
   selectBotvisBot,
   selectBotvisConversation,
   setBotvisDraftConversation,
@@ -229,6 +231,7 @@ function BotvisBotsSidebarSection() {
   const compact = useSidebarCompact();
   const { isMobile, setOpenMobile } = useSidebar();
   const {
+    accountSummary,
     botSettingsOpen,
     eventVersion,
     localBotReadState,
@@ -1058,6 +1061,23 @@ function BotvisBotsSidebarSection() {
             </SidebarCompactTooltip>
             {recentSessions}
             <SidebarInboxButton variant="compact-tile" />
+            {accountSummary && !accountSummary.connected ? (
+              <SidebarCompactTooltip
+                label={t("Sign in · Get 500 free credits (¥5)", "登录领 500 积分（¥5）")}
+              >
+                <button
+                  type="button"
+                  aria-label={t("Sign in · Get 500 free credits (¥5)", "登录领 500 积分（¥5）")}
+                  data-testid="botvis-sidebar-claim-credits-compact"
+                  data-track="sidebar.botvis.claim_500_credits"
+                  onClick={() => openBotvisWelcomeOnboarding()}
+                  className="col-span-2 inline-flex h-8 w-full cursor-pointer items-center justify-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/12 text-amber-700 transition-colors hover:bg-amber-500/20 dark:text-amber-300"
+                >
+                  <GiftIcon className="size-3.5 shrink-0" />
+                  <span className="font-mono text-[10px] font-semibold">500</span>
+                </button>
+              </SidebarCompactTooltip>
+            ) : null}
           </div>
         </div>
 
@@ -1621,6 +1641,28 @@ function BotvisBotsSidebarSection() {
             </button>
           </div>
         </div>
+
+        {accountSummary && !accountSummary.connected ? (
+          <div className="px-2.5 pb-1.5">
+            <button
+              type="button"
+              data-testid="botvis-sidebar-claim-credits-badge"
+              data-track="sidebar.botvis.claim_500_credits"
+              onClick={() => openBotvisWelcomeOnboarding()}
+              className="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-amber-500/35 bg-gradient-to-r from-amber-500/12 via-amber-500/8 to-emerald-500/10 px-2.5 py-1.5 text-left transition-colors hover:border-amber-500/55 hover:from-amber-500/18 hover:to-emerald-500/15"
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                <GiftIcon className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                <span className="truncate text-[11.5px] font-medium text-sidebar-foreground">
+                  {t("Sign in · Get 500 credits (¥5)", "登录领 500 积分（¥5）")}
+                </span>
+              </span>
+              <span className="shrink-0 rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                {t("FREE", "免费")}
+              </span>
+            </button>
+          </div>
+        ) : null}
 
         {recentSessions}
 

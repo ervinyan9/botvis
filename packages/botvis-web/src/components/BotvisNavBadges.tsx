@@ -45,7 +45,9 @@ import { parseBotStoreInstallDeepLink } from "../botStoreDeepLink.ts";
 import { BotAllSessionsDialogHost } from "./BotAllSessionsDialog.tsx";
 import { BotvisBrandMark } from "./BotvisBrandMark.tsx";
 import { BotvisTrayUnreadCoordinator } from "./BotvisTrayUnreadCoordinator.tsx";
+import { CreditTopupModal } from "./CreditTopupModal.tsx";
 import { InterruptedTasksCoordinator } from "./InterruptedTasksCoordinator.tsx";
+import { WelcomeOnboardingModal } from "./WelcomeOnboardingModal.tsx";
 import {
   ensureBotvisSnapshotSynced,
   useBotvisSharedSnapshot,
@@ -127,6 +129,8 @@ export function BotvisCoordinator() {
       <ScheduleDetailDrawer />
       <QuickCommandLogDrawer />
       <BotAllSessionsDialogHost />
+      <WelcomeOnboardingModal />
+      <CreditTopupModal />
     </>
   );
 }

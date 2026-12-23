@@ -5,9 +5,9 @@ import {
   ChevronRightIcon,
   CoinsIcon,
   FolderArchiveIcon,
+  GiftIcon,
   ImagesIcon,
   KeyRoundIcon,
-  LogInIcon,
   NetworkIcon,
   PlugIcon,
   SettingsIcon,
@@ -152,7 +152,7 @@ export function BotvisSidebarMoreMenu({
           <p className="mt-0.5 truncate text-2xs text-muted-foreground">
             {account?.connected
               ? (account.user?.email ?? gt("Credits & connectors ready"))
-              : gt("Official credits, image/video tools & BYOK")}
+              : gt("Free 500 credits (¥5) · Zero-config Codex")}
           </p>
         </div>
         {account?.connected ? (
@@ -161,9 +161,9 @@ export function BotvisSidebarMoreMenu({
             className="size-3.5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5"
           />
         ) : (
-          <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-primary/12 px-1.5 py-0.5 text-2xs font-medium text-primary">
-            <LogInIcon aria-hidden className="size-3" />
-            <T>Sign in</T>
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-primary/30 bg-primary/12 px-1.5 py-0.5 text-2xs font-medium text-primary">
+            <GiftIcon aria-hidden className="size-3" />
+            <T>Get 500 pts</T>
           </span>
         )}
       </button>

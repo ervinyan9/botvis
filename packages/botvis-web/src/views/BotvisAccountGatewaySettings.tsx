@@ -3,6 +3,7 @@ import {
   CheckCircle2Icon,
   CoinsIcon,
   ExternalLinkIcon,
+  GiftIcon,
   KeyRoundIcon,
   LogInIcon,
   LogOutIcon,
@@ -34,7 +35,15 @@ import {
   SelectValue,
 } from "~/components/ui/select";
 
-import { useBotvisApi, useBotvisRefreshEffect } from "../context/BotvisContext.tsx";
+import {
+  openBotvisCreditTopupModal,
+  openBotvisWelcomeOnboarding,
+  syncBotvisAccountSummary,
+  useBotvisApi,
+  useBotvisRefreshEffect,
+} from "../context/BotvisContext.tsx";
+import { CreditTopupPanel } from "../components/CreditTopupPanel.tsx";
+import { OfficialCodexStatusCard } from "../components/OfficialCodexStatusCard.tsx";
 import { useBotvisText } from "../i18n.ts";
 
 const CAPABILITY_META: Readonly<
@@ -187,6 +196,7 @@ export function BotvisAccountGatewaySettingsPage() {
         setFeishuDocToken(feishuRes.docToken);
       }
       setAccount(acct);
+      syncBotvisAccountSummary(acct);
       setCatalog(catRes.catalog);
       setConfig(catRes.config);
       const nextDrafts: Partial<Record<BotvisCapabilityCode, SlotDraftState>> = {};
@@ -215,11 +225,16 @@ export function BotvisAccountGatewaySettingsPage() {
         .then((fresh) => {
           if (fresh.connected) {
             setAccount(fresh);
+            syncBotvisAccountSummary(fresh);
             setPendingOAuthState(null);
             setNotice({
               kind: "ok",
-              text: t("Signed in to Botvis account successfully.", "已成功登录 Botvis 账号。"),
+              text: t(
+                "Signed in to Botvis account! 500 trial credits synced & setting up official Codex CLI...",
+                "已成功登录 Botvis 账号！500 体验积分已同步，正在为您隔离装配官方默认 Codex 通道...",
+              ),
             });
+            void api.setupOfficialCodex({ autoInstall: true, setAsDefault: true }).catch(() => {});
           }
         })
         .catch(() => {});
@@ -329,15 +344,17 @@ export function BotvisAccountGatewaySettingsPage() {
     try {
       const next = await api.completeDesktopOAuth({ callbackUrl: manualCallbackUrl.trim() });
       setAccount(next);
+      syncBotvisAccountSummary(next);
       setPendingOAuthState(null);
       setManualCallbackUrl("");
       setNotice({
         kind: "ok",
         text: t(
-          "Authorization completed and tokens stored in Secret Vault.",
-          "授权完成，令牌已安全加密存入本地密钥库。",
+          "Authorization completed! Tokens stored in Secret Vault & configuring official Codex CLI.",
+          "授权完成！令牌已安全存入密钥库，已同步 500 体验积分并自动装配官方 Codex 通道。",
         ),
       });
+      void api.setupOfficialCodex({ autoInstall: true, setAsDefault: true }).catch(() => {});
     } catch (err) {
       setNotice({
         kind: "error",
@@ -377,6 +394,7 @@ export function BotvisAccountGatewaySettingsPage() {
     try {
       const next = await api.refreshAccountWallet();
       setAccount(next);
+      syncBotvisAccountSummary(next);
       setNotice({
         kind: "ok",
         text: t("Wallet balance synced.", "积分余额已同步。"),
@@ -397,6 +415,7 @@ export function BotvisAccountGatewaySettingsPage() {
     try {
       const next = await api.logoutAccount();
       setAccount(next);
+      syncBotvisAccountSummary(next);
       setNotice({
         kind: "ok",
         text: t(
@@ -555,14 +574,17 @@ export function BotvisAccountGatewaySettingsPage() {
                   />
                   <span>{t("Refresh Balance", "刷新余额")}</span>
                 </Button>
+                <Button size="xs" onClick={() => openBotvisCreditTopupModal()}>
+                  <CoinsIcon className="size-3.5" />
+                  <span>{t("Top up Credits", "立即充值积分")}</span>
+                </Button>
                 <a
                   href={account.rechargeUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex h-7 items-center gap-1.5 rounded-md bg-primary px-2.5 text-xs font-medium text-primary-foreground hover:bg-primary/90"
+                  className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-background px-2.5 text-xs text-foreground hover:bg-accent"
                 >
-                  <CoinsIcon className="size-3.5" />
-                  <span>{t("Top up Credits", "官网充值积分")}</span>
+                  <span>{t("Web /credits", "官网积分页")}</span>
                   <ExternalLinkIcon className="size-3" />
                 </a>
                 <a
@@ -586,13 +608,18 @@ export function BotvisAccountGatewaySettingsPage() {
               </>
             ) : (
               <>
+                <Button size="sm" onClick={() => openBotvisWelcomeOnboarding()} className="gap-1.5">
+                  <GiftIcon className="size-4" />
+                  <span>{t("Sign in · Get 500 Credits (¥5)", "登录领 500 积分（¥5）")}</span>
+                </Button>
                 <Button
                   size="sm"
+                  variant="outline"
                   disabled={busyAction !== null}
                   onClick={() => void handleStartOAuth()}
                 >
                   <LogInIcon className="size-4" />
-                  <span>{t("Sign in with Browser", "前往官网登录授权")}</span>
+                  <span>{t("Browser OAuth", "官网授权登录")}</span>
                 </Button>
                 <Button
                   size="sm"
@@ -715,6 +742,20 @@ export function BotvisAccountGatewaySettingsPage() {
           </span>
         </div>
       </section>
+
+      {/* 1.5. In-App Credit Store & FEFO Expiry Breakdown */}
+      <section className="rounded-xl border border-border bg-card p-5">
+        <CreditTopupPanel
+          account={account}
+          onAccountUpdated={(next) => {
+            setAccount(next);
+            syncBotvisAccountSummary(next);
+          }}
+        />
+      </section>
+
+      {/* 1.8. Official Default Codex CLI Auto-Detection & Isolated Setup */}
+      <OfficialCodexStatusCard account={account} />
 
       {/* 2. Capability Channels & BYOK Dual-Mode Configurator */}
       <section className="space-y-3">

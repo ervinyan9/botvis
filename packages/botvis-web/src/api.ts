@@ -55,6 +55,10 @@ import type {
   FeishuConnectorConfigPatch,
   FeishuSyncAssetResult,
   BotvisAccountState,
+  BotvisBillingCatalog,
+  BotvisBillingCheckoutInput,
+  BotvisBillingCheckoutResult,
+  BotvisBillingOrderStatus,
   BotvisByokSlotConfig,
   BotvisCapabilityCatalog,
   BotvisCapabilityChannelMode,
@@ -63,6 +67,9 @@ import type {
   BotvisCapabilityInvokeRequest,
   BotvisCapabilityInvokeResponse,
   BotvisOAuthStartResponse,
+  BotvisOfficialCodexSetupResult,
+  BotvisOfficialCodexStatus,
+  BotvisOnboardingState,
   GetTokenConfigureInput,
   GetTokenConfigureResult,
   GetTokenIntegrationStatus,
@@ -4145,9 +4152,28 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
       return raw.account;
     },
 
+    async getOnboardingState(): Promise<BotvisOnboardingState> {
+      const raw = await request<{ onboarding: BotvisOnboardingState }>(
+        BOTVIS_HTTP_ROUTES.accountOnboarding,
+      );
+      return raw.onboarding;
+    },
+
+    async updateOnboardingState(
+      patch: Partial<BotvisOnboardingState>,
+    ): Promise<BotvisOnboardingState> {
+      const raw = await request<{ onboarding: BotvisOnboardingState }>(
+        BOTVIS_HTTP_ROUTES.accountOnboarding,
+        { method: "PUT", body: patch },
+      );
+      return raw.onboarding;
+    },
+
     async startDesktopOAuth(input?: {
       readonly redirectUri?: string | undefined;
       readonly useLoopbackServer?: boolean | undefined;
+      readonly locale?: string | undefined;
+      readonly preferredMethod?: "wechat" | "phone" | "google" | "auto" | undefined;
     }): Promise<BotvisOAuthStartResponse> {
       return request<BotvisOAuthStartResponse>(BOTVIS_HTTP_ROUTES.accountOAuthStart, {
         method: "POST",
@@ -4190,6 +4216,60 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         body: {},
       });
       return raw.account;
+    },
+
+    async getBillingCatalog(): Promise<BotvisBillingCatalog> {
+      const raw = await request<{ catalog: BotvisBillingCatalog }>(
+        BOTVIS_HTTP_ROUTES.billingCatalog,
+      );
+      return raw.catalog;
+    },
+
+    async createBillingCheckout(
+      input: BotvisBillingCheckoutInput,
+    ): Promise<BotvisBillingCheckoutResult> {
+      const raw = await request<{ order: BotvisBillingCheckoutResult }>(
+        BOTVIS_HTTP_ROUTES.billingCheckout,
+        { method: "POST", body: input },
+      );
+      return raw.order;
+    },
+
+    async getBillingOrderStatus(orderId: string): Promise<{
+      readonly order: BotvisBillingOrderStatus;
+      readonly account: BotvisAccountState;
+    }> {
+      return request<{
+        readonly order: BotvisBillingOrderStatus;
+        readonly account: BotvisAccountState;
+      }>(fillRoute(BOTVIS_HTTP_ROUTES.billingOrderStatus, { orderId }));
+    },
+
+    async getOfficialCodexStatus(): Promise<BotvisOfficialCodexStatus> {
+      const raw = await request<{ status: BotvisOfficialCodexStatus }>(
+        BOTVIS_HTTP_ROUTES.officialCodexStatus,
+      );
+      return raw.status;
+    },
+
+    async setupOfficialCodex(input?: {
+      readonly autoInstall?: boolean | undefined;
+      readonly setAsDefault?: boolean | undefined;
+      readonly displayName?: string | undefined;
+      readonly defaultModel?: string | undefined;
+    }): Promise<BotvisOfficialCodexSetupResult> {
+      return request<BotvisOfficialCodexSetupResult>(BOTVIS_HTTP_ROUTES.officialCodexSetup, {
+        method: "POST",
+        body: input ?? {},
+      });
+    },
+
+    async startOfficialCodexInstall(): Promise<BotvisOfficialCodexStatus> {
+      const raw = await request<{ status: BotvisOfficialCodexStatus }>(
+        BOTVIS_HTTP_ROUTES.officialCodexInstallStart,
+        { method: "POST", body: {} },
+      );
+      return raw.status;
     },
 
     async getCapabilitiesCatalog(): Promise<{

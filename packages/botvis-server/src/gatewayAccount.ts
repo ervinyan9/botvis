@@ -14,6 +14,12 @@ import {
   type BotProfile,
   type BotvisAccountState,
   type BotvisAccountUser,
+  type BotvisBillingCatalog,
+  type BotvisBillingCheckoutInput,
+  type BotvisBillingCheckoutResult,
+  type BotvisBillingFreeTrial,
+  type BotvisBillingOrderStatus,
+  type BotvisBillingPackage,
   type BotvisByokAuthType,
   type BotvisByokSlotConfig,
   type BotvisCapabilityCatalog,
@@ -24,7 +30,10 @@ import {
   type BotvisCapabilityInvokeRequest,
   type BotvisCapabilityInvokeResponse,
   type BotvisCapabilitySlotConfig,
+  type BotvisCreditLot,
   type BotvisOAuthStartResponse,
+  type BotvisOnboardingState,
+  type BotvisWalletNextExpiring,
   type BotvisWalletSnapshot,
   type CloudBotStoreListResult,
   type CloudBotStoreListing,
@@ -45,10 +54,85 @@ import type { BotvisControlPlane } from "./runtime.ts";
 
 export const DEFAULT_BOTVIS_WEB_URL = "https://botvis.dev";
 export const DEFAULT_BOTVIS_GATEWAY_URL = "https://gateway.botvis.dev";
+export const DEFAULT_BOTVIS_OFFICIAL_LLM_URL = "https://gateway.botvis.dev/v1/llm";
+
+export const DEFAULT_BILLING_FREE_TRIAL: BotvisBillingFreeTrial = {
+  credits: 500,
+  validityDays: 30,
+  valueCny: 5,
+};
+
+export const DEFAULT_BILLING_PACKAGES: ReadonlyArray<BotvisBillingPackage> = [
+  {
+    productCode: "botvis_credits_10",
+    label: "入门体验包",
+    credits: 1000,
+    baseCredits: 1000,
+    bonusPercent: 0,
+    priceCny: 10,
+    priceUsd: 1.5,
+    amountMinorCny: 1000,
+    amountMinorUsd: 150,
+    validityDays: 365,
+  },
+  {
+    productCode: "botvis_credits_100",
+    label: "标准开发包",
+    credits: 10000,
+    baseCredits: 10000,
+    bonusPercent: 0,
+    priceCny: 100,
+    priceUsd: 14,
+    amountMinorCny: 10000,
+    amountMinorUsd: 1400,
+    validityDays: 365,
+  },
+  {
+    productCode: "botvis_credits_200",
+    label: "进阶效率包",
+    credits: 20400,
+    baseCredits: 20000,
+    bonusPercent: 2,
+    priceCny: 200,
+    priceUsd: 28,
+    amountMinorCny: 20000,
+    amountMinorUsd: 2800,
+    validityDays: 365,
+    badge: "+2%",
+  },
+  {
+    productCode: "botvis_credits_500",
+    label: "团队高频包",
+    credits: 52500,
+    baseCredits: 50000,
+    bonusPercent: 5,
+    priceCny: 500,
+    priceUsd: 70,
+    amountMinorCny: 50000,
+    amountMinorUsd: 7000,
+    validityDays: 365,
+    popular: true,
+    badge: "+5%",
+  },
+  {
+    productCode: "botvis_credits_1000",
+    label: "尊享超值包",
+    credits: 110000,
+    baseCredits: 100000,
+    bonusPercent: 10,
+    priceCny: 1000,
+    priceUsd: 140,
+    amountMinorCny: 100000,
+    amountMinorUsd: 14000,
+    validityDays: 365,
+    badge: "+10%",
+  },
+];
 
 const META_SESSION_KEY = "botvis.gateway.session.v1";
 const META_CAPABILITIES_KEY = "botvis.gateway.capabilities.v1";
 const META_BOT_STORE_LINKS_KEY = "botvis.bot_store.links.v1";
+const META_ONBOARDING_KEY = "botvis.onboarding.v1";
 
 export const VAULT_GATEWAY_ACCESS_TOKEN_KEY = "botvis/gateway/access_token";
 export const VAULT_GATEWAY_REFRESH_TOKEN_KEY = "botvis/gateway/refresh_token";
@@ -550,6 +634,101 @@ export class BotvisGatewayService {
     }
   }
 
+  private readOnboardingState(): BotvisOnboardingState {
+    const raw = this.cp.store.getMeta(META_ONBOARDING_KEY);
+    const defaults: BotvisOnboardingState = {
+      status: "unseen",
+      skippedAt: null,
+      completedAt: null,
+      trialBonusClaimed: false,
+      trialBonusCredits: DEFAULT_BILLING_FREE_TRIAL.credits,
+      trialBonusValidityDays: DEFAULT_BILLING_FREE_TRIAL.validityDays,
+      codexAutoSetupDone: false,
+    };
+    if (!raw) return defaults;
+    try {
+      const parsed = JSON.parse(raw) as Partial<BotvisOnboardingState>;
+      const status =
+        parsed.status === "skipped" || parsed.status === "completed" ? parsed.status : "unseen";
+      return {
+        status,
+        skippedAt: typeof parsed.skippedAt === "string" ? parsed.skippedAt : null,
+        completedAt: typeof parsed.completedAt === "string" ? parsed.completedAt : null,
+        trialBonusClaimed: Boolean(parsed.trialBonusClaimed),
+        trialBonusCredits:
+          typeof parsed.trialBonusCredits === "number" && Number.isFinite(parsed.trialBonusCredits)
+            ? parsed.trialBonusCredits
+            : DEFAULT_BILLING_FREE_TRIAL.credits,
+        trialBonusValidityDays:
+          typeof parsed.trialBonusValidityDays === "number" &&
+          Number.isFinite(parsed.trialBonusValidityDays)
+            ? parsed.trialBonusValidityDays
+            : DEFAULT_BILLING_FREE_TRIAL.validityDays,
+        codexAutoSetupDone: Boolean(parsed.codexAutoSetupDone),
+      };
+    } catch {
+      return defaults;
+    }
+  }
+
+  getOnboardingState(): BotvisOnboardingState {
+    return this.readOnboardingState();
+  }
+
+  updateOnboardingState(
+    patch: Partial<{
+      readonly status: BotvisOnboardingState["status"];
+      readonly trialBonusClaimed: boolean;
+      readonly trialBonusCredits: number;
+      readonly trialBonusValidityDays: number;
+      readonly codexAutoSetupDone: boolean;
+    }>,
+  ): BotvisOnboardingState {
+    const current = this.readOnboardingState();
+    const nowIso = this.now().toISOString();
+    const nextStatus = patch.status ?? current.status;
+    const next: BotvisOnboardingState = {
+      status: nextStatus,
+      skippedAt:
+        nextStatus === "skipped"
+          ? (current.skippedAt ?? nowIso)
+          : nextStatus === "unseen"
+            ? null
+            : current.skippedAt,
+      completedAt:
+        nextStatus === "completed"
+          ? (current.completedAt ?? nowIso)
+          : nextStatus === "unseen"
+            ? null
+            : current.completedAt,
+      trialBonusClaimed:
+        patch.trialBonusClaimed !== undefined ? patch.trialBonusClaimed : current.trialBonusClaimed,
+      trialBonusCredits:
+        typeof patch.trialBonusCredits === "number" && Number.isFinite(patch.trialBonusCredits)
+          ? patch.trialBonusCredits
+          : current.trialBonusCredits,
+      trialBonusValidityDays:
+        typeof patch.trialBonusValidityDays === "number" &&
+        Number.isFinite(patch.trialBonusValidityDays)
+          ? patch.trialBonusValidityDays
+          : current.trialBonusValidityDays,
+      codexAutoSetupDone:
+        patch.codexAutoSetupDone !== undefined
+          ? patch.codexAutoSetupDone
+          : current.codexAutoSetupDone,
+    };
+    this.cp.store.setMeta(META_ONBOARDING_KEY, JSON.stringify(next));
+    return next;
+  }
+
+  async resolveOfficialLlmToken(): Promise<string | null> {
+    try {
+      return await this.resolveGatewayBearerToken(false);
+    } catch {
+      return null;
+    }
+  }
+
   getAccountState(): BotvisAccountState {
     const stored = this.readStoredSession();
     const webUrl = this.getWebUrl();
@@ -583,6 +762,8 @@ export class BotvisGatewayService {
   async startDesktopOAuth(options?: {
     readonly redirectUri?: string | undefined;
     readonly useLoopbackServer?: boolean | undefined;
+    readonly locale?: string | undefined;
+    readonly preferredMethod?: "wechat" | "phone" | "google" | "auto" | undefined;
   }): Promise<BotvisOAuthStartResponse> {
     const { codeVerifier, codeChallenge } = createPkcePair();
     const state = NodeCrypto.randomBytes(24).toString("hex");
@@ -614,8 +795,12 @@ export class BotvisGatewayService {
         void this.completeDesktopOAuth({ code: cbCode, state: cbState })
           .then((account) => {
             res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+            const trialBanner =
+              (account.wallet?.balanceCredits ?? 0) >= 500
+                ? `<p style="color:#34d399;font-weight:600">🎁 已同步体验福利：当前可用积分 ${account.wallet?.balanceCredits ?? 500}（新用户赠 500 积分 · 30 天有效）</p>`
+                : "";
             res.end(
-              `<!doctype html><meta charset="utf-8"><title>Botvis 登录成功</title><body style="font-family:system-ui;padding:32px;background:#09090b;color:#faf9f7"><h2>✅ 已成功登录 Botvis 账号</h2><p>欢迎回来，${account.user?.name ?? "用户"}。当前可用积分：<b>${account.wallet?.balanceCredits ?? 0}</b>。你可以关闭此页面并返回 Botvis。</p></body>`,
+              `<!doctype html><meta charset="utf-8"><title>Botvis 登录成功</title><body style="font-family:system-ui;padding:32px;background:#09090b;color:#faf9f7"><h2>✅ 已成功登录 Botvis 账号</h2><p>欢迎回来，${account.user?.name ?? "用户"}。当前可用积分：<b>${account.wallet?.balanceCredits ?? 0}</b>。你可以关闭此页面并返回 Botvis。</p>${trialBanner}</body>`,
             );
           })
           .catch((err) => {
@@ -665,6 +850,12 @@ export class BotvisGatewayService {
     authorizeUrl.searchParams.set("state", state);
     authorizeUrl.searchParams.set("code_challenge", codeChallenge);
     authorizeUrl.searchParams.set("code_challenge_method", "S256");
+    if (options?.locale?.trim()) {
+      authorizeUrl.searchParams.set("lang", options.locale.trim());
+    }
+    if (options?.preferredMethod && options.preferredMethod !== "auto") {
+      authorizeUrl.searchParams.set("method", options.preferredMethod);
+    }
 
     return {
       authorizeUrl: authorizeUrl.toString(),
@@ -791,6 +982,11 @@ export class BotvisGatewayService {
       wallet: null,
       lastSyncedAt: new Date(nowMs).toISOString(),
       lastError: null,
+    });
+
+    this.updateOnboardingState({
+      status: "completed",
+      trialBonusClaimed: true,
     });
 
     try {
@@ -966,11 +1162,107 @@ export class BotvisGatewayService {
     return attempt;
   }
 
+  private async fetchWebAuthenticated(
+    path: string,
+    init: RequestInit,
+  ): Promise<{ readonly response: Response; readonly payload: Record<string, unknown> }> {
+    const webUrl = this.getWebUrl();
+    const stored = this.readStoredSession();
+    let token = await this.resolveGatewayBearerToken(false);
+
+    const run = async (bearer: string) => {
+      const headers = new Headers(init.headers);
+      headers.set("Authorization", `Bearer ${bearer}`);
+      if (!headers.has("Accept")) headers.set("Accept", "application/json");
+      const response = await this.fetchImpl(`${webUrl}${path}`, { ...init, headers });
+      const payload = parseJsonObject(await response.text());
+      return { response, payload };
+    };
+
+    let attempt = await run(token);
+    if (attempt.response.status === 401 && stored.authType === "desktop_oauth") {
+      token = await this.resolveGatewayBearerToken(true);
+      attempt = await run(token);
+    }
+    return attempt;
+  }
+
+  private parseWalletLots(rawLots: unknown): BotvisCreditLot[] {
+    if (!Array.isArray(rawLots)) return [];
+    const lots: BotvisCreditLot[] = [];
+    for (const item of rawLots) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const rec = item as Record<string, unknown>;
+      const id = typeof rec.id === "string" ? rec.id : "";
+      const expiresAt = typeof rec.expiresAt === "string" ? rec.expiresAt : "";
+      const remainingCredits = Number(rec.remainingCredits ?? 0);
+      if (!id || !expiresAt || !Number.isFinite(remainingCredits)) continue;
+      lots.push({
+        id,
+        sourceType: typeof rec.sourceType === "string" ? rec.sourceType : "paid",
+        remainingCredits,
+        expiresAt,
+        grantedCredits:
+          typeof rec.grantedCredits === "number" && Number.isFinite(rec.grantedCredits)
+            ? rec.grantedCredits
+            : null,
+      });
+    }
+    return lots.toSorted((a, b) => Date.parse(a.expiresAt) - Date.parse(b.expiresAt));
+  }
+
+  private parseNextExpiring(
+    raw: unknown,
+    lots: ReadonlyArray<BotvisCreditLot>,
+  ): BotvisWalletNextExpiring | null {
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      const rec = raw as Record<string, unknown>;
+      const credits = Number(rec.credits ?? 0);
+      const expiresAt = typeof rec.expiresAt === "string" ? rec.expiresAt : "";
+      if (expiresAt && Number.isFinite(credits) && credits > 0) {
+        return { credits, expiresAt };
+      }
+    }
+    const firstActiveLot = lots.find((lot) => lot.remainingCredits > 0);
+    if (firstActiveLot) {
+      return {
+        credits: firstActiveLot.remainingCredits,
+        expiresAt: firstActiveLot.expiresAt,
+      };
+    }
+    return null;
+  }
+
   async refreshWallet(): Promise<BotvisAccountState> {
     const webUrl = this.getWebUrl();
-    const { response, payload } = await this.fetchGatewayAuthenticated("/v1/me/wallet", {
-      method: "GET",
-    });
+    let response: Response;
+    let payload: Record<string, unknown>;
+
+    // Primary contract: GET /api/v1/account/wallet on botvis.dev (includes nextExpiring & lots).
+    // Falls back seamlessly to legacy gateway /v1/me/wallet when /api/v1/account/wallet returns 404/501.
+    let usedAccountWallet = false;
+    try {
+      const webAttempt = await this.fetchWebAuthenticated("/api/v1/account/wallet", {
+        method: "GET",
+      });
+      if (
+        webAttempt.response.ok ||
+        (webAttempt.response.status !== 404 && webAttempt.response.status !== 501)
+      ) {
+        response = webAttempt.response;
+        payload = webAttempt.payload;
+        usedAccountWallet = true;
+      } else {
+        const gwAttempt = await this.fetchGatewayAuthenticated("/v1/me/wallet", { method: "GET" });
+        response = gwAttempt.response;
+        payload = gwAttempt.payload;
+      }
+    } catch (err) {
+      if (err instanceof BotvisGatewayError) throw err;
+      const gwAttempt = await this.fetchGatewayAuthenticated("/v1/me/wallet", { method: "GET" });
+      response = gwAttempt.response;
+      payload = gwAttempt.payload;
+    }
 
     if (!response.ok) {
       const code = String(payload.code ?? "WALLET_FETCH_FAILED");
@@ -988,19 +1280,28 @@ export class BotvisGatewayService {
 
     const stored = this.readStoredSession();
     const nowIso = this.now().toISOString();
+    const lots = this.parseWalletLots(payload.lots);
+    const nextExpiring = this.parseNextExpiring(payload.nextExpiring, lots);
     const wallet: BotvisWalletSnapshot = {
       balanceCredits: Number(payload.balanceCredits ?? 0),
       frozenCredits: Number(payload.frozenCredits ?? 0),
-      lifetimeRecharged: Number(payload.lifetimeRecharged ?? 0),
-      lifetimeSpent: Number(payload.lifetimeSpent ?? 0),
-      dailyLimitCredits: Number(payload.dailyLimitCredits ?? 0),
+      lifetimeRecharged: Number(payload.lifetimeRecharged ?? stored.wallet?.lifetimeRecharged ?? 0),
+      lifetimeSpent: Number(payload.lifetimeSpent ?? stored.wallet?.lifetimeSpent ?? 0),
+      dailyLimitCredits: Number(payload.dailyLimitCredits ?? stored.wallet?.dailyLimitCredits ?? 0),
       sessionDailyCreditLimit:
         typeof payload.sessionDailyCreditLimit === "number"
           ? payload.sessionDailyCreditLimit
-          : null,
-      spentTodayCredits: Number(payload.spentTodayCredits ?? 0),
-      sessionSpentTodayCredits: Number(payload.sessionSpentTodayCredits ?? 0),
+          : (stored.wallet?.sessionDailyCreditLimit ?? null),
+      spentTodayCredits: Number(payload.spentTodayCredits ?? stored.wallet?.spentTodayCredits ?? 0),
+      sessionSpentTodayCredits: Number(
+        payload.sessionSpentTodayCredits ?? stored.wallet?.sessionSpentTodayCredits ?? 0,
+      ),
       updatedAt: typeof payload.updatedAt === "string" ? payload.updatedAt : nowIso,
+      nextExpiring:
+        usedAccountWallet || nextExpiring !== null
+          ? nextExpiring
+          : (stored.wallet?.nextExpiring ?? null),
+      lots: usedAccountWallet || lots.length > 0 ? lots : (stored.wallet?.lots ?? []),
     };
 
     const user: BotvisAccountUser = {
@@ -1023,6 +1324,269 @@ export class BotvisGatewayService {
       lastError: null,
     });
     return this.getAccountState();
+  }
+
+  async fetchBillingCatalog(): Promise<BotvisBillingCatalog> {
+    const webUrl = this.getWebUrl();
+    const nowIso = this.now().toISOString();
+    const fallbackCatalog = (error: string | null): BotvisBillingCatalog => ({
+      fixedCreditsPerCny: 100,
+      freeTrial: { ...DEFAULT_BILLING_FREE_TRIAL },
+      packages: DEFAULT_BILLING_PACKAGES.map((pkg) => ({ ...pkg })),
+      fetchedAt: nowIso,
+      source: "fallback",
+      error,
+    });
+
+    try {
+      const headers = new Headers({ Accept: "application/json" });
+      if (this.getAccountState().connected) {
+        try {
+          const token = await this.resolveGatewayBearerToken(false);
+          headers.set("Authorization", `Bearer ${token}`);
+        } catch {
+          // Catalog can still be fetched publicly if token refresh fails.
+        }
+      }
+      const res = await this.fetchImpl(`${webUrl}/api/v1/billing/catalog`, {
+        method: "GET",
+        headers,
+      });
+      const payload = parseJsonObject(await res.text());
+      if (!res.ok) {
+        return fallbackCatalog(String(payload.error ?? `HTTP ${res.status}`));
+      }
+
+      const fixedCreditsPerCny = Number(payload.fixedCreditsPerCny ?? 100);
+      const rawTrial =
+        payload.freeTrial && typeof payload.freeTrial === "object"
+          ? (payload.freeTrial as Record<string, unknown>)
+          : null;
+      const freeTrial: BotvisBillingFreeTrial = {
+        credits: Number(rawTrial?.credits ?? DEFAULT_BILLING_FREE_TRIAL.credits),
+        validityDays: Number(rawTrial?.validityDays ?? DEFAULT_BILLING_FREE_TRIAL.validityDays),
+        valueCny: Number(rawTrial?.valueCny ?? DEFAULT_BILLING_FREE_TRIAL.valueCny),
+      };
+
+      const rawList = Array.isArray(payload.packages)
+        ? payload.packages
+        : Array.isArray(payload.items)
+          ? payload.items
+          : Array.isArray(payload.plans)
+            ? payload.plans
+            : [];
+
+      const packages: BotvisBillingPackage[] = rawList
+        .filter((item): item is Record<string, unknown> =>
+          Boolean(item && typeof item === "object" && !Array.isArray(item)),
+        )
+        .map((item) => {
+          const productCode = String(item.productCode ?? item.code ?? "").trim();
+          const fallbackMatch = DEFAULT_BILLING_PACKAGES.find(
+            (pkg) => pkg.productCode === productCode,
+          );
+          const amountMinorCny =
+            typeof item.amountMinorCny === "number"
+              ? item.amountMinorCny
+              : typeof item.priceCny === "number"
+                ? Math.round(item.priceCny * 100)
+                : (fallbackMatch?.amountMinorCny ?? 0);
+          const amountMinorUsd =
+            typeof item.amountMinorUsd === "number"
+              ? item.amountMinorUsd
+              : typeof item.priceUsd === "number"
+                ? Math.round(item.priceUsd * 100)
+                : (fallbackMatch?.amountMinorUsd ?? 0);
+          const priceCny =
+            typeof item.priceCny === "number"
+              ? item.priceCny
+              : amountMinorCny > 0
+                ? amountMinorCny / 100
+                : (fallbackMatch?.priceCny ?? 0);
+          const priceUsd =
+            typeof item.priceUsd === "number"
+              ? item.priceUsd
+              : amountMinorUsd > 0
+                ? amountMinorUsd / 100
+                : (fallbackMatch?.priceUsd ?? 0);
+          const bonusPercent = Number(item.bonusPercent ?? fallbackMatch?.bonusPercent ?? 0);
+          const credits = Number(
+            item.credits ?? item.creditsGranted ?? fallbackMatch?.credits ?? 0,
+          );
+          const baseCredits =
+            typeof item.baseCredits === "number"
+              ? item.baseCredits
+              : (fallbackMatch?.baseCredits ?? Math.round(priceCny * fixedCreditsPerCny));
+          return {
+            productCode,
+            label:
+              typeof item.label === "string"
+                ? item.label
+                : typeof item.name === "string"
+                  ? item.name
+                  : (fallbackMatch?.label ?? null),
+            credits,
+            baseCredits,
+            bonusPercent,
+            priceCny,
+            priceUsd,
+            amountMinorCny,
+            amountMinorUsd,
+            validityDays: Number(item.validityDays ?? fallbackMatch?.validityDays ?? 365),
+            popular: typeof item.popular === "boolean" ? item.popular : fallbackMatch?.popular,
+            badge:
+              typeof item.badge === "string"
+                ? item.badge
+                : bonusPercent > 0
+                  ? `+${bonusPercent}%`
+                  : (fallbackMatch?.badge ?? null),
+          };
+        })
+        .filter((pkg) => pkg.productCode.length > 0 && pkg.credits > 0);
+
+      if (packages.length === 0) {
+        return fallbackCatalog("Catalog returned empty packages list");
+      }
+
+      return {
+        fixedCreditsPerCny: Number.isFinite(fixedCreditsPerCny) ? fixedCreditsPerCny : 100,
+        freeTrial,
+        packages,
+        fetchedAt: nowIso,
+        source: "remote",
+        error: null,
+      };
+    } catch (err) {
+      return fallbackCatalog(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async createBillingCheckout(
+    input: BotvisBillingCheckoutInput,
+  ): Promise<BotvisBillingCheckoutResult> {
+    const productCode = input.productCode?.trim();
+    if (!productCode) {
+      throw new BotvisGatewayError("INVALID_PRODUCT_CODE", "请选择要购买的积分套餐", 400);
+    }
+    const currency: "CNY" | "USD" = input.currency === "USD" ? "USD" : "CNY";
+    const locale = input.locale?.trim() || (currency === "CNY" ? "zh-CN" : "en-US");
+    const webUrl = this.getWebUrl();
+
+    const { response, payload } = await this.fetchWebAuthenticated("/api/v1/billing/checkout", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ productCode, currency, locale }),
+    });
+
+    if (!response.ok) {
+      const code = String(payload.code ?? "BILLING_CHECKOUT_FAILED");
+      throw new BotvisGatewayError(
+        code,
+        buildFriendlyGatewayErrorMessage({
+          status: response.status,
+          code,
+          rawMessage: String(payload.error ?? "创建充值订单失败，请稍后重试"),
+          webUrl,
+          details: payload,
+        }),
+        response.status,
+        payload,
+      );
+    }
+
+    const orderId = typeof payload.orderId === "string" ? payload.orderId.trim() : "";
+    const checkoutUrl = typeof payload.checkoutUrl === "string" ? payload.checkoutUrl.trim() : "";
+    if (!orderId || !checkoutUrl) {
+      throw new BotvisGatewayError(
+        "BILLING_CHECKOUT_INVALID",
+        "收银台返回数据不完整（缺少 orderId 或 checkoutUrl）",
+        502,
+      );
+    }
+
+    return {
+      orderId,
+      checkoutUrl,
+      creditsGranted: Number(payload.creditsGranted ?? 0),
+      amountMinor: Number(payload.amountMinor ?? 0),
+      currency: payload.currency === "USD" ? "USD" : "CNY",
+    };
+  }
+
+  async getBillingOrderStatus(orderId: string): Promise<BotvisBillingOrderStatus> {
+    const cleanOrderId = orderId.trim();
+    if (!cleanOrderId) {
+      throw new BotvisGatewayError("INVALID_ORDER_ID", "订单号不能为空", 400);
+    }
+    const webUrl = this.getWebUrl();
+    const { response, payload } = await this.fetchWebAuthenticated(
+      `/api/v1/billing/orders/${encodeURIComponent(cleanOrderId)}`,
+      { method: "GET" },
+    );
+
+    if (!response.ok) {
+      const code = String(payload.code ?? "BILLING_ORDER_FETCH_FAILED");
+      throw new BotvisGatewayError(
+        code,
+        buildFriendlyGatewayErrorMessage({
+          status: response.status,
+          code,
+          rawMessage: String(payload.error ?? "查询订单状态失败"),
+          webUrl,
+          details: payload,
+        }),
+        response.status,
+        payload,
+      );
+    }
+
+    const rawStatus = String(payload.status ?? "pending").toLowerCase();
+    const status: BotvisBillingOrderStatus["status"] =
+      rawStatus === "paid" ||
+      rawStatus === "failed" ||
+      rawStatus === "expired" ||
+      rawStatus === "cancelled"
+        ? rawStatus
+        : "pending";
+    const creditsGranted = Number(payload.creditsGranted ?? 0);
+    let balanceCredits =
+      typeof payload.balanceCredits === "number" && Number.isFinite(payload.balanceCredits)
+        ? payload.balanceCredits
+        : null;
+
+    if (status === "paid") {
+      // Immediately sync local wallet state & lots so UI reflects the top-up within seconds.
+      try {
+        const refreshed = await this.refreshWallet();
+        if (refreshed.wallet) {
+          balanceCredits = refreshed.wallet.balanceCredits;
+        }
+      } catch {
+        if (balanceCredits !== null) {
+          const stored = this.readStoredSession();
+          if (stored.wallet) {
+            this.writeStoredSession({
+              ...stored,
+              wallet: {
+                ...stored.wallet,
+                balanceCredits,
+                updatedAt: this.now().toISOString(),
+              },
+              lastSyncedAt: this.now().toISOString(),
+            });
+          }
+        }
+      }
+    }
+
+    return {
+      orderId: typeof payload.orderId === "string" ? payload.orderId : cleanOrderId,
+      status,
+      creditsGranted,
+      balanceCredits,
+      paidAt: typeof payload.paidAt === "string" ? payload.paidAt : null,
+      expiresAt: typeof payload.expiresAt === "string" ? payload.expiresAt : null,
+    };
   }
 
   async fetchCapabilitiesCatalog(): Promise<BotvisCapabilityCatalog> {

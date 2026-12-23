@@ -3,8 +3,10 @@ import {
   BrainCircuitIcon,
   CalendarClockIcon,
   CheckCheckIcon,
+  CoinsIcon,
   FolderArchiveIcon,
   FolderKanbanIcon,
+  GiftIcon,
   InboxIcon,
   KeyRoundIcon,
   MessageSquareIcon,
@@ -33,7 +35,9 @@ import {
   markBotvisBotReadOptimistic,
   openBotvisAllSessionsDialog,
   openBotvisCreateDialog,
+  openBotvisCreditTopupModal,
   openBotvisScheduleDrawer,
+  openBotvisWelcomeOnboarding,
   selectBotvisBot,
   selectBotvisConversation,
   setBotvisDraftConversation,
@@ -500,6 +504,38 @@ export function buildBotvisCommandPaletteItems(
       icon: <BrainCircuitIcon className={ICON_CLASS} />,
       run: async ({ navigate }) => {
         await navigate({ to: "/$", params: { _splat: "ontology" } });
+      },
+    },
+    {
+      id: "botvis:action:welcome-onboarding",
+      groupId: "botvis:features",
+      groupLabel: t("Botvis", "Botvis 功能"),
+      title: t("Sign in & Claim 500 Free Credits (¥5)", "登录领 500 体验积分（¥5）"),
+      searchTerms: [
+        "login",
+        "sign in",
+        "onboarding",
+        "credits",
+        "500",
+        "codex",
+        "登录",
+        "引导",
+        "积分",
+      ],
+      icon: <GiftIcon className={ICON_CLASS} />,
+      run: async () => {
+        openBotvisWelcomeOnboarding();
+      },
+    },
+    {
+      id: "botvis:action:topup-credits",
+      groupId: "botvis:features",
+      groupLabel: t("Botvis", "Botvis 功能"),
+      title: t("Top Up Botvis Credits", "客户端内充值积分"),
+      searchTerms: ["credits", "billing", "recharge", "topup", "wallet", "充值", "积分", "套餐"],
+      icon: <CoinsIcon className={ICON_CLASS} />,
+      run: async () => {
+        openBotvisCreditTopupModal();
       },
     },
   );

@@ -1,4 +1,5 @@
 import {
+  BOTVIS_EXTENSION_OWNER_ID,
   BOTVIS_HTTP_ROUTES,
   type BotPackCapabilitySlotSpec,
   type BotPackInstallInput,
@@ -6,14 +7,23 @@ import {
   type BotPackSanitizePreviewInput,
   type BotPackUninstallInput,
   type BotPackUpdateApplyInput,
+  type BotvisBillingCheckoutInput,
   type BotvisByokSlotConfig,
   type BotvisCapabilityChannelMode,
   type BotvisCapabilityCode,
+  type BotvisOnboardingState,
   type CloudBotStorePublishInput,
   type CloudBotStoreUpdateInput,
   type FeishuConnectorConfigPatch,
 } from "@botvis/contracts";
-import type { HttpRouteContribution } from "../../../apps/server/src/extensionApi.ts";
+import * as Effect from "effect/Effect";
+import { HttpServerRequest } from "effect/http";
+import {
+  CodexInstallation,
+  ServerSettingsService,
+  defineHttpRouteContribution,
+  type HttpRouteContribution,
+} from "../../../apps/server/src/extensionApi.ts";
 import {
   applyBotPackUpdate,
   builtinTemplateToManifestV2,
@@ -35,18 +45,331 @@ import {
   parseBotPackBundle,
   serializeBotPackBundle,
 } from "./botPackSanitizer.ts";
-import { NotFoundError, ValidationError } from "./errors.ts";
+import { NotFoundError, ValidationError, mapErrorToHttp } from "./errors.ts";
 import {
   buildFeishuOAuthStartUrl,
   getFeishuConnectorConfig,
   updateFeishuConnectorConfig,
 } from "./feishuSync.ts";
-import { defineBotvisRoute, jsonResponse, requireParam } from "./httpHelpers.ts";
+import { defineBotvisRoute, jsonResponse, parseJsonString, requireParam } from "./httpHelpers.ts";
+import { inspectOfficialCodexStatus, orchestrateOfficialCodexSetup } from "./officialCodexSetup.ts";
+import { BotvisControlPlaneService } from "./runtime.ts";
+
+const officialCodexStatusRoute = defineHttpRouteContribution({
+  id: "providers.codex-official.status",
+  ownerId: BOTVIS_EXTENSION_OWNER_ID,
+  version: 1,
+  method: "GET",
+  path: BOTVIS_HTTP_ROUTES.officialCodexStatus,
+  handler: Effect.gen(function* () {
+    const cp = yield* BotvisControlPlaneService;
+    const serverSettingsOpt = yield* Effect.serviceOption(ServerSettingsService);
+    const codexInstallOpt = yield* Effect.serviceOption(CodexInstallation);
+
+    const settings =
+      serverSettingsOpt._tag === "Some"
+        ? yield* serverSettingsOpt.value.getSettings.pipe(Effect.orElseSucceed(() => null))
+        : null;
+    const codexResolved =
+      codexInstallOpt._tag === "Some"
+        ? yield* codexInstallOpt.value.resolve().pipe(Effect.orElseSucceed(() => null))
+        : null;
+    const installState =
+      codexInstallOpt._tag === "Some"
+        ? yield* codexInstallOpt.value.state.pipe(Effect.orElseSucceed(() => null))
+        : null;
+
+    const status = inspectOfficialCodexStatus({
+      codexResolved: codexResolved
+        ? {
+            executablePath: codexResolved.executablePath,
+            source: codexResolved.source,
+            version: codexResolved.version,
+          }
+        : null,
+      installState,
+      providerInstances: settings?.providerInstances,
+      defaultModelSelection: settings?.defaultModelSelection,
+      gatewayUrl: cp.gateway.getGatewayUrl(),
+    });
+    return jsonResponse({ status }, 200);
+  }) as unknown as HttpRouteContribution["handler"],
+});
+
+const officialCodexSetupRoute = defineHttpRouteContribution({
+  id: "providers.codex-official.setup",
+  ownerId: BOTVIS_EXTENSION_OWNER_ID,
+  version: 1,
+  method: "POST",
+  path: BOTVIS_HTTP_ROUTES.officialCodexSetup,
+  handler: Effect.gen(function* () {
+    const cp = yield* BotvisControlPlaneService;
+    const serverSettingsOpt = yield* Effect.serviceOption(ServerSettingsService);
+    const codexInstallOpt = yield* Effect.serviceOption(CodexInstallation);
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const rawBody = yield* request.text.pipe(Effect.orElseSucceed(() => ""));
+
+    return yield* Effect.tryPromise({
+      try: async () => {
+        const body = parseJsonString<{
+          autoInstall?: boolean;
+          setAsDefault?: boolean;
+          displayName?: string;
+          defaultModel?: string;
+        }>(rawBody);
+        return body;
+      },
+      catch: (err) => err,
+    }).pipe(
+      Effect.flatMap((body) =>
+        Effect.gen(function* () {
+          const settings =
+            serverSettingsOpt._tag === "Some"
+              ? yield* serverSettingsOpt.value.getSettings.pipe(Effect.orElseSucceed(() => null))
+              : null;
+          const codexResolved =
+            codexInstallOpt._tag === "Some"
+              ? yield* codexInstallOpt.value.resolve().pipe(Effect.orElseSucceed(() => null))
+              : null;
+          const installState =
+            codexInstallOpt._tag === "Some"
+              ? yield* codexInstallOpt.value.state.pipe(Effect.orElseSucceed(() => null))
+              : null;
+
+          let startedInstallState = installState;
+          let persisted = false;
+          let pendingPersist: {
+            exists: boolean;
+            instanceId: import("@t3tools/contracts").ProviderInstanceId;
+            instance: import("@t3tools/contracts").ProviderInstanceConfig;
+            setAsDefault: boolean;
+            defaultModel: string;
+          } | null = null;
+          let shouldStartInstall = false;
+
+          const result = yield* Effect.tryPromise({
+            try: async () =>
+              await orchestrateOfficialCodexSetup(
+                {
+                  resolveCodex: async () =>
+                    codexResolved
+                      ? {
+                          executablePath: codexResolved.executablePath,
+                          source: codexResolved.source,
+                          version: codexResolved.version,
+                        }
+                      : null,
+                  getInstallState: async () => startedInstallState,
+                  startCodexInstall: async () => {
+                    shouldStartInstall = true;
+                    return (
+                      startedInstallState ?? {
+                        driver: "codex" as import("@t3tools/contracts").ProviderDriverKind,
+                        operationId: null,
+                        phase: "downloading",
+                        downloadedBytes: 0,
+                        totalBytes: null,
+                        version: null,
+                        installedVersion: null,
+                        executablePath: null,
+                        canRemove: false,
+                        message: "Downloading Codex.",
+                      }
+                    );
+                  },
+                  getProviderInstances: async () => settings?.providerInstances,
+                  getDefaultModelSelection: async () => settings?.defaultModelSelection,
+                  persistOfficialInstance: async (input) => {
+                    pendingPersist = input;
+                    return serverSettingsOpt._tag === "Some";
+                  },
+                  resolveBearerToken: () => cp.gateway.resolveOfficialLlmToken(),
+                  gatewayUrl: cp.gateway.getGatewayUrl(),
+                  markCodexAutoSetupDone: () => {
+                    cp.gateway.updateOnboardingState({ codexAutoSetupDone: true });
+                  },
+                },
+                {
+                  autoInstall: body.autoInstall,
+                  setAsDefault: body.setAsDefault,
+                  displayName: body.displayName,
+                  defaultModel: body.defaultModel,
+                },
+              ),
+            catch: (err) => err,
+          });
+
+          if (shouldStartInstall && codexInstallOpt._tag === "Some") {
+            const started = yield* codexInstallOpt.value.start.pipe(
+              Effect.catch((err) =>
+                Effect.succeed({
+                  ...(startedInstallState ?? {
+                    driver: "codex" as import("@t3tools/contracts").ProviderDriverKind,
+                    operationId: null,
+                    downloadedBytes: 0,
+                    totalBytes: null,
+                    version: null,
+                    installedVersion: null,
+                    executablePath: null,
+                    canRemove: false,
+                  }),
+                  phase: "failed" as const,
+                  message: err.message,
+                }),
+              ),
+            );
+            startedInstallState = started;
+            const refreshedStatus = inspectOfficialCodexStatus({
+              codexResolved: null,
+              installState: started,
+              providerInstances: settings?.providerInstances,
+              defaultModelSelection: settings?.defaultModelSelection,
+              gatewayUrl: cp.gateway.getGatewayUrl(),
+            });
+            return jsonResponse(
+              {
+                ...result,
+                ok: started.phase !== "failed",
+                status: refreshedStatus,
+                message:
+                  started.phase === "failed"
+                    ? started.message || "Codex CLI 自动安装启动失败，请重试。"
+                    : result.message,
+              },
+              200,
+            );
+          }
+
+          if (pendingPersist !== null && serverSettingsOpt._tag === "Some") {
+            const p = pendingPersist as {
+              exists: boolean;
+              instanceId: import("@t3tools/contracts").ProviderInstanceId;
+              instance: import("@t3tools/contracts").ProviderInstanceConfig;
+              setAsDefault: boolean;
+              defaultModel: string;
+            };
+            yield* serverSettingsOpt.value.updateProviderInstance(
+              {
+                operation: p.exists ? "upsert" : "create",
+                instanceId: p.instanceId,
+                instance: p.instance,
+              },
+              p.setAsDefault
+                ? {
+                    defaultModelSelection: {
+                      instanceId: p.instanceId,
+                      model: p.defaultModel,
+                    },
+                  }
+                : {},
+            );
+            persisted = true;
+          }
+
+          return jsonResponse(
+            {
+              ...result,
+              persistedToServerSettings: persisted,
+            },
+            200,
+          );
+        }),
+      ),
+      Effect.catch((err) => {
+        const mapped = mapErrorToHttp(err);
+        return Effect.succeed(
+          jsonResponse({ error: mapped.error, code: mapped.code }, mapped.status),
+        );
+      }),
+    );
+  }) as unknown as HttpRouteContribution["handler"],
+});
+
+const officialCodexInstallStartRoute = defineHttpRouteContribution({
+  id: "providers.codex-official.install-start",
+  ownerId: BOTVIS_EXTENSION_OWNER_ID,
+  version: 1,
+  method: "POST",
+  path: BOTVIS_HTTP_ROUTES.officialCodexInstallStart,
+  handler: Effect.gen(function* () {
+    const cp = yield* BotvisControlPlaneService;
+    const serverSettingsOpt = yield* Effect.serviceOption(ServerSettingsService);
+    const codexInstallOpt = yield* Effect.serviceOption(CodexInstallation);
+
+    if (codexInstallOpt._tag !== "Some") {
+      return jsonResponse(
+        { error: "Codex installation service is unavailable", code: "CODEX_INSTALL_UNAVAILABLE" },
+        503,
+      );
+    }
+
+    const started = yield* codexInstallOpt.value.start.pipe(
+      Effect.map((installState) => ({ ok: true as const, installState })),
+      Effect.catch((err) => Effect.succeed({ ok: false as const, error: err.message })),
+    );
+    if (!started.ok) {
+      return jsonResponse({ error: started.error, code: "CODEX_INSTALL_FAILED" }, 400);
+    }
+
+    const settings =
+      serverSettingsOpt._tag === "Some"
+        ? yield* serverSettingsOpt.value.getSettings.pipe(Effect.orElseSucceed(() => null))
+        : null;
+    const status = inspectOfficialCodexStatus({
+      codexResolved: null,
+      installState: started.installState,
+      providerInstances: settings?.providerInstances,
+      defaultModelSelection: settings?.defaultModelSelection,
+      gatewayUrl: cp.gateway.getGatewayUrl(),
+    });
+    return jsonResponse({ status }, 200);
+  }) as unknown as HttpRouteContribution["handler"],
+});
 
 export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
+  officialCodexStatusRoute,
+  officialCodexSetupRoute,
+  officialCodexInstallStartRoute,
+
   defineBotvisRoute("gateway.account.state", "GET", BOTVIS_HTTP_ROUTES.accountState, ({ cp }) => {
     return jsonResponse({ account: cp.gateway.getAccountState() });
   }),
+
+  defineBotvisRoute(
+    "gateway.account.onboarding.get",
+    "GET",
+    BOTVIS_HTTP_ROUTES.accountOnboarding,
+    ({ cp }) => {
+      return jsonResponse({ onboarding: cp.gateway.getOnboardingState() });
+    },
+  ),
+
+  defineBotvisRoute(
+    "gateway.account.onboarding.put",
+    "PUT",
+    BOTVIS_HTTP_ROUTES.accountOnboarding,
+    (ctx) => {
+      const body = ctx.readBody<Partial<BotvisOnboardingState>>();
+      const onboarding = ctx.cp.gateway.updateOnboardingState({
+        ...(body.status === "unseen" || body.status === "skipped" || body.status === "completed"
+          ? { status: body.status }
+          : {}),
+        ...(typeof body.trialBonusClaimed === "boolean"
+          ? { trialBonusClaimed: body.trialBonusClaimed }
+          : {}),
+        ...(typeof body.trialBonusCredits === "number"
+          ? { trialBonusCredits: body.trialBonusCredits }
+          : {}),
+        ...(typeof body.trialBonusValidityDays === "number"
+          ? { trialBonusValidityDays: body.trialBonusValidityDays }
+          : {}),
+        ...(typeof body.codexAutoSetupDone === "boolean"
+          ? { codexAutoSetupDone: body.codexAutoSetupDone }
+          : {}),
+      });
+      return jsonResponse({ onboarding }, 200);
+    },
+  ),
 
   defineBotvisRoute(
     "gateway.account.oauth-start",
@@ -56,13 +379,64 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       const body = ctx.readBody<{
         redirectUri?: string;
         useLoopbackServer?: boolean;
+        locale?: string;
+        preferredMethod?: "wechat" | "phone" | "google" | "auto";
       }>();
       const result = await ctx.cp.gateway.startDesktopOAuth({
         redirectUri: typeof body.redirectUri === "string" ? body.redirectUri : undefined,
         useLoopbackServer:
           typeof body.useLoopbackServer === "boolean" ? body.useLoopbackServer : undefined,
+        locale: typeof body.locale === "string" ? body.locale : undefined,
+        preferredMethod:
+          body.preferredMethod === "wechat" ||
+          body.preferredMethod === "phone" ||
+          body.preferredMethod === "google" ||
+          body.preferredMethod === "auto"
+            ? body.preferredMethod
+            : undefined,
       });
       return jsonResponse(result, 200);
+    },
+  ),
+
+  defineBotvisRoute(
+    "gateway.billing.catalog",
+    "GET",
+    BOTVIS_HTTP_ROUTES.billingCatalog,
+    async ({ cp }) => {
+      const catalog = await cp.gateway.fetchBillingCatalog();
+      return jsonResponse({ catalog }, 200);
+    },
+  ),
+
+  defineBotvisRoute(
+    "gateway.billing.checkout",
+    "POST",
+    BOTVIS_HTTP_ROUTES.billingCheckout,
+    async (ctx) => {
+      const body = ctx.readBody<Partial<BotvisBillingCheckoutInput>>();
+      if (typeof body.productCode !== "string" || !body.productCode.trim()) {
+        throw new ValidationError("Field 'productCode' is required");
+      }
+      const order = await ctx.cp.gateway.createBillingCheckout({
+        productCode: body.productCode.trim(),
+        currency: body.currency === "USD" ? "USD" : "CNY",
+        locale:
+          typeof body.locale === "string" && body.locale.trim() ? body.locale.trim() : "zh-CN",
+      });
+      return jsonResponse({ order }, 200);
+    },
+  ),
+
+  defineBotvisRoute(
+    "gateway.billing.order-status",
+    "GET",
+    BOTVIS_HTTP_ROUTES.billingOrderStatus,
+    async (ctx) => {
+      const orderId = requireParam(ctx.params, "orderId");
+      const order = await ctx.cp.gateway.getBillingOrderStatus(orderId);
+      const account = ctx.cp.gateway.getAccountState();
+      return jsonResponse({ order, account }, 200);
     },
   ),
 

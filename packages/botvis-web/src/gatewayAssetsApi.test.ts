@@ -161,4 +161,169 @@ describe("BotvisApiClient gateway, GetToken, and Asset Hub methods", () => {
 
     expect(calls.length).toBeGreaterThanOrEqual(5);
   });
+
+  it("calls onboarding, in-app billing catalog/checkout/order-status, and official Codex setup endpoints", async () => {
+    const calls: Array<{ url: string; method: string; body?: string | undefined }> = [];
+    const mockFetch = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const body = typeof init?.body === "string" ? init.body : undefined;
+      calls.push({ url, method, body });
+
+      if (url.endsWith(BOTVIS_HTTP_ROUTES.accountOnboarding)) {
+        return new Response(
+          JSON.stringify({
+            onboarding: {
+              status: method === "PUT" ? "skipped" : "unseen",
+              skippedAt: method === "PUT" ? "2026-12-23T00:00:00Z" : null,
+              completedAt: null,
+              trialBonusClaimed: false,
+              trialBonusCredits: 500,
+              trialBonusValidityDays: 30,
+              codexAutoSetupDone: false,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url.endsWith(BOTVIS_HTTP_ROUTES.billingCatalog)) {
+        return new Response(
+          JSON.stringify({
+            catalog: {
+              fixedCreditsPerCny: 100,
+              freeTrial: { credits: 500, validityDays: 30, valueCny: 5 },
+              packages: [
+                {
+                  productCode: "botvis_credits_100",
+                  credits: 10000,
+                  bonusPercent: 0,
+                  priceCny: 100,
+                  priceUsd: 14,
+                  validityDays: 365,
+                },
+              ],
+              fetchedAt: "2026-12-23T00:00:00Z",
+              source: "remote",
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url.endsWith(BOTVIS_HTTP_ROUTES.billingCheckout)) {
+        return new Response(
+          JSON.stringify({
+            order: {
+              orderId: "ord_web_1",
+              checkoutUrl: "https://botvis.dev/checkout/ord_web_1",
+              creditsGranted: 10000,
+              amountMinor: 10000,
+              currency: "CNY",
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url.includes("/billing/orders/ord_web_1")) {
+        return new Response(
+          JSON.stringify({
+            order: {
+              orderId: "ord_web_1",
+              status: "paid",
+              creditsGranted: 10000,
+              balanceCredits: 10500,
+            },
+            account: {
+              connected: true,
+              authType: "desktop_oauth",
+              webUrl: "https://botvis.dev",
+              gatewayUrl: "https://gateway.botvis.dev",
+              sessionId: "sess_1",
+              expiresAt: null,
+              user: { id: "u1", name: "YangKui", email: null, avatarUrl: null },
+              wallet: {
+                balanceCredits: 10500,
+                frozenCredits: 0,
+                lifetimeRecharged: 10000,
+                lifetimeSpent: 0,
+                dailyLimitCredits: 0,
+                sessionDailyCreditLimit: null,
+                spentTodayCredits: 0,
+                sessionSpentTodayCredits: 0,
+                updatedAt: "2026-12-23T00:00:00Z",
+              },
+              lastSyncedAt: "2026-12-23T00:00:00Z",
+              lastError: null,
+              rechargeUrl: "https://botvis.dev/credits",
+              sessionsManageUrl: "https://botvis.dev/account",
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url.endsWith(BOTVIS_HTTP_ROUTES.officialCodexSetup)) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            action: "configured",
+            persistedToServerSettings: true,
+            message: "Configured codex_botvis_official",
+            status: {
+              codexCliInstalled: true,
+              codexCliSource: "local",
+              codexCliVersion: "0.166.0",
+              codexCliPath: "/usr/local/bin/codex",
+              installPhase: "idle",
+              installDownloadedBytes: 0,
+              installTotalBytes: null,
+              installMessage: null,
+              installOperationId: null,
+              cliMirrorBaseUrl: "https://downloads.botvis.dev/cli",
+              officialInstanceId: "codex_botvis_official",
+              officialInstanceConfigured: true,
+              officialInstanceIsDefault: true,
+              officialGatewayUrl: "https://gateway.botvis.dev/v1/llm",
+              localCodexProtected: true,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const api = createBotvisApiClient({ baseUrl: "http://127.0.0.1:3773", fetchImpl: mockFetch });
+
+    const ob = await api.getOnboardingState();
+    expect(ob.status).toBe("unseen");
+    const skipped = await api.updateOnboardingState({ status: "skipped" });
+    expect(skipped.status).toBe("skipped");
+
+    const catalog = await api.getBillingCatalog();
+    expect(catalog.fixedCreditsPerCny).toBe(100);
+    expect(catalog.freeTrial.credits).toBe(500);
+
+    const checkout = await api.createBillingCheckout({
+      productCode: "botvis_credits_100",
+      currency: "CNY",
+      locale: "zh-CN",
+    });
+    expect(checkout.orderId).toBe("ord_web_1");
+
+    const polled = await api.getBillingOrderStatus("ord_web_1");
+    expect(polled.order.status).toBe("paid");
+    expect(polled.account.wallet?.balanceCredits).toBe(10500);
+
+    const codexRes = await api.setupOfficialCodex({ autoInstall: true, setAsDefault: true });
+    expect(codexRes.ok).toBe(true);
+    expect(codexRes.status.officialInstanceId).toBe("codex_botvis_official");
+    expect(codexRes.status.officialGatewayUrl).toBe("https://gateway.botvis.dev/v1/llm");
+  });
 });

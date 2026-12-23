@@ -204,11 +204,18 @@ export const BOTVIS_HTTP_ROUTES = {
 
   // Botvis Account, Official Capability Gateway & BYOK
   accountState: `${BOTVIS_HTTP_BASE_PATH}/account/state`,
+  accountOnboarding: `${BOTVIS_HTTP_BASE_PATH}/account/onboarding`,
   accountOAuthStart: `${BOTVIS_HTTP_BASE_PATH}/account/oauth/start`,
   accountOAuthComplete: `${BOTVIS_HTTP_BASE_PATH}/account/oauth/complete`,
   accountApiKeyConnect: `${BOTVIS_HTTP_BASE_PATH}/account/api-key`,
   accountWalletRefresh: `${BOTVIS_HTTP_BASE_PATH}/account/wallet/refresh`,
   accountLogout: `${BOTVIS_HTTP_BASE_PATH}/account/logout`,
+  billingCatalog: `${BOTVIS_HTTP_BASE_PATH}/billing/catalog`,
+  billingCheckout: `${BOTVIS_HTTP_BASE_PATH}/billing/checkout`,
+  billingOrderStatus: `${BOTVIS_HTTP_BASE_PATH}/billing/orders/:orderId`,
+  officialCodexStatus: `${BOTVIS_HTTP_BASE_PATH}/providers/codex-official/status`,
+  officialCodexSetup: `${BOTVIS_HTTP_BASE_PATH}/providers/codex-official/setup`,
+  officialCodexInstallStart: `${BOTVIS_HTTP_BASE_PATH}/providers/codex-official/install/start`,
   capabilitiesCatalog: `${BOTVIS_HTTP_BASE_PATH}/capabilities/catalog`,
   capabilitiesConfig: `${BOTVIS_HTTP_BASE_PATH}/capabilities/config`,
   capabilitiesInvoke: `${BOTVIS_HTTP_BASE_PATH}/capabilities/invoke`,

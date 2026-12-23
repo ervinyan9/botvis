@@ -2014,6 +2014,19 @@ export interface BotvisAccountUser {
   avatarUrl: string | null;
 }
 
+export interface BotvisCreditLot {
+  id: string;
+  sourceType: "free_trial" | "paid" | "bonus" | string;
+  remainingCredits: number;
+  expiresAt: string;
+  grantedCredits?: number | null | undefined;
+}
+
+export interface BotvisWalletNextExpiring {
+  credits: number;
+  expiresAt: string;
+}
+
 export interface BotvisWalletSnapshot {
   balanceCredits: number;
   frozenCredits: number;
@@ -2024,6 +2037,108 @@ export interface BotvisWalletSnapshot {
   spentTodayCredits: number;
   sessionSpentTodayCredits: number;
   updatedAt: string;
+  nextExpiring?: BotvisWalletNextExpiring | null | undefined;
+  lots?: BotvisCreditLot[] | undefined;
+}
+
+export interface BotvisBillingFreeTrial {
+  credits: number;
+  validityDays: number;
+  valueCny: number;
+}
+
+export interface BotvisBillingPackage {
+  productCode: string;
+  label?: string | null | undefined;
+  credits: number;
+  baseCredits?: number | null | undefined;
+  bonusPercent: number;
+  priceCny: number;
+  priceUsd: number;
+  amountMinorCny?: number | null | undefined;
+  amountMinorUsd?: number | null | undefined;
+  validityDays: number;
+  popular?: boolean | undefined;
+  badge?: string | null | undefined;
+}
+
+export interface BotvisBillingCatalog {
+  fixedCreditsPerCny: number;
+  freeTrial: BotvisBillingFreeTrial;
+  packages: BotvisBillingPackage[];
+  fetchedAt: string;
+  source: "remote" | "fallback";
+  error?: string | null | undefined;
+}
+
+export interface BotvisBillingCheckoutInput {
+  productCode: string;
+  currency: "CNY" | "USD";
+  locale: string;
+}
+
+export interface BotvisBillingCheckoutResult {
+  orderId: string;
+  checkoutUrl: string;
+  creditsGranted: number;
+  amountMinor: number;
+  currency: "CNY" | "USD";
+}
+
+export interface BotvisBillingOrderStatus {
+  orderId: string;
+  status: "pending" | "paid" | "failed" | "expired" | "cancelled";
+  creditsGranted: number;
+  balanceCredits?: number | null | undefined;
+  paidAt?: string | null | undefined;
+  expiresAt?: string | null | undefined;
+}
+
+export type BotvisOnboardingStatus = "unseen" | "skipped" | "completed";
+
+export interface BotvisOnboardingState {
+  status: BotvisOnboardingStatus;
+  skippedAt: string | null;
+  completedAt: string | null;
+  trialBonusClaimed: boolean;
+  trialBonusCredits: number;
+  trialBonusValidityDays: number;
+  codexAutoSetupDone: boolean;
+}
+
+export type BotvisOfficialCodexInstallPhase =
+  | "idle"
+  | "downloading"
+  | "extracting"
+  | "verifying"
+  | "succeeded"
+  | "failed"
+  | "cancelled";
+
+export interface BotvisOfficialCodexStatus {
+  codexCliInstalled: boolean;
+  codexCliSource: "local" | "managed" | null;
+  codexCliVersion: string | null;
+  codexCliPath: string | null;
+  installPhase: BotvisOfficialCodexInstallPhase;
+  installDownloadedBytes: number;
+  installTotalBytes: number | null;
+  installMessage: string | null;
+  installOperationId: string | null;
+  cliMirrorBaseUrl: string | null;
+  officialInstanceId: string;
+  officialInstanceConfigured: boolean;
+  officialInstanceIsDefault: boolean;
+  officialGatewayUrl: string;
+  localCodexProtected: boolean;
+}
+
+export interface BotvisOfficialCodexSetupResult {
+  ok: boolean;
+  action: "configured" | "installing" | "already_configured" | "auth_required";
+  status: BotvisOfficialCodexStatus;
+  persistedToServerSettings: boolean;
+  message: string;
 }
 
 export interface BotvisAccountState {

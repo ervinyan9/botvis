@@ -11,3 +11,4 @@ export * from "./botPackSanitizer.ts";
 export * from "./botPackEngine.ts";
 export * from "./botToolPruning.ts";
 export * from "./feishuSync.ts";
+export * from "./officialCodexSetup.ts";

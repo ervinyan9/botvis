@@ -623,3 +623,273 @@ describe("Asset Hub Auto-Collection, Filtering, ZIP Bundle & E-Commerce Template
     }
   });
 });
+
+describe("Botvis Non-Blocking Onboarding, In-App Billing Proxy & FEFO Wallet Sync", () => {
+  it("tracks onboarding state, passes locale/method hints to Zero-SDK OAuth, and syncs /api/v1/account/wallet lots + nextExpiring", async () => {
+    const nowMs = Date.parse("2026-12-23T08:00:00.000Z");
+    const mockFetch = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+
+      if (url === "https://botvis.dev/api/v1/auth/desktop/exchange") {
+        return new Response(
+          JSON.stringify({
+            access_token: "bva_onboarding_token",
+            refresh_token: "bvr_onboarding_refresh",
+            expires_in: 1800,
+            session_id: "sess_onboarding_1",
+            user: { id: "usr_new", name: "新用户小杨", email: "new@botvis.dev", avatarUrl: null },
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url === "https://botvis.dev/api/v1/account/wallet") {
+        expect(headers.get("authorization")).toBe("Bearer bva_onboarding_token");
+        return new Response(
+          JSON.stringify({
+            balanceCredits: 500,
+            frozenCredits: 0,
+            nextExpiring: {
+              credits: 500,
+              expiresAt: "2027-01-22T08:00:00.000Z",
+            },
+            lots: [
+              {
+                id: "lot_trial_1",
+                sourceType: "free_trial",
+                remainingCredits: 500,
+                expiresAt: "2027-01-22T08:00:00.000Z",
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const cp = createTempControlPlane({ gatewayFetch: mockFetch, now: () => new Date(nowMs) });
+    try {
+      // 1. Fresh user starts in "unseen" onboarding state
+      expect(cp.gateway.getOnboardingState().status).toBe("unseen");
+
+      // 2. Skipping persists "skipped" cleanly without blocking local usage
+      const skipped = cp.gateway.updateOnboardingState({ status: "skipped" });
+      expect(skipped.status).toBe("skipped");
+      expect(skipped.skippedAt).toBeTruthy();
+
+      // 3. User later clicks "登录领 500 积分" -> locale & Zero-SDK method encoded in authorizeUrl
+      const started = await cp.gateway.startDesktopOAuth({
+        useLoopbackServer: false,
+        locale: "zh-CN",
+        preferredMethod: "wechat",
+      });
+      const authUrl = new URL(started.authorizeUrl);
+      expect(authUrl.searchParams.get("lang")).toBe("zh-CN");
+      expect(authUrl.searchParams.get("method")).toBe("wechat");
+
+      // 4. Completing OAuth marks onboarding completed and syncs wallet lots & nextExpiring
+      const acct = await cp.gateway.completeDesktopOAuth({
+        callbackUrl: `botvis://auth/callback?code=new_user_code&state=${started.state}`,
+      });
+      expect(acct.connected).toBe(true);
+      expect(acct.wallet?.balanceCredits).toBe(500);
+      expect(acct.wallet?.nextExpiring?.credits).toBe(500);
+      expect(acct.wallet?.lots).toHaveLength(1);
+      expect(acct.wallet?.lots?.[0]?.sourceType).toBe("free_trial");
+      expect(cp.gateway.getOnboardingState().status).toBe("completed");
+      expect(cp.gateway.getOnboardingState().trialBonusClaimed).toBe(true);
+    } finally {
+      cp.close();
+    }
+  });
+
+  it("proxies billing catalog, checkout, and order polling (pending -> paid) with automatic wallet balance refresh", async () => {
+    let orderPolls = 0;
+    let walletBalance = 500;
+    const mockFetch = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+
+      if (url === "https://botvis.dev/api/v1/account/wallet") {
+        expect(headers.get("authorization")).toBe("Bearer bvk_billing_user");
+        return new Response(
+          JSON.stringify({
+            balanceCredits: walletBalance,
+            frozenCredits: 20,
+            nextExpiring: { credits: 500, expiresAt: "2027-01-22T00:00:00.000Z" },
+            lots:
+              walletBalance > 500
+                ? [
+                    {
+                      id: "lot_paid_1",
+                      sourceType: "paid",
+                      remainingCredits: 52500,
+                      expiresAt: "2027-12-23T00:00:00.000Z",
+                    },
+                    {
+                      id: "lot_trial_1",
+                      sourceType: "free_trial",
+                      remainingCredits: 500,
+                      expiresAt: "2027-01-22T00:00:00.000Z",
+                    },
+                  ]
+                : [
+                    {
+                      id: "lot_trial_1",
+                      sourceType: "free_trial",
+                      remainingCredits: 500,
+                      expiresAt: "2027-01-22T00:00:00.000Z",
+                    },
+                  ],
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url === "https://botvis.dev/api/v1/billing/catalog") {
+        return new Response(
+          JSON.stringify({
+            fixedCreditsPerCny: 100,
+            freeTrial: { credits: 500, validityDays: 30, valueCny: 5 },
+            packages: [
+              {
+                productCode: "botvis_credits_10",
+                credits: 1000,
+                bonusPercent: 0,
+                priceCny: 10,
+                priceUsd: 1.5,
+                validityDays: 365,
+              },
+              {
+                productCode: "botvis_credits_500",
+                credits: 52500,
+                bonusPercent: 5,
+                priceCny: 500,
+                priceUsd: 70,
+                validityDays: 365,
+                popular: true,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url === "https://botvis.dev/api/v1/billing/checkout") {
+        expect(headers.get("authorization")).toBe("Bearer bvk_billing_user");
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          productCode: string;
+          currency: string;
+          locale: string;
+        };
+        expect(body).toEqual({
+          productCode: "botvis_credits_500",
+          currency: "CNY",
+          locale: "zh-CN",
+        });
+        return new Response(
+          JSON.stringify({
+            orderId: "ord_botvis_500_01",
+            checkoutUrl: "https://botvis.dev/checkout/ord_botvis_500_01",
+            creditsGranted: 52500,
+            amountMinor: 50000,
+            currency: "CNY",
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url === "https://botvis.dev/api/v1/billing/orders/ord_botvis_500_01") {
+        expect(headers.get("authorization")).toBe("Bearer bvk_billing_user");
+        orderPolls += 1;
+        if (orderPolls === 1) {
+          return new Response(
+            JSON.stringify({
+              orderId: "ord_botvis_500_01",
+              status: "pending",
+              creditsGranted: 52500,
+            }),
+            { status: 200 },
+          );
+        }
+        walletBalance = 53000;
+        return new Response(
+          JSON.stringify({
+            orderId: "ord_botvis_500_01",
+            status: "paid",
+            creditsGranted: 52500,
+            balanceCredits: 53000,
+            paidAt: "2026-12-23T08:05:00.000Z",
+          }),
+          { status: 200 },
+        );
+      }
+
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const cp = createTempControlPlane({ gatewayFetch: mockFetch });
+    try {
+      await cp.gateway.connectPersonalApiKey("bvk_billing_user");
+
+      const catalog = await cp.gateway.fetchBillingCatalog();
+      expect(catalog.source).toBe("remote");
+      expect(catalog.fixedCreditsPerCny).toBe(100);
+      expect(catalog.freeTrial).toEqual({ credits: 500, validityDays: 30, valueCny: 5 });
+      expect(catalog.packages.map((p) => p.productCode)).toContain("botvis_credits_500");
+
+      const checkout = await cp.gateway.createBillingCheckout({
+        productCode: "botvis_credits_500",
+        currency: "CNY",
+        locale: "zh-CN",
+      });
+      expect(checkout.orderId).toBe("ord_botvis_500_01");
+      expect(checkout.creditsGranted).toBe(52500);
+      expect(checkout.amountMinor).toBe(50000);
+
+      // First poll: pending
+      const poll1 = await cp.gateway.getBillingOrderStatus("ord_botvis_500_01");
+      expect(poll1.status).toBe("pending");
+      expect(cp.gateway.getAccountState().wallet?.balanceCredits).toBe(500);
+
+      // Second poll: paid -> triggers automatic wallet refresh & FEFO sorting!
+      const poll2 = await cp.gateway.getBillingOrderStatus("ord_botvis_500_01");
+      expect(poll2.status).toBe("paid");
+      expect(poll2.balanceCredits).toBe(53000);
+
+      const refreshedAccount = cp.gateway.getAccountState();
+      expect(refreshedAccount.wallet?.balanceCredits).toBe(53000);
+      // FEFO: free_trial (expiring 2027-01-22) must be sorted before paid (2027-12-23)
+      expect(refreshedAccount.wallet?.lots?.[0]?.id).toBe("lot_trial_1");
+      expect(refreshedAccount.wallet?.lots?.[1]?.id).toBe("lot_paid_1");
+    } finally {
+      cp.close();
+    }
+  });
+
+  it("falls back to canonical 5-tier billing catalog when remote botvis.dev is unreachable", async () => {
+    const failingFetch = vi.fn<typeof fetch>().mockRejectedValue(new Error("network offline"));
+    const cp = createTempControlPlane({ gatewayFetch: failingFetch });
+    try {
+      const catalog = await cp.gateway.fetchBillingCatalog();
+      expect(catalog.source).toBe("fallback");
+      expect(catalog.fixedCreditsPerCny).toBe(100);
+      expect(catalog.freeTrial).toEqual({ credits: 500, validityDays: 30, valueCny: 5 });
+      expect(catalog.packages).toHaveLength(5);
+      expect(catalog.packages.map((p) => p.productCode)).toEqual([
+        "botvis_credits_10",
+        "botvis_credits_100",
+        "botvis_credits_200",
+        "botvis_credits_500",
+        "botvis_credits_1000",
+      ]);
+      expect(catalog.packages[4]?.credits).toBe(110000);
+      expect(catalog.packages[4]?.bonusPercent).toBe(10);
+    } finally {
+      cp.close();
+    }
+  });
+});

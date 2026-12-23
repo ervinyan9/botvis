@@ -34,6 +34,7 @@ export {
 export { ProjectionMaintenanceV2 } from "./orchestration-v2/ProjectionMaintenance.ts";
 export { DatabaseStorage } from "./persistence/DatabaseStorage.ts";
 export { ProviderRegistry } from "./provider/ProviderRegistry.ts";
+export { CodexInstallation } from "./provider/CodexInstallation.ts";
 export {
   namesOrchestrationTool,
   registerOrchestrationInstructionsResolver,
