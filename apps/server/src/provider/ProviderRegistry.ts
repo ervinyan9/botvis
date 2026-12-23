@@ -651,12 +651,16 @@ export const layer = Layer.effect(
         const tracked = previous.get(provider.instanceId);
         if (!tracked) return [undefined, previous] as const;
         const remaining = { ...tracked };
+        const recoveredFromVerification =
+          options?.previousProvider?.usageLimits?.unavailable?.verificationRequired === true &&
+          provider.usageLimits?.unavailable?.verificationRequired !== true;
         for (const scope of Object.keys(tracked) as RateLimitScope[]) {
           if (
             provider.auth.status === "unauthenticated" ||
             !(Date.parse(tracked[scope]!) > nowMs) ||
             (quotaExhausted(provider, nowMs, scope) === false &&
               (options?.clearStaleRateLimit ||
+                recoveredFromVerification ||
                 quotaExhausted(options?.previousProvider, nowMs, scope)))
           ) {
             delete remaining[scope];

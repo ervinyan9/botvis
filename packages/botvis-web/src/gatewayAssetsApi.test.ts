@@ -316,6 +316,17 @@ describe("BotvisApiClient gateway, GetToken, and Asset Hub methods", () => {
         );
       }
 
+      if (url.endsWith(BOTVIS_HTTP_ROUTES.accountWechatQrComplete)) {
+        return new Response(
+          JSON.stringify({
+            status: "success",
+            account: { connected: true, user: { id: "u1", name: "QR User", email: null } },
+            error: null,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
       return new Response(JSON.stringify({ ok: true }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
@@ -354,5 +365,11 @@ describe("BotvisApiClient gateway, GetToken, and Asset Hub methods", () => {
     expect(qrStart.qrIframeUrl).toContain("open.weixin.qq.com");
     const qrPoll = await api.pollWechatQrLogin("att_qr_1");
     expect(qrPoll.status).toBe("pending");
+    const qrComplete = await api.completeWechatQrLogin({
+      attemptId: "att_qr_1",
+      loginToken: "tok_qr_1",
+    });
+    expect(qrComplete.status).toBe("success");
+    expect(qrComplete.account?.connected).toBe(true);
   });
 });

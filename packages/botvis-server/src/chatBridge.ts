@@ -44,6 +44,7 @@ import {
   resolveScheduleFallbackRetrySelection,
 } from "../../shared/src/fallbackModelConflict.ts";
 import { isProviderRateLimited, usageWindowAppliesToModel } from "../../shared/src/usageLimits.ts";
+import { extractSubagentActivityFromThread } from "../../shared/src/subagentSteps.ts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -3648,15 +3649,21 @@ export const launchBotvisTaskSession = Effect.fn("BotvisChatBridge.launchTaskSes
       modelDefaults,
       promptOverride: buildProjectTaskPrompt(input.bot, input.task, input.targetProjects),
       onComplete: (outcome) => {
-        const summary = outcome.text.trim().slice(0, 240);
+        const trimmedFull = outcome.text.trim();
+        const summary = trimmedFull.slice(0, 240);
+        const fullResult = trimmedFull.slice(0, 8000);
         if (outcome.status === "completed") {
           if (summary) {
-            patchTaskMetadata(input.cp, input.task.id, { resultSummary: summary });
+            patchTaskMetadata(input.cp, input.task.id, {
+              resultSummary: summary,
+              ...(fullResult.length > 0 ? { fullResult } : {}),
+            });
           }
           safeTransitionTaskStatus(input.cp, input.task.id, "done");
         } else {
           patchTaskMetadata(input.cp, input.task.id, {
             ...(summary ? { resultSummary: summary } : {}),
+            ...(fullResult.length > 0 ? { fullResult } : {}),
             error: outcome.error ?? outcome.status,
           });
           safeTransitionTaskStatus(
@@ -3728,6 +3735,7 @@ export const launchBotvisTaskSession = Effect.fn("BotvisChatBridge.launchTaskSes
         interactionMode: "default",
         branch: null,
         worktreePath: null,
+        sidebarHidden: true,
       });
     } else if (
       (executorSpec.runtimeMode && VALID_RUNTIME_MODES.has(executorSpec.runtimeMode)) ||
@@ -3773,13 +3781,36 @@ export const launchBotvisTaskSession = Effect.fn("BotvisChatBridge.launchTaskSes
       timeoutMs: BOTVIS_CHAT_TURN_TIMEOUT_MS,
     });
 
-    const records = yield* threads.getThreadRecords(threadId, ["messages", "runs"]);
+    const records = yield* threads.getThreadRecords(threadId, [
+      "messages",
+      "runs",
+      "turnItems",
+      "providerTurns",
+    ]);
     const runMessages = records.messages.filter(
       (m) => m.role === "assistant" && m.runId === sent.run.id && m.text.trim().length > 0,
     );
     const fullSummaryText = runMessages.map((m) => m.text.trim()).join("\n");
     const summary = fullSummaryText.slice(0, 240);
+    const fullResult = fullSummaryText.slice(0, 8000);
     const finalRun = waitResult.run ?? records.runs.find((r) => r.id === sent.run.id) ?? null;
+    const finalSubagentStatus =
+      waitResult.timedOut || finalRun?.status === "failed"
+        ? "failed"
+        : finalRun?.status === "cancelled" || finalRun?.status === "interrupted"
+          ? "cancelled"
+          : "completed";
+    const activity = extractSubagentActivityFromThread({
+      turnItems: records.turnItems ?? [],
+      providerTurns: records.providerTurns ?? [],
+      subagentStatus: finalSubagentStatus,
+    });
+    const telemetryPatch = {
+      ...(fullResult.length > 0 ? { fullResult } : {}),
+      ...(activity.steps.length > 0 ? { recentSteps: activity.steps } : {}),
+      ...(activity.toolCallCount > 0 ? { toolCallCount: activity.toolCallCount } : {}),
+      ...(activity.totalTokens > 0 ? { totalTokens: activity.totalTokens } : {}),
+    };
 
     let outcome: BotvisChatTurnOutcome;
     if (
@@ -3794,6 +3825,7 @@ export const launchBotvisTaskSession = Effect.fn("BotvisChatBridge.launchTaskSes
       const errorCode = waitResult.timedOut ? "timeout" : (finalRun?.status ?? "failed");
       patchTaskMetadata(input.cp, input.task.id, {
         ...(summary ? { resultSummary: summary } : {}),
+        ...telemetryPatch,
         error: errorCode,
       });
       safeTransitionTaskStatus(
@@ -3804,8 +3836,11 @@ export const launchBotvisTaskSession = Effect.fn("BotvisChatBridge.launchTaskSes
       );
       outcome = { status: terminalStatus, text: fullSummaryText, error: errorCode };
     } else {
-      if (summary) {
-        patchTaskMetadata(input.cp, input.task.id, { resultSummary: summary });
+      if (summary || Object.keys(telemetryPatch).length > 0) {
+        patchTaskMetadata(input.cp, input.task.id, {
+          ...(summary ? { resultSummary: summary } : {}),
+          ...telemetryPatch,
+        });
       }
       safeTransitionTaskStatus(input.cp, input.task.id, "done");
       if (finalRun?.status === "completed")

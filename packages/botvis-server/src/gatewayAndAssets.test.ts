@@ -1125,6 +1125,142 @@ describe("Botvis Non-Blocking Onboarding, In-App Billing Proxy & FEFO Wallet Syn
       expect(poll2.account?.user?.name).toBe("微信商家小李");
       expect(poll2.account?.wallet?.balanceCredits).toBe(500);
       expect(cp.gateway.getOnboardingState().status).toBe("completed");
+
+      // Late duplicate poll still observes settled success instead of falsely reporting expired
+      const poll3 = await cp.gateway.pollWechatQrLogin("att_wx_qr_001");
+      expect(poll3.status).toBe("success");
+      expect(poll3.account?.connected).toBe(true);
+    } finally {
+      cp.close();
+    }
+  });
+
+  it("deduplicates concurrent WeChat QR poll/complete requests so slow exchanges never falsely report expired", async () => {
+    let loginCalls = 0;
+    let releaseLogin!: () => void;
+    const loginStarted = new Promise<void>((resolve) => {
+      // resolved when first /api/v1/auth/login starts
+      releaseLogin = resolve;
+    });
+    let resumeLogin!: () => void;
+    const loginGate = new Promise<void>((resolve) => {
+      resumeLogin = resolve;
+    });
+
+    const mockFetch = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const url = String(input);
+
+      if (url === "https://botvis.dev/api/v1/auth/config") {
+        return new Response(
+          JSON.stringify({
+            enabled: true,
+            appId: "app_botvis_prod",
+            loginUrl: "https://pay.imgto.link",
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url === "https://pay.imgto.link/api/v1/login/attempts") {
+        return new Response(
+          JSON.stringify({
+            data: {
+              attemptId: "att_wx_race_001",
+              authUrl:
+                "https://open.weixin.qq.com/connect/qrconnect?appid=wx_open_99&redirect_uri=https%3A%2F%2Fpassport.yinziai.com%2Fcallback&scope=snsapi_login&state=st_race",
+            },
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url === "https://pay.imgto.link/api/v1/login/attempts/att_wx_race_001") {
+        return new Response(
+          JSON.stringify({
+            data: { status: "SUCCESS", result: { loginToken: "yd_tok_race" } },
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url === "https://botvis.dev/api/v1/auth/login") {
+        loginCalls += 1;
+        releaseLogin();
+        await loginGate;
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "Set-Cookie": "botvis_admin_session=sess_race; Path=/; HttpOnly" },
+        });
+      }
+
+      if (url === "https://botvis.dev/api/v1/auth/desktop/authorize") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { state: string };
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            redirectUrl: `botvis://auth/callback?code=race_code_1&state=${body.state}`,
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url === "https://botvis.dev/api/v1/auth/desktop/exchange") {
+        return new Response(
+          JSON.stringify({
+            access_token: "bva_race_tok",
+            refresh_token: "bvr_race_ref",
+            expires_in: 1800,
+            session_id: "sess_race_1",
+            user: { id: "usr_race_1", name: "扫码测试用户", email: null, avatarUrl: null },
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url === "https://botvis.dev/api/v1/account/wallet") {
+        return new Response(JSON.stringify({ balanceCredits: 500, frozenCredits: 0 }), {
+          status: 200,
+        });
+      }
+
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const cp = createTempControlPlane({ gatewayFetch: mockFetch });
+    try {
+      const started = await cp.gateway.startWechatQrLogin({
+        locale: "zh-CN",
+        colorScheme: "light",
+      });
+      expect(started.allowedOrigins).toEqual(
+        expect.arrayContaining(["https://pay.imgto.link", "https://passport.yinziai.com"]),
+      );
+
+      // Start first poll (enters /api/v1/auth/login and pauses at loginGate)
+      const firstPoll = cp.gateway.pollWechatQrLogin("att_wx_race_001");
+      await loginStarted;
+
+      // Fire overlapping poll AND direct postMessage complete while first exchange is still in flight
+      const overlappingPoll = cp.gateway.pollWechatQrLogin("att_wx_race_001");
+      const overlappingComplete = cp.gateway.completeWechatQrLogin({
+        attemptId: "att_wx_race_001",
+        loginToken: "yd_tok_race",
+      });
+
+      resumeLogin();
+      const [res1, res2, res3] = await Promise.all([
+        firstPoll,
+        overlappingPoll,
+        overlappingComplete,
+      ]);
+
+      expect(loginCalls).toBe(1);
+      expect(res1.status).toBe("success");
+      expect(res2.status).toBe("success");
+      expect(res3.status).toBe("success");
+      expect(res1.account?.connected).toBe(true);
+      expect(res2.account?.user?.name).toBe("扫码测试用户");
+      expect(res3.account?.user?.name).toBe("扫码测试用户");
     } finally {
       cp.close();
     }

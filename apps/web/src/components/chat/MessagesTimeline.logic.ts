@@ -686,6 +686,7 @@ type MessagesTimelineRowContent =
       createdAt: string;
       projectedItem: OrchestrationV2ProjectedTurnItem;
       subagents?: ReadonlyArray<OrchestrationV2ProjectedTurnItem>;
+      createdThreads?: ReadonlyArray<OrchestrationV2ProjectedTurnItem>;
       resourceSummary?: boolean;
     }
   | {
@@ -2326,6 +2327,23 @@ function deriveMessagesTimelineRowsInternal(
         };
         continue;
       }
+      if (
+        timelineEntry.projectedItem.item.type === "thread_created" &&
+        previous?.kind === "event" &&
+        previous.projectedItem.item.type === "thread_created" &&
+        previous.projectedItem.item.runId === timelineEntry.projectedItem.item.runId &&
+        previous.projectedItem.item.providerTurnId ===
+          timelineEntry.projectedItem.item.providerTurnId
+      ) {
+        nextRows[nextRows.length - 1] = {
+          ...previous,
+          createdThreads: [
+            ...(previous.createdThreads ?? [previous.projectedItem]),
+            timelineEntry.projectedItem,
+          ],
+        };
+        continue;
+      }
       nextRows.push({
         kind: "event",
         id: timelineEntry.id,
@@ -2557,9 +2575,22 @@ function attachCreatedThreadSummaries(
         return [];
     }
     if (row.kind === "message" && row.showAssistantMeta && row.message.runId) {
+      const createdEntries = createdByRun.get(row.message.runId) ?? [];
+      if (createdEntries.length > 1) {
+        const first = createdEntries[0]!;
+        return [
+          row,
+          {
+            ...first,
+            id: `summary:${first.id}`,
+            resourceSummary: true,
+            createdThreads: createdEntries.map((entry) => entry.projectedItem),
+          },
+        ];
+      }
       return [
         row,
-        ...(createdByRun.get(row.message.runId) ?? []).map((entry) => ({
+        ...createdEntries.map((entry) => ({
           ...entry,
           id: `summary:${entry.id}`,
           resourceSummary: true,

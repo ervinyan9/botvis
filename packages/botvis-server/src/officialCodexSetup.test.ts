@@ -9,30 +9,37 @@ import {
 } from "./officialCodexSetup.ts";
 
 describe("Official Codex CLI Auto-Detection, Mirror Install & Isolated Registration", () => {
-  it("normalizes official LLM gateway URL and marks OPENAI_API_KEY sensitive without touching ~/.codex", () => {
+  it("normalizes official Sub2API URL (including migrating legacy gateway.botvis.dev) without touching ~/.codex", () => {
+    expect(resolveOfficialCodexLlmUrl("https://tokenapi.youidian.com")).toBe(
+      "https://tokenapi.youidian.com/v1",
+    );
     expect(resolveOfficialCodexLlmUrl("https://gateway.botvis.dev")).toBe(
-      "https://gateway.botvis.dev/v1/llm",
+      "https://tokenapi.youidian.com/v1",
     );
     expect(resolveOfficialCodexLlmUrl("https://gateway.botvis.dev/v1/llm/")).toBe(
-      "https://gateway.botvis.dev/v1/llm",
+      "https://tokenapi.youidian.com/v1",
+    );
+    expect(resolveOfficialCodexLlmUrl("https://custom.relay.example.com")).toBe(
+      "https://custom.relay.example.com/v1",
     );
 
     const cfg = buildBotvisOfficialCodexInstanceConfig({
-      gatewayLlmUrl: "https://gateway.botvis.dev",
-      bearerToken: "bva_secret_token_abc",
+      gatewayLlmUrl: "https://tokenapi.youidian.com",
+      bearerToken: "sk-sub2api-test",
     });
     expect(cfg.driver).toBe("codex");
     expect(cfg.enabled).toBe(true);
     expect((cfg.config as Record<string, unknown>).setupMode).toBe("existing");
     expect((cfg.config as Record<string, unknown>).apiBaseUrl).toBe(
-      "https://gateway.botvis.dev/v1/llm",
+      "https://tokenapi.youidian.com/v1",
     );
-    // Must not overwrite user ~/.codex homePath; ServerSettingsService assigns isolated ~/.codex-botvis-official
-    expect((cfg.config as Record<string, unknown>).homePath).toBeUndefined();
+    expect((cfg.config as Record<string, unknown>).homePath).toBe("~/.codex-botvis");
+    expect((cfg.config as Record<string, unknown>).customEndpointModelFilter).toBe("all");
+    expect((cfg.config as Record<string, unknown>).relayProvider).toBe("botvis");
     expect(cfg.environment).toEqual([
       {
         name: "OPENAI_API_KEY",
-        value: "bva_secret_token_abc",
+        value: "sk-sub2api-test",
         sensitive: true,
       },
     ]);
@@ -94,7 +101,7 @@ describe("Official Codex CLI Auto-Detection, Mirror Install & Isolated Registrat
           driver: "codex",
           config: expect.objectContaining({
             setupMode: "existing",
-            apiBaseUrl: "https://gateway.botvis.dev/v1/llm",
+            apiBaseUrl: "https://tokenapi.youidian.com/v1",
           }),
           environment: [
             {
@@ -176,7 +183,7 @@ describe("Official Codex CLI Auto-Detection, Mirror Install & Isolated Registrat
     expect(phase2.action).toBe("configured");
     expect(phase2.status.codexCliSource).toBe("managed");
     expect(phase2.status.officialInstanceConfigured).toBe(true);
-    expect(phase2.status.officialGatewayUrl).toBe("https://gateway.botvis.dev/v1/llm");
+    expect(phase2.status.officialGatewayUrl).toBe("https://tokenapi.youidian.com/v1");
     expect(persistOfficialInstance).toHaveBeenCalledTimes(1);
   });
 });

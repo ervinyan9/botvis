@@ -1002,6 +1002,35 @@ const SwarmAssignment = Schema.Struct({
   attempt: Schema.optional(NonNegativeInt),
 });
 
+export const OrchestrationV2SubagentStepKind = Schema.Literals([
+  "search",
+  "read",
+  "edit",
+  "command",
+  "web",
+  "tool",
+  "retry",
+  "thinking",
+  "approval",
+]);
+export type OrchestrationV2SubagentStepKind = typeof OrchestrationV2SubagentStepKind.Type;
+
+export const OrchestrationV2SubagentStepStatus = Schema.Literals([
+  "running",
+  "completed",
+  "failed",
+  "retrying",
+]);
+export type OrchestrationV2SubagentStepStatus = typeof OrchestrationV2SubagentStepStatus.Type;
+
+export const OrchestrationV2SubagentStep = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  kind: OrchestrationV2SubagentStepKind,
+  label: TrimmedNonEmptyString,
+  status: OrchestrationV2SubagentStepStatus,
+});
+export type OrchestrationV2SubagentStep = typeof OrchestrationV2SubagentStep.Type;
+
 export const OrchestrationV2Subagent = Schema.Struct({
   id: NodeId,
   threadId: ThreadId,
@@ -1035,6 +1064,9 @@ export const OrchestrationV2Subagent = Schema.Struct({
     "interrupted",
   ]),
   progress: Schema.optional(Schema.String),
+  recentSteps: Schema.optional(Schema.Array(OrchestrationV2SubagentStep)),
+  toolCallCount: Schema.optional(NonNegativeInt),
+  totalTokens: Schema.optional(NonNegativeInt),
   swarm: Schema.optional(SwarmAssignment),
   workflow: Schema.optional(OrchestrationV2SubagentWorkflow),
   result: Schema.NullOr(Schema.String),
@@ -1743,6 +1775,10 @@ export const OrchestrationV2ProviderFailure = Schema.Struct({
   resetAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   /** Technical text for a Details disclosure. `message` is what the user reads. */
   detail: Schema.optional(OrchestrationV2ProviderFailureMessage),
+  /** Safe external HTTPS URL for user-completed remediation, such as account verification. */
+  actionUrl: Schema.optional(OrchestrationV2ProviderFailureMessage),
+  /** Short button label for `actionUrl` (e.g. "Verify account" or "Open appeal page"). */
+  actionLabel: Schema.optional(OrchestrationV2ProviderFailureCode),
 });
 export type OrchestrationV2ProviderFailure = typeof OrchestrationV2ProviderFailure.Type;
 

@@ -678,6 +678,10 @@
     "./providerSignIn": {
       "types": "./src/providerSignIn.ts",
       "import": "./src/providerSignIn.ts"
+    },
+    "./subagentSteps": {
+      "types": "./src/subagentSteps.ts",
+      "import": "./src/subagentSteps.ts"
     }
   },
   "scripts": {

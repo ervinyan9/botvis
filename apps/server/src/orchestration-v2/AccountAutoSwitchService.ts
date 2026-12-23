@@ -30,6 +30,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 
 export const DEFAULT_AUTO_SWITCH_COOLDOWN_MS = 5 * 60 * 1000;
 const CAPACITY_COOLDOWN_MS = 30 * 60 * 1000;
+const VERIFICATION_COOLDOWN_MS = 60 * 60 * 1000;
 const MAX_AUTO_SWITCH_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
 function latestRootErrorItem(
@@ -226,12 +227,15 @@ export const make = Effect.gen(function* () {
         code: failure.code,
         texts: [failure.message, failure.detail],
       });
-      if (!atCapacity && failure.class !== "usage_limit") return;
+      const verificationRequired = failure.code === "VALIDATION_REQUIRED";
+      if (!atCapacity && !verificationRequired && failure.class !== "usage_limit") return;
 
       const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-      const cooldownUntil = atCapacity
-        ? nowMs + CAPACITY_COOLDOWN_MS
-        : resolveCooldownUntilMs(failure.resetAt, nowMs);
+      const cooldownUntil = verificationRequired
+        ? nowMs + VERIFICATION_COOLDOWN_MS
+        : atCapacity
+          ? nowMs + CAPACITY_COOLDOWN_MS
+          : resolveCooldownUntilMs(failure.resetAt, nowMs);
       const providers = yield* providerRegistry.getProviders;
       const current = providers.find(
         (provider) => provider.instanceId === latestRun.providerInstanceId,
@@ -240,7 +244,8 @@ export const make = Effect.gen(function* () {
         current?.driver === "antigravity"
           ? resolveUsageLimitModelSlug(current, latestRun.modelSelection.model)
           : undefined;
-      const pool = antigravityQuotaPool(antigravityModel);
+      // Account verification blocks every model on the account, not just one quota pool.
+      const pool = verificationRequired ? undefined : antigravityQuotaPool(antigravityModel);
       const cooldownUntilByInstance = yield* Ref.updateAndGet(cooldownRef, (previous) => {
         if (pool) return previous;
         const next = new Map<ProviderInstanceId, number>();

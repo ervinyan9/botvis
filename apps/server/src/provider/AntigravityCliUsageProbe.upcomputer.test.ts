@@ -283,4 +283,49 @@ describe("makeAntigravityCliUsageProbe", () => {
       expect(limits.unavailable?.reason).toBe("unsupported");
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
+
+  it.effect(
+    "surfaces account verification URL when `agy usage --json` fails with VALIDATION_REQUIRED",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profileDir = yield* fs.makeTempDirectoryScoped();
+        const cliDir = path.join(profileDir, "antigravity-cli");
+        yield* fs.makeDirectory(cliDir, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(cliDir, "antigravity-oauth-token"),
+          JSON.stringify({ email: "verify@example.com", token: { access_token: "unused" } }),
+        );
+        const validationUrl =
+          "https://accounts.google.com/signin/continue?sarp=1&scc=1&continue=https%3A%2F%2Fantigravity.google%2F";
+
+        const usage = yield* makeAntigravityCliUsageProbe({
+          profileDirectory: profileDir,
+          userHome: "/real/home",
+          authMethod: "oauth-personal",
+          allowKeyring: false,
+          resolveExecutable: Effect.succeed("/usr/local/bin/agy"),
+        }).pipe(
+          Effect.provide(
+            makeMockSpawner(() =>
+              Effect.succeed({
+                stdout: "",
+                stderr: `PERMISSION_DENIED (code 403): Verify your account to continue.\nVerify account: ${validationUrl}\n`,
+                exitCode: 1,
+              }),
+            ),
+          ),
+        );
+
+        const limits = yield* usage.probe;
+        expect(limits.unavailable).toEqual({
+          reason: "probeFailed",
+          message: "Verify your account to continue.",
+          verificationRequired: true,
+          actionUrl: validationUrl,
+          actionLabel: "Verify account",
+        });
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
 });

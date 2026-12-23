@@ -95,6 +95,8 @@ import type {
   BotvisFeedbackListResult,
   BotvisFeedbackReply,
   BotvisOAuthStartResponse,
+  BotvisOfficialClaudeSetupResult,
+  BotvisOfficialClaudeStatus,
   BotvisOfficialCodexSetupResult,
   BotvisOfficialCodexStatus,
   BotvisOnboardingState,
@@ -4294,6 +4296,16 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
       );
     },
 
+    async completeWechatQrLogin(input: {
+      readonly attemptId: string;
+      readonly loginToken?: string | undefined;
+    }): Promise<BotvisWechatQrPollResponse> {
+      return request<BotvisWechatQrPollResponse>(BOTVIS_HTTP_ROUTES.accountWechatQrComplete, {
+        method: "POST",
+        body: input,
+      });
+    },
+
     async connectAccountApiKey(apiKey: string): Promise<BotvisAccountState> {
       const raw = await request<{ account: BotvisAccountState }>(
         BOTVIS_HTTP_ROUTES.accountApiKeyConnect,
@@ -4378,6 +4390,31 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
     async startOfficialCodexInstall(): Promise<BotvisOfficialCodexStatus> {
       const raw = await request<{ status: BotvisOfficialCodexStatus }>(
         BOTVIS_HTTP_ROUTES.officialCodexInstallStart,
+        { method: "POST", body: {} },
+      );
+      return raw.status;
+    },
+
+    async getOfficialClaudeStatus(): Promise<BotvisOfficialClaudeStatus> {
+      const raw = await request<{ status: BotvisOfficialClaudeStatus }>(
+        BOTVIS_HTTP_ROUTES.officialClaudeStatus,
+      );
+      return raw.status;
+    },
+
+    async setupOfficialClaude(input?: {
+      readonly autoInstall?: boolean | undefined;
+      readonly displayName?: string | undefined;
+    }): Promise<BotvisOfficialClaudeSetupResult> {
+      return request<BotvisOfficialClaudeSetupResult>(BOTVIS_HTTP_ROUTES.officialClaudeSetup, {
+        method: "POST",
+        body: input ?? {},
+      });
+    },
+
+    async startOfficialClaudeInstall(): Promise<BotvisOfficialClaudeStatus> {
+      const raw = await request<{ status: BotvisOfficialClaudeStatus }>(
+        BOTVIS_HTTP_ROUTES.officialClaudeInstallStart,
         { method: "POST", body: {} },
       );
       return raw.status;

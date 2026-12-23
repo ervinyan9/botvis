@@ -133,7 +133,10 @@ function isBotvisInstanceConfigured(
   const relay = nonEmptyString(config.relayProvider)?.toLowerCase();
   const baseUrl = nonEmptyString(config.apiBaseUrl)?.toLowerCase() ?? "";
   const homePath = nonEmptyString(config.homePath);
-  const configured = relay === "botvis" || baseUrl.includes("gateway.botvis.dev");
+  const configured =
+    relay === "botvis" ||
+    baseUrl.includes("tokenapi.youidian.com") ||
+    baseUrl.includes("gateway.botvis.dev");
   return { configured, homePath };
 }
 

@@ -445,6 +445,35 @@ it("titles usage limits after the provider", () => {
   assert.equal(providerFailureTitle(failure, undefined), "Agent usage limit reached");
 });
 
+it("preserves safe HTTPS actionUrl query params and titles VALIDATION_REQUIRED", () => {
+  const verifyUrl =
+    "https://accounts.google.com/signin/continue?sarp=1&scc=1&continue=https%3A%2F%2Fantigravity.google%2F";
+  const failure = makeProviderFailure({
+    class: "permission_error",
+    code: "VALIDATION_REQUIRED",
+    message: "Verify your account to continue.",
+    retryable: true,
+    actionUrl: verifyUrl,
+    actionLabel: "Verify account",
+  });
+  assert.equal(failure.actionUrl, verifyUrl);
+  assert.equal(failure.actionLabel, "Verify account");
+  assert.equal(
+    providerFailureTitle(failure, ProviderDriverKind.make("antigravity")),
+    "Antigravity account verification required",
+  );
+
+  const rejected = makeProviderFailure({
+    class: "permission_error",
+    code: "VALIDATION_REQUIRED",
+    message: "Verify your account to continue.",
+    actionUrl: "javascript:alert(1)",
+    actionLabel: "Verify account",
+  });
+  assert.isUndefined(rejected.actionUrl);
+  assert.isUndefined(rejected.actionLabel);
+});
+
 it.effect("keys terminal failure items by provider turn across retries and fallback paths", () =>
   Effect.gen(function* () {
     const idAllocator = yield* IdAllocator.IdAllocatorV2;

@@ -44,7 +44,12 @@ import {
   setBotvisDraftConversation,
   subscribeBotvisStore,
 } from "../context/BotvisContext.tsx";
-import { normalizeBotvisLocale } from "../i18n.ts";
+import {
+  localizeBuiltInBotDescription,
+  localizeBuiltInBotRoleLabel,
+  normalizeBotvisLocale,
+  type BotvisLocale,
+} from "../i18n.ts";
 import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
 import {
   getSilentScheduleConversationIds,
@@ -124,13 +129,16 @@ function refreshRemoteData(baseUrl: string): void {
 function buildBotDescription(
   bot: BotRosterItem,
   t: (en: string, zh: string) => string,
+  locale: BotvisLocale,
   isUnread: boolean,
 ): string | undefined {
   const parts: string[] = [];
-  if (bot.customRoleLabel?.trim()) {
-    parts.push(bot.customRoleLabel.trim());
-  } else if (bot.description?.trim()) {
-    parts.push(bot.description.trim());
+  const roleLabel = localizeBuiltInBotRoleLabel(bot.customRoleLabel, locale);
+  const description = localizeBuiltInBotDescription(bot.description, locale);
+  if (roleLabel) {
+    parts.push(roleLabel);
+  } else if (description) {
+    parts.push(description);
   }
   const status = resolveBotSidebarStatus(bot, t, { isUnread });
   if (status.compactLabel) {
@@ -149,7 +157,8 @@ export function buildBotvisCommandPaletteItems(
     readonly schedules?: ReadonlyArray<Schedule>;
   },
 ): ReadonlyArray<ExperimentalWebCommandPaletteItem> {
-  const isZh = normalizeBotvisLocale(context.locale) === "zh";
+  const locale = normalizeBotvisLocale(context.locale);
+  const isZh = locale === "zh";
   const t = (en: string, zh: string): string => (isZh ? zh : en);
   const baseUrl = resolveBaseUrl(context);
   const store = getBotvisStoreSnapshot();
@@ -168,7 +177,7 @@ export function buildBotvisCommandPaletteItems(
 
   for (const [index, bot] of orderedBots.entries()) {
     const isUnread = isBotCompletionUnread(bot, store.localBotReadState[bot.id]);
-    const description = buildBotDescription(bot, t, isUnread);
+    const description = buildBotDescription(bot, t, locale, isUnread);
     items.push({
       id: `botvis:bot:${bot.id}`,
       groupId: "botvis:bots",

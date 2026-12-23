@@ -63,6 +63,11 @@ import {
   updateFeishuConnectorConfig,
 } from "./feishuSync.ts";
 import { defineBotvisRoute, jsonResponse, parseJsonString, requireParam } from "./httpHelpers.ts";
+import {
+  getSharedOfficialClaudeInstaller,
+  inspectOfficialClaudeStatus,
+  orchestrateOfficialClaudeSetup,
+} from "./officialClaudeSetup.ts";
 import { inspectOfficialCodexStatus, orchestrateOfficialCodexSetup } from "./officialCodexSetup.ts";
 import { BotvisControlPlaneService } from "./runtime.ts";
 
@@ -194,7 +199,17 @@ const officialCodexSetupRoute = defineHttpRouteContribution({
                     pendingPersist = input;
                     return serverSettingsOpt._tag === "Some";
                   },
-                  resolveBearerToken: () => cp.gateway.resolveOfficialLlmToken(),
+                  resolveBearerToken: async () => {
+                    const token = await cp.gateway.resolveOfficialLlmToken();
+                    if (!token) return null;
+                    if (token.startsWith("sk-")) return token;
+                    try {
+                      const creds = await cp.gateway.provisionCliCredentials();
+                      return creds.apiKey || token;
+                    } catch {
+                      return token;
+                    }
+                  },
                   gatewayUrl: cp.gateway.getGatewayUrl(),
                   markCodexAutoSetupDone: () => {
                     cp.gateway.updateOnboardingState({ codexAutoSetupDone: true });
@@ -337,10 +352,177 @@ const officialCodexInstallStartRoute = defineHttpRouteContribution({
   }) as unknown as HttpRouteContribution["handler"],
 });
 
+const officialClaudeStatusRoute = defineHttpRouteContribution({
+  id: "providers.claude-official.status",
+  ownerId: BOTVIS_EXTENSION_OWNER_ID,
+  version: 1,
+  method: "GET",
+  path: BOTVIS_HTTP_ROUTES.officialClaudeStatus,
+  handler: Effect.gen(function* () {
+    const cp = yield* BotvisControlPlaneService;
+    const serverSettingsOpt = yield* Effect.serviceOption(ServerSettingsService);
+    const installer = getSharedOfficialClaudeInstaller();
+
+    const settings =
+      serverSettingsOpt._tag === "Some"
+        ? yield* serverSettingsOpt.value.getSettings.pipe(Effect.orElseSucceed(() => null))
+        : null;
+    const claudeResolved = yield* Effect.tryPromise({
+      try: () => installer.resolveClaude(),
+      catch: () => null,
+    }).pipe(Effect.orElseSucceed(() => null));
+    const installState = installer.getInstallState();
+
+    const status = inspectOfficialClaudeStatus({
+      claudeResolved,
+      installState,
+      providerInstances: settings?.providerInstances,
+      gatewayUrl: cp.gateway.getGatewayUrl(),
+    });
+    return jsonResponse({ status }, 200);
+  }) as unknown as HttpRouteContribution["handler"],
+});
+
+const officialClaudeSetupRoute = defineHttpRouteContribution({
+  id: "providers.claude-official.setup",
+  ownerId: BOTVIS_EXTENSION_OWNER_ID,
+  version: 1,
+  method: "POST",
+  path: BOTVIS_HTTP_ROUTES.officialClaudeSetup,
+  handler: Effect.gen(function* () {
+    const cp = yield* BotvisControlPlaneService;
+    const serverSettingsOpt = yield* Effect.serviceOption(ServerSettingsService);
+    const installer = getSharedOfficialClaudeInstaller();
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const rawBody = yield* request.text.pipe(Effect.orElseSucceed(() => ""));
+
+    return yield* Effect.tryPromise({
+      try: async () =>
+        parseJsonString<{
+          autoInstall?: boolean;
+          displayName?: string;
+        }>(rawBody),
+      catch: (err) => err,
+    }).pipe(
+      Effect.flatMap((body) =>
+        Effect.gen(function* () {
+          const settings =
+            serverSettingsOpt._tag === "Some"
+              ? yield* serverSettingsOpt.value.getSettings.pipe(Effect.orElseSucceed(() => null))
+              : null;
+
+          let persisted = false;
+          let pendingPersist: {
+            exists: boolean;
+            instanceId: import("@t3tools/contracts").ProviderInstanceId;
+            instance: import("@t3tools/contracts").ProviderInstanceConfig;
+          } | null = null;
+
+          const result = yield* Effect.tryPromise({
+            try: async () =>
+              await orchestrateOfficialClaudeSetup(
+                {
+                  resolveClaude: () => installer.resolveClaude(),
+                  getInstallState: async () => installer.getInstallState(),
+                  startClaudeInstall: async () => installer.startInstall(),
+                  getProviderInstances: async () => settings?.providerInstances,
+                  persistOfficialInstance: async (input) => {
+                    pendingPersist = input;
+                    return serverSettingsOpt._tag === "Some";
+                  },
+                  resolveBearerToken: async () => {
+                    const token = await cp.gateway.resolveOfficialLlmToken();
+                    if (!token) return null;
+                    if (token.startsWith("sk-")) return token;
+                    try {
+                      const creds = await cp.gateway.provisionCliCredentials();
+                      return creds.apiKey || token;
+                    } catch {
+                      return token;
+                    }
+                  },
+                  gatewayUrl: cp.gateway.getGatewayUrl(),
+                  markClaudeAutoSetupDone: () => {
+                    cp.gateway.updateOnboardingState({ claudeAutoSetupDone: true });
+                  },
+                },
+                {
+                  autoInstall: body.autoInstall,
+                  displayName: body.displayName,
+                },
+              ),
+            catch: (err) => err,
+          });
+
+          if (pendingPersist !== null && serverSettingsOpt._tag === "Some") {
+            const p = pendingPersist as {
+              exists: boolean;
+              instanceId: import("@t3tools/contracts").ProviderInstanceId;
+              instance: import("@t3tools/contracts").ProviderInstanceConfig;
+            };
+            yield* serverSettingsOpt.value.updateProviderInstance(
+              {
+                operation: p.exists ? "upsert" : "create",
+                instanceId: p.instanceId,
+                instance: p.instance,
+              },
+              {},
+            );
+            persisted = true;
+          }
+
+          return jsonResponse(
+            {
+              ...result,
+              persistedToServerSettings: persisted,
+            },
+            200,
+          );
+        }),
+      ),
+      Effect.catch((err) => {
+        const mapped = mapErrorToHttp(err);
+        return Effect.succeed(
+          jsonResponse({ error: mapped.error, code: mapped.code }, mapped.status),
+        );
+      }),
+    );
+  }) as unknown as HttpRouteContribution["handler"],
+});
+
+const officialClaudeInstallStartRoute = defineHttpRouteContribution({
+  id: "providers.claude-official.install-start",
+  ownerId: BOTVIS_EXTENSION_OWNER_ID,
+  version: 1,
+  method: "POST",
+  path: BOTVIS_HTTP_ROUTES.officialClaudeInstallStart,
+  handler: Effect.gen(function* () {
+    const cp = yield* BotvisControlPlaneService;
+    const serverSettingsOpt = yield* Effect.serviceOption(ServerSettingsService);
+    const installer = getSharedOfficialClaudeInstaller();
+
+    const installState = installer.startInstall();
+    const settings =
+      serverSettingsOpt._tag === "Some"
+        ? yield* serverSettingsOpt.value.getSettings.pipe(Effect.orElseSucceed(() => null))
+        : null;
+    const status = inspectOfficialClaudeStatus({
+      claudeResolved: null,
+      installState,
+      providerInstances: settings?.providerInstances,
+      gatewayUrl: cp.gateway.getGatewayUrl(),
+    });
+    return jsonResponse({ status }, 200);
+  }) as unknown as HttpRouteContribution["handler"],
+});
+
 export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
   officialCodexStatusRoute,
   officialCodexSetupRoute,
   officialCodexInstallStartRoute,
+  officialClaudeStatusRoute,
+  officialClaudeSetupRoute,
+  officialClaudeInstallStartRoute,
 
   defineBotvisRoute("gateway.account.state", "GET", BOTVIS_HTTP_ROUTES.accountState, ({ cp }) => {
     return jsonResponse({ account: cp.gateway.getAccountState() });
@@ -376,6 +558,9 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           : {}),
         ...(typeof body.codexAutoSetupDone === "boolean"
           ? { codexAutoSetupDone: body.codexAutoSetupDone }
+          : {}),
+        ...(typeof body.claudeAutoSetupDone === "boolean"
+          ? { claudeAutoSetupDone: body.claudeAutoSetupDone }
           : {}),
       });
       return jsonResponse({ onboarding }, 200);
@@ -496,6 +681,23 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
     async (ctx) => {
       const attemptId = requireParam(ctx.params, "attemptId");
       const result = await ctx.cp.gateway.pollWechatQrLogin(attemptId);
+      return jsonResponse(result, 200);
+    },
+  ),
+
+  defineBotvisRoute(
+    "gateway.account.wechat-qr.complete",
+    "POST",
+    BOTVIS_HTTP_ROUTES.accountWechatQrComplete,
+    async (ctx) => {
+      const body = ctx.readBody<{ attemptId?: string; loginToken?: string }>();
+      if (typeof body.attemptId !== "string" || !body.attemptId.trim()) {
+        throw new ValidationError("Field 'attemptId' is required");
+      }
+      const result = await ctx.cp.gateway.completeWechatQrLogin({
+        attemptId: body.attemptId,
+        loginToken: typeof body.loginToken === "string" ? body.loginToken : undefined,
+      });
       return jsonResponse(result, 200);
     },
   ),

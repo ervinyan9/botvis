@@ -1051,9 +1051,6 @@ function isBotvisInternalThread(thread: {
   readonly id: string;
   readonly projectId: string;
 }): boolean {
-  if (thread.id.startsWith("botvis:task:")) {
-    return isBotvisInternalProjectId(thread.projectId);
-  }
   return thread.id.startsWith("botvis:") || isBotvisInternalProjectId(thread.projectId);
 }
 

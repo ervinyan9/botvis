@@ -16,6 +16,7 @@ import { m } from "../../i18n/messages";
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
   createDemoBot,
+  createDemoConversation,
   getDemoBots,
   getDemoBotSidebarPreferences,
   getDemoConversations,
@@ -694,6 +695,12 @@ export const botvisMobileApi = {
       readonly scope?: "bot" | "project" | "portfolio" | undefined;
     },
   ): Promise<Conversation> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      return createDemoConversation({
+        botId: input.botId,
+        title: input.title,
+      });
+    }
     const raw = asRecord(
       await requestEnvironmentJson<unknown>(environmentId, {
         path: `${BOTVIS_HTTP_BASE_PATH}/conversations`,

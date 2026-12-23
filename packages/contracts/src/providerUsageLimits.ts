@@ -61,6 +61,12 @@ export const ServerProviderUsageLimits = Schema.Struct({
     Schema.Struct({
       reason: Schema.Literals(["unsupported", "probeFailed"]),
       message: Schema.optional(TrimmedNonEmptyString),
+      /** Safe external HTTPS URL for user-completed remediation, such as account verification. */
+      actionUrl: Schema.optional(TrimmedNonEmptyString),
+      /** Short button label for `actionUrl` (e.g. "Verify account" or "Open appeal page"). */
+      actionLabel: Schema.optional(TrimmedNonEmptyString),
+      /** True when the account itself requires user verification before continuing. */
+      verificationRequired: Schema.optional(Schema.Boolean),
     }),
   ),
 });

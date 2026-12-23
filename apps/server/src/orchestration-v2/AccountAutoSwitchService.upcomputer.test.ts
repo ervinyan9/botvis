@@ -88,7 +88,7 @@ function makeFailedRun(input: {
 
 function makeErrorItem(
   runId: RunId,
-  failureClass: "usage_limit" | "provider_error" | "transport_error",
+  failureClass: "usage_limit" | "provider_error" | "transport_error" | "permission_error",
   overrides?: {
     readonly code?: string | null;
     readonly message?: string;
@@ -669,6 +669,125 @@ describe("AccountAutoSwitchService", () => {
             rateLimitedUntil: "2026-12-04T15:00:00.000Z",
           },
         ]);
+      }),
+  );
+
+  it.effect(
+    "auto-switches to another Antigravity account and applies account-wide cooldown on VALIDATION_REQUIRED",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW_ISO));
+        const dispatched: Array<OrchestrationV2ServerCommand> = [];
+        const rateLimitUpdates: Array<{
+          readonly instanceId: ProviderInstanceId;
+          readonly rateLimitedUntil: string | null;
+          readonly pool?: string | undefined;
+        }> = [];
+        const refreshed: Array<ProviderInstanceId> = [];
+        const agyModels = [
+          {
+            slug: "gemini-4-neon",
+            name: "Gemini Neon",
+            isCustom: false,
+            isDefault: true,
+            capabilities: {},
+          },
+        ];
+        const gated = makeProvider({
+          instanceId: "agy_gated",
+          driver: ProviderDriverKind.make("antigravity"),
+          models: agyModels,
+        });
+        const healthy = makeProvider({
+          instanceId: "agy_healthy",
+          driver: ProviderDriverKind.make("antigravity"),
+          models: agyModels,
+        });
+        const run1 = {
+          ...makeFailedRun({ id: "run:agy-verify", ordinal: 1, instanceId: "agy_gated" }),
+          modelSelection: { instanceId: gated.instanceId, model: "gemini-4-neon" },
+        };
+        const providers = [gated, healthy];
+
+        const layer = Layer.mergeAll(
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            streamDomainEvents: Stream.empty,
+            dispatch: (command) => {
+              dispatched.push(command);
+              return Effect.succeed({} as never);
+            },
+          }),
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getThreadRecords: () =>
+              Effect.succeed({
+                thread: {
+                  id: THREAD_ID,
+                  projectId: PROJECT_ID,
+                  archivedAt: null,
+                  deletedAt: null,
+                  settledOverride: null,
+                  modelSelection: run1.modelSelection,
+                },
+                runs: [run1],
+                turnItems: [
+                  makeErrorItem(run1.id, "permission_error", {
+                    code: "VALIDATION_REQUIRED",
+                    message: "Verify your account to continue.",
+                    resetAt: null,
+                  }),
+                ],
+                runtimeRequests: [],
+              } as never),
+          }),
+          Layer.mock(ServerSettings.ServerSettingsService)({
+            getSettings: Effect.succeed({
+              ...DEFAULT_SERVER_SETTINGS,
+              autoSwitchProviderAccounts: true,
+              providerInstances: {
+                [gated.instanceId]: {
+                  driver: ProviderDriverKind.make("antigravity"),
+                  enabled: true,
+                },
+                [healthy.instanceId]: {
+                  driver: ProviderDriverKind.make("antigravity"),
+                  enabled: true,
+                },
+              },
+            }),
+            streamChanges: Stream.never,
+          }),
+          Layer.mock(ProviderRegistry.ProviderRegistry)({
+            getProviders: Effect.succeed(providers),
+            refreshInstance: (instanceId) => {
+              refreshed.push(instanceId);
+              return Effect.succeed(providers);
+            },
+            setProviderRateLimitedUntil: (input) => {
+              rateLimitUpdates.push(input);
+              return Effect.succeed(providers);
+            },
+          }),
+        );
+
+        yield* Effect.gen(function* () {
+          const service = yield* AccountAutoSwitchService.make;
+          yield* service.handleFailedRun(THREAD_ID, run1.id);
+        }).pipe(Effect.provide(layer));
+
+        assert.equal(dispatched.length, 1);
+        const command = dispatched[0];
+        assert.equal(command?.type, "message.dispatch");
+        if (command?.type === "message.dispatch") {
+          assert.equal(command.modelSelection?.instanceId, healthy.instanceId);
+          assert.equal(command.modelSelection?.model, "gemini-4-neon");
+        }
+        assert.deepEqual(rateLimitUpdates, [
+          {
+            instanceId: gated.instanceId,
+            rateLimitedUntil: "2026-12-04T13:00:00.000Z",
+          },
+        ]);
+        assert.deepEqual(refreshed, [gated.instanceId]);
       }),
   );
 });

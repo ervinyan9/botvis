@@ -39,7 +39,10 @@ import {
 } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import { openSettings } from "../settings/settings-navigation";
 import { ActionPillButton } from "./ActionPillButton";
+import { DemoConversationModal } from "./DemoConversationModal";
+import { isBotvisDemoEnvironmentId, resolveDemoScheduleRunTarget } from "./demoWorkspace";
 import { isThreadStatusRunning } from "./botsList.logic";
 import {
   formatRelativeTime,
@@ -231,6 +234,13 @@ export function ScheduleDetailRouteScreen({ route }: StaticScreenProps<ScheduleD
 
   const [busyAction, setBusyAction] = useState<"trigger" | "toggle" | null>(null);
   const [openingId, setOpeningId] = useState<string | null>(null);
+  const [demoRunTarget, setDemoRunTarget] = useState<{
+    readonly botId: string;
+    readonly botAvatar?: string | null | undefined;
+    readonly botName: string;
+    readonly conversationId: string;
+    readonly subtitle: string;
+  } | null>(null);
 
   const projectNameById = new Map<string, string>();
   for (const proj of snapshot.projects) {
@@ -552,6 +562,29 @@ export function ScheduleDetailRouteScreen({ route }: StaticScreenProps<ScheduleD
     if (openingId !== null) return;
     void Haptics.selectionAsync().catch(() => {});
     const { occurrence } = input;
+    if (isBotvisDemoEnvironmentId(envId)) {
+      syncDetailRunRead({
+        key: `occ:${occurrence.id}`,
+        scheduledAt: occurrence.scheduledAt,
+        startedAt: occurrence.startedAt ?? null,
+        completedAt: occurrence.completedAt ?? null,
+        threadId: null,
+        rootTaskId: occurrence.rootTaskId?.trim() || null,
+      });
+      const target = resolveDemoScheduleRunTarget({
+        scheduleId: occurrence.scheduleId,
+        botId: occurrence.botId ?? botSchedule?.botId,
+      });
+      const matchedBot = snapshot.bots.find((bot) => bot.id === target.botId);
+      setDemoRunTarget({
+        botId: target.botId,
+        botAvatar: matchedBot?.avatar ?? null,
+        botName: matchedBot?.name ?? botName ?? "Botvis",
+        conversationId: target.conversationId,
+        subtitle: `${scheduleTitle} · ${t("Demo Run", "演示记录")}`,
+      });
+      return;
+    }
     if (input.directThreadId) {
       syncDetailRunRead({
         key: `occ:${occurrence.id}`,
@@ -914,7 +947,9 @@ export function ScheduleDetailRouteScreen({ route }: StaticScreenProps<ScheduleD
                         ? (unifiedItem.reportConversationId ?? null)
                         : null);
                   const canOpenConversation =
-                    resolvedConversationId !== null || matchedThread !== undefined;
+                    isBotvisDemoEnvironmentId(envId) ||
+                    resolvedConversationId !== null ||
+                    matchedThread !== undefined;
                   const occProjects = (occ.resolvedProjectIds ?? []).map(
                     (pid) => projectNameById.get(pid) ?? pid,
                   );
@@ -1118,6 +1153,16 @@ export function ScheduleDetailRouteScreen({ route }: StaticScreenProps<ScheduleD
           </ScreenContent>
         </ScreenScrollViewSurface>
       </ScreenScrollViewBottomInset>
+      <DemoConversationModal
+        visible={demoRunTarget !== null}
+        botId={demoRunTarget?.botId ?? null}
+        botAvatar={demoRunTarget?.botAvatar}
+        conversationId={demoRunTarget?.conversationId ?? null}
+        title={demoRunTarget?.botName ?? "Botvis"}
+        subtitle={demoRunTarget?.subtitle}
+        onClose={() => setDemoRunTarget(null)}
+        onConnectHost={() => openSettings(navigation, "SettingsEnvironmentNew")}
+      />
     </View>
   );
 }

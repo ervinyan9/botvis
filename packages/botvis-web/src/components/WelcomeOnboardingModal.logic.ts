@@ -1,11 +1,15 @@
 import type {
   BotvisAccountState,
+  BotvisOfficialClaudeStatus,
   BotvisOfficialCodexStatus,
   BotvisOnboardingState,
+  BotvisWechatQrStartResponse,
 } from "@botvis/contracts";
 import type { BotvisLocale } from "../i18n.ts";
 
 export type OnboardingModalStep = "welcome" | "authorizing" | "success_setup";
+
+export type WechatQrCardPhase = "loading" | "ready" | "completing" | "expired" | "error";
 
 export type ZeroSdkLoginMethodId = "wechat" | "phone" | "google";
 
@@ -136,4 +140,83 @@ export function isCodexInstallInProgress(status: BotvisOfficialCodexStatus | nul
     status.installPhase === "extracting" ||
     status.installPhase === "verifying"
   );
+}
+
+export function isClaudeInstallInProgress(status: BotvisOfficialClaudeStatus | null): boolean {
+  if (!status) return false;
+  return (
+    status.installPhase === "downloading" ||
+    status.installPhase === "extracting" ||
+    status.installPhase === "verifying"
+  );
+}
+
+export function extractWechatQrAllowedOrigins(
+  session: Pick<BotvisWechatQrStartResponse, "qrIframeUrl" | "allowedOrigins">,
+): Set<string> {
+  const origins = new Set<string>();
+  for (const raw of session.allowedOrigins ?? []) {
+    try {
+      origins.add(new URL(raw).origin);
+    } catch {
+      // Ignore invalid origin entry.
+    }
+  }
+  try {
+    const qrUrl = new URL(session.qrIframeUrl);
+    const redirectUri = qrUrl.searchParams.get("redirect_uri");
+    if (redirectUri) {
+      origins.add(new URL(redirectUri).origin);
+    }
+  } catch {
+    // Ignore malformed qrIframeUrl.
+  }
+  return origins;
+}
+
+export type ParsedWechatQrPostMessage =
+  | { readonly kind: "success"; readonly loginToken: string | null }
+  | { readonly kind: "error"; readonly message: string }
+  | null;
+
+export function parseWechatQrPostMessage(
+  event: { readonly origin: string; readonly data: unknown },
+  options: { readonly allowedOrigins: ReadonlySet<string>; readonly attemptId: string },
+): ParsedWechatQrPostMessage {
+  if (!event.origin || !options.allowedOrigins.has(event.origin)) {
+    return null;
+  }
+  if (!event.data || typeof event.data !== "object" || Array.isArray(event.data)) {
+    return null;
+  }
+  const data = event.data as Record<string, unknown>;
+  if (typeof data.type !== "string") {
+    return null;
+  }
+  if (
+    typeof data.attemptId === "string" &&
+    data.attemptId.trim() &&
+    data.attemptId !== options.attemptId
+  ) {
+    return null;
+  }
+  if (data.type === "LOGIN_SUCCESS") {
+    const rawToken =
+      typeof data.loginToken === "string"
+        ? data.loginToken.trim()
+        : typeof data.token === "string"
+          ? data.token.trim()
+          : "";
+    return { kind: "success", loginToken: rawToken || null };
+  }
+  if (data.type === "LOGIN_ERROR") {
+    const rawMsg =
+      typeof data.message === "string" && data.message.trim()
+        ? data.message.trim()
+        : typeof data.error === "string" && data.error.trim()
+          ? data.error.trim()
+          : "微信扫码登录未完成，请重试";
+    return { kind: "error", message: rawMsg };
+  }
+  return null;
 }

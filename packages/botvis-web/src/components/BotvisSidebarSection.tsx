@@ -116,7 +116,7 @@ import {
   useBotvisApi,
   useBotvisStore,
 } from "../context/BotvisContext.tsx";
-import { useBotvisText } from "../i18n.ts";
+import { useBotvisLocale, useBotvisText } from "../i18n.ts";
 import { conversationIdForHostThread } from "../scheduledTasksAdapter.ts";
 import { getSilentScheduleConversationIds } from "@t3tools/client-runtime/state/task-run-badges";
 import { resolveActiveConversationForBot } from "./botLiveStatus.logic.ts";
@@ -246,6 +246,7 @@ function BotvisBotsSidebarSection() {
   const threadLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
   const gt = useGT();
   const t = useBotvisText();
+  const locale = useBotvisLocale();
 
   const [pinnedIds, setPinnedIds] = useState<string[]>(() => readStoredPinnedBotIds());
   const [layout, setLayout] = useState<BotSidebarLayout>(() => readStoredBotSidebarLayout());
@@ -1130,8 +1131,8 @@ function BotvisBotsSidebarSection() {
       status.kind === "running"
         ? (formatSidebarPreviewText(bot.lastMessagePreview) ??
           status.fullLabel ??
-          resolveBotSidebarPreview(bot, t("Ready to chat...", "已就绪，点击开始对话...")))
-        : resolveBotSidebarPreview(bot, t("Ready to chat...", "已就绪，点击开始对话..."));
+          resolveBotSidebarPreview(bot, t("Ready to chat...", "已就绪，点击开始对话..."), locale))
+        : resolveBotSidebarPreview(bot, t("Ready to chat...", "已就绪，点击开始对话..."), locale);
     const accessibleLabel = status.fullLabel ? `${bot.name} · ${status.fullLabel}` : bot.name;
     const isDragging = dragPayload?.kind === "bot" && dragPayload.botId === bot.id;
     const dropPosition =

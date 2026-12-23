@@ -548,6 +548,21 @@ function boundedText(value: string, maxLength: number): string {
   return `${redacted.slice(0, end)}…`;
 }
 
+function sanitizeActionUrl(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  if (!trimmed || trimmed.length > MAX_PROVIDER_FAILURE_MESSAGE_LENGTH) return undefined;
+  if (/[\s\u0000-\u001f\u007f]/u.test(trimmed)) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" || parsed.username !== "" || parsed.password !== "") {
+      return undefined;
+    }
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
 export function makeProviderFailure(input: {
   readonly cause?: unknown;
   readonly message?: string | undefined;
@@ -561,6 +576,9 @@ export function makeProviderFailure(input: {
   readonly provider?: string | undefined;
   /** Technical text for the client's Details disclosure; never the main message. */
   readonly detail?: string | undefined;
+  /** Safe external HTTPS URL for user-completed remediation, kept intact without query redaction. */
+  readonly actionUrl?: string | undefined;
+  readonly actionLabel?: string | undefined;
 }): OrchestrationV2ProviderFailure {
   const provider = input.provider ?? providerFailureName(input.driver);
   const described =
@@ -578,6 +596,11 @@ export function makeProviderFailure(input: {
   const rawDetail = input.detail ?? described?.detail;
   const detail =
     rawDetail === undefined ? "" : boundedText(rawDetail, MAX_PROVIDER_FAILURE_MESSAGE_LENGTH);
+  const actionUrl = sanitizeActionUrl(input.actionUrl);
+  const actionLabel =
+    actionUrl === undefined || input.actionLabel === undefined
+      ? undefined
+      : boundedText(input.actionLabel, MAX_PROVIDER_FAILURE_CODE_LENGTH) || undefined;
 
   return {
     class: input.class ?? "unknown",
@@ -590,6 +613,8 @@ export function makeProviderFailure(input: {
       ? { resetAt: DateTime.formatIso(DateTime.makeUnsafe(input.resetAt)) }
       : {}),
     ...(detail.length > 0 && detail !== message ? { detail } : {}),
+    ...(actionUrl !== undefined ? { actionUrl } : {}),
+    ...(actionLabel !== undefined ? { actionLabel } : {}),
   };
 }
 
@@ -746,6 +771,8 @@ export function providerFailureTitle(
       return "Agent no longer available";
     case ProviderFailureCode.modelUnavailable:
       return `${provider} model unavailable`;
+    case "VALIDATION_REQUIRED":
+      return `${provider} account verification required`;
     case "worktree_not_recreated":
       return "Couldn't restore this thread's worktree";
     case "oom_kill":

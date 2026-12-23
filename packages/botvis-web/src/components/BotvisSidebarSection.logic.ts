@@ -2,6 +2,11 @@ import type { BotCharacterState } from "~/components/bot-character-configurable/
 
 import type { BotRosterItem } from "../api.ts";
 import type { BotLocalReadOverride } from "../context/BotvisContext.tsx";
+import {
+  localizeBuiltInBotDescription,
+  localizeBuiltInBotRoleLabel,
+  type BotvisLocale,
+} from "../i18n.ts";
 
 export type BotSidebarStatusKind = "running" | "waiting" | "attention" | "unread" | "idle";
 
@@ -246,11 +251,12 @@ export function formatSidebarPreviewText(raw: string | null | undefined): string
 export function resolveBotSidebarPreview(
   bot: Pick<BotRosterItem, "lastMessagePreview" | "description" | "customRoleLabel">,
   fallbackReadyText: string,
+  locale: BotvisLocale = "en",
 ): string {
   return (
     formatSidebarPreviewText(bot.lastMessagePreview) ??
-    formatSidebarPreviewText(bot.description) ??
-    formatSidebarPreviewText(bot.customRoleLabel) ??
+    formatSidebarPreviewText(localizeBuiltInBotDescription(bot.description, locale)) ??
+    formatSidebarPreviewText(localizeBuiltInBotRoleLabel(bot.customRoleLabel, locale)) ??
     fallbackReadyText
   );
 }

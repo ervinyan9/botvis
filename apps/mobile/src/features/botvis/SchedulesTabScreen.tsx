@@ -59,7 +59,15 @@ import { WorkspaceViewToggle } from "./WorkspaceViewToggle";
 import { ActionPillButton } from "./ActionPillButton";
 import { botvisMobileApi } from "./api";
 import { BotvisMobileBotAvatar } from "./BotvisMobileBotAvatar";
-import { enableBotvisDemoMode } from "./demoWorkspace";
+import { DemoConversationModal } from "./DemoConversationModal";
+import { DemoFirstUseHero } from "./DemoFirstUseHero";
+import { DemoModeBanner } from "./DemoModeBanner";
+import {
+  disableBotvisDemoMode,
+  enableBotvisDemoMode,
+  isBotvisDemoEnvironmentId,
+  resolveDemoScheduleRunTarget,
+} from "./demoWorkspace";
 import {
   formatRelativeTime,
   formatShortTime,
@@ -262,6 +270,14 @@ export function SchedulesTabScreen(
     Readonly<Record<string, boolean>>
   >({});
   const [clearUndoToast, setClearUndoToast] = useState<ClearAlertsUndoState | null>(null);
+  const [demoRunTarget, setDemoRunTarget] = useState<{
+    readonly botId: string;
+    readonly botAvatar?: string | null | undefined;
+    readonly botName: string;
+    readonly conversationId: string;
+    readonly subtitle: string;
+  } | null>(null);
+  const isDemoMode = isBotvisDemoEnvironmentId(primaryEnv.environmentId);
   const clearUndoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clearUndoNonceRef = useRef(0);
 
@@ -532,6 +548,22 @@ export function SchedulesTabScreen(
     if (openingRunKey !== null) return;
     void Haptics.selectionAsync().catch(() => {});
 
+    if (isBotvisDemoEnvironmentId(run.environmentId)) {
+      markMobileScheduleRunRead(run);
+      const target = resolveDemoScheduleRunTarget({
+        scheduleId: run.scheduleId,
+        botId: run.botId,
+      });
+      setDemoRunTarget({
+        botId: target.botId,
+        botAvatar: botAvatarById.get(target.botId) ?? run.botAvatar ?? null,
+        botName: botNameById.get(target.botId) ?? run.ownerName,
+        conversationId: target.conversationId,
+        subtitle: `${run.scheduleTitle} · ${t("Demo Run", "演示记录")}`,
+      });
+      return;
+    }
+
     if (run.kind === "project") {
       syncRunReadToServer(run, run.threadId);
       if (run.threadId) {
@@ -722,10 +754,11 @@ export function SchedulesTabScreen(
     (snapshot.isLoading || hostTasksQuery.isPending) &&
     sortedItems.length === 0 &&
     allRuns.length === 0;
-  const combinedError =
-    snapshot.error ??
-    (listRows.length === 0 ? snapshot.earlierOccurrencesError : null) ??
-    hostTasksQuery.error;
+  const combinedError = isDemoMode
+    ? null
+    : (snapshot.error ??
+      (listRows.length === 0 ? snapshot.earlierOccurrencesError : null) ??
+      hostTasksQuery.error);
 
   const isFilterCustomized = viewMode === "runs" ? runFilter !== "all" : scheduleFilter !== "all";
   const filterItems =
@@ -846,6 +879,13 @@ export function SchedulesTabScreen(
         keyboardShouldPersistTaps="handled"
         ListHeaderComponent={
           <View className="gap-2.5 pb-3">
+            {isDemoMode ? (
+              <DemoModeBanner
+                className="flex-row items-center justify-between gap-2 rounded-[16px] border border-border-subtle bg-card px-3 py-2"
+                onConnectHost={() => openSettings(navigation, "SettingsEnvironmentNew")}
+                onExitDemo={() => disableBotvisDemoMode()}
+              />
+            ) : null}
             {/* Sub-view mode switch + summary */}
             <View className="flex-row flex-wrap items-center justify-between gap-2">
               <WorkspaceViewToggle<MobileSchedulesViewMode>
@@ -1503,13 +1543,18 @@ export function SchedulesTabScreen(
           ) : null
         }
         ListEmptyComponent={
-          <View className="pt-8">
-            <EmptyState
-              variant="plain"
-              title={
-                !primaryEnv.hasConnections
-                  ? t("No environments connected", "尚未连接运行环境")
-                  : isInitialLoading
+          !primaryEnv.hasConnections ? (
+            <DemoFirstUseHero
+              tab="schedules"
+              onAddEnvironment={() => openSettings(navigation, "SettingsEnvironmentNew")}
+              onExploreDemo={() => enableBotvisDemoMode()}
+            />
+          ) : (
+            <View className="pt-8">
+              <EmptyState
+                variant="plain"
+                title={
+                  isInitialLoading
                     ? t("Loading schedules…", "正在加载定时任务…")
                     : isFilterCustomized || hasSearchQuery
                       ? viewMode === "runs"
@@ -1525,14 +1570,9 @@ export function SchedulesTabScreen(
                               "最近 7 天暂无定时执行记录",
                             )
                         : t("No scheduled tasks yet", "暂无定时任务")
-              }
-              detail={
-                !primaryEnv.hasConnections
-                  ? t(
-                      "Connect a desktop or server environment to inspect Bot and Project schedules, or explore the offline Demo Workspace.",
-                      "请先连接桌面或服务端环境，或先体验内置离线演示空间。",
-                    )
-                  : isInitialLoading
+                }
+                detail={
+                  isInitialLoading
                     ? t("Fetching scheduled runs and timers.", "正在获取定时任务与执行记录。")
                     : isFilterCustomized || hasSearchQuery
                       ? viewMode === "runs" && !snapshot.hasLoadedEarlierOccurrences
@@ -1558,80 +1598,64 @@ export function SchedulesTabScreen(
                             "Bot schedules and project scheduled tasks will appear here.",
                             "创建的 Bot 定时任务与项目定时任务会显示在这里。",
                           )
-              }
-              action={
-                !primaryEnv.hasConnections ? (
-                  <View className="flex-row flex-wrap items-center justify-center gap-2.5">
-                    <Button
-                      tone="primary"
-                      label={t("Manage environments", "管理环境")}
-                      onPress={() => openSettings(navigation, "SettingsEnvironments")}
-                    />
-                    <Button
-                      tone="secondary"
-                      label={t("Explore Demo Workspace", "体验演示空间")}
-                      onPress={() => enableBotvisDemoMode()}
-                    />
-                  </View>
-                ) : viewMode === "runs" &&
+                }
+                action={
+                  viewMode === "runs" &&
                   !isInitialLoading &&
                   !snapshot.hasLoadedEarlierOccurrences ? (
-                  <View className="flex-row flex-wrap items-center justify-center gap-2.5">
-                    <Button
-                      tone="primary"
-                      label={
-                        snapshot.isLoadingEarlierOccurrences
-                          ? t("Loading…", "加载中…")
-                          : t("Load last 7 days", "加载近 7 天记录")
+                    <View className="flex-row flex-wrap items-center justify-center gap-2.5">
+                      <Button
+                        tone="primary"
+                        label={
+                          snapshot.isLoadingEarlierOccurrences
+                            ? t("Loading…", "加载中…")
+                            : t("Load last 7 days", "加载近 7 天记录")
+                        }
+                        disabled={snapshot.isLoadingEarlierOccurrences}
+                        onPress={() => void handleLoadEarlierOccurrences()}
+                      />
+                      {isFilterCustomized ? (
+                        <Button
+                          tone="secondary"
+                          label={t("Show all", "查看全部")}
+                          onPress={() => setRunFilter("all")}
+                        />
+                      ) : sortedItems.length > 0 ? (
+                        <Button
+                          tone="secondary"
+                          label={t("View Schedules", "查看定时器")}
+                          onPress={() => setViewMode("schedules")}
+                        />
+                      ) : null}
+                    </View>
+                  ) : undefined
+                }
+                actionLabel={
+                  !(viewMode === "runs" && !snapshot.hasLoadedEarlierOccurrences) &&
+                  isFilterCustomized
+                    ? t("Show all", "查看全部")
+                    : viewMode === "runs" &&
+                        snapshot.hasLoadedEarlierOccurrences &&
+                        sortedItems.length > 0
+                      ? t("View Schedules", "查看定时器")
+                      : undefined
+                }
+                onAction={
+                  !(viewMode === "runs" && !snapshot.hasLoadedEarlierOccurrences) &&
+                  isFilterCustomized
+                    ? () => {
+                        if (viewMode === "runs") setRunFilter("all");
+                        else setScheduleFilter("all");
                       }
-                      disabled={snapshot.isLoadingEarlierOccurrences}
-                      onPress={() => void handleLoadEarlierOccurrences()}
-                    />
-                    {isFilterCustomized ? (
-                      <Button
-                        tone="secondary"
-                        label={t("Show all", "查看全部")}
-                        onPress={() => setRunFilter("all")}
-                      />
-                    ) : sortedItems.length > 0 ? (
-                      <Button
-                        tone="secondary"
-                        label={t("View Schedules", "查看定时器")}
-                        onPress={() => setViewMode("schedules")}
-                      />
-                    ) : null}
-                  </View>
-                ) : undefined
-              }
-              actionLabel={
-                primaryEnv.hasConnections &&
-                !(viewMode === "runs" && !snapshot.hasLoadedEarlierOccurrences) &&
-                isFilterCustomized
-                  ? t("Show all", "查看全部")
-                  : primaryEnv.hasConnections &&
-                      viewMode === "runs" &&
-                      snapshot.hasLoadedEarlierOccurrences &&
-                      sortedItems.length > 0
-                    ? t("View Schedules", "查看定时器")
-                    : undefined
-              }
-              onAction={
-                primaryEnv.hasConnections &&
-                !(viewMode === "runs" && !snapshot.hasLoadedEarlierOccurrences) &&
-                isFilterCustomized
-                  ? () => {
-                      if (viewMode === "runs") setRunFilter("all");
-                      else setScheduleFilter("all");
-                    }
-                  : primaryEnv.hasConnections &&
-                      viewMode === "runs" &&
-                      snapshot.hasLoadedEarlierOccurrences &&
-                      sortedItems.length > 0
-                    ? () => setViewMode("schedules")
-                    : undefined
-              }
-            />
-          </View>
+                    : viewMode === "runs" &&
+                        snapshot.hasLoadedEarlierOccurrences &&
+                        sortedItems.length > 0
+                      ? () => setViewMode("schedules")
+                      : undefined
+                }
+              />
+            </View>
+          )
         }
       />
 
@@ -1662,6 +1686,16 @@ export function SchedulesTabScreen(
           />
         </View>
       ) : null}
+      <DemoConversationModal
+        visible={demoRunTarget !== null}
+        botId={demoRunTarget?.botId ?? null}
+        botAvatar={demoRunTarget?.botAvatar}
+        conversationId={demoRunTarget?.conversationId ?? null}
+        title={demoRunTarget?.botName ?? "Botvis"}
+        subtitle={demoRunTarget?.subtitle}
+        onClose={() => setDemoRunTarget(null)}
+        onConnectHost={() => openSettings(navigation, "SettingsEnvironmentNew")}
+      />
     </View>
   );
 }

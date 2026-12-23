@@ -28,6 +28,7 @@ import * as SqlError from "effect/sql/SqlError";
 
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
+import { mergeSubagentProgressStep } from "@t3tools/shared/subagentSteps";
 import {
   ProviderTurnAnalytics,
   type ProviderTurnAnalyticsContext,
@@ -649,16 +650,38 @@ export const layer: Layer.Layer<
                   nodeId: input.event.node.id,
                 }),
               ];
-            case "subagent.updated":
+            case "subagent.updated": {
+              const incoming = input.event.subagent;
+              const needsProgressMerge =
+                incoming.recentSteps === undefined &&
+                (incoming.progress !== undefined ||
+                  incoming.status === "completed" ||
+                  incoming.status === "failed" ||
+                  incoming.status === "cancelled" ||
+                  incoming.status === "interrupted");
+              const previous = needsProgressMerge
+                ? yield* projections
+                    .getThreadRecords(incoming.threadId, ["subagents"], {
+                      subagentIds: [incoming.id],
+                    })
+                    .pipe(
+                      Effect.map((records) =>
+                        records.subagents.find((candidate) => candidate.id === incoming.id),
+                      ),
+                      Effect.orElseSucceed(() => undefined),
+                    )
+                : undefined;
+              const payload = mergeSubagentProgressStep(previous, incoming);
               return [
                 yield* makeDomainEvent(input, {
                   type: "subagent.updated",
-                  threadId: input.event.subagent.threadId,
-                  payload: input.event.subagent,
-                  runId: input.event.subagent.runId,
-                  nodeId: input.event.subagent.id,
+                  threadId: payload.threadId,
+                  payload,
+                  runId: payload.runId,
+                  nodeId: payload.id,
                 }),
               ];
+            }
             case "message.updated":
               return [
                 yield* makeDomainEvent(input, {

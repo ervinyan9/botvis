@@ -24,7 +24,7 @@ export function BotSystemOnboardingCard({
 
   return (
     <div
-      className="mx-auto w-full max-w-xl space-y-2.5 rounded-xl border border-primary/35 bg-card p-3.5 text-left text-xs shadow-xs"
+      className="w-full space-y-2.5 rounded-xl border border-primary/35 bg-card p-3.5 text-left text-xs shadow-xs"
       data-botvis-system-onboarding-card=""
     >
       <div className="flex items-start justify-between gap-2">
@@ -34,8 +34,8 @@ export function BotSystemOnboardingCard({
           </div>
           <p className="mt-0.5 text-[11px] text-muted-foreground">
             {t(
-              "Choose a long-lived Botvis Managed System or a quick one-off script.",
-              "推荐优先使用 Botvis 托管业务系统，开箱自带隔离数据库、内嵌管理界面与跨 Bot 联动能力。",
+              "Pick an option to send right away: the AI will guide you through the details with an interactive form.",
+              "点击任一方案后立即发给 AI，由 AI 通过交互表单向你逐步确认需求细节。",
             )}
           </p>
         </div>

@@ -97,6 +97,19 @@ describe("BotvisSidebarSection.logic", () => {
         "已就绪",
       ),
     ).toBe("日常巡检与状态监控：定时巡检站点可用性");
+
+    expect(
+      resolveBotSidebarPreview(
+        {
+          lastMessagePreview: null,
+          description:
+            "Your self-growing personal Bot across managed projects. Edit its instructions, scope, or create more Bots anytime.",
+          customRoleLabel: "Personal Agent",
+        },
+        "已就绪",
+        "zh",
+      ),
+    ).toContain("个人 AI 总控助手");
   });
 
   it("prioritizes running, waiting, and unread bots ahead of idle bots by recent activity", () => {

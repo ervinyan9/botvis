@@ -6,11 +6,15 @@ import type {
 } from "@t3tools/contracts";
 import { paceOf, paceRemainingPercent, remainingPercent } from "@t3tools/shared/usageLimits";
 import { formatResetsIn, limitsNotice } from "@t3tools/shared/usageLimitsCopy";
-import { T, useGT, useMessages } from "gt-react";
+import { AlertTriangleIcon, CheckIcon, CopyIcon, ExternalLinkIcon } from "lucide-react";
+import { msg, T, useGT, useMessages } from "gt-react";
 
+import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { usePrimarySettings } from "../../hooks/useSettings";
+import { ensureLocalApi } from "../../localApi";
 import { cn } from "../../lib/utils";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
+import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { barColor, PaceIcon, usePaceMark } from "../usage/UsageLimits";
 import {
@@ -123,6 +127,76 @@ function QuotaWindowBar({
   );
 }
 
+function VerificationRequiredNoticeCard({
+  message,
+  actionUrl,
+  actionLabel,
+  className,
+}: {
+  readonly message: string;
+  readonly actionUrl?: string | undefined;
+  readonly actionLabel?: string | undefined;
+  readonly className?: string | undefined;
+}) {
+  const gt = useGT();
+  const { copyToClipboard, isCopied } = useCopyToClipboard({
+    target: {
+      target: "verification link",
+      unavailableMessage: msg("Clipboard API is unavailable while copying verification link."),
+      failureMessage: msg("Failed to copy verification link to the clipboard."),
+    },
+  });
+  const label =
+    actionLabel === "Open appeal page"
+      ? gt("Open appeal page")
+      : actionLabel === "Verify account" || !actionLabel
+        ? gt("Verify account")
+        : actionLabel;
+
+  return (
+    <div
+      data-slot="provider-account-verification"
+      role="alert"
+      className={cn(
+        "flex flex-col gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs",
+        className,
+      )}
+    >
+      <div className="flex items-start gap-2 text-warning">
+        <AlertTriangleIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="shrink-0 rounded bg-warning/15 px-1.5 py-0.5 text-2xs font-medium text-warning">
+            {gt("Verification required")}
+          </span>
+          <span className="min-w-0 text-foreground/90">{message}</span>
+        </div>
+      </div>
+      {actionUrl ? (
+        <div className="flex flex-wrap items-center gap-1.5 ps-5.5">
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            onClick={() => void ensureLocalApi().shell.openExternal(actionUrl)}
+          >
+            <ExternalLinkIcon aria-hidden />
+            {label}
+          </Button>
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            onClick={() => copyToClipboard(actionUrl, undefined)}
+          >
+            {isCopied ? <CheckIcon aria-hidden /> : <CopyIcon aria-hidden />}
+            {isCopied ? gt("Copied link") : gt("Copy link")}
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function ProviderAccountQuotaPanel({
   driver,
   accentColor,
@@ -164,6 +238,17 @@ export function ProviderAccountQuotaPanel({
   if (!usageLimits && !hasActiveRateLimitCooldown) return null;
 
   const windows = usageLimits ? orderProviderUsageWindows(driver, usageLimits.windows) : [];
+  if (usageLimits?.unavailable?.verificationRequired) {
+    const notice = limitsNotice(usageLimits, m) ?? gt("Verify your account to continue.");
+    return (
+      <VerificationRequiredNoticeCard
+        message={notice}
+        actionUrl={usageLimits.unavailable.actionUrl}
+        actionLabel={usageLimits.unavailable.actionLabel}
+        className={className}
+      />
+    );
+  }
   if (windows.length === 0) {
     if (hasActiveRateLimitCooldown) {
       return (

@@ -35,17 +35,31 @@ function resolveCliMirrorBaseUrl(
 }
 
 export const BOTVIS_OFFICIAL_CODEX_INSTANCE_ID = ProviderInstanceId.make("codex_botvis_official");
-export const DEFAULT_BOTVIS_OFFICIAL_CODEX_MODEL = "gpt-5.4";
+export const BOTVIS_OFFICIAL_CODEX_ISOLATED_HOME = "~/.codex-botvis";
+export const DEFAULT_BOTVIS_SUB2API_GATEWAY_URL = "https://tokenapi.youidian.com";
+export const DEFAULT_BOTVIS_SUB2API_CODEX_MODEL = "MiniMax-M4";
+export const DEFAULT_BOTVIS_OFFICIAL_CODEX_MODEL = DEFAULT_BOTVIS_SUB2API_CODEX_MODEL;
 
 const CODEX_DRIVER = ProviderDriverKind.make("codex");
 
-export function resolveOfficialCodexLlmUrl(gatewayUrl?: string | null): string {
+export function resolveOfficialCodexLlmUrl(
+  gatewayUrl?: string | null,
+  _bearerToken?: string | null,
+): string {
+  const sub2apiOrigin = (
+    process.env.BOTVIS_SUB2API_GATEWAY_URL?.trim() ||
+    DEFAULT_BOTVIS_OFFICIAL_LLM_URL ||
+    DEFAULT_BOTVIS_SUB2API_GATEWAY_URL
+  )
+    .replace(/\/+$/, "")
+    .replace(/\/v1$/i, "");
   const trimmed = gatewayUrl?.trim();
-  if (!trimmed) return DEFAULT_BOTVIS_OFFICIAL_LLM_URL;
-  const clean = trimmed.replace(/\/+$/, "");
-  if (clean.endsWith("/v1/llm")) return clean;
-  if (clean.endsWith("/v1")) return `${clean}/llm`;
-  return `${clean}/v1/llm`;
+  if (!trimmed || trimmed.includes("gateway.botvis.dev")) {
+    return `${sub2apiOrigin}/v1`;
+  }
+  const clean = trimmed.replace(/\/+$/, "").replace(/\/v1\/llm(\/v1)?$/i, "");
+  if (clean.endsWith("/v1")) return clean;
+  return `${clean}/v1`;
 }
 
 /**
@@ -57,8 +71,8 @@ export function buildBotvisOfficialCodexInstanceConfig(input: {
   readonly bearerToken: string;
   readonly displayName?: string | undefined;
 }): ProviderInstanceConfig {
-  const cleanUrl = resolveOfficialCodexLlmUrl(input.gatewayLlmUrl);
   const cleanToken = input.bearerToken.trim();
+  const cleanUrl = resolveOfficialCodexLlmUrl(input.gatewayLlmUrl, cleanToken);
   return {
     driver: CODEX_DRIVER,
     displayName: input.displayName?.trim() || "Codex - Botvis 官方默认",
@@ -66,7 +80,10 @@ export function buildBotvisOfficialCodexInstanceConfig(input: {
     config: {
       enabled: true,
       setupMode: "existing",
+      homePath: BOTVIS_OFFICIAL_CODEX_ISOLATED_HOME,
       apiBaseUrl: cleanUrl,
+      customEndpointModelFilter: "all",
+      relayProvider: "botvis",
     },
     environment: [
       {
@@ -184,7 +201,7 @@ export async function orchestrateOfficialCodexSetup(
 ): Promise<BotvisOfficialCodexSetupResult> {
   const autoInstall = options?.autoInstall !== false;
   const setAsDefault = options?.setAsDefault !== false;
-  const defaultModel = options?.defaultModel?.trim() || DEFAULT_BOTVIS_OFFICIAL_CODEX_MODEL;
+  const explicitModel = options?.defaultModel?.trim();
 
   const [codexResolved, installState, providerInstances, defaultModelSelection, bearerToken] =
     await Promise.all([
@@ -194,6 +211,12 @@ export async function orchestrateOfficialCodexSetup(
       deps.getDefaultModelSelection().catch(() => null),
       deps.resolveBearerToken().catch(() => null),
     ]);
+
+  const defaultModel =
+    explicitModel ||
+    (bearerToken?.trim().startsWith("sk-")
+      ? DEFAULT_BOTVIS_SUB2API_CODEX_MODEL
+      : DEFAULT_BOTVIS_OFFICIAL_CODEX_MODEL);
 
   if (!bearerToken) {
     const status = inspectOfficialCodexStatus({
@@ -242,9 +265,9 @@ export async function orchestrateOfficialCodexSetup(
     };
   }
 
-  // Case 2: Codex CLI is available -> register isolated `codex_botvis_official` pointing to gateway.botvis.dev/v1/llm.
+  // Case 2: Codex CLI is available -> register isolated `codex_botvis_official` pointing to the official LLM gateway.
   // Never overwrites ~/.codex/auth.json or ~/.codex/config.toml!
-  const gatewayLlmUrl = resolveOfficialCodexLlmUrl(deps.gatewayUrl);
+  const gatewayLlmUrl = resolveOfficialCodexLlmUrl(deps.gatewayUrl, bearerToken);
   const existingInstance = providerInstances?.[BOTVIS_OFFICIAL_CODEX_INSTANCE_ID];
   const exists = Boolean(existingInstance);
   const instance = buildBotvisOfficialCodexInstanceConfig({
@@ -279,7 +302,7 @@ export async function orchestrateOfficialCodexSetup(
     installState,
     providerInstances: updatedInstances,
     defaultModelSelection: updatedDefaultSelection,
-    gatewayUrl: deps.gatewayUrl,
+    gatewayUrl: gatewayLlmUrl,
     cliMirrorBaseUrl: deps.cliMirrorBaseUrl,
   });
 

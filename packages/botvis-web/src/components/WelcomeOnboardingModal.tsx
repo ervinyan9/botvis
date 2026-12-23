@@ -7,6 +7,7 @@ import {
   DownloadCloudIcon,
   ExternalLinkIcon,
   GiftIcon,
+  KeyRoundIcon,
   Loader2Icon,
   RefreshCwIcon,
   ShieldCheckIcon,
@@ -16,6 +17,7 @@ import {
 } from "lucide-react";
 import type {
   BotvisAccountState,
+  BotvisOfficialClaudeStatus,
   BotvisOfficialCodexStatus,
   BotvisWechatQrStartResponse,
 } from "@botvis/contracts";
@@ -39,13 +41,17 @@ import { useBotvisLocale, useBotvisText } from "../i18n.ts";
 import { BotvisBrandMark } from "./BotvisBrandMark.tsx";
 import {
   computeCodexInstallProgressPercent,
+  extractWechatQrAllowedOrigins,
   formatByteProgress,
+  isClaudeInstallInProgress,
   isCodexInstallInProgress,
+  parseWechatQrPostMessage,
   readLocalOnboardingSkipped,
   resolveOnboardingStep,
   resolveZeroSdkLoginMethods,
   shouldAutoOpenWelcomeOnboarding,
   writeLocalOnboardingSkipped,
+  type WechatQrCardPhase,
   type ZeroSdkLoginMethodId,
 } from "./WelcomeOnboardingModal.logic.ts";
 
@@ -97,15 +103,21 @@ export function WelcomeOnboardingModal() {
   const [errorText, setErrorText] = useState<string | null>(null);
   const [codexStatus, setCodexStatus] = useState<BotvisOfficialCodexStatus | null>(null);
   const [codexSetupMessage, setCodexSetupMessage] = useState<string | null>(null);
+  const [codexBusy, setCodexBusy] = useState(false);
+  const [claudeStatus, setClaudeStatus] = useState<BotvisOfficialClaudeStatus | null>(null);
+  const [claudeSetupMessage, setClaudeSetupMessage] = useState<string | null>(null);
+  const [claudeBusy, setClaudeBusy] = useState(false);
   const autoSetupTriggeredRef = useRef(false);
 
   // Direct inline WeChat QR state
   const [showInlineWechatQr, setShowInlineWechatQr] = useState(false);
   const [qrSession, setQrSession] = useState<BotvisWechatQrStartResponse | null>(null);
-  const [qrLoading, setQrLoading] = useState(false);
-  const [qrExpired, setQrExpired] = useState(false);
+  const [qrPhase, setQrPhase] = useState<WechatQrCardPhase>("loading");
   const [qrError, setQrError] = useState<string | null>(null);
   const qrRequestIdRef = useRef(0);
+  const iframeLoadCountRef = useRef(0);
+  const completingAttemptRef = useRef<string | null>(null);
+  const immediatePollTriggerRef = useRef<(() => void) | null>(null);
 
   const loadAccountAndOnboarding = useCallback(async () => {
     try {
@@ -136,7 +148,7 @@ export function WelcomeOnboardingModal() {
 
   const runCodexAutoSetup = useCallback(
     async (options?: { readonly autoInstall?: boolean }) => {
-      setBusyAction("codex-setup");
+      setCodexBusy(true);
       setErrorText(null);
       try {
         const res = await api.setupOfficialCodex({
@@ -154,7 +166,31 @@ export function WelcomeOnboardingModal() {
       } catch (err) {
         setErrorText(err instanceof Error ? err.message : String(err));
       } finally {
-        setBusyAction(null);
+        setCodexBusy(false);
+      }
+    },
+    [api],
+  );
+
+  const runClaudeAutoSetup = useCallback(
+    async (options?: { readonly autoInstall?: boolean }) => {
+      setClaudeBusy(true);
+      try {
+        const res = await api.setupOfficialClaude({
+          autoInstall: options?.autoInstall ?? true,
+        });
+        setClaudeStatus(res.status);
+        setClaudeSetupMessage(res.message);
+        if (res.status.officialInstanceConfigured) {
+          const updatedOb = await api
+            .updateOnboardingState({ status: "completed", claudeAutoSetupDone: true })
+            .catch(() => null);
+          if (updatedOb) syncBotvisOnboardingState(updatedOb);
+        }
+      } catch (err) {
+        setClaudeSetupMessage(err instanceof Error ? err.message : String(err));
+      } finally {
+        setClaudeBusy(false);
       }
     },
     [api],
@@ -175,9 +211,10 @@ export function WelcomeOnboardingModal() {
       if (!autoSetupTriggeredRef.current) {
         autoSetupTriggeredRef.current = true;
         void runCodexAutoSetup({ autoInstall: true });
+        void runClaudeAutoSetup({ autoInstall: true });
       }
     },
-    [api, runCodexAutoSetup],
+    [api, runClaudeAutoSetup, runCodexAutoSetup],
   );
 
   const step = resolveOnboardingStep({
@@ -194,9 +231,11 @@ export function WelcomeOnboardingModal() {
     const isDark =
       typeof document !== "undefined" && document.documentElement.classList.contains("dark");
     const lang = locale === "zh" ? "zh-CN" : "en-US";
-    setQrLoading(true);
-    setQrExpired(false);
+    iframeLoadCountRef.current = 0;
+    completingAttemptRef.current = null;
+    setQrPhase("loading");
     setQrError(null);
+    setQrSession(null);
     try {
       const res = await api.startWechatQrLogin({
         locale: lang,
@@ -204,6 +243,7 @@ export function WelcomeOnboardingModal() {
       });
       if (qrRequestIdRef.current === reqId) {
         setQrSession(res);
+        setQrPhase("ready");
       }
     } catch (err) {
       if (qrRequestIdRef.current === reqId) {
@@ -215,10 +255,7 @@ export function WelcomeOnboardingModal() {
               ? "二维码加载失败，请点击重试"
               : "Failed to load WeChat QR code",
         );
-      }
-    } finally {
-      if (qrRequestIdRef.current === reqId) {
-        setQrLoading(false);
+        setQrPhase("error");
       }
     }
   }, [api, locale]);
@@ -231,6 +268,8 @@ export function WelcomeOnboardingModal() {
     const isDark =
       typeof document !== "undefined" && document.documentElement.classList.contains("dark");
     const lang = locale === "zh" ? "zh-CN" : "en-US";
+    iframeLoadCountRef.current = 0;
+    completingAttemptRef.current = null;
     void api
       .startWechatQrLogin({
         locale: lang,
@@ -238,16 +277,14 @@ export function WelcomeOnboardingModal() {
       })
       .then((res) => {
         if (qrRequestIdRef.current === reqId) {
-          setQrExpired(false);
           setQrError(null);
           setQrSession(res);
-          setQrLoading(false);
+          setQrPhase("ready");
         }
       })
       .catch((err) => {
         if (qrRequestIdRef.current === reqId) {
           setQrSession(null);
-          setQrLoading(false);
           setQrError(
             err instanceof Error
               ? err.message
@@ -255,6 +292,7 @@ export function WelcomeOnboardingModal() {
                 ? "二维码加载失败，请点击重试"
                 : "Failed to load WeChat QR code",
           );
+          setQrPhase("error");
         }
       });
     return () => {
@@ -263,32 +301,139 @@ export function WelcomeOnboardingModal() {
   }, [api, locale, shouldMountWechatQr]);
 
   const activeQrAttemptId =
-    shouldMountWechatQr && !qrExpired && qrSession ? qrSession.attemptId : null;
+    shouldMountWechatQr && qrPhase === "ready" && qrSession ? qrSession.attemptId : null;
 
-  // Poll WeChat QR scan status every 2s so user completes login right inside the app without leaving
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls WeChat QR scan attempt until user scans or QR expires
+  // Listen to postMessage from the WeChat OAuth callback inside the iframe so we immediately replace
+  // the raw callback page with a clean native completing view and finalize login without waiting for poll.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to cross-origin postMessage from WeChat login iframe
   useEffect(() => {
-    if (!activeQrAttemptId) return;
+    if (!shouldMountWechatQr || !qrSession) return;
+
+    const attemptId = qrSession.attemptId;
+    const allowedOrigins = extractWechatQrAllowedOrigins(qrSession);
     let cancelled = false;
-    const timer = window.setInterval(() => {
+
+    const onMessage = (event: MessageEvent) => {
+      if (cancelled) return;
+      const parsed = parseWechatQrPostMessage(
+        { origin: event.origin, data: event.data },
+        { allowedOrigins, attemptId },
+      );
+      if (!parsed) return;
+
+      if (parsed.kind === "error") {
+        completingAttemptRef.current = null;
+        setQrError(parsed.message);
+        setQrSession(null);
+        setQrPhase("error");
+        return;
+      }
+
+      if (completingAttemptRef.current === attemptId) return;
+      completingAttemptRef.current = attemptId;
+      setQrPhase("completing");
+
       void api
-        .pollWechatQrLogin(activeQrAttemptId)
+        .completeWechatQrLogin({
+          attemptId,
+          loginToken: parsed.loginToken ?? undefined,
+        })
         .then((res) => {
           if (cancelled) return;
           if (res.status === "success" && res.account) {
             void handleLoginCompleted(res.account);
           } else if (res.status === "expired") {
-            setQrExpired(true);
+            completingAttemptRef.current = null;
+            setQrPhase("expired");
           } else if (res.status === "failed") {
+            completingAttemptRef.current = null;
             setQrError(res.error ?? "微信登录未完成，请刷新重试");
             setQrSession(null);
+            setQrPhase("error");
+          } else {
+            // Still pending upstream; fall back to ready so polling finishes it.
+            completingAttemptRef.current = null;
+            setQrPhase("ready");
           }
         })
-        .catch(() => {});
-    }, 2000);
+        .catch((err) => {
+          if (cancelled) return;
+          completingAttemptRef.current = null;
+          setQrError(err instanceof Error ? err.message : "微信登录验证失败，请刷新重试");
+          setQrSession(null);
+          setQrPhase("error");
+        });
+    };
+
+    window.addEventListener("message", onMessage);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      window.removeEventListener("message", onMessage);
+    };
+  }, [api, handleLoginCompleted, qrSession, shouldMountWechatQr]);
+
+  // Sequential polling (never overlapping in-flight requests) as a reliable fallback alongside postMessage.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls WeChat QR scan attempt sequentially until user scans or QR expires
+  useEffect(() => {
+    if (!activeQrAttemptId) return;
+    let cancelled = false;
+    let inFlight = false;
+    let timerId: number | null = null;
+
+    const runPoll = async () => {
+      if (cancelled || inFlight || completingAttemptRef.current === activeQrAttemptId) return;
+      inFlight = true;
+      try {
+        const res = await api.pollWechatQrLogin(activeQrAttemptId);
+        if (cancelled) return;
+        if (res.status === "success" && res.account) {
+          completingAttemptRef.current = activeQrAttemptId;
+          setQrPhase("completing");
+          void handleLoginCompleted(res.account);
+          return;
+        }
+        if (res.status === "expired") {
+          setQrPhase("expired");
+          return;
+        }
+        if (res.status === "failed") {
+          setQrError(res.error ?? "微信登录未完成，请刷新重试");
+          setQrSession(null);
+          setQrPhase("error");
+          return;
+        }
+      } catch {
+        // Ignore transient network errors and retry on next cycle.
+      } finally {
+        inFlight = false;
+      }
+
+      if (!cancelled && completingAttemptRef.current !== activeQrAttemptId) {
+        timerId = window.setTimeout(() => {
+          void runPoll();
+        }, 2000);
+      }
+    };
+
+    immediatePollTriggerRef.current = () => {
+      if (cancelled) return;
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+        timerId = null;
+      }
+      void runPoll();
+    };
+
+    timerId = window.setTimeout(() => {
+      void runPoll();
+    }, 2000);
+
+    return () => {
+      cancelled = true;
+      immediatePollTriggerRef.current = null;
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+      }
     };
   }, [activeQrAttemptId, api, handleLoginCompleted]);
 
@@ -308,7 +453,7 @@ export function WelcomeOnboardingModal() {
     return () => window.clearInterval(timer);
   }, [api, handleLoginCompleted, pendingOAuthState, welcomeOnboardingOpen]);
 
-  // Poll engine installation progress while installing, then finalize automatically
+  // Poll Codex installation progress while installing, then finalize automatically
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls managed engine installation progress while download/extract/verify runs
   useEffect(() => {
     if (!welcomeOnboardingOpen || !isCodexInstallInProgress(codexStatus)) return;
@@ -328,6 +473,27 @@ export function WelcomeOnboardingModal() {
     }, 1200);
     return () => window.clearInterval(timer);
   }, [api, codexStatus, runCodexAutoSetup, welcomeOnboardingOpen]);
+
+  // Poll Claude Code installation progress while installing, then finalize automatically
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls Claude Code native installation progress while download/verify/install runs
+  useEffect(() => {
+    if (!welcomeOnboardingOpen || !isClaudeInstallInProgress(claudeStatus)) return;
+    const timer = window.setInterval(() => {
+      void api
+        .getOfficialClaudeStatus()
+        .then((nextStatus) => {
+          setClaudeStatus(nextStatus);
+          if (
+            nextStatus.installPhase === "succeeded" ||
+            (nextStatus.claudeCliInstalled && !nextStatus.officialInstanceConfigured)
+          ) {
+            void runClaudeAutoSetup({ autoInstall: false });
+          }
+        })
+        .catch(() => {});
+    }, 1200);
+    return () => window.clearInterval(timer);
+  }, [api, claudeStatus, runClaudeAutoSetup, welcomeOnboardingOpen]);
 
   const handleStartLogin = async (method: ZeroSdkLoginMethodId) => {
     if (method === "wechat" && locale !== "zh") {
@@ -394,7 +560,6 @@ export function WelcomeOnboardingModal() {
   const featuredMethod = loginMethods[0]!;
   const otherMethods = loginMethods.slice(1);
   const trialCredits = onboardingState?.trialBonusCredits ?? 500;
-  const trialDays = onboardingState?.trialBonusValidityDays ?? 30;
   const currentBalance = accountSummary?.wallet?.balanceCredits ?? trialCredits;
   const installPercent = codexStatus
     ? computeCodexInstallProgressPercent(
@@ -403,6 +568,13 @@ export function WelcomeOnboardingModal() {
       )
     : null;
   const isInstalling = isCodexInstallInProgress(codexStatus);
+  const claudeInstallPercent = claudeStatus
+    ? computeCodexInstallProgressPercent(
+        claudeStatus.installDownloadedBytes,
+        claudeStatus.installTotalBytes,
+      )
+    : null;
+  const isClaudeInstalling = isClaudeInstallInProgress(claudeStatus);
 
   const renderMethodIcon = (id: ZeroSdkLoginMethodId, featured = false) => {
     switch (id) {
@@ -427,37 +599,81 @@ export function WelcomeOnboardingModal() {
         <span>{t("Scan with WeChat", "微信扫码直接登录")}</span>
       </div>
 
-      <div className="relative mt-2.5 flex h-[216px] w-[216px] items-center justify-center overflow-hidden rounded-xl border border-border/60 bg-white">
-        {qrLoading ? (
+      <div
+        className={`relative mt-2.5 flex h-[216px] w-[216px] items-center justify-center overflow-hidden rounded-xl border border-border/65 ${
+          qrPhase === "ready" ? "bg-white" : "bg-muted/25"
+        }`}
+      >
+        {qrPhase === "loading" ? (
           <div className="flex flex-col items-center gap-2 text-xs text-muted-foreground">
-            <Loader2Icon className="size-5 animate-spin text-[#07C160]" />
+            <Loader2Icon className="size-5 animate-spin text-muted-foreground" />
             <span>{t("Loading QR code...", "正在加载二维码...")}</span>
           </div>
-        ) : qrSession && !qrExpired ? (
+        ) : qrPhase === "completing" ? (
+          <div
+            data-testid="onboarding-wechat-qr-completing"
+            className="flex flex-col items-center gap-2.5 px-4 text-center"
+          >
+            <div className="flex size-11 items-center justify-center rounded-full bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
+              <CheckCircle2Icon className="size-6" />
+            </div>
+            <div className="space-y-1">
+              <div className="text-[13px] font-semibold text-foreground">
+                {t("Scan confirmed", "扫码成功")}
+              </div>
+              <div className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                <Loader2Icon className="size-3 animate-spin" />
+                <span>{t("Syncing your account...", "正在同步账号与积分...")}</span>
+              </div>
+            </div>
+          </div>
+        ) : qrPhase === "ready" && qrSession ? (
           <iframe
             src={qrSession.qrIframeUrl}
             title={t("WeChat QR Login", "微信扫码登录")}
             sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
             allow="local-network-access; loopback-network"
-            className="h-[212px] w-[212px] border-0 bg-transparent"
+            scrolling="no"
+            onLoad={() => {
+              iframeLoadCountRef.current += 1;
+              if (iframeLoadCountRef.current >= 2) {
+                immediatePollTriggerRef.current?.();
+              }
+            }}
+            className="h-[212px] w-[212px] overflow-hidden border-0 bg-transparent"
           />
-        ) : qrExpired ? (
-          <div className="flex flex-col items-center gap-2.5 px-4 text-center">
-            <span className="text-xs font-medium text-foreground">
-              {t("QR code expired", "二维码已过期")}
-            </span>
+        ) : qrPhase === "expired" ? (
+          <div
+            data-testid="onboarding-wechat-qr-expired"
+            className="flex flex-col items-center gap-2.5 px-4 text-center"
+          >
+            <div className="flex size-10 items-center justify-center rounded-full border border-border/75 bg-background text-muted-foreground shadow-xs">
+              <RefreshCwIcon className="size-4" />
+            </div>
+            <div className="space-y-0.5">
+              <div className="text-xs font-semibold text-foreground">
+                {t("QR code expired", "二维码已过期")}
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                {t("Click below to get a new one", "点击下方按钮重新获取")}
+              </p>
+            </div>
             <Button
               type="button"
               size="xs"
+              variant="outline"
               onClick={() => void requestWechatQr()}
-              className="gap-1 bg-[#07C160] text-white hover:bg-[#06AD56]"
+              className="mt-0.5 gap-1.5 rounded-lg px-3"
             >
               <RefreshCwIcon className="size-3" />
               <span>{t("Refresh QR", "刷新二维码")}</span>
             </Button>
           </div>
         ) : (
-          <div className="flex flex-col items-center gap-2.5 px-4 text-center">
+          <div
+            data-testid="onboarding-wechat-qr-error"
+            className="flex flex-col items-center gap-2.5 px-4 text-center"
+          >
             <span className="text-[11px] leading-relaxed text-muted-foreground">
               {qrError ?? t("Unable to load QR code right now", "暂时无法加载二维码")}
             </span>
@@ -488,7 +704,9 @@ export function WelcomeOnboardingModal() {
 
       <div className="mt-2.5 flex flex-col items-center gap-1 text-center">
         <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[10.5px] font-medium text-emerald-700 dark:text-emerald-300">
-          {t("Scan to get 500 free credits", "打开微信扫一扫 · 扫码即领 500 积分")}
+          {qrPhase === "completing"
+            ? t("Completing secure sign-in...", "正在安全登录并同步积分...")
+            : t("Scan to get 500 permanent credits", "打开微信扫一扫 · 领 500 永久积分")}
         </span>
         {locale !== "zh" ? (
           <button
@@ -533,10 +751,15 @@ export function WelcomeOnboardingModal() {
               className="border-amber-500/35 bg-amber-500/10 font-medium text-amber-700 dark:text-amber-300"
             >
               <GiftIcon className="mr-1 size-3" />
-              {t(
-                `Free ${trialCredits} Credits (¥5 value · ${trialDays}d)`,
-                `登录即赠 ${trialCredits} 体验积分（价值 ¥5 · ${trialDays} 天有效）`,
-              )}
+              {step === "success_setup"
+                ? t(
+                    `500 Credits Active (¥5 value · Never expires)`,
+                    `已赠 ${trialCredits} 体验积分（价值 ¥5 · 永久有效）`,
+                  )
+                : t(
+                    `Free ${trialCredits} Credits (¥5 value · Never expires)`,
+                    `登录即赠 ${trialCredits} 体验积分（价值 ¥5 · 永久有效）`,
+                  )}
             </Badge>
           </div>
 
@@ -547,19 +770,19 @@ export function WelcomeOnboardingModal() {
                   `欢迎回来，${accountSummary?.user?.name ?? "创造者"}！已到账 ${currentBalance.toLocaleString()} 积分`,
                 )
               : t(
-                  "Sign in to Claim 500 Free Credits & Start Instantly",
+                  "Sign in to Claim 500 Permanent Credits & Start Instantly",
                   "登录 Botvis，免费领 500 体验积分直接开始",
                 )}
           </h2>
           <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
             {step === "success_setup"
               ? t(
-                  `Your account is synced (${trialCredits} trial credits valid for ${trialDays} days, earliest-expiring used first). Finishing your ready-to-use workspace.`,
-                  `账号积分已实时同步（体验积分 ${trialDays} 天有效，快过期的优先扣减）。正在为您准备开箱即用的智能体环境。`,
+                  "Your account and permanent credits are synced for AI chat, image & video generation, voice cloning, text-to-speech, and short-video extraction. Finishing your ready-to-use workspace.",
+                  "账号积分已实时同步，默认永久有效，可用于智能对话、生成图片、生成视频、语音克隆、文本转语音与短视频提取等能力。正在为您准备开箱即用的智能体环境。",
                 )
               : t(
-                  "Write copy, generate product visuals & model poses, and analyze videos out of the box. You can also explore without signing in.",
-                  "打开就能用：写爆款文案、AI 做商品图与模特换姿、分析视频一站搞定；暂不登录也可以先体验基础功能。",
+                  "Use credits for AI chat, image & video generation, voice cloning, text-to-speech, and short-video extraction. Sign-in is optional: you can also use your own agents and third-party APIs.",
+                  "登录后即可一站使用智能对话、生图、生视频、语音克隆、文本转语音与短视频提取；登录并非强制，不登录也可自由使用自有智能体与第三方 API。",
                 )}
           </p>
         </div>
@@ -584,10 +807,10 @@ export function WelcomeOnboardingModal() {
                         </div>
                         <div className="min-w-0">
                           <div className="text-xs font-semibold text-foreground">
-                            赠 500 体验积分（价值 ¥5）
+                            赠 500 体验积分（价值 ¥5 · 永久有效）
                           </div>
                           <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
-                            30 天有效，直接畅用智能对话、商品主图/白底图、模特换姿与视频解析。
+                            默认永久有效，可用于智能对话、生成图片、生成视频、语音克隆、文本转语音、短视频提取等能力。
                           </p>
                         </div>
                       </div>
@@ -598,24 +821,25 @@ export function WelcomeOnboardingModal() {
                         </div>
                         <div className="min-w-0">
                           <div className="text-xs font-semibold text-foreground">
-                            零配置 · 打开即用
+                            零配置 · 电脑与网页同步
                           </div>
                           <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
-                            无需填写复杂密钥或折腾环境，扫码后自动为您备好官方智能引擎，秒进对话。
+                            扫码自动备好官方智能引擎，秒进对话；电脑与网页同一账号，余额实时同步、随用随充。
                           </p>
                         </div>
                       </div>
 
                       <div className="flex items-start gap-3 rounded-xl border border-border/75 bg-muted/25 p-3">
                         <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-sky-500/12 text-sky-600 dark:text-sky-400">
-                          <SparklesIcon className="size-3.5" />
+                          <KeyRoundIcon className="size-3.5" />
                         </div>
                         <div className="min-w-0">
                           <div className="text-xs font-semibold text-foreground">
-                            电脑与网页同一账号
+                            非强制登录 · 支持自有智能体与第三方 API
                           </div>
                           <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
-                            余额与有效期实时同步，软件内即可直接充值，随用随充。
+                            不登录也能正常使用，支持直接接入本地自有智能体与第三方
+                            API，按需自由选择。
                           </p>
                         </div>
                       </div>
@@ -658,11 +882,11 @@ export function WelcomeOnboardingModal() {
                         <CoinsIcon className="size-3.5" />
                       </div>
                       <div className="mt-2.5 text-xs font-semibold text-foreground">
-                        500 Free Trial Credits
+                        500 Permanent Credits
                       </div>
                       <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                        Worth ¥5 (30 days). Use for AI chat, product photos, model pose swaps &
-                        video analysis.
+                        Worth ¥5, never expires. Use for AI chat, image & video generation, voice
+                        cloning, TTS, short-video extraction, and more.
                       </p>
                     </div>
 
@@ -671,24 +895,24 @@ export function WelcomeOnboardingModal() {
                         <TerminalIcon className="size-3.5" />
                       </div>
                       <div className="mt-2.5 text-xs font-semibold text-foreground">
-                        Zero Setup, Ready Now
+                        Zero Setup, App & Web Synced
                       </div>
                       <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                        No manual keys or setup needed. Automatically prepares the official engine
-                        for you.
+                        Automatically prepares the official AI engine and syncs one balance across
+                        desktop and web with instant top-up.
                       </p>
                     </div>
 
                     <div className="rounded-xl border border-border/75 bg-muted/25 p-3.5">
                       <div className="flex size-7 items-center justify-center rounded-lg bg-sky-500/12 text-sky-600 dark:text-sky-400">
-                        <SparklesIcon className="size-3.5" />
+                        <KeyRoundIcon className="size-3.5" />
                       </div>
                       <div className="mt-2.5 text-xs font-semibold text-foreground">
-                        App & Web Synced
+                        Optional · Own Agents & APIs
                       </div>
                       <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                        One account syncs your balance across desktop and web, with instant in-app
-                        top-up.
+                        Sign-in is never required. Connect your own local agents and third-party API
+                        keys freely anytime.
                       </p>
                     </div>
                   </div>
@@ -756,14 +980,17 @@ export function WelcomeOnboardingModal() {
                   onClick={() => void handleSkipForNow()}
                   className="cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
                 >
-                  {t("Skip for now, explore basic features first", "暂不登录，先体验基础功能")}
+                  {t(
+                    "Skip for now, use my own agents & third-party APIs",
+                    "暂不登录，直接使用自有智能体与第三方 API",
+                  )}
                 </button>
                 <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground/85">
                   <ShieldCheckIcon className="size-3.5 shrink-0 text-emerald-500" />
                   <span>
                     {t(
-                      "Encrypted sign-in · Your account credentials stay safely stored on your device.",
-                      "官方加密安全登录 · 账号与登录凭证仅加密保存在您的本机，安全放心。",
+                      "Sign-in is optional · Credentials stay encrypted on your device.",
+                      "登录并非强制 · 官方加密安全登录，账号与登录凭证仅加密保存在您的本机。",
                     )}
                   </span>
                 </div>
@@ -858,8 +1085,8 @@ export function WelcomeOnboardingModal() {
                   <div>
                     <div className="text-xs font-semibold text-foreground">
                       {t(
-                        `Credited ${trialCredits} Trial Credits (${trialDays} days valid)`,
-                        `已到账 ${trialCredits} 积分（${trialDays} 天有效）`,
+                        `Credited ${trialCredits} Trial Credits (Never expires)`,
+                        `已到账 ${trialCredits} 体验积分（永久有效）`,
                       )}
                     </div>
                     <div className="mt-0.5 text-[11px] text-muted-foreground">
@@ -875,27 +1102,32 @@ export function WelcomeOnboardingModal() {
                 </Badge>
               </div>
 
-              {/* Automatic Official Engine Detection & Isolated Assembly */}
-              <div className="space-y-2.5 rounded-xl border border-border bg-card p-4">
+              {/* Automatic Official Engines (Codex + Claude Code) Detection & Isolated Assembly */}
+              <div className="space-y-3 rounded-xl border border-border bg-card p-4">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <TerminalIcon className="size-4 text-primary" />
                     <span className="text-xs font-semibold text-foreground">
-                      {t("Official Smart Engine Setup", "官方智能引擎自动准备")}
+                      {t(
+                        "Official AI Engines Auto-Setup (Codex & Claude Code)",
+                        "官方智能引擎自动安装配置（Codex & Claude Code）",
+                      )}
                     </span>
                   </div>
-                  {codexStatus?.officialInstanceConfigured ? (
+                  {codexStatus?.officialInstanceConfigured &&
+                  claudeStatus?.officialInstanceConfigured ? (
                     <Badge variant="success" size="sm">
-                      {t("Ready to Use", "已就绪 · 可直接对话")}
+                      {t("All Ready", "全部就绪 · 可直接对话")}
                     </Badge>
-                  ) : isInstalling ? (
+                  ) : isInstalling || isClaudeInstalling ? (
                     <Badge variant="secondary" size="sm">
                       <DownloadCloudIcon className="mr-1 size-3" />
-                      {t("Downloading...", "高速下载安装中")}
+                      {t("Installing...", "高速下载安装中")}
                     </Badge>
-                  ) : codexStatus?.installPhase === "failed" ? (
+                  ) : codexStatus?.installPhase === "failed" ||
+                    claudeStatus?.installPhase === "failed" ? (
                     <Badge variant="destructive" size="sm">
-                      {t("Setup Failed", "准备失败")}
+                      {t("Attention Needed", "部分安装失败")}
                     </Badge>
                   ) : (
                     <Badge variant="outline" size="sm">
@@ -904,62 +1136,183 @@ export function WelcomeOnboardingModal() {
                   )}
                 </div>
 
-                <p className="text-[11.5px] leading-relaxed text-muted-foreground">
-                  {codexSetupMessage ??
-                    t(
-                      "Preparing your built-in official AI engine automatically. Your existing local settings remain completely untouched.",
-                      "正在自动为您准备官方内置智能引擎，配置完成后即可直接开始对话，绝不影响您电脑上原有的软件设置。",
-                    )}
-                </p>
-
-                {isInstalling && codexStatus ? (
-                  <div className="space-y-1.5 pt-1">
-                    <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-                      <span>
-                        {codexStatus.installPhase === "extracting"
-                          ? t("Installing components...", "正在安装运行组件...")
-                          : codexStatus.installPhase === "verifying"
-                            ? t("Verifying environment...", "正在完成最后检查...")
-                            : t(
-                                "Downloading via fast acceleration channel...",
-                                "正在通过国内高速通道自动下载...",
-                              )}
-                      </span>
-                      <span className="font-mono tabular-nums">
-                        {formatByteProgress(
-                          codexStatus.installDownloadedBytes,
-                          codexStatus.installTotalBytes,
-                        )}
-                        {installPercent !== null ? ` (${installPercent}%)` : ""}
-                      </span>
-                    </div>
-                    <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
-                      <div
-                        className="h-full rounded-full bg-primary transition-[width] duration-300"
-                        style={{ width: `${installPercent ?? 18}%` }}
-                      />
-                    </div>
-                  </div>
-                ) : null}
-
-                {codexStatus?.installPhase === "failed" ? (
-                  <div className="flex items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-[11px] text-destructive-foreground">
-                    <span>
-                      {codexStatus.installMessage ??
-                        t("Download failed.", "下载失败，请点击重试。")}
+                {/* 1. Codex CLI */}
+                <div
+                  data-testid="onboarding-codex-setup"
+                  className="space-y-2 rounded-lg border border-border/70 bg-background/70 p-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-foreground">
+                      Codex{" "}
+                      {codexStatus?.codexCliVersion ? (
+                        <span className="font-mono text-[10.5px] font-normal text-muted-foreground">
+                          v{codexStatus.codexCliVersion}
+                        </span>
+                      ) : null}
                     </span>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      disabled={busyAction !== null}
-                      onClick={() => void runCodexAutoSetup({ autoInstall: true })}
-                    >
-                      <RefreshCwIcon className="size-3" />
-                      {t("Retry", "重试")}
-                    </Button>
+                    {codexStatus?.officialInstanceConfigured ? (
+                      <Badge variant="success" size="sm">
+                        {t("Ready · Default", "已就绪 · 默认")}
+                      </Badge>
+                    ) : isInstalling ? (
+                      <Badge variant="secondary" size="sm">
+                        <DownloadCloudIcon className="mr-1 size-3" />
+                        {t("Installing...", "安装中")}
+                      </Badge>
+                    ) : codexStatus?.installPhase === "failed" ? (
+                      <Badge variant="destructive" size="sm">
+                        {t("Failed", "失败")}
+                      </Badge>
+                    ) : (
+                      <Badge variant="outline" size="sm">
+                        {t("Checking...", "检测中")}
+                      </Badge>
+                    )}
                   </div>
-                ) : null}
+
+                  <p className="text-[11px] leading-relaxed text-muted-foreground">
+                    {codexSetupMessage ??
+                      t(
+                        "Preparing Codex CLI and isolated Botvis official gateway automatically.",
+                        "正在自动准备 Codex CLI 与官方隔离通道，不影响原有配置。",
+                      )}
+                  </p>
+
+                  {isInstalling && codexStatus ? (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                        <span>
+                          {codexStatus.installPhase === "extracting"
+                            ? t("Installing Codex...", "正在解压安装 Codex...")
+                            : codexStatus.installPhase === "verifying"
+                              ? t("Verifying Codex...", "正在验证 Codex...")
+                              : t("Downloading Codex...", "正在高速下载 Codex...")}
+                        </span>
+                        <span className="font-mono tabular-nums">
+                          {formatByteProgress(
+                            codexStatus.installDownloadedBytes,
+                            codexStatus.installTotalBytes,
+                          )}
+                          {installPercent !== null ? ` (${installPercent}%)` : ""}
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                        <div
+                          className="h-full rounded-full bg-primary transition-[width] duration-300"
+                          style={{ width: `${installPercent ?? 18}%` }}
+                        />
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {codexStatus?.installPhase === "failed" ? (
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive-foreground">
+                      <span>
+                        {codexStatus.installMessage ??
+                          t("Codex download failed.", "Codex 下载失败，请点击重试。")}
+                      </span>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        disabled={codexBusy}
+                        onClick={() => void runCodexAutoSetup({ autoInstall: true })}
+                      >
+                        <RefreshCwIcon className="size-3" />
+                        {t("Retry", "重试")}
+                      </Button>
+                    </div>
+                  ) : null}
+                </div>
+
+                {/* 2. Claude Code CLI */}
+                <div
+                  data-testid="onboarding-claude-setup"
+                  className="space-y-2 rounded-lg border border-border/70 bg-background/70 p-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-foreground">
+                      Claude Code{" "}
+                      {claudeStatus?.claudeCliVersion ? (
+                        <span className="font-mono text-[10.5px] font-normal text-muted-foreground">
+                          v{claudeStatus.claudeCliVersion}
+                        </span>
+                      ) : null}
+                    </span>
+                    {claudeStatus?.officialInstanceConfigured ? (
+                      <Badge variant="success" size="sm">
+                        {t("Ready", "已就绪")}
+                      </Badge>
+                    ) : isClaudeInstalling ? (
+                      <Badge variant="secondary" size="sm">
+                        <DownloadCloudIcon className="mr-1 size-3" />
+                        {t("Installing...", "安装中")}
+                      </Badge>
+                    ) : claudeStatus?.installPhase === "failed" ? (
+                      <Badge variant="destructive" size="sm">
+                        {t("Failed", "失败")}
+                      </Badge>
+                    ) : (
+                      <Badge variant="outline" size="sm">
+                        {t("Checking...", "检测中")}
+                      </Badge>
+                    )}
+                  </div>
+
+                  <p className="text-[11px] leading-relaxed text-muted-foreground">
+                    {claudeSetupMessage ??
+                      t(
+                        "Preparing Claude Code CLI and isolated ~/.claude-botvis official gateway automatically.",
+                        "正在自动准备 Claude Code CLI 与官方隔离通道，不影响本机原有 ~/.claude 配置。",
+                      )}
+                  </p>
+
+                  {isClaudeInstalling && claudeStatus ? (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                        <span>
+                          {claudeStatus.installPhase === "extracting"
+                            ? t("Installing Claude Code...", "正在安装 Claude Code...")
+                            : claudeStatus.installPhase === "verifying"
+                              ? t("Verifying Claude Code...", "正在校验 Claude Code...")
+                              : t("Downloading Claude Code...", "正在高速下载 Claude Code...")}
+                        </span>
+                        <span className="font-mono tabular-nums">
+                          {formatByteProgress(
+                            claudeStatus.installDownloadedBytes,
+                            claudeStatus.installTotalBytes,
+                          )}
+                          {claudeInstallPercent !== null ? ` (${claudeInstallPercent}%)` : ""}
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                        <div
+                          className="h-full rounded-full bg-primary transition-[width] duration-300"
+                          style={{ width: `${claudeInstallPercent ?? 18}%` }}
+                        />
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {claudeStatus?.installPhase === "failed" ? (
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive-foreground">
+                      <span>
+                        {claudeStatus.installMessage ??
+                          t("Claude Code download failed.", "Claude Code 下载失败，请点击重试。")}
+                      </span>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        disabled={claudeBusy}
+                        onClick={() => void runClaudeAutoSetup({ autoInstall: true })}
+                      >
+                        <RefreshCwIcon className="size-3" />
+                        {t("Retry", "重试")}
+                      </Button>
+                    </div>
+                  ) : null}
+                </div>
 
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
                   <span className="inline-flex items-center gap-1">
@@ -974,16 +1327,24 @@ export function WelcomeOnboardingModal() {
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-1">
-                {!codexStatus?.officialInstanceConfigured && !isInstalling ? (
+                {(!codexStatus?.officialInstanceConfigured && !isInstalling) ||
+                (!claudeStatus?.officialInstanceConfigured && !isClaudeInstalling) ? (
                   <Button
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={busyAction !== null}
-                    onClick={() => void runCodexAutoSetup({ autoInstall: true })}
+                    disabled={codexBusy || claudeBusy}
+                    onClick={() => {
+                      if (!codexStatus?.officialInstanceConfigured && !isInstalling) {
+                        void runCodexAutoSetup({ autoInstall: true });
+                      }
+                      if (!claudeStatus?.officialInstanceConfigured && !isClaudeInstalling) {
+                        void runClaudeAutoSetup({ autoInstall: true });
+                      }
+                    }}
                   >
                     <RefreshCwIcon
-                      className={`size-3.5 ${busyAction === "codex-setup" ? "animate-spin" : ""}`}
+                      className={`size-3.5 ${codexBusy || claudeBusy ? "animate-spin" : ""}`}
                     />
                     {t("Retry Auto-Setup", "重新检测配置")}
                   </Button>

@@ -24,6 +24,42 @@ export function useBotvisText() {
   return (en: string, zh: string): string => (locale === "zh" ? zh : en);
 }
 
+/**
+ * Localizes factory-seeded English descriptions for the built-in default Bot into clean
+ * Chinese when the UI locale is Chinese, while preserving custom user-edited descriptions.
+ */
+export function localizeBuiltInBotDescription(
+  rawText: string | null | undefined,
+  locale: BotvisLocale,
+): string | null {
+  const trimmed = rawText?.trim();
+  if (!trimmed) return null;
+  if (locale !== "zh") return trimmed;
+  if (trimmed.startsWith("Your self-growing personal Bot across managed projects")) {
+    return "你的个人 AI 总控助手，支持配置专属智能体、搭建业务系统与跨项目协作。";
+  }
+  if (trimmed.startsWith("Your self-growing personal Bot: remembers context")) {
+    return "你的个人 AI 总控助手，记忆上下文并统筹多个项目协作。";
+  }
+  if (trimmed.startsWith("Flexible personal coding and project operations Bot")) {
+    return "覆盖所有已纳管项目的全能个人助理与项目管理助手。";
+  }
+  return trimmed;
+}
+
+export function localizeBuiltInBotRoleLabel(
+  rawLabel: string | null | undefined,
+  locale: BotvisLocale,
+): string | null {
+  const trimmed = rawLabel?.trim();
+  if (!trimmed) return null;
+  if (locale !== "zh") return trimmed;
+  if (trimmed === "Personal Agent") {
+    return "个人助手";
+  }
+  return trimmed;
+}
+
 const NO_ELIGIBLE_ACCOUNT_RE =
   /^No eligible account available(?:\s+for provider "([^"]+)")?(?:\s+\(model=([^)]+)\))?$/i;
 const LEASE_RESERVE_FAILED_RE = /^Unable to reserve lease on account "([^"]+)":\s*(.+)$/i;

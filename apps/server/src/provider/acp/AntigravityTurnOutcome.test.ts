@@ -290,4 +290,113 @@ describe("watchAntigravityPromptOutcome", () => {
         );
       }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "extracts VALIDATION_REQUIRED verification and appeal URLs from protobuf payloads and CLI log fallback",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profileDirectory = yield* fs.makeTempDirectoryScoped();
+        const conversations = path.join(profileDirectory, "antigravity-acp", "conversations");
+        yield* fs.makeDirectory(conversations, { recursive: true });
+        const sessionId = "a1b2c3d4-1111-4222-8333-444455556666";
+        const dbPath = path.join(conversations, `${sessionId}.db`);
+        let nextIndex = 0;
+
+        const appendStep = (payload: Uint8Array) => {
+          const database = new NodeSqlite.DatabaseSync(dbPath);
+          try {
+            database.exec(
+              "CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB)",
+            );
+            database
+              .prepare("INSERT INTO steps VALUES (?, ?, ?)")
+              .run(nextIndex++, ERROR_MESSAGE, payload);
+          } finally {
+            database.close();
+          }
+        };
+
+        const encodeProtoString = (fieldNumber: number, value: string) => {
+          const content = Buffer.from(value, "utf8");
+          const tag = (fieldNumber << 3) | 2;
+          const lengthBytes: number[] = [];
+          let remaining = content.length;
+          do {
+            let byte = remaining & 0x7f;
+            remaining >>>= 7;
+            if (remaining > 0) byte |= 0x80;
+            lengthBytes.push(byte);
+          } while (remaining > 0);
+          return Buffer.concat([Buffer.from([tag, ...lengthBytes]), content]);
+        };
+
+        // Protobuf field 7 (validation_url) followed immediately by field 8 (ASCII 'B' tag).
+        const verifyUrl =
+          "https://accounts.google.com/signin/continue?sarp=1&scc=1&continue=https%3A%2F%2Fantigravity.google%2F";
+        const protoPayload = Buffer.concat([
+          encodeProtoString(1, "PERMISSION_DENIED (code 403): Verify your account to continue."),
+          encodeProtoString(7, verifyUrl),
+          encodeProtoString(8, "TRAILING_NEXT_FIELD"),
+        ]);
+        const checkProto = yield* watchAntigravityPromptOutcome(profileDirectory, sessionId);
+        appendStep(protoPayload);
+        assert.deepEqual(
+          yield* checkProto({ stopReason: "end_turn" }),
+          reusable({
+            class: "permission_error",
+            message: "Verify your account to continue.",
+            code: "VALIDATION_REQUIRED",
+            retryable: true,
+            actionUrl: verifyUrl,
+            actionLabel: "Verify account",
+          }),
+        );
+
+        // Appeal URL in ErrorInfo JSON metadata while ignoring googleapis.com @type URLs.
+        const appealUrl = "https://support.google.com/accounts/contact/disabled2?p=agy";
+        const appealPayload = errorPayload(
+          `Error 403, Message: Verify your account to continue., Status: PERMISSION_DENIED, Details: [{"@type":"https://type.googleapis.com/google.rpc.ErrorInfo","reason":"VALIDATION_REQUIRED","metadata":{"appeal_url":"${appealUrl}"}}]`,
+        );
+        const checkAppeal = yield* watchAntigravityPromptOutcome(profileDirectory, sessionId);
+        appendStep(appealPayload);
+        assert.deepEqual(
+          yield* checkAppeal({ stopReason: "end_turn" }),
+          reusable({
+            class: "permission_error",
+            message:
+              "Google requires an appeal or verification for this account before it can continue.",
+            code: "VALIDATION_REQUIRED",
+            retryable: true,
+            actionUrl: appealUrl,
+            actionLabel: "Open appeal page",
+          }),
+        );
+
+        // Step payload without embedded URL falls back to this profile's CLI log tail.
+        const cliDir = path.join(profileDirectory, "antigravity-cli");
+        yield* fs.makeDirectory(cliDir, { recursive: true });
+        const logUrl = "https://accounts.google.com/v3/signin/challenge?tl=abc123";
+        yield* fs.writeFileString(
+          path.join(cliDir, "cli.log"),
+          `ERROR PERMISSION_DENIED VALIDATION_REQUIRED Verify account: ${logUrl}\n`,
+        );
+        const checkLogFallback = yield* watchAntigravityPromptOutcome(profileDirectory, sessionId);
+        appendStep(
+          Buffer.from("PERMISSION_DENIED (code 403): Verify your account to continue.\u0000"),
+        );
+        assert.deepEqual(
+          yield* checkLogFallback({ stopReason: "end_turn" }),
+          reusable({
+            class: "permission_error",
+            message: "Verify your account to continue.",
+            code: "VALIDATION_REQUIRED",
+            retryable: true,
+            actionUrl: logUrl,
+            actionLabel: "Verify account",
+          }),
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

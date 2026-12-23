@@ -82,12 +82,17 @@ import { BotvisMobileBotAvatar } from "./BotvisMobileBotAvatar";
 import { CreateBotSheet } from "./CreateBotSheet";
 import { applyCreatedBotGroupSelection } from "./createBot.logic";
 import { DemoConversationModal } from "./DemoConversationModal";
+import { DemoFirstUseHero } from "./DemoFirstUseHero";
+import { DemoModeBanner } from "./DemoModeBanner";
 import { HostConnectionState } from "./HostConnectionState";
 import { useAfterModalDismiss } from "./useAfterModalDismiss";
 import {
+  createDemoConversation,
   disableBotvisDemoMode,
   enableBotvisDemoMode,
   isBotvisDemoEnvironmentId,
+  resolveDefaultDemoConversationId,
+  setDemoChatBotId,
 } from "./demoWorkspace";
 import {
   formatRelativeTime,
@@ -1345,7 +1350,10 @@ export function BotsTabScreen(
   const [groupDialog, setGroupDialog] = useState<GroupDialogState | null>(null);
   const [groupNameInput, setGroupNameInput] = useState("");
   const [moveBotTarget, setMoveBotTarget] = useState<BotRosterItem | null>(null);
-  const [demoModalBot, setDemoModalBot] = useState<BotRosterItem | null>(null);
+  const [demoModalTarget, setDemoModalTarget] = useState<{
+    readonly bot: BotRosterItem;
+    readonly conversationId?: string | undefined;
+  } | null>(null);
   const [createBotSheetOpen, setCreateBotSheetOpen] = useState(false);
   const createBotSheetDismiss = useAfterModalDismiss();
   const botActionSheetDismiss = useAfterModalDismiss();
@@ -1756,10 +1764,26 @@ export function BotsTabScreen(
     });
   };
 
+  const openDemoBotConversation = (bot: BotRosterItem, conversationId?: string) => {
+    void Haptics.selectionAsync();
+    const resolvedConversationId = conversationId ?? resolveDefaultDemoConversationId(bot.id);
+    if (layout.usesSplitView) {
+      setDemoChatBotId(bot.id);
+      selectDetail({
+        name: "DemoConversation",
+        params: {
+          botId: bot.id,
+          conversationId: resolvedConversationId,
+        },
+      });
+      return;
+    }
+    setDemoModalTarget({ bot, conversationId: resolvedConversationId });
+  };
+
   const handleOpenLatest = async (bot: BotRosterItem) => {
     if (isDemoMode) {
-      void Haptics.selectionAsync();
-      setDemoModalBot(bot);
+      openDemoBotConversation(bot);
       return;
     }
     const fallbackMessage = t("Request failed", "请求失败");
@@ -1814,9 +1838,9 @@ export function BotsTabScreen(
 
   const handleOpenSessionItem = async (item: MobileAllBotSessionItem) => {
     if (isDemoMode) {
-      void Haptics.selectionAsync();
-      if (item.bot) {
-        setDemoModalBot(item.bot);
+      const fallbackBot = item.bot ?? snapshot.bots[0] ?? null;
+      if (fallbackBot) {
+        openDemoBotConversation(fallbackBot, item.conversationId ?? undefined);
       }
       return;
     }
@@ -1853,6 +1877,13 @@ export function BotsTabScreen(
   };
 
   const handleNewConversation = async (bot: BotRosterItem) => {
+    if (isDemoMode) {
+      const created = createDemoConversation({ botId: bot.id });
+      bumpBotvisMobileRefresh();
+      void snapshot.refresh();
+      openDemoBotConversation(bot, created.id);
+      return;
+    }
     const fallbackMessage = t("Request failed", "请求失败");
     try {
       void Haptics.selectionAsync();
@@ -2006,31 +2037,11 @@ export function BotsTabScreen(
           }
         >
           {!hasHost ? (
-            <View className="grow items-center justify-center px-2 pb-10">
-              <EmptyState
-                variant="plain"
-                title={t("No environment connected", "未连接运行环境")}
-                detail={t(
-                  "Add a Botvis host or desktop server to start collaborating with your Bots, or explore the built-in offline Demo Workspace.",
-                  "请先添加并连接一个 Botvis 主机或桌面端服务，或先体验内置离线演示空间。",
-                )}
-                action={
-                  <View className="flex-row flex-wrap items-center justify-center gap-2.5">
-                    <Button
-                      tone="primary"
-                      label={t("Add environment", "添加环境")}
-                      onPress={() => openSettings(navigation, "SettingsEnvironmentNew")}
-                    />
-                    <Button
-                      tone="secondary"
-                      label={t("Explore Demo Workspace", "体验演示空间")}
-                      onPress={() => {
-                        void Haptics.selectionAsync();
-                        enableBotvisDemoMode();
-                      }}
-                    />
-                  </View>
-                }
+            <View className="grow items-center justify-center pb-6">
+              <DemoFirstUseHero
+                tab="bots"
+                onAddEnvironment={() => openSettings(navigation, "SettingsEnvironmentNew")}
+                onExploreDemo={() => enableBotvisDemoMode()}
               />
             </View>
           ) : !primaryEnv.isConnected ? (
@@ -2042,34 +2053,10 @@ export function BotsTabScreen(
           ) : (
             <>
               {isDemoMode ? (
-                <View className="mx-3.5 my-2 flex-row items-center justify-between rounded-[14px] border border-border-subtle bg-card px-3 py-2">
-                  <View className="min-w-0 flex-1 pr-2">
-                    <Text textRole="footnote" className="font-t3-medium text-foreground">
-                      {t("Demo Workspace (Offline)", "演示空间（离线预览）")}
-                    </Text>
-                    <Text textRole="caption" className="text-foreground-muted">
-                      {t("Sample Bots, Projects & Schedules", "内置示例 Bot、项目与定时任务")}
-                    </Text>
-                  </View>
-                  <View className="flex-row items-center gap-2">
-                    <Pressable
-                      onPress={() => openSettings(navigation, "SettingsEnvironmentNew")}
-                      className="rounded-full bg-[#e54826] px-2.5 py-1"
-                    >
-                      <Text textRole="micro" className="font-t3-medium text-white">
-                        {t("Connect", "连接主机")}
-                      </Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={() => disableBotvisDemoMode()}
-                      className="rounded-full bg-surface-subtle px-2.5 py-1"
-                    >
-                      <Text textRole="micro" className="font-t3-medium text-foreground-muted">
-                        {t("Exit", "退出")}
-                      </Text>
-                    </Pressable>
-                  </View>
-                </View>
+                <DemoModeBanner
+                  onConnectHost={() => openSettings(navigation, "SettingsEnvironmentNew")}
+                  onExitDemo={() => disableBotvisDemoMode()}
+                />
               ) : null}
               {!hasWorkspaceBotsTab && Platform.OS === "ios" ? (
                 <View className="flex-row items-center px-3.5 py-2">
@@ -2519,6 +2506,16 @@ export function BotsTabScreen(
         onClose={() => setConversationsSheetBot(null)}
         onDismiss={conversationsSheetDismiss.onDismiss}
         onSelectConversation={async (conversation) => {
+          if (isDemoMode) {
+            const target = conversationsSheetBot;
+            setConversationsSheetBot(null);
+            if (target) {
+              conversationsSheetDismiss.schedule(() => {
+                openDemoBotConversation(target, conversation.id);
+              });
+            }
+            return;
+          }
           const opened = await openExistingConversation(conversation).catch((error) => {
             Dialog.alert(
               t("Could not open conversation", "无法打开对话"),
@@ -2535,6 +2532,16 @@ export function BotsTabScreen(
         onNewConversation={async () => {
           const target = conversationsSheetBot;
           if (!target) return;
+          if (isDemoMode) {
+            const created = createDemoConversation({ botId: target.id });
+            setConversationsSheetBot(null);
+            bumpBotvisMobileRefresh();
+            void snapshot.refresh();
+            conversationsSheetDismiss.schedule(() => {
+              openDemoBotConversation(target, created.id);
+            });
+            return;
+          }
           const res = await startNewBotConversation(target).catch((error) => {
             Dialog.alert(
               t("Could not start conversation", "无法新建对话"),
@@ -2551,15 +2558,21 @@ export function BotsTabScreen(
       />
 
       <DemoConversationModal
-        visible={demoModalBot !== null}
-        botId={demoModalBot?.id ?? null}
-        title={demoModalBot?.name ?? "Botvis"}
+        visible={demoModalTarget !== null}
+        botId={demoModalTarget?.bot.id ?? null}
+        botAvatar={demoModalTarget?.bot.avatar}
+        conversationId={demoModalTarget?.conversationId ?? null}
+        title={demoModalTarget?.bot.name ?? "Botvis"}
         subtitle={
-          demoModalBot?.customRoleLabel
-            ? `${demoModalBot.customRoleLabel} · ${t("Demo Workspace", "演示空间")}`
+          demoModalTarget?.bot.customRoleLabel
+            ? `${demoModalTarget.bot.customRoleLabel} · ${t("Demo Workspace", "演示空间")}`
             : undefined
         }
-        onClose={() => setDemoModalBot(null)}
+        onClose={() => {
+          setDemoModalTarget(null);
+          bumpBotvisMobileRefresh();
+          void snapshot.refresh();
+        }}
         onConnectHost={() => openSettings(navigation, "SettingsEnvironmentNew")}
       />
 

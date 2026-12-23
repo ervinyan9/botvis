@@ -16,7 +16,6 @@ import { StatusPill } from "../../components/StatusPill";
 import { AppBar } from "../../components/ui/AppBar";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
-import { Button } from "../../components/ui/Button";
 import { Chip } from "../../components/ui/Chip";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { RefreshControl } from "../../components/ui/RefreshControl";
@@ -44,7 +43,20 @@ import {
   formatWorkspacePathTail,
   type ProjectSessionsSheetTarget,
 } from "./ProjectSessionsSheet";
-import { enableBotvisDemoMode } from "./demoWorkspace";
+import { DemoConversationModal } from "./DemoConversationModal";
+import { DemoFirstUseHero } from "./DemoFirstUseHero";
+import { DemoModeBanner } from "./DemoModeBanner";
+import {
+  createDemoConversation,
+  type DemoProjectSession,
+  disableBotvisDemoMode,
+  enableBotvisDemoMode,
+  getDemoBots,
+  getDemoProjects,
+  getDemoProjectSessions,
+  isBotvisDemoEnvironmentId,
+  useDemoWorkspaceRevision,
+} from "./demoWorkspace";
 import { formatRelativeTime, useBotvisMobileLocale, useBotvisMobileText } from "./i18n";
 import {
   isBotConversationThread,
@@ -212,10 +224,19 @@ export function ProjectsTabScreen(
   const allThreads = useAtomValue(steadyNavigationThreadShellsAtom);
   const primaryEnv = usePrimaryBotvisEnvironment();
   const snapshot = useBotvisWorkspaceSnapshot(primaryEnv.environmentId);
+  const isDemoMode = isBotvisDemoEnvironmentId(primaryEnv.environmentId);
+  const demoRevision = useDemoWorkspaceRevision();
 
   const [localSearchQuery, setLocalSearchQuery] = useState("");
   const [filterMode, setFilterMode] = useState<ProjectsFilterMode>("all");
   const [selectedProjectKey, setSelectedProjectKey] = useState<string | null>(null);
+  const [demoModalSession, setDemoModalSession] = useState<{
+    readonly botId: string;
+    readonly botAvatar?: string | null | undefined;
+    readonly botName: string;
+    readonly conversationId: string;
+    readonly subtitle: string;
+  } | null>(null);
   const listRef = useRef<LegendListRef>(null);
   useWorkspaceTabScrollToTop(hostTab, () => {
     void listRef.current?.scrollToOffset({ offset: 0, animated: true });
@@ -316,6 +337,419 @@ export function ProjectsTabScreen(
       },
     });
   };
+
+  if (isDemoMode) {
+    const demoProjects = getDemoProjects();
+    const demoBots = demoRevision >= 0 ? getDemoBots() : [];
+    const demoBotById = new Map(demoBots.map((bot) => [bot.id, bot]));
+    const demoSessionsAll = demoRevision >= 0 ? getDemoProjectSessions() : [];
+
+    const openDemoSession = (project: ProjectInstance, session: DemoProjectSession) => {
+      void Haptics.selectionAsync().catch(() => {});
+      const bot = demoBotById.get(session.botId) ?? demoBots[0];
+      setDemoModalSession({
+        botId: bot?.id ?? session.botId,
+        botAvatar: bot?.avatar,
+        botName: bot?.name ?? "Botvis",
+        conversationId: session.conversationId,
+        subtitle: `${project.name} · ${session.branch}`,
+      });
+    };
+
+    const startNewDemoProjectSession = (project: ProjectInstance) => {
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+      const created = createDemoConversation({
+        botId: "demo-bot-botvis",
+        projectId: project.id,
+      });
+      const bot = demoBotById.get("demo-bot-botvis") ?? demoBots[0];
+      setDemoModalSession({
+        botId: bot?.id ?? "demo-bot-botvis",
+        botAvatar: bot?.avatar,
+        botName: bot?.name ?? "Botvis",
+        conversationId: created.id,
+        subtitle: `${project.name} · ${project.defaultBranch ?? "main"}`,
+      });
+    };
+
+    const demoEntries = demoProjects.map((project) => {
+      const sessions = demoSessionsAll.filter((session) => session.projectId === project.id);
+      const activeCount = sessions.filter((s) => s.status === "running").length;
+      const abnormalCount = sessions.filter((s) => s.status === "attention").length;
+      const unreadCount = sessions.filter((s) => s.status === "unread").length;
+      const priorityCount = activeCount + abnormalCount + unreadCount;
+      const tags = selectCoreProjectTags(project, 3);
+      return {
+        project,
+        sessions,
+        activeCount,
+        abnormalCount,
+        unreadCount,
+        priorityCount,
+        tags,
+      };
+    });
+
+    const filteredDemoEntries = demoEntries.filter((entry) => {
+      if (filterMode === "active" && entry.priorityCount === 0) return false;
+      if (filterMode === "abnormal" && entry.abnormalCount === 0) return false;
+      if (filterMode === "running" && entry.activeCount === 0) return false;
+      if (filterMode === "unread" && entry.unreadCount === 0) return false;
+      if (!normalizedQuery) return true;
+      return (
+        entry.project.name.toLowerCase().includes(normalizedQuery) ||
+        entry.tags.some((tag) => tag.toLowerCase().includes(normalizedQuery)) ||
+        entry.sessions.some(
+          (session) =>
+            session.title.toLowerCase().includes(normalizedQuery) ||
+            session.branch.toLowerCase().includes(normalizedQuery),
+        )
+      );
+    });
+
+    const demoActiveProjects = demoEntries.filter((e) => e.priorityCount > 0).length;
+    const demoRunningTotal = demoEntries.reduce((sum, e) => sum + e.activeCount, 0);
+    const demoAbnormalTotal = demoEntries.reduce((sum, e) => sum + e.abnormalCount, 0);
+    const demoUnreadTotal = demoEntries.reduce((sum, e) => sum + e.unreadCount, 0);
+
+    return (
+      <View className="flex-1 bg-screen">
+        {Platform.OS === "android" ? (
+          <AppBar
+            title={t("Botvis, Projects", "Botvis, 项目")}
+            titleContent={
+              <BotsHeaderControls mode="projects" onOpenEnvironments={openEnvironments} />
+            }
+            search={{
+              value: searchQuery,
+              onChangeText: setSearchQuery,
+              placeholder: t("Search projects", "搜索项目"),
+              accessibilityLabel: t("Search projects", "搜索项目"),
+            }}
+          />
+        ) : (
+          <WorkspaceListHeader
+            accessibilityLabel={t("Botvis, Projects", "Botvis, 项目")}
+            tab={hostTab}
+            onOpenEnvironments={openEnvironments}
+            onOpenSettings={workspace ? () => selectTab("settings") : undefined}
+            sidebar={props.sidebar}
+            search={{
+              value: searchQuery,
+              onChangeText: setSearchQuery,
+              placeholder: t("Search projects", "搜索项目"),
+              accessibilityLabel: t("Search projects", "搜索项目"),
+            }}
+            filter={{
+              customized: filterMode !== "all",
+              items: [
+                {
+                  id: "all",
+                  title: t("All projects", "全部项目"),
+                  selected: filterMode === "all",
+                  onPress: () => setFilterMode("all"),
+                },
+                {
+                  id: "active",
+                  title: t("Active / Unread / Alert", "运行中 / 未读 / 异常"),
+                  selected: filterMode === "active",
+                  onPress: () => setFilterMode("active"),
+                },
+              ],
+            }}
+          />
+        )}
+
+        <View
+          style={{ paddingTop: barOverlap + 10 }}
+          className="border-b border-border-subtle bg-screen px-3.5 pb-2"
+        >
+          <View className="flex-row flex-wrap items-center justify-between gap-1.5">
+            <View className="max-w-full flex-row flex-wrap items-center gap-2">
+              {props.viewMode && props.onChangeViewMode ? (
+                <SessionsViewModeToggle value={props.viewMode} onChange={props.onChangeViewMode} />
+              ) : null}
+              <View className="flex-row flex-wrap items-center gap-1">
+                <Chip
+                  variant="neutral"
+                  label={t(`All (${demoEntries.length})`, `全部项目 ${demoEntries.length}`)}
+                  selected={filterMode === "all"}
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    setFilterMode("all");
+                  }}
+                />
+                <Chip
+                  variant="neutral"
+                  label={t(`Active ${demoActiveProjects}`, `有动态 ${demoActiveProjects}`)}
+                  selected={filterMode === "active"}
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    setFilterMode("active");
+                  }}
+                />
+              </View>
+            </View>
+            {demoAbnormalTotal > 0 || demoRunningTotal > 0 || demoUnreadTotal > 0 ? (
+              <View className="flex-row flex-wrap items-center gap-1.5">
+                {demoAbnormalTotal > 0 || filterMode === "abnormal" ? (
+                  <StatusPill
+                    size="compact"
+                    dotClassName="bg-adaptive-amber-700-400"
+                    label={t(`Alert ${demoAbnormalTotal}`, `待处理 ${demoAbnormalTotal}`)}
+                    pillClassName="bg-adaptive-amber-500-a12-a16"
+                    textClassName="text-adaptive-amber-700-300"
+                    selected={filterMode === "abnormal"}
+                    selectedClassName="border border-adaptive-amber-700-400"
+                    onPress={() => {
+                      void Haptics.selectionAsync().catch(() => {});
+                      setFilterMode((c) => (c === "abnormal" ? "all" : "abnormal"));
+                    }}
+                  />
+                ) : null}
+                {demoRunningTotal > 0 || filterMode === "running" ? (
+                  <StatusPill
+                    size="compact"
+                    dotClassName="bg-adaptive-sky-600-400"
+                    label={t(`Running ${demoRunningTotal}`, `运行中 ${demoRunningTotal}`)}
+                    pillClassName="bg-adaptive-sky-500-a12-a16"
+                    textClassName="text-adaptive-sky-700-300"
+                    selected={filterMode === "running"}
+                    selectedClassName="border border-adaptive-sky-600-400"
+                    onPress={() => {
+                      void Haptics.selectionAsync().catch(() => {});
+                      setFilterMode((c) => (c === "running" ? "all" : "running"));
+                    }}
+                  />
+                ) : null}
+                {demoUnreadTotal > 0 || filterMode === "unread" ? (
+                  <StatusPill
+                    size="compact"
+                    dotClassName="bg-adaptive-emerald-600-400"
+                    label={t(`Unread ${demoUnreadTotal}`, `未读 ${demoUnreadTotal}`)}
+                    pillClassName="bg-adaptive-emerald-500-a12-a16"
+                    textClassName="text-adaptive-emerald-700-300"
+                    selected={filterMode === "unread"}
+                    selectedClassName="border border-adaptive-emerald-600-400"
+                    onPress={() => {
+                      void Haptics.selectionAsync().catch(() => {});
+                      setFilterMode((c) => (c === "unread" ? "all" : "unread"));
+                    }}
+                  />
+                ) : null}
+              </View>
+            ) : null}
+          </View>
+        </View>
+
+        <LegendList
+          ref={listRef}
+          style={{ flex: 1 }}
+          data={filteredDemoEntries}
+          extraData={{ locale, filterMode, demoRevision }}
+          keyExtractor={(item) => item.project.id}
+          estimatedItemSize={152}
+          recycleItems
+          alwaysBounceVertical
+          renderScrollComponent={NativeScrollView}
+          contentInsetAdjustmentBehavior="never"
+          contentContainerStyle={{
+            paddingHorizontal: 14,
+            paddingTop: 10,
+            paddingBottom: Math.max(bottomSafeArea, workspace?.bottomClearance ?? 0) + 18,
+          }}
+          ListHeaderComponent={
+            <DemoModeBanner
+              className="mb-3 flex-row items-center justify-between gap-2 rounded-[16px] border border-border-subtle bg-card px-3 py-2"
+              onConnectHost={() => openSettings(navigation, "SettingsEnvironmentNew")}
+              onExitDemo={() => disableBotvisDemoMode()}
+            />
+          }
+          renderItem={({ item }) => {
+            const pathTail = formatWorkspacePathTail(item.project.workspaceRoot);
+            const subtitleParts = [pathTail, ...item.tags].filter((part) => part.length > 0);
+            const compactSubtitle = subtitleParts.join(" · ");
+            const firstSession = item.sessions[0] ?? null;
+
+            return (
+              <View className="mb-3 overflow-hidden rounded-[18px] border border-border-subtle bg-card">
+                <View className="flex-row items-center gap-2.5 px-3.5 py-3.5">
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={item.project.name}
+                    onPress={() => {
+                      if (firstSession) openDemoSession(item.project, firstSession);
+                      else startNewDemoProjectSession(item.project);
+                    }}
+                    className="min-w-0 flex-1 flex-row items-center gap-2.5 active:opacity-75"
+                  >
+                    <View className="size-9 shrink-0 items-center justify-center rounded-xl bg-subtle">
+                      <SymbolView
+                        name="folder"
+                        size={16}
+                        tintColorClassName="accent-primary-text"
+                      />
+                    </View>
+                    <View className="min-w-0 flex-1 gap-0.5">
+                      <View className="flex-row items-center gap-1.5">
+                        <Text
+                          textRole="body"
+                          className="shrink font-t3-bold text-foreground"
+                          numberOfLines={1}
+                        >
+                          {item.project.name}
+                        </Text>
+                        {item.abnormalCount > 0 ? (
+                          <View className="flex-row items-center gap-1 rounded-full bg-adaptive-amber-500-a12-a16 px-1.5 py-0.5">
+                            <View className="size-1.5 rounded-full bg-adaptive-amber-700-400" />
+                            <Text
+                              textRole="micro"
+                              className="font-t3-semibold text-adaptive-amber-700-300"
+                            >
+                              {item.abnormalCount}
+                            </Text>
+                          </View>
+                        ) : null}
+                        {item.activeCount > 0 ? (
+                          <View className="flex-row items-center gap-1 rounded-full bg-adaptive-sky-500-a12-a16 px-1.5 py-0.5">
+                            <View className="size-1.5 rounded-full bg-adaptive-sky-600-400" />
+                            <Text
+                              textRole="micro"
+                              className="font-t3-semibold text-adaptive-sky-700-300"
+                            >
+                              {item.activeCount}
+                            </Text>
+                          </View>
+                        ) : null}
+                        {item.unreadCount > 0 ? (
+                          <View className="flex-row items-center gap-1 rounded-full bg-adaptive-emerald-500-a12-a16 px-1.5 py-0.5">
+                            <View className="size-1.5 rounded-full bg-adaptive-emerald-600-400" />
+                            <Text
+                              textRole="micro"
+                              className="font-t3-semibold text-adaptive-emerald-700-300"
+                            >
+                              {item.unreadCount}
+                            </Text>
+                          </View>
+                        ) : null}
+                      </View>
+                      {compactSubtitle.length > 0 ? (
+                        <Text
+                          className="font-mono text-2xs text-foreground-tertiary"
+                          numberOfLines={1}
+                        >
+                          {compactSubtitle}
+                        </Text>
+                      ) : null}
+                    </View>
+                  </Pressable>
+
+                  <ActionPillButton
+                    tone="secondary"
+                    size="sm"
+                    icon="plus"
+                    label={t("New", "新会话")}
+                    accessibilityLabel={t(
+                      `New session in ${item.project.name}`,
+                      `在 ${item.project.name} 发起新会话`,
+                    )}
+                    onPress={() => startNewDemoProjectSession(item.project)}
+                  />
+                </View>
+
+                {item.sessions.length > 0 ? (
+                  <View className="border-t border-border-subtle bg-screen">
+                    {item.sessions.map((session, idx) => {
+                      const dotClassName =
+                        session.status === "attention"
+                          ? "bg-adaptive-amber-700-400"
+                          : session.status === "running"
+                            ? "bg-adaptive-sky-600-400"
+                            : session.status === "unread"
+                              ? "bg-adaptive-emerald-600-400"
+                              : "bg-foreground-tertiary";
+                      const isLast = idx === item.sessions.length - 1;
+                      return (
+                        <Pressable
+                          key={session.id}
+                          accessibilityRole="button"
+                          accessibilityLabel={session.title}
+                          onPress={() => openDemoSession(item.project, session)}
+                          className={`min-h-[44px] flex-row items-center gap-2.5 px-3.5 py-2.5 active:bg-subtle/70 ${
+                            isLast ? "" : "border-b border-border-subtle"
+                          }`}
+                        >
+                          <View className={`size-1.5 shrink-0 rounded-full ${dotClassName}`} />
+                          <View className="min-w-0 flex-1 gap-0.5">
+                            <Text
+                              textRole="footnote"
+                              className={
+                                session.status === "idle"
+                                  ? "text-foreground-secondary"
+                                  : "font-t3-medium text-foreground"
+                              }
+                              numberOfLines={1}
+                            >
+                              {session.title}
+                            </Text>
+                            <Text
+                              className="font-mono text-2xs text-foreground-tertiary"
+                              numberOfLines={1}
+                            >
+                              {session.branch}
+                              {session.fileCount > 0
+                                ? ` · ${t("{count} files", "{count} 文件").replace("{count}", String(session.fileCount))}`
+                                : ""}
+                            </Text>
+                          </View>
+                          <Text className="shrink-0 text-2xs tabular-nums text-foreground-tertiary">
+                            {formatRelativeTime(session.updatedAt, locale)}
+                          </Text>
+                          <SymbolView
+                            name="chevron.right"
+                            size={10}
+                            tintColorClassName="accent-chevron"
+                            type="monochrome"
+                          />
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                ) : null}
+              </View>
+            );
+          }}
+          ListEmptyComponent={
+            <View className="pt-8">
+              <EmptyState
+                variant="plain"
+                title={t("No matching sample projects", "未找到匹配的示例项目")}
+                detail={t(
+                  "Switch back to All or clear the search filter.",
+                  "可切回「全部项目」或清空搜索关键词。",
+                )}
+                actionLabel={
+                  filterMode !== "all" ? t("Show all projects", "显示全部项目") : undefined
+                }
+                onAction={filterMode !== "all" ? () => setFilterMode("all") : undefined}
+              />
+            </View>
+          }
+        />
+
+        <DemoConversationModal
+          visible={demoModalSession !== null}
+          botId={demoModalSession?.botId ?? null}
+          botAvatar={demoModalSession?.botAvatar}
+          conversationId={demoModalSession?.conversationId ?? null}
+          title={demoModalSession?.botName ?? "Botvis"}
+          subtitle={demoModalSession?.subtitle}
+          onClose={() => setDemoModalSession(null)}
+          onConnectHost={() => openSettings(navigation, "SettingsEnvironmentNew")}
+        />
+      </View>
+    );
+  }
 
   return (
     <View className="flex-1 bg-screen">
@@ -665,25 +1099,25 @@ export function ProjectsTabScreen(
           );
         }}
         ListEmptyComponent={
-          <View className="pt-8">
-            <EmptyState
-              variant="plain"
-              title={
-                !primaryEnv.hasConnections
-                  ? t("No environments connected", "尚未连接运行环境")
-                  : filterMode === "active"
+          !primaryEnv.hasConnections ? (
+            <DemoFirstUseHero
+              tab="projects"
+              onAddEnvironment={() => openSettings(navigation, "SettingsEnvironmentNew")}
+              onExploreDemo={() => enableBotvisDemoMode()}
+            />
+          ) : (
+            <View className="pt-8">
+              <EmptyState
+                variant="plain"
+                title={
+                  filterMode === "active"
                     ? t("No projects with active sessions", "暂无有动态会话的项目")
                     : normalizedQuery
                       ? t("No matching projects", "未找到匹配项目")
                       : t("No projects found", "暂无项目")
-              }
-              detail={
-                !primaryEnv.hasConnections
-                  ? t(
-                      "Connect a desktop or server environment to inspect projects and sessions, or explore the offline Demo Workspace.",
-                      "请先连接桌面或服务端环境，或先体验内置离线演示空间。",
-                    )
-                  : filterMode === "active"
+                }
+                detail={
+                  filterMode === "active"
                     ? t(
                         "Switch to All projects or start a new session from any project card.",
                         "可切换到「全部项目」，或在项目卡片中发起新会话。",
@@ -694,35 +1128,14 @@ export function ProjectsTabScreen(
                           "Projects synced from your connected environment will appear here.",
                           "连接环境同步后的项目会显示在这里。",
                         )
-              }
-              action={
-                !primaryEnv.hasConnections ? (
-                  <View className="flex-row flex-wrap items-center justify-center gap-2.5">
-                    <Button
-                      tone="primary"
-                      label={t("Manage environments", "管理环境")}
-                      onPress={() => openSettings(navigation, "SettingsEnvironments")}
-                    />
-                    <Button
-                      tone="secondary"
-                      label={t("Explore Demo Workspace", "体验演示空间")}
-                      onPress={() => enableBotvisDemoMode()}
-                    />
-                  </View>
-                ) : undefined
-              }
-              actionLabel={
-                primaryEnv.hasConnections && filterMode === "active"
-                  ? t("Show all projects", "显示全部项目")
-                  : undefined
-              }
-              onAction={
-                primaryEnv.hasConnections && filterMode === "active"
-                  ? () => setFilterMode("all")
-                  : undefined
-              }
-            />
-          </View>
+                }
+                actionLabel={
+                  filterMode === "active" ? t("Show all projects", "显示全部项目") : undefined
+                }
+                onAction={filterMode === "active" ? () => setFilterMode("all") : undefined}
+              />
+            </View>
+          )
         }
       />
 

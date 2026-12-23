@@ -142,6 +142,7 @@ import {
   visibleDeltaRunOrdinals,
 } from "./ContextHandoffService.ts";
 import { notificationTurnItem } from "@t3tools/provider-core/server/notification";
+import { extractSubagentActivityFromThread } from "@t3tools/shared/subagentSteps";
 import {
   cancelledBeforeStart,
   continuationFailedBeforePrompt,
@@ -15379,6 +15380,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
       const now = yield* DateTime.now;
       const result = subagentResultForRun(childProjection, { ...childRun, status: outcome });
+      const activity = extractSubagentActivityFromThread({
+        turnItems: childProjection.turnItems,
+        providerTurns: childProjection.providerTurns,
+        subagentStatus: terminalStatus,
+      });
       const { parentRun, ...parentProjection } = yield* readDelegatedCompletionPlanRecords(
         parentThreadId,
         task,
@@ -15392,6 +15398,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         providerThreadId: childRun.providerThreadId,
         status: terminalStatus,
         result: result.text,
+        ...(activity.steps.length > 0 ? { recentSteps: activity.steps } : {}),
+        ...(activity.toolCallCount > 0 ? { toolCallCount: activity.toolCallCount } : {}),
+        ...(activity.totalTokens > 0 ? { totalTokens: activity.totalTokens } : {}),
         completedAt: now,
         updatedAt: now,
         // The cancelling parent gets no wake, and the task records the run it settled from.

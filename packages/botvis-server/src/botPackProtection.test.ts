@@ -466,7 +466,7 @@ describe("C3 · Three-Tier User Role Sync & Developer Application Status", () =>
         );
       }
 
-      if (url === "https://gateway.botvis.dev/v1/bot-store/bots" && method === "POST") {
+      if (url === "https://botvis.dev/v1/bot-store/bots" && method === "POST") {
         if (activeRole === "user") {
           return new Response(
             JSON.stringify({

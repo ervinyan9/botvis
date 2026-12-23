@@ -4,7 +4,7 @@ import { use } from "react";
 import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
 import { useNavigation } from "@react-navigation/native";
 import { useMemo, useState } from "react";
-import { Platform } from "react-native";
+import { Platform, ScrollView } from "react-native";
 import { useGT, useMessages } from "gt-react-native";
 
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
@@ -42,6 +42,9 @@ import { WorkspaceListEmptyDetail } from "../layout/workspace/WorkspaceListEmpty
 import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import { buildHomeListFilterMenuItems, homeListFilterEnvironments } from "./home-list-filter-menu";
 import { ProjectsTabScreen } from "../botvis/ProjectsTabScreen";
+import { DemoFirstUseHero } from "../botvis/DemoFirstUseHero";
+import { DemoSessionsView } from "../botvis/DemoSessionsView";
+import { enableBotvisDemoMode, useBotvisDemoMode } from "../botvis/demoWorkspace";
 import { useSessionsViewMode } from "../botvis/use-sessions-view-mode";
 
 export function HomeRouteScreen() {
@@ -60,6 +63,8 @@ export function HomeRouteScreen() {
     useAtomValueWhileVisible(steadyNavigationThreadShellsAtom, visible),
   );
   const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();
+  const demoMode = useBotvisDemoMode();
+  const isDemoSessions = demoMode && !catalogState.hasConnections;
   const { savedConnectionsById } = useSavedRemoteConnections();
   const navigation = useNavigation();
   const selectTab = useSelectWorkspaceTab();
@@ -168,12 +173,74 @@ export function HomeRouteScreen() {
     return (
       <AndroidHomeFabLayout onStartNewTask={startNewTask} disabled={!layout.usesSplitView}>
         <>
-          <ProjectsTabScreen
-            hostTab="threads"
+          <ProjectsTabScreen hostTab="threads" viewMode={viewMode} onChangeViewMode={setViewMode} />
+          <ThreadUndoNotice visible={visible} />
+        </>
+      </AndroidHomeFabLayout>
+    );
+  }
+
+  if (isDemoSessions) {
+    return (
+      <AndroidHomeFabLayout onStartNewTask={startNewTask} disabled={!layout.usesSplitView}>
+        <>
+          <WorkspaceListHeader
+            accessibilityLabel={gt("Botvis, Sessions")}
+            onOpenEnvironments={() => openSettings(navigation, "SettingsEnvironments")}
+            search={{
+              value: searchQuery,
+              onChangeText: setSearchQuery,
+              placeholder: gt("Search", { $context: "search field placeholder" }),
+              accessibilityLabel: gt("Search threads"),
+            }}
+            filter={{
+              customized: false,
+              items: [],
+            }}
+          />
+          <DemoSessionsView
+            searchQuery={searchQuery}
             viewMode={viewMode}
             onChangeViewMode={setViewMode}
           />
-          <ThreadUndoNotice visible={visible} />
+        </>
+      </AndroidHomeFabLayout>
+    );
+  }
+
+  if (!catalogState.hasConnections && !catalogState.isLoadingConnections) {
+    return (
+      <AndroidHomeFabLayout onStartNewTask={startNewTask} disabled={!layout.usesSplitView}>
+        <>
+          <WorkspaceListHeader
+            accessibilityLabel={gt("Botvis, Sessions")}
+            onOpenEnvironments={() => openSettings(navigation, "SettingsEnvironments")}
+            search={{
+              value: searchQuery,
+              onChangeText: setSearchQuery,
+              placeholder: gt("Search", { $context: "search field placeholder" }),
+              accessibilityLabel: gt("Search threads"),
+            }}
+            filter={{
+              customized: false,
+              items: [],
+            }}
+          />
+          <ScrollView
+            className="flex-1 bg-screen"
+            contentInsetAdjustmentBehavior="automatic"
+            contentContainerStyle={{
+              flexGrow: 1,
+              justifyContent: "center",
+              paddingBottom: (workspace?.bottomClearance ?? 24) + 12,
+            }}
+          >
+            <DemoFirstUseHero
+              tab="sessions"
+              onAddEnvironment={() => openSettings(navigation, "SettingsEnvironmentNew")}
+              onExploreDemo={() => enableBotvisDemoMode()}
+            />
+          </ScrollView>
         </>
       </AndroidHomeFabLayout>
     );

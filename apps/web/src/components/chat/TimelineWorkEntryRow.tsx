@@ -44,8 +44,18 @@ import ChatMarkdown from "../ChatMarkdown";
 import { ChatMarkdownAssetImage } from "./ChatMarkdownMedia";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { workGroupImageGallery } from "./markdownImageGallery";
-import { ChevronRightIcon, CircleAlertIcon, XIcon, RotateCcwIcon } from "lucide-react";
+import {
+  CheckIcon,
+  ChevronRightIcon,
+  CircleAlertIcon,
+  CopyIcon,
+  ExternalLinkIcon,
+  XIcon,
+  RotateCcwIcon,
+} from "lucide-react";
 import { Button, InlineButton } from "../ui/button";
+import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
+import { ensureLocalApi } from "~/localApi";
 import { useAssetUrls } from "../../assets/assetUrls";
 import { useThreadShell } from "../../state/entities";
 import {
@@ -303,6 +313,52 @@ export function ViewedImagesTimelineRow({
   );
 }
 
+function ProviderFailureExternalActionButtons({
+  actionUrl,
+  actionLabel,
+}: {
+  readonly actionUrl: string;
+  readonly actionLabel?: string | undefined;
+}) {
+  const gt = useGT();
+  const { copyToClipboard, isCopied } = useCopyToClipboard({
+    target: {
+      target: "verification link",
+      unavailableMessage: msg("Clipboard API is unavailable while copying verification link."),
+      failureMessage: msg("Failed to copy verification link to the clipboard."),
+    },
+  });
+  const label =
+    actionLabel === "Open appeal page"
+      ? gt("Open appeal page")
+      : actionLabel === "Verify account" || !actionLabel
+        ? gt("Verify account")
+        : actionLabel;
+
+  return (
+    <>
+      <Button
+        type="button"
+        size="xs"
+        variant="outline"
+        onClick={() => void ensureLocalApi().shell.openExternal(actionUrl)}
+      >
+        <ExternalLinkIcon aria-hidden />
+        {label}
+      </Button>
+      <Button
+        type="button"
+        size="xs"
+        variant="ghost"
+        onClick={() => copyToClipboard(actionUrl, undefined)}
+      >
+        {isCopied ? <CheckIcon aria-hidden /> : <CopyIcon aria-hidden />}
+        {isCopied ? gt("Copied link") : gt("Copy link")}
+      </Button>
+    </>
+  );
+}
+
 function WorkEntryLogRow(props: WorkEntryRowProps) {
   const gt = useGT();
   const { workEntry, workspaceRoot, displayLabel } = props;
@@ -345,7 +401,8 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       : undefined;
   if (pendingApproval) return <TimelinePendingApprovalRow approval={pendingApproval} />;
   if (failureItem?.type === "error" && failureItem.status === "failed") {
-    const warning = failureItem.failure.class === "usage_limit";
+    const isVerificationRequired = failureItem.failure.code === "VALIDATION_REQUIRED";
+    const warning = failureItem.failure.class === "usage_limit" || isVerificationRequired;
     const resetAt = failureItem.failure.resetAt;
     // The reset time is the viewer's local time; naming the zone keeps it
     // unambiguous. Both read the zone now, since the device's can change.
@@ -369,6 +426,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
             (action) => action !== "retry" || failureItem.runId === ctx.retryableFailedRunId,
           )
         : [];
+    const actionUrl = failureItem.failure.actionUrl;
     return (
       <WorkLogRow
         data-v2-item-type="error"
@@ -422,14 +480,20 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
             </Button>
           </div>
         ) : null}
-        {actions.length > 0 ? (
+        {actionUrl || actions.length > 0 ? (
           <div className="ms-7 flex flex-wrap gap-1.5 pb-1">
+            {actionUrl ? (
+              <ProviderFailureExternalActionButtons
+                actionUrl={actionUrl}
+                actionLabel={failureItem.failure.actionLabel}
+              />
+            ) : null}
             {actions.map((action, index) => (
               <Button
                 key={action}
                 type="button"
                 size="xs"
-                variant={index === 0 ? "outline" : "ghost"}
+                variant={!actionUrl && index === 0 ? "outline" : "ghost"}
                 onClick={() => ctx.onProviderFailureAction?.(action, failureItem.runId)}
               >
                 {action === "retry" ? <RotateCcwIcon aria-hidden /> : null}

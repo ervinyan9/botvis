@@ -75,8 +75,8 @@ import {
 import type { BotvisControlPlane } from "./runtime.ts";
 
 export const DEFAULT_BOTVIS_WEB_URL = "https://botvis.dev";
-export const DEFAULT_BOTVIS_GATEWAY_URL = "https://gateway.botvis.dev";
-export const DEFAULT_BOTVIS_OFFICIAL_LLM_URL = "https://gateway.botvis.dev/v1/llm";
+export const DEFAULT_BOTVIS_GATEWAY_URL = "https://tokenapi.youidian.com";
+export const DEFAULT_BOTVIS_OFFICIAL_LLM_URL = "https://tokenapi.youidian.com";
 
 export const DEFAULT_BILLING_FREE_TRIAL: BotvisBillingFreeTrial = {
   credits: 500,
@@ -402,12 +402,18 @@ interface PendingPkceSession {
   readonly timeoutHandle?: ReturnType<typeof setTimeout> | undefined;
 }
 
+const WECHAT_QR_SETTLED_CACHE_TTL_MS = 2 * 60 * 1000;
+
 interface PendingWechatQrSession {
   readonly attemptId: string;
   readonly loginBaseUrl: string;
   readonly appId: string;
+  readonly allowedOrigins: ReadonlyArray<string>;
   readonly createdAtMs: number;
   readonly expiresAtMs: number;
+  completionPromise?: Promise<BotvisWechatQrPollResponse> | undefined;
+  settledResult?: BotvisWechatQrPollResponse | undefined;
+  settledAtMs?: number | undefined;
 }
 
 export interface BotvisGatewayServiceOptions {
@@ -1093,6 +1099,7 @@ export class BotvisGatewayService {
       trialBonusCredits: DEFAULT_BILLING_FREE_TRIAL.credits,
       trialBonusValidityDays: DEFAULT_BILLING_FREE_TRIAL.validityDays,
       codexAutoSetupDone: false,
+      claudeAutoSetupDone: false,
     };
     if (!raw) return defaults;
     try {
@@ -1114,6 +1121,7 @@ export class BotvisGatewayService {
             ? parsed.trialBonusValidityDays
             : DEFAULT_BILLING_FREE_TRIAL.validityDays,
         codexAutoSetupDone: Boolean(parsed.codexAutoSetupDone),
+        claudeAutoSetupDone: Boolean(parsed.claudeAutoSetupDone),
       };
     } catch {
       return defaults;
@@ -1131,6 +1139,7 @@ export class BotvisGatewayService {
       readonly trialBonusCredits: number;
       readonly trialBonusValidityDays: number;
       readonly codexAutoSetupDone: boolean;
+      readonly claudeAutoSetupDone: boolean;
     }>,
   ): BotvisOnboardingState {
     const current = this.readOnboardingState();
@@ -1165,6 +1174,10 @@ export class BotvisGatewayService {
         patch.codexAutoSetupDone !== undefined
           ? patch.codexAutoSetupDone
           : current.codexAutoSetupDone,
+      claudeAutoSetupDone:
+        patch.claudeAutoSetupDone !== undefined
+          ? patch.claudeAutoSetupDone
+          : Boolean(current.claudeAutoSetupDone),
     };
     this.cp.store.setMeta(META_ONBOARDING_KEY, JSON.stringify(next));
     return next;
@@ -1249,7 +1262,7 @@ export class BotvisGatewayService {
             res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
             const trialBanner =
               (account.wallet?.balanceCredits ?? 0) >= 500
-                ? `<p style="color:#34d399;font-weight:600">🎁 已同步体验福利：当前可用积分 ${account.wallet?.balanceCredits ?? 500}（新用户赠 500 积分 · 30 天有效）</p>`
+                ? `<p style="color:#34d399;font-weight:600">🎁 已同步体验福利：当前可用积分 ${account.wallet?.balanceCredits ?? 500}（新用户赠 500 积分 · 永久有效）</p>`
                 : "";
             res.end(
               `<!doctype html><meta charset="utf-8"><title>Botvis 登录成功</title><body style="font-family:system-ui;padding:32px;background:#09090b;color:#faf9f7"><h2>✅ 已成功登录 Botvis 账号</h2><p>欢迎回来，${account.user?.name ?? "用户"}。当前可用积分：<b>${account.wallet?.balanceCredits ?? 0}</b>。你可以关闭此页面并返回 Botvis。</p>${trialBanner}</body>`,
@@ -1608,11 +1621,31 @@ export class BotvisGatewayService {
     qrUrl.searchParams.set("lang", locale.toLowerCase().startsWith("zh") ? "zh_CN" : "en");
 
     const nowMs = this.now().getTime();
-    const expiresAtMs = nowMs + 5 * 60 * 1000;
+    this.pruneWechatQrSessions(nowMs);
+    const parsedUpstreamExpiry =
+      typeof attemptData.expiresAt === "string" ? Date.parse(attemptData.expiresAt) : Number.NaN;
+    const expiresAtMs =
+      Number.isFinite(parsedUpstreamExpiry) &&
+      parsedUpstreamExpiry > nowMs + 30_000 &&
+      parsedUpstreamExpiry <= nowMs + 30 * 60 * 1000
+        ? parsedUpstreamExpiry
+        : nowMs + 5 * 60 * 1000;
+
+    const allowedOriginSet = new Set<string>();
+    for (const candidate of [loginBaseUrl, wxRedirectUri]) {
+      try {
+        allowedOriginSet.add(new URL(candidate).origin);
+      } catch {
+        // Ignore invalid origin candidate.
+      }
+    }
+    const allowedOrigins = [...allowedOriginSet];
+
     this.pendingWechatQr.set(attemptId, {
       attemptId,
       loginBaseUrl,
       appId,
+      allowedOrigins,
       createdAtMs: nowMs,
       expiresAtMs,
     });
@@ -1622,24 +1655,215 @@ export class BotvisGatewayService {
       qrIframeUrl: qrUrl.toString(),
       expiresAt: new Date(expiresAtMs).toISOString(),
       colorScheme,
+      allowedOrigins,
     };
   }
 
-  async pollWechatQrLogin(attemptId: string): Promise<BotvisWechatQrPollResponse> {
-    const cleanId = attemptId.trim();
+  private pruneWechatQrSessions(nowMs: number): void {
+    for (const [id, session] of this.pendingWechatQr.entries()) {
+      if (session.completionPromise) continue;
+      if (
+        session.settledAtMs !== undefined &&
+        nowMs - session.settledAtMs > WECHAT_QR_SETTLED_CACHE_TTL_MS
+      ) {
+        this.pendingWechatQr.delete(id);
+        continue;
+      }
+      if (
+        session.settledAtMs === undefined &&
+        nowMs - session.expiresAtMs > WECHAT_QR_SETTLED_CACHE_TTL_MS
+      ) {
+        this.pendingWechatQr.delete(id);
+      }
+    }
+  }
+
+  private finalizeWechatQrLogin(
+    pending: PendingWechatQrSession,
+    loginToken: string,
+  ): Promise<BotvisWechatQrPollResponse> {
+    if (pending.settledResult) {
+      return Promise.resolve(pending.settledResult);
+    }
+    if (pending.completionPromise) {
+      return pending.completionPromise;
+    }
+
+    const cleanToken = loginToken.trim();
+    if (!cleanToken) {
+      const failed: BotvisWechatQrPollResponse = {
+        status: "failed",
+        account: null,
+        error: "微信登录凭证不完整，请重新扫码",
+      };
+      pending.settledResult = failed;
+      pending.settledAtMs = this.now().getTime();
+      return Promise.resolve(failed);
+    }
+
+    const promise = (async (): Promise<BotvisWechatQrPollResponse> => {
+      try {
+        // Complete Zero-SDK web login -> issue PKCE desktop auth code -> exchange desktop tokens
+        const webUrl = this.getWebUrl();
+        const deviceFingerprint = this.getDeviceFingerprint();
+        const loginBody = JSON.stringify({ loginToken: cleanToken, deviceFingerprint });
+        const loginRes = await this.fetchImpl(`${webUrl}/api/v1/auth/login`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            ...this.getDesktopAttestationHeaders("POST", "/api/v1/auth/login", loginBody),
+          },
+          body: loginBody,
+        });
+        const loginPayload = parseJsonObject(await loginRes.text());
+        if (!loginRes.ok) {
+          const errCode = String(loginPayload.code ?? "LOGIN_FAILED");
+          return {
+            status: "failed",
+            account: null,
+            error: isOpaqueRiskError(loginRes.status, errCode)
+              ? OPAQUE_SYSTEM_BUSY_MESSAGE
+              : String(loginPayload.error ?? "登录验证失败，请重试"),
+          };
+        }
+
+        const rawSetCookies =
+          typeof loginRes.headers.getSetCookie === "function"
+            ? loginRes.headers.getSetCookie()
+            : loginRes.headers.get("set-cookie")
+              ? [loginRes.headers.get("set-cookie")!]
+              : [];
+        const cookieHeader = rawSetCookies
+          .map((entry) => entry.split(";")[0]?.trim() ?? "")
+          .filter(Boolean)
+          .join("; ");
+
+        const pkceStart = await this.startDesktopOAuth({
+          redirectUri: "botvis://auth/callback",
+          useLoopbackServer: false,
+        });
+        const startUrl = new URL(pkceStart.authorizeUrl);
+        const codeChallenge = startUrl.searchParams.get("code_challenge") || "";
+
+        const authzBody = JSON.stringify({
+          clientId: "botvis-desktop",
+          redirectUri: pkceStart.redirectUri,
+          state: pkceStart.state,
+          codeChallenge,
+          codeChallengeMethod: "S256",
+          deviceFingerprint,
+        });
+        const authzRes = await this.fetchImpl(`${webUrl}/api/v1/auth/desktop/authorize`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            ...this.getDesktopAttestationHeaders(
+              "POST",
+              "/api/v1/auth/desktop/authorize",
+              authzBody,
+            ),
+            ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+          },
+          body: authzBody,
+        });
+        const authzPayload = parseJsonObject(await authzRes.text());
+        const redirectUrl =
+          typeof authzPayload.redirectUrl === "string" ? authzPayload.redirectUrl.trim() : "";
+        if (!authzRes.ok || !redirectUrl) {
+          const errCode = String(authzPayload.code ?? "AUTHORIZE_FAILED");
+          return {
+            status: "failed",
+            account: null,
+            error: isOpaqueRiskError(authzRes.status, errCode)
+              ? OPAQUE_SYSTEM_BUSY_MESSAGE
+              : String(authzPayload.error ?? "签发客户端授权码失败，请重试"),
+          };
+        }
+
+        const account = await this.completeDesktopOAuth({ callbackUrl: redirectUrl });
+        return { status: "success", account, error: null };
+      } catch (err) {
+        const message =
+          err instanceof BotvisGatewayError && isOpaqueRiskError(err.status, err.code)
+            ? OPAQUE_SYSTEM_BUSY_MESSAGE
+            : err instanceof Error
+              ? err.message
+              : OPAQUE_SYSTEM_BUSY_MESSAGE;
+        return { status: "failed", account: null, error: message };
+      }
+    })();
+
+    pending.completionPromise = promise;
+    void promise.then((result) => {
+      pending.settledResult = result;
+      pending.settledAtMs = this.now().getTime();
+      pending.completionPromise = undefined;
+    });
+    return promise;
+  }
+
+  async completeWechatQrLogin(input: {
+    readonly attemptId: string;
+    readonly loginToken?: string | undefined;
+  }): Promise<BotvisWechatQrPollResponse> {
+    const cleanId = input.attemptId.trim();
+    const nowMs = this.now().getTime();
+    this.pruneWechatQrSessions(nowMs);
     const pending = this.pendingWechatQr.get(cleanId);
     if (!pending) {
       return { status: "expired", account: null, error: "二维码已失效，请刷新二维码" };
     }
-    if (this.now().getTime() > pending.expiresAtMs) {
-      this.pendingWechatQr.delete(cleanId);
-      return { status: "expired", account: null, error: "二维码已过期，请刷新二维码" };
+    if (pending.settledResult) {
+      return pending.settledResult;
+    }
+    if (pending.completionPromise) {
+      return await pending.completionPromise;
+    }
+    const directToken = input.loginToken?.trim();
+    if (directToken) {
+      return await this.finalizeWechatQrLogin(pending, directToken);
+    }
+    return await this.pollWechatQrLogin(cleanId);
+  }
+
+  async pollWechatQrLogin(attemptId: string): Promise<BotvisWechatQrPollResponse> {
+    const cleanId = attemptId.trim();
+    const nowMs = this.now().getTime();
+    this.pruneWechatQrSessions(nowMs);
+    const pending = this.pendingWechatQr.get(cleanId);
+    if (!pending) {
+      return { status: "expired", account: null, error: "二维码已失效，请刷新二维码" };
+    }
+    if (pending.settledResult) {
+      return pending.settledResult;
+    }
+    if (pending.completionPromise) {
+      return await pending.completionPromise;
+    }
+    if (nowMs > pending.expiresAtMs) {
+      const expired: BotvisWechatQrPollResponse = {
+        status: "expired",
+        account: null,
+        error: "二维码已过期，请刷新二维码",
+      };
+      pending.settledResult = expired;
+      pending.settledAtMs = nowMs;
+      return expired;
     }
 
     const pollRes = await this.fetchImpl(
       `${pending.loginBaseUrl}/api/v1/login/attempts/${encodeURIComponent(cleanId)}`,
       { method: "GET", headers: { Accept: "application/json" } },
     );
+    if (pending.settledResult) {
+      return pending.settledResult;
+    }
+    if (pending.completionPromise) {
+      return await pending.completionPromise;
+    }
+
     const rawPoll = parseJsonObject(await pollRes.text());
     const pollData =
       rawPoll.data && typeof rawPoll.data === "object" && !Array.isArray(rawPoll.data)
@@ -1648,28 +1872,38 @@ export class BotvisGatewayService {
 
     if (!pollRes.ok) {
       if (pollRes.status >= 400 && pollRes.status < 500) {
-        this.pendingWechatQr.delete(cleanId);
-        return {
+        const failed: BotvisWechatQrPollResponse = {
           status: "failed",
           account: null,
           error: String(pollData.message ?? pollData.error ?? "微信登录状态查询失败"),
         };
+        pending.settledResult = failed;
+        pending.settledAtMs = this.now().getTime();
+        return failed;
       }
       return { status: "pending", account: null, error: null };
     }
 
     const rawStatus = String(pollData.status ?? "PENDING").toUpperCase();
     if (rawStatus === "EXPIRED") {
-      this.pendingWechatQr.delete(cleanId);
-      return { status: "expired", account: null, error: "二维码已过期，请点击刷新" };
+      const expired: BotvisWechatQrPollResponse = {
+        status: "expired",
+        account: null,
+        error: "二维码已过期，请点击刷新",
+      };
+      pending.settledResult = expired;
+      pending.settledAtMs = this.now().getTime();
+      return expired;
     }
     if (rawStatus === "CANCELLED" || rawStatus === "ERROR" || rawStatus === "FAILED") {
-      this.pendingWechatQr.delete(cleanId);
-      return {
+      const failed: BotvisWechatQrPollResponse = {
         status: "failed",
         account: null,
         error: String(pollData.errorMessage ?? pollData.message ?? "微信扫码登录未完成，请重试"),
       };
+      pending.settledResult = failed;
+      pending.settledAtMs = this.now().getTime();
+      return failed;
     }
     if (rawStatus !== "SUCCESS") {
       return { status: "pending", account: null, error: null };
@@ -1686,102 +1920,7 @@ export class BotvisGatewayService {
           ? resultObj.token.trim()
           : "";
 
-    this.pendingWechatQr.delete(cleanId);
-    if (!loginToken) {
-      return {
-        status: "failed",
-        account: null,
-        error: "微信登录凭证不完整，请重新扫码",
-      };
-    }
-
-    // Complete Zero-SDK web login -> issue PKCE desktop auth code -> exchange desktop tokens
-    const webUrl = this.getWebUrl();
-    const deviceFingerprint = this.getDeviceFingerprint();
-    const loginBody = JSON.stringify({ loginToken, deviceFingerprint });
-    const loginRes = await this.fetchImpl(`${webUrl}/api/v1/auth/login`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        ...this.getDesktopAttestationHeaders("POST", "/api/v1/auth/login", loginBody),
-      },
-      body: loginBody,
-    });
-    const loginPayload = parseJsonObject(await loginRes.text());
-    if (!loginRes.ok) {
-      const errCode = String(loginPayload.code ?? "LOGIN_FAILED");
-      return {
-        status: "failed",
-        account: null,
-        error: isOpaqueRiskError(loginRes.status, errCode)
-          ? OPAQUE_SYSTEM_BUSY_MESSAGE
-          : String(loginPayload.error ?? "登录验证失败，请重试"),
-      };
-    }
-
-    const rawSetCookies =
-      typeof loginRes.headers.getSetCookie === "function"
-        ? loginRes.headers.getSetCookie()
-        : loginRes.headers.get("set-cookie")
-          ? [loginRes.headers.get("set-cookie")!]
-          : [];
-    const cookieHeader = rawSetCookies
-      .map((entry) => entry.split(";")[0]?.trim() ?? "")
-      .filter(Boolean)
-      .join("; ");
-
-    const pkceStart = await this.startDesktopOAuth({
-      redirectUri: "botvis://auth/callback",
-      useLoopbackServer: false,
-    });
-    const startUrl = new URL(pkceStart.authorizeUrl);
-    const codeChallenge = startUrl.searchParams.get("code_challenge") || "";
-
-    const authzBody = JSON.stringify({
-      clientId: "botvis-desktop",
-      redirectUri: pkceStart.redirectUri,
-      state: pkceStart.state,
-      codeChallenge,
-      codeChallengeMethod: "S256",
-      deviceFingerprint,
-    });
-    const authzRes = await this.fetchImpl(`${webUrl}/api/v1/auth/desktop/authorize`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        ...this.getDesktopAttestationHeaders("POST", "/api/v1/auth/desktop/authorize", authzBody),
-        ...(cookieHeader ? { Cookie: cookieHeader } : {}),
-      },
-      body: authzBody,
-    });
-    const authzPayload = parseJsonObject(await authzRes.text());
-    const redirectUrl =
-      typeof authzPayload.redirectUrl === "string" ? authzPayload.redirectUrl.trim() : "";
-    if (!authzRes.ok || !redirectUrl) {
-      const errCode = String(authzPayload.code ?? "AUTHORIZE_FAILED");
-      return {
-        status: "failed",
-        account: null,
-        error: isOpaqueRiskError(authzRes.status, errCode)
-          ? OPAQUE_SYSTEM_BUSY_MESSAGE
-          : String(authzPayload.error ?? "签发客户端授权码失败，请重试"),
-      };
-    }
-
-    try {
-      const account = await this.completeDesktopOAuth({ callbackUrl: redirectUrl });
-      return { status: "success", account, error: null };
-    } catch (err) {
-      const message =
-        err instanceof BotvisGatewayError && isOpaqueRiskError(err.status, err.code)
-          ? OPAQUE_SYSTEM_BUSY_MESSAGE
-          : err instanceof Error
-            ? err.message
-            : OPAQUE_SYSTEM_BUSY_MESSAGE;
-      return { status: "failed", account: null, error: message };
-    }
+    return await this.finalizeWechatQrLogin(pending, loginToken);
   }
 
   async connectPersonalApiKey(apiKey: string): Promise<BotvisAccountState> {
@@ -1981,9 +2120,12 @@ export class BotvisGatewayService {
       );
     }
 
-    const gatewayUrl = this.getGatewayUrl();
-    const defaultCodexBaseUrl = `${gatewayUrl}/v1/llm/v1`;
-    const defaultClaudeBaseUrl = `${gatewayUrl}/v1/llm`;
+    const gatewayUrl = this.getGatewayUrl().replace(/\/+$/, "");
+    const cleanGatewayOrigin = gatewayUrl.includes("gateway.botvis.dev")
+      ? DEFAULT_BOTVIS_GATEWAY_URL
+      : gatewayUrl.replace(/\/v1\/llm(\/v1)?$/i, "").replace(/\/v1$/i, "");
+    const defaultCodexBaseUrl = `${cleanGatewayOrigin}/v1`;
+    const defaultClaudeBaseUrl = cleanGatewayOrigin;
     const deviceName = options?.deviceName?.trim() || `Botvis (${NodeOS.hostname()})`;
 
     const parseModels = (raw: unknown): BotvisCliCredentialsModelOption[] => {
@@ -2006,9 +2148,39 @@ export class BotvisGatewayService {
       return items;
     };
 
-    // Reuse cached long-lived CLI key when available unless rotation was requested.
+    // Direct Sub2API personal key: no separate /v1/me/cli-credentials minting needed.
+    if (stored.authType === "personal_api_key") {
+      const personalKey = this.resolveInternalVaultSecret(VAULT_GATEWAY_API_KEY);
+      if (personalKey && personalKey.startsWith("sk-")) {
+        let balanceCredits = stored.wallet?.balanceCredits ?? null;
+        try {
+          const refreshed = await this.refreshWallet();
+          balanceCredits = refreshed.wallet?.balanceCredits ?? balanceCredits;
+        } catch {
+          // Best-effort balance refresh.
+        }
+        return {
+          apiKey: personalKey,
+          apiKeySource: "existing_personal_key",
+          keySessionId: stored.sessionId,
+          expiresAt: stored.expiresAt,
+          codexBaseUrl: defaultCodexBaseUrl,
+          claudeBaseUrl: defaultClaudeBaseUrl,
+          openaiBaseUrl: defaultCodexBaseUrl,
+          balanceCredits,
+          models: [],
+        };
+      }
+    }
+
+    // Reuse cached long-lived CLI / Sub2API key when available unless rotation was requested.
     if (stored.authType === "desktop_oauth" && !options?.forceRotate) {
-      const cachedCliKey = this.resolveInternalVaultSecret(VAULT_GATEWAY_CLI_KEY);
+      const cachedCliKey =
+        this.resolveInternalVaultSecret(VAULT_GATEWAY_CLI_KEY) ||
+        (() => {
+          const access = this.resolveInternalVaultSecret(VAULT_GATEWAY_ACCESS_TOKEN_KEY);
+          return access && access.startsWith("sk-") ? access : null;
+        })();
       if (cachedCliKey) {
         let balanceCredits = stored.wallet?.balanceCredits ?? null;
         try {

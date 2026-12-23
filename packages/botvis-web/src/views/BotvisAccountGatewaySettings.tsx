@@ -890,8 +890,8 @@ export function BotvisAccountGatewaySettingsPage() {
                   `连接器目录同步提示：${catalog.error}`,
                 )
               : t(
-                  `Official Connector: ${catalog?.gatewayUrl ?? account?.gatewayUrl ?? "https://gateway.botvis.dev"} · 1 CNY = ${catalog?.baseCreditsPerCny ?? 100} credits`,
-                  `官方连接器：${catalog?.gatewayUrl ?? account?.gatewayUrl ?? "https://gateway.botvis.dev"} · 1 元 = ${catalog?.baseCreditsPerCny ?? 100} 积分`,
+                  `Official Connector: ${catalog?.gatewayUrl ?? account?.gatewayUrl ?? "https://tokenapi.youidian.com"} · 1 CNY = ${catalog?.baseCreditsPerCny ?? 100} credits`,
+                  `官方连接器：${catalog?.gatewayUrl ?? account?.gatewayUrl ?? "https://tokenapi.youidian.com"} · 1 元 = ${catalog?.baseCreditsPerCny ?? 100} 积分`,
                 )}
           </div>
         </div>

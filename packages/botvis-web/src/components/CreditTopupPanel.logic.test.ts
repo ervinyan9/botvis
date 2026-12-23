@@ -21,7 +21,8 @@ describe("CreditTopupPanel billing, FEFO ledger, and checkout polling reducer", 
     expect(formatAmountMinor(50000, "CNY")).toBe("¥500");
     expect(formatAmountMinor(150, "USD")).toBe("$1.50");
 
-    expect(formatLotSourceLabel("free_trial", "zh")).toContain("30天");
+    expect(formatLotSourceLabel("free_trial", "zh")).toContain("永久有效");
+    expect(formatLotSourceLabel("free_trial", "en")).toContain("Never expires");
     expect(formatLotSourceLabel("paid", "zh")).toContain("365天");
 
     const nowMs = Date.parse("2026-12-23T00:00:00.000Z");

@@ -113,6 +113,31 @@ describe("botChatProfile", () => {
     expect(richFallback.chatIntro).toContain("dns-ops");
   });
 
+  it("produces clean localized user-centric fallback copy for the built-in default Bot", () => {
+    const defaultBot = {
+      id: "bot-default",
+      name: "Botvis",
+      description:
+        "Your self-growing personal Bot across managed projects. Edit its instructions, scope, or create more Bots anytime.",
+      instructions:
+        "You are a self-growing personal Agent independent of any single repository. Chat freely without requiring a project binding.",
+    };
+
+    const zhProfile = buildFallbackBotChatProfile(defaultBot, "zh");
+    expect(zhProfile.chatIntro).toContain("个人总控助手 Botvis");
+    expect(zhProfile.chatIntro).not.toContain("Your self-growing");
+    expect(zhProfile.chatIntro).not.toContain("重点覆盖：");
+    expect(zhProfile.starterPrompts.map((p) => p.label)).toEqual([
+      "配置专属智能体",
+      "搭建业务系统或客服助手",
+    ]);
+
+    const enProfile = buildFallbackBotChatProfile(defaultBot, "en");
+    expect(enProfile.chatIntro).toContain("personal AI assistant");
+    expect(enProfile.chatIntro).not.toContain("Core focus:");
+    expect(enProfile.starterPrompts).toHaveLength(2);
+  });
+
   it("detects responsibility changes while ignoring non-responsibility fields", () => {
     const base = {
       name: "服务器监控",
@@ -132,9 +157,9 @@ describe("botChatProfile", () => {
         tags: ["ops", "host-thread:t2"],
       }),
     ).toBe(false);
-    expect(hasBotResponsibilityPatchChanged(base, { description: "  Linux 服务器与 CDN/SSL 巡检  " })).toBe(
-      false,
-    );
+    expect(
+      hasBotResponsibilityPatchChanged(base, { description: "  Linux 服务器与 CDN/SSL 巡检  " }),
+    ).toBe(false);
     expect(
       hasBotResponsibilityPatchChanged(base, {
         instructions: "新增数据库慢查询与告警巡检",

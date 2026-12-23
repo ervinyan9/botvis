@@ -6,6 +6,7 @@ import * as Stream from "effect/Stream";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { makeThreadFind } from "./ThreadFind.ts";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
+import { mergeSubagentProgressStep } from "@t3tools/shared/subagentSteps";
 import {
   FREE_AGENT_DRIVER,
   FREE_AGENT_MODEL_LIKE,
@@ -1012,10 +1013,11 @@ function preserveCompletionDelivery(
   current: OrchestrationV2Subagent | undefined,
   next: OrchestrationV2Subagent,
 ): OrchestrationV2Subagent {
-  if (next.completionDelivery !== undefined || current?.completionDelivery === undefined) {
-    return next;
+  const withSteps = mergeSubagentProgressStep(current, next);
+  if (withSteps.completionDelivery !== undefined || current?.completionDelivery === undefined) {
+    return withSteps;
   }
-  return { ...next, completionDelivery: current.completionDelivery };
+  return { ...withSteps, completionDelivery: current.completionDelivery };
 }
 
 export function emptyProjection(

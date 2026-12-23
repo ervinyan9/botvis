@@ -88,10 +88,7 @@ export function hasBotResponsibilityChanged(
   if ((prev.customRoleLabel ?? "").trim() !== (next.customRoleLabel ?? "").trim()) return true;
   if ((prev.role ?? "").trim() !== (next.role ?? "").trim()) return true;
   if (
-    !sameStringList(
-      normalizeStringList(prev.capabilities),
-      normalizeStringList(next.capabilities),
-    )
+    !sameStringList(normalizeStringList(prev.capabilities), normalizeStringList(next.capabilities))
   ) {
     return true;
   }
@@ -296,7 +293,8 @@ function normalizeParsedStarterPrompts(raw: unknown): BotStarterPrompt[] {
             : typeof rec.content === "string"
               ? rec.content.trim()
               : "";
-      label = rawLabel || (rawPrompt.length <= 24 ? rawPrompt : `${rawPrompt.slice(0, 22).trimEnd()}…`);
+      label =
+        rawLabel || (rawPrompt.length <= 24 ? rawPrompt : `${rawPrompt.slice(0, 22).trimEnd()}…`);
       prompt = rawPrompt || rawLabel;
     }
 
@@ -362,11 +360,40 @@ export function parseBotChatProfileResponse(rawText: string): BotChatProfile | n
   return null;
 }
 
+const BUILT_IN_DEFAULT_DESC_PREFIXES = [
+  "your self-growing personal bot across managed projects",
+  "your self-growing personal bot: remembers context",
+  "flexible personal coding and project operations bot",
+] as const;
+
+const BUILT_IN_DEFAULT_INSTR_PREFIX =
+  "you are a self-growing personal agent independent of any single repository";
+
+function isBuiltInDefaultPersonalBot(
+  bot: Pick<BotProfile, "name" | "description" | "instructions"> & {
+    readonly id?: string | undefined;
+  },
+): boolean {
+  const desc = bot.description?.trim().toLowerCase() ?? "";
+  const instr = bot.instructions?.trim().toLowerCase() ?? "";
+  const isDefaultDesc =
+    desc === "" || BUILT_IN_DEFAULT_DESC_PREFIXES.some((prefix) => desc.startsWith(prefix));
+  const isDefaultInstr = instr === "" || instr.startsWith(BUILT_IN_DEFAULT_INSTR_PREFIX);
+  if (bot.id === "bot-default") {
+    return isDefaultDesc && isDefaultInstr;
+  }
+  return (
+    desc.length > 0 &&
+    BUILT_IN_DEFAULT_DESC_PREFIXES.some((prefix) => desc.startsWith(prefix)) &&
+    isDefaultInstr
+  );
+}
+
 export function buildFallbackBotChatProfile(
   bot: Pick<
     BotProfile,
     "name" | "description" | "instructions" | "customRoleLabel" | "role" | "tags" | "capabilities"
-  >,
+  > & { readonly id?: string | undefined },
   preferredLocale?: "zh" | "en",
   context?: {
     readonly managedProjects?: ReadonlyArray<Pick<ProjectInstance, "name" | "kind">>;
@@ -381,6 +408,44 @@ export function buildFallbackBotChatProfile(
     `${trimmedName} ${bot.description ?? ""} ${bot.instructions ?? ""}`,
     preferredLocale,
   );
+
+  if (isBuiltInDefaultPersonalBot(bot)) {
+    if (locale === "zh") {
+      return {
+        chatIntro:
+          "你好，我是你的个人总控助手 Botvis。直接告诉我你想做什么，无论是配置专属智能体、搭建业务系统或智能客服，还是自动处理日常工作，我都能一步步帮你落地。",
+        starterPrompts: [
+          {
+            label: "配置专属智能体",
+            prompt:
+              "我想配置一个专属智能体（Bot）。请先问我它要负责什么具体场景（例如运营、私人助理、数据分析或内容创作），然后一步步帮我创建并配好职责、记忆和常用能力。",
+          },
+          {
+            label: "搭建业务系统或客服助手",
+            prompt:
+              "我想搭建一套自己用的业务管理系统或智能客服助手。请先用几个简短的问题帮我梳理需求和核心功能，再一步步帮我搭建出来。",
+          },
+        ],
+      };
+    }
+
+    return {
+      chatIntro:
+        "Hi, I am Botvis, your personal AI assistant. Tell me what you want to get done: configure a specialist Bot, build a business system or support assistant, or automate everyday work, and I will help you step by step.",
+      starterPrompts: [
+        {
+          label: "Create a Specialist Bot",
+          prompt:
+            "I want to set up a specialist Bot. Ask what concrete role it should handle (such as ops, personal assistant, analyst, or content), then help me configure its instructions, memory, and tools step by step.",
+        },
+        {
+          label: "Build a Business System or Support Bot",
+          prompt:
+            "I want to build a business management system or customer support assistant. Ask a few short questions to clarify my workflow and core features, then help me set it up step by step.",
+        },
+      ],
+    };
+  }
   const roleLabel = bot.customRoleLabel?.trim() || "";
   const descSummary = summarizeText(bot.description, locale === "zh" ? 110 : 180);
   const instrSummary = summarizeText(bot.instructions, locale === "zh" ? 110 : 180);
@@ -406,9 +471,13 @@ export function buildFallbackBotChatProfile(
     if (descSummary) {
       parts.push(ensureSentenceEnding(descSummary, "zh"));
     } else if (roleLabel) {
-      parts.push(`我是「${trimmedName}」（${roleLabel}），专注于该领域的日常分析、排查与执行支持。`);
+      parts.push(
+        `我是「${trimmedName}」（${roleLabel}），专注于该领域的日常分析、排查与执行支持。`,
+      );
     } else {
-      parts.push(`我是「${trimmedName}」，专注于围绕你的目标提供分析建议、方案整理与具体任务执行。`);
+      parts.push(
+        `我是「${trimmedName}」，专注于围绕你的目标提供分析建议、方案整理与具体任务执行。`,
+      );
     }
 
     if (distinctInstr) {
@@ -427,7 +496,9 @@ export function buildFallbackBotChatProfile(
     if (scopeDetails.length > 0) {
       parts.push(`${scopeDetails.join("，")}。`);
     } else if (parts.length === 1) {
-      parts.push("可协助你梳理当前状态、排查潜在风险与问题，并结合上下文给出可执行的处理与优化方案。");
+      parts.push(
+        "可协助你梳理当前状态、排查潜在风险与问题，并结合上下文给出可执行的处理与优化方案。",
+      );
     }
 
     const chatIntro = parts.join("").slice(0, 320);

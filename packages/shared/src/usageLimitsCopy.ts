@@ -79,6 +79,14 @@ function localizeUnavailableLimitsMessage(
       );
     case "Antigravity CLI did not return usable quota information.":
       return resolve(msg("Antigravity CLI did not return usable quota information."));
+    case "Verify your account to continue.":
+      return resolve(msg("Verify your account to continue."));
+    case "Google requires an appeal or verification for this account before it can continue.":
+      return resolve(
+        msg("Google requires an appeal or verification for this account before it can continue."),
+      );
+    case "Google requires verification for this account before it can continue.":
+      return resolve(msg("Google requires verification for this account before it can continue."));
     default:
       return message;
   }

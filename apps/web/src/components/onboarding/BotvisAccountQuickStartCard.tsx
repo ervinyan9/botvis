@@ -200,12 +200,22 @@ export function BotvisAccountQuickStartCard({
 
       await refreshProviders({ environmentId, input: {} });
 
-      // Reuse existing host Codex CLI when present; auto-download managed Codex CLI only if missing.
+      // Reuse existing host Codex & Claude CLIs when present; auto-download missing CLIs in the background.
       if (!readiness.codex.cliInstalledOnHost) {
         void startProviderInstall({
           environmentId,
           input: { instanceId: BOTVIS_CODEX_INSTANCE_ID },
         });
+      }
+      if (!readiness.claude.cliInstalledOnHost) {
+        void fetcher(
+          `${httpBaseUrl}/api/extensions/botvis.core/providers/claude-official/install/start`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Accept: "application/json" },
+            body: JSON.stringify({}),
+          },
+        ).catch(() => {});
       }
 
       if (creds.balanceCredits !== null) {
@@ -219,9 +229,18 @@ export function BotvisAccountQuickStartCard({
         );
       }
 
-      const message = readiness.codex.cliInstalledOnHost
-        ? gt("Botvis Codex & Claude are configured with isolated sessions.")
-        : gt("Botvis account linked. Installing Codex CLI automatically in the background…");
+      const missingCodex = !readiness.codex.cliInstalledOnHost;
+      const missingClaude = !readiness.claude.cliInstalledOnHost;
+      const message =
+        !missingCodex && !missingClaude
+          ? gt("Botvis Codex & Claude are configured with isolated sessions.")
+          : missingCodex && missingClaude
+            ? gt(
+                "Botvis account linked. Installing Codex & Claude Code automatically in the background…",
+              )
+            : missingClaude
+              ? gt("Botvis account linked. Installing Claude Code automatically in the background…")
+              : gt("Botvis account linked. Installing Codex CLI automatically in the background…");
       setProvisionedNotice(message);
 
       if (!options?.silent) {

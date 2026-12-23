@@ -67,6 +67,12 @@ export interface AutoSwitchSiblingAccountMatch {
  * Distinct ACP Registry agents and custom OpenAI-compatible endpoints are not
  * interchangeable accounts of the same provider.
  */
+function isProviderVerificationRequired(
+  provider: Pick<ServerProvider, "usageLimits"> | undefined,
+): boolean {
+  return provider?.usageLimits?.unavailable?.verificationRequired === true;
+}
+
 export function isAutoSwitchableDriver(driver: ProviderDriverKind): boolean {
   return driver !== "acpRegistry" && driver !== "openaiCompatible";
 }
@@ -90,7 +96,8 @@ export function hasOtherSameDriverProviderAccounts(input: {
       !candidate.installed ||
       !isProviderAvailable(candidate) ||
       candidate.auth.status === "unauthenticated" ||
-      candidate.status === "error"
+      candidate.status === "error" ||
+      isProviderVerificationRequired(candidate)
     ) {
       return false;
     }
@@ -366,7 +373,8 @@ export function selectAutoSwitchSiblingAccount(
       !candidate.installed ||
       !isProviderAvailable(candidate) ||
       candidate.auth.status === "unauthenticated" ||
-      candidate.status === "error"
+      candidate.status === "error" ||
+      isProviderVerificationRequired(candidate)
     ) {
       continue;
     }
@@ -434,7 +442,8 @@ export function resolveNewThreadModelSelectionWithAutoSwitch(input: {
     const provider = input.providers.find((entry) => entry.instanceId === selection.instanceId);
     const window = exhaustedUsageWindow(provider, input.now, selection.model);
     const modelUnavailable = isModelUnavailableOnProvider(provider, selection.model);
-    if (provider && (window || modelUnavailable)) {
+    const verificationRequired = isProviderVerificationRequired(provider);
+    if (provider && (window || modelUnavailable || verificationRequired)) {
       const switchAccount = (target: ModelSelection) => {
         const sibling = selectAutoSwitchSiblingAccount({
           currentInstanceId: target.instanceId,
@@ -443,7 +452,7 @@ export function resolveNewThreadModelSelectionWithAutoSwitch(input: {
           now: input.now,
           settings: input.settings,
           projectId: input.projectId ?? null,
-          requireExactModel: modelUnavailable && !window,
+          requireExactModel: modelUnavailable && !window && !verificationRequired,
         });
         return (
           sibling && {

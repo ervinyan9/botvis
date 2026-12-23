@@ -1,18 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "@tanstack/react-router";
 import {
   ArchiveIcon,
   ArchiveRestoreIcon,
-  ClipboardListIcon,
+  ArrowRightIcon,
+  BotIcon,
   Columns2Icon,
+  CpuIcon,
   FileArchiveIcon,
   FileDiffIcon,
   GitBranchIcon,
+  HeadphonesIcon,
   LayoutGridIcon,
+  LogInIcon,
   MessageSquareIcon,
   RocketIcon,
   RotateCcwIcon,
   ServerIcon,
   SparklesIcon,
+  WorkflowIcon,
   XIcon,
 } from "lucide-react";
 import { botConversationThreadId } from "@botvis/contracts";
@@ -39,6 +45,7 @@ import { SessionErrorBoundary } from "~/components/SessionErrorBoundary";
 import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { subscribeDocumentReturn } from "~/lib/documentActivity";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { welcomeAgentState } from "~/onboarding/welcomePage.logic";
 import { useQuietThreadProjection } from "~/state/entities";
 import { environmentThreadShells, threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -47,18 +54,32 @@ import { useUiStateStore } from "~/uiStateStore";
 import type { BotRosterItem } from "../api.ts";
 import {
   bumpBotvisEventVersion,
+  openBotvisWelcomeOnboarding,
+  syncBotvisAccountSummary,
   useBotvisApi,
   useBotvisEnvironmentId,
   useBotvisRefreshEffect,
+  useBotvisStore,
 } from "../context/BotvisContext.tsx";
 import { isScheduleChildConversationId } from "../hubSelection.ts";
-import { BOTVIS_V02_LABELS, useBotvisLocale, useBotvisText } from "../i18n.ts";
+import {
+  BOTVIS_V02_LABELS,
+  localizeBuiltInBotDescription,
+  useBotvisLocale,
+  useBotvisText,
+} from "../i18n.ts";
+import {
+  buildDefaultBotGuidedEntries,
+  isDefaultBotUsingBuiltInCopy,
+  resolveDefaultBotWelcomeIntro,
+  type DefaultBotGuidedEntry,
+  type DefaultBotGuidedEntryId,
+} from "./defaultBotEmptyState.logic.ts";
 import { BotChatChangedFilesDrawer } from "./BotChatChangedFilesDrawer.tsx";
 import { aggregateThreadChangedFiles } from "./BotChatChangedFilesDrawer.logic.ts";
 import { isThreadStatusRunning } from "./botLiveStatus.logic.ts";
 import { BotProjectActionDialog } from "./BotProjectActionDialog.tsx";
 import { BotDeclarativeWorkbench } from "./BotDeclarativeWorkbench.tsx";
-import { BotSystemOnboardingCard } from "./BotSystemOnboardingCard.tsx";
 import { resolveBotUiSurface } from "./botvisBridge.logic.ts";
 import { EmbeddedAppView } from "./EmbeddedAppView.tsx";
 import { RunStreamResumeStrip, useRunStreamResume } from "./useRunStreamResume.tsx";
@@ -119,8 +140,11 @@ export function BotvisBotChatView({
   const t = useBotvisText();
   const locale = useBotvisLocale();
   const api = useBotvisApi();
+  const navigate = useNavigate();
   const primaryEnvId = useBotvisEnvironmentId();
   const executorCtx = useScheduleExecutorContext();
+  const { accountSummary } = useBotvisStore();
+  const accountProbeAttemptedRef = useRef(false);
 
   const [ensuredThreadByConv, setEnsuredThreadByConv] = useState<Readonly<Record<string, string>>>(
     {},
@@ -154,7 +178,6 @@ export function BotvisBotChatView({
     selectedConversation?.compactedAt && selectedConversation?.archivedAt,
   );
   const [restoringArchived, setRestoringArchived] = useState(false);
-  const [emptyOnboardingOpen, setEmptyOnboardingOpen] = useState(false);
   const [botSystems, setBotSystems] = useState<ManagedSystem[]>([]);
   const [systemsBarBusy, setSystemsBarBusy] = useState<string | null>(null);
   const [systemsBarDiff, setSystemsBarDiff] = useState<ManagedSystemRepoDiff | null>(null);
@@ -262,6 +285,71 @@ export function BotvisBotChatView({
     activeBot.tags,
   ]);
 
+  const isBuiltInDefaultBot = useMemo(() => isDefaultBotUsingBuiltInCopy(activeBot), [activeBot]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- ensures platform sign-in state is known when rendering default Bot guided entries
+  useEffect(() => {
+    if (!isBuiltInDefaultBot || accountSummary !== null || accountProbeAttemptedRef.current) {
+      return;
+    }
+    if (typeof api.getAccountState !== "function") return;
+    let cancelled = false;
+    void api
+      .getAccountState()
+      .then((acct) => {
+        if (!cancelled) {
+          accountProbeAttemptedRef.current = true;
+          syncBotvisAccountSummary(acct);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          accountProbeAttemptedRef.current = true;
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [accountSummary, api, isBuiltInDefaultBot]);
+
+  const defaultBotProviderStatus = useMemo(() => {
+    const providers = executorCtx.serverProviders;
+    if (providers.length === 0) {
+      return { hasReadyAgent: false, checking: true };
+    }
+    const realProviders = providers.filter((provider) => provider.driver !== "replay");
+    if (realProviders.length === 0) {
+      return { hasReadyAgent: true, checking: false };
+    }
+    let hasReadyAgent = false;
+    let checking = false;
+    for (const provider of realProviders) {
+      const state = welcomeAgentState(provider, executorCtx.primarySettings);
+      if (state === "ready") hasReadyAgent = true;
+      if (state === "checking") checking = true;
+    }
+    return { hasReadyAgent, checking };
+  }, [executorCtx.primarySettings, executorCtx.serverProviders]);
+
+  const defaultBotGuidedEntries = useMemo(
+    () =>
+      isBuiltInDefaultBot
+        ? buildDefaultBotGuidedEntries({
+            locale,
+            accountConnected: accountSummary === null ? null : Boolean(accountSummary.connected),
+            hasReadyAgent: defaultBotProviderStatus.hasReadyAgent,
+            providersChecking: defaultBotProviderStatus.checking,
+          })
+        : [],
+    [
+      accountSummary,
+      defaultBotProviderStatus.checking,
+      defaultBotProviderStatus.hasReadyAgent,
+      isBuiltInDefaultBot,
+      locale,
+    ],
+  );
+
   const localChatProfile = generatedChatProfileByBot[botProfileCacheKey];
   const effectiveChatIntro =
     (typeof activeBot.chatIntro === "string" && activeBot.chatIntro.trim()
@@ -286,7 +374,7 @@ export function BotvisBotChatView({
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- lazily fetches intro and starter prompts for Bots without a complete chat profile
   useEffect(() => {
-    if (hasCompleteChatProfile) return;
+    if (isBuiltInDefaultBot || hasCompleteChatProfile) return;
     if (requestedChatProfileBotsRef.current.has(botProfileCacheKey)) return;
     requestedChatProfileBotsRef.current.add(botProfileCacheKey);
     let cancelled = false;
@@ -311,7 +399,15 @@ export function BotvisBotChatView({
     return () => {
       cancelled = true;
     };
-  }, [activeBot.id, api, botProfileCacheKey, hasCompleteChatProfile, locale, onRefreshHub]);
+  }, [
+    activeBot.id,
+    api,
+    botProfileCacheKey,
+    hasCompleteChatProfile,
+    isBuiltInDefaultBot,
+    locale,
+    onRefreshHub,
+  ]);
 
   const draftId = useMemo(() => DraftId.make(`botvis:draft:${activeBot.id}`), [activeBot.id]);
   const draftThreadId = useMemo(
@@ -571,8 +667,121 @@ export function BotvisBotChatView({
 
   const activeBotCharacterState = resolveBotCharacterState(activeBot);
 
-  const customEmptyState = useMemo(
-    () => (
+  const handleDefaultBotGuidedEntryClick = useCallback(
+    (entry: DefaultBotGuidedEntry) => {
+      if (entry.action.kind === "open-login") {
+        openBotvisWelcomeOnboarding();
+        return;
+      }
+      if (entry.action.kind === "open-provider-settings") {
+        void navigate({ to: "/settings/providers" });
+        return;
+      }
+      applyStarterPrompt(entry.action.prompt);
+    },
+    [applyStarterPrompt, navigate],
+  );
+
+  const customEmptyState = useMemo(() => {
+    if (isBuiltInDefaultBot) {
+      const iconForEntry = (id: DefaultBotGuidedEntryId) => {
+        switch (id) {
+          case "sign-in-platform":
+            return LogInIcon;
+          case "connect-ai-model":
+            return CpuIcon;
+          case "configure-bot":
+            return BotIcon;
+          case "build-system":
+            return ServerIcon;
+          case "build-support-bot":
+            return HeadphonesIcon;
+          case "automate-work":
+            return WorkflowIcon;
+        }
+      };
+
+      return (
+        <div
+          className="flex min-h-full flex-1 flex-col items-center px-4 text-center"
+          data-botvis-default-bot-empty-state=""
+        >
+          <div className="flex flex-1 flex-col items-center justify-center gap-3.5 py-6">
+            <div className="botvis-workspace-emblem">
+              <BotvisBotAvatar
+                avatar={activeBot.avatar}
+                botId={activeBot.id}
+                state={activeBotCharacterState}
+                active
+                size={80}
+              />
+            </div>
+            <div className="max-w-xl space-y-2 break-words">
+              <h2 className="text-xl font-semibold tracking-tight text-foreground">
+                {activeBot.name}
+              </h2>
+              <p className="text-balance text-sm leading-relaxed text-muted-foreground">
+                {resolveDefaultBotWelcomeIntro(locale)}
+              </p>
+            </div>
+          </div>
+          <div className="mx-auto grid w-full max-w-2xl grid-cols-1 gap-2.5 pt-2 pb-4 text-left sm:grid-cols-2">
+            {defaultBotGuidedEntries.map((entry) => {
+              const Icon = iconForEntry(entry.id);
+              return (
+                <button
+                  key={entry.id}
+                  type="button"
+                  data-botvis-default-entry={entry.id}
+                  onClick={() => handleDefaultBotGuidedEntryClick(entry)}
+                  className={
+                    entry.highlight
+                      ? "group flex cursor-pointer items-start gap-3 rounded-xl border border-primary/40 bg-primary/6 p-3.5 text-left shadow-2xs transition-colors outline-none hover:border-primary/70 hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-ring"
+                      : "group flex cursor-pointer items-start gap-3 rounded-xl border border-border/80 bg-card/80 p-3.5 text-left shadow-2xs transition-colors outline-none hover:border-primary/40 hover:bg-primary/5 focus-visible:ring-2 focus-visible:ring-ring"
+                  }
+                >
+                  <span
+                    aria-hidden
+                    className={
+                      entry.highlight
+                        ? "mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-primary/30 bg-primary/10 text-primary"
+                        : "mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-background text-primary/85 transition-colors group-hover:border-primary/30 group-hover:text-primary"
+                    }
+                  >
+                    <Icon className="size-4" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center justify-between gap-2 text-[13px] font-medium text-foreground">
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span className="truncate">{entry.title}</span>
+                        {entry.badge ? (
+                          <Badge
+                            variant={entry.highlight ? "default" : "secondary"}
+                            size="sm"
+                            className="shrink-0"
+                          >
+                            {entry.badge}
+                          </Badge>
+                        ) : null}
+                      </span>
+                      <ArrowRightIcon
+                        aria-hidden
+                        className="size-3.5 shrink-0 text-muted-foreground opacity-0 transition-all group-hover:translate-x-0.5 group-hover:opacity-100"
+                      />
+                    </span>
+                    <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">
+                      {entry.description}
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      );
+    }
+
+    return (
       <div className="flex min-h-full flex-1 flex-col items-center px-4 text-center">
         <div className="flex flex-1 flex-col items-center justify-center gap-3.5 py-8">
           <div className="botvis-workspace-emblem">
@@ -590,13 +799,13 @@ export function BotvisBotChatView({
             </h2>
             <p className="text-sm leading-relaxed text-muted-foreground">
               {effectiveChatIntro ??
-                activeBot.description ??
+                localizeBuiltInBotDescription(activeBot.description, locale) ??
                 t(BOTVIS_V02_LABELS.hub.unboundHint[0], BOTVIS_V02_LABELS.hub.unboundHint[1])}
             </p>
           </div>
         </div>
         {effectiveStarterPrompts.length > 0 ? (
-          <div className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-wrap items-center justify-center gap-2 pt-2 pb-2">
+          <div className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-wrap items-center justify-center gap-2 pt-2 pb-3">
             {effectiveStarterPrompts.map((item) => (
               <button
                 key={item.label}
@@ -610,73 +819,23 @@ export function BotvisBotChatView({
             ))}
           </div>
         ) : null}
-        <div className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-col items-center gap-2 pb-3">
-          <div className="flex flex-wrap items-center justify-center gap-2">
-            <button
-              type="button"
-              onClick={() => setEmptyOnboardingOpen((prev) => !prev)}
-              data-botvis-empty-quick-entry="build-managed-system"
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-primary/35 bg-primary/6 px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-primary hover:bg-primary/12"
-            >
-              <ServerIcon className="size-3.5 text-primary" />
-              <span>{t("Build Managed System", "搭建托管业务系统")}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                applyStarterPrompt(
-                  t(
-                    "Please render an interactive form (botvis_ask_form) so I can enter or import structured data with minimal typing.",
-                    "请弹出一个交互式表单卡片（botvis_ask_form），方便我少打字完成数据录入或 CSV 导入：",
-                  ),
-                )
-              }
-              data-botvis-empty-quick-entry="interactive-form"
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-primary/40 hover:bg-primary/5"
-            >
-              <ClipboardListIcon className="size-3.5 text-primary" />
-              <span>{t("Interactive Form Entry", "交互表单录入")}</span>
-            </button>
-          </div>
-          {emptyOnboardingOpen ? (
-            <BotSystemOnboardingCard
-              onClose={() => setEmptyOnboardingOpen(false)}
-              onSelectManagedSystem={() => {
-                setEmptyOnboardingOpen(false);
-                applyStarterPrompt(
-                  t(
-                    "I choose a Botvis Managed System (Golden Stack, botvis_app_create). Please use botvis_ask_form to confirm the system name, slug, and core modules I need:",
-                    "我选择「Botvis 托管业务系统（黄金栈，botvis_app_create）」。请用交互表单（botvis_ask_form）帮我确认系统名称、英文标识和核心业务模块：",
-                  ),
-                );
-              }}
-              onSelectOneOffScript={() => {
-                setEmptyOnboardingOpen(false);
-                applyStarterPrompt(
-                  t(
-                    "I choose a one-off script / lightweight prototype (no managed hosting needed). Here is what I need:",
-                    "我选择「一次性脚本 / 轻量原型」（无需后台托管与跨 Bot MCP）。我想实现：",
-                  ),
-                );
-              }}
-            />
-          ) : null}
-        </div>
       </div>
-    ),
-    [
-      activeBot.avatar,
-      activeBot.description,
-      activeBot.id,
-      activeBot.name,
-      activeBotCharacterState,
-      applyStarterPrompt,
-      effectiveChatIntro,
-      effectiveStarterPrompts,
-      emptyOnboardingOpen,
-      t,
-    ],
-  );
+    );
+  }, [
+    activeBot.avatar,
+    activeBot.description,
+    activeBot.id,
+    activeBot.name,
+    activeBotCharacterState,
+    applyStarterPrompt,
+    defaultBotGuidedEntries,
+    effectiveChatIntro,
+    effectiveStarterPrompts,
+    handleDefaultBotGuidedEntryClick,
+    isBuiltInDefaultBot,
+    locale,
+    t,
+  ]);
 
   const botDefaultModelSelection = useMemo<ModelSelection | null>(() => {
     const instanceId = activeBot.defaultInstanceId?.trim() || undefined;

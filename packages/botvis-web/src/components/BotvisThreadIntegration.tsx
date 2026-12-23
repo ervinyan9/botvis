@@ -15,7 +15,6 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
-  ClipboardListIcon,
   FolderGit2Icon,
   NetworkIcon,
   RotateCcwIcon,
@@ -63,7 +62,7 @@ import type {
 } from "~/product/WebFeature";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
-import { useProjects, useQuietThreadProjection } from "~/state/entities";
+import { useProjects, useQuietThreadProjection, useQuietThreadShells } from "~/state/entities";
 import { createEnvironmentFetch } from "~/state/environmentFetch";
 import { readPreparedConnection } from "~/state/session";
 import { useEnvironmentQuery } from "~/state/query";
@@ -145,6 +144,11 @@ import {
 } from "./BotProjectActionDialog.tsx";
 import { filterVisibleBotTasks, resolveOpenSessionBotId } from "./BotTaskStatusBar.logic.ts";
 import { BotTaskStatusBar } from "./BotTaskStatusBar.tsx";
+import { BotvisDispatchedSessionsCard } from "./BotvisDispatchedSessionsCard.tsx";
+import {
+  buildCreatedThreadLinkedTasks,
+  expandParallelDispatchedTasks,
+} from "./BotvisDispatchedSessionsCard.logic.ts";
 import {
   clearBotRightPanelBridgeState,
   makeBotRightPanelThreadKey,
@@ -980,22 +984,55 @@ export function BotModeSidebarStatusPanel(props: {
     getSilentScheduleOccurrenceIds,
   );
 
+  const quietThreadShells = useQuietThreadShells();
+
   const mergedBotTasks = useMemo(() => {
     const map = new Map<string, ReturnType<typeof convertTasksToInboxTasks>[number]>();
+    const existingThreadIds = new Set<string>();
     for (const item of botTasks) {
       map.set(item.id, item);
+      const tid = typeof item.metadata?.threadId === "string" ? item.metadata.threadId : null;
+      if (tid) existingThreadIds.add(tid);
     }
     if (props.context) {
       for (const task of convertTasksToInboxTasks(props.context.tasks)) {
         map.set(task.id, task);
+        const tid = typeof task.metadata?.threadId === "string" ? task.metadata.threadId : null;
+        if (tid) existingThreadIds.add(tid);
       }
+    }
+    const shellsByThreadId = new Map(
+      quietThreadShells
+        .filter((shell) => shell.environmentId === props.environmentId)
+        .map((shell) => [String(shell.id), shell] as const),
+    );
+    const createdSessionTasks = buildCreatedThreadLinkedTasks({
+      sourceThreadId: String(props.threadId),
+      turnItems: threadProjection?.turnItems,
+      shellsByThreadId,
+      existingThreadIds,
+      defaultTitle: t("Parallel session", "并行子会话"),
+    });
+    for (const item of createdSessionTasks) {
+      map.set(item.id, item);
     }
     return filterVisibleBotTasks(Array.from(map.values()), {
       silentTaskIds,
       silentOccurrenceIds,
       scheduleOccurrencesById,
     });
-  }, [botTasks, props.context, scheduleOccurrencesById, silentOccurrenceIds, silentTaskIds]);
+  }, [
+    botTasks,
+    props.context,
+    props.environmentId,
+    props.threadId,
+    quietThreadShells,
+    scheduleOccurrencesById,
+    silentOccurrenceIds,
+    silentTaskIds,
+    t,
+    threadProjection?.turnItems,
+  ]);
 
   const contextBot = props.context?.bot ?? null;
   const activeBotProfile = useMemo<BotRosterItem | null>(() => {
@@ -1617,7 +1654,8 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
   );
   const [busyMemoryId, setBusyMemoryId] = useState<string | null>(null);
   const [busyQuickCommandId, setBusyQuickCommandId] = useState<string | null>(null);
-  const [systemOnboardingOpen, setSystemOnboardingOpen] = useState(false);
+  const [systemOnboardingOpenKey, setSystemOnboardingOpenKey] = useState<string | null>(null);
+  const systemOnboardingOpen = systemOnboardingOpenKey === rawThreadId;
   const projectsById = useMemo(
     () => new Map(snapshot.projects.map((project) => [project.id, project] as const)),
     [snapshot.projects],
@@ -1627,7 +1665,42 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
     [snapshot.bots],
   );
 
+  const overlayProjection =
+    useQuietThreadProjection({
+      environmentId: props.environmentId,
+      threadId: props.threadId,
+    })?.projection ?? null;
+  const overlayThreadShells = useQuietThreadShells();
+
   const summary = useMemo(() => summarizeThreadOverlayContext(context), [context]);
+
+  const overlayLinkedTasks = useMemo(() => {
+    const existingThreadIds = new Set<string>();
+    for (const task of summary.tasks) {
+      const tid = typeof task.metadata?.threadId === "string" ? task.metadata.threadId : null;
+      if (tid) existingThreadIds.add(tid);
+    }
+    const shellsByThreadId = new Map(
+      overlayThreadShells
+        .filter((shell) => shell.environmentId === props.environmentId)
+        .map((shell) => [String(shell.id), shell] as const),
+    );
+    const createdTasks = buildCreatedThreadLinkedTasks({
+      sourceThreadId: rawThreadId,
+      turnItems: overlayProjection?.turnItems,
+      shellsByThreadId,
+      existingThreadIds,
+      defaultTitle: t("Parallel session", "并行子会话"),
+    });
+    return createdTasks.length > 0 ? [...summary.tasks, ...createdTasks] : summary.tasks;
+  }, [
+    overlayProjection?.turnItems,
+    overlayThreadShells,
+    props.environmentId,
+    rawThreadId,
+    summary.tasks,
+    t,
+  ]);
 
   const handleResolveMemory = async (proposal: MemoryProposal, decision: "accept" | "reject") => {
     setBusyMemoryId(proposal.id);
@@ -1735,7 +1808,11 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
     (effectiveBotId ? botsById.get(effectiveBotId)?.name : undefined) ??
     t("Bot", "Bot");
 
-  if (!props.isBotMode && !hasProjectThreadOverlayContent(context)) {
+  if (
+    !props.isBotMode &&
+    !hasProjectThreadOverlayContent(context) &&
+    overlayLinkedTasks.length === 0
+  ) {
     return null;
   }
 
@@ -1746,48 +1823,41 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
           <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
             <button
               type="button"
-              onClick={() => setSystemOnboardingOpen((open) => !open)}
+              aria-expanded={systemOnboardingOpen}
+              onClick={() =>
+                setSystemOnboardingOpenKey((current) =>
+                  current === rawThreadId ? null : rawThreadId,
+                )
+              }
               data-botvis-quick-entry="build-managed-system"
-              className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-border/70 bg-card/70 px-2.5 py-1 font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 font-medium transition-colors ${
+                systemOnboardingOpen
+                  ? "border-primary/45 bg-primary/8 text-foreground"
+                  : "border-border/70 bg-card/70 text-muted-foreground hover:border-primary/40 hover:text-foreground"
+              }`}
             >
               <ServerIcon className="size-3 text-primary" />
               <span>{t("Build Managed System", "搭建托管业务系统")}</span>
             </button>
-            <button
-              type="button"
-              onClick={() =>
-                props.onInsertPrompt(
-                  t(
-                    "Please render an interactive form (botvis_ask_form) so I can enter or import structured data with minimal typing.",
-                    "请弹出一个交互式表单卡片（botvis_ask_form），方便我少打字完成数据录入或 CSV 导入：",
-                  ),
-                )
-              }
-              data-botvis-quick-entry="interactive-form"
-              className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-border/70 bg-card/70 px-2.5 py-1 font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
-            >
-              <ClipboardListIcon className="size-3 text-primary" />
-              <span>{t("Interactive Form Entry", "交互表单录入")}</span>
-            </button>
           </div>
           {systemOnboardingOpen ? (
             <BotSystemOnboardingCard
-              onClose={() => setSystemOnboardingOpen(false)}
+              onClose={() => setSystemOnboardingOpenKey(null)}
               onSelectManagedSystem={() => {
-                setSystemOnboardingOpen(false);
-                props.onInsertPrompt(
+                setSystemOnboardingOpenKey(null);
+                props.onSendPrompt(
                   t(
-                    "I choose a Botvis Managed System (Golden Stack, botvis_app_create). Please use botvis_ask_form to confirm the system name, slug, and core modules I need:",
-                    "我选择「Botvis 托管业务系统（黄金栈，botvis_app_create）」。请用交互表单（botvis_ask_form）帮我确认系统名称、英文标识和核心业务模块：",
+                    "I want to build a Botvis Managed System (Golden Stack, botvis_app_create). Please use an interactive form (botvis_ask_form) to ask me about the system name, core use case, and key modules.",
+                    "我想搭建一个「Botvis 托管业务系统（黄金栈，botvis_app_create）」。请用交互表单（botvis_ask_form）向我提问，帮我确认系统名称、核心业务场景和主要功能模块。",
                   ),
                 );
               }}
               onSelectOneOffScript={() => {
-                setSystemOnboardingOpen(false);
-                props.onInsertPrompt(
+                setSystemOnboardingOpenKey(null);
+                props.onSendPrompt(
                   t(
-                    "I choose a one-off script / lightweight prototype (no managed hosting needed). Here is what I need:",
-                    "我选择「一次性脚本 / 轻量原型」（无需后台托管与跨 Bot MCP）。我想实现：",
+                    "I want to build a one-off script / lightweight prototype (no managed hosting or cross-Bot MCP needed). Please use an interactive form (botvis_ask_form) to ask me about my goal, inputs/outputs, and how I want to run it.",
+                    "我想做一个「一次性脚本 / 轻量原型」（无需后台托管与跨 Bot MCP）。请用交互表单（botvis_ask_form）向我提问，帮我明确目标、输入输出和运行方式。",
                   ),
                 );
               }}
@@ -1802,14 +1872,15 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
           data-botvis-project-thread-strip=""
         >
           <div className="flex flex-wrap items-center gap-1.5">
-            {summary.tasks.length > 0 ? (
+            {overlayLinkedTasks.length > 0 ? (
               <span className="shrink-0 text-[11px] font-medium text-muted-foreground">
-                {summary.tasks.every((task) => isPendingInboxProposal(task))
+                {overlayLinkedTasks.every((task) => isPendingInboxProposal(task))
                   ? t("Inbox proposals", "本会话提交的待决策")
                   : t("Spawned tasks", "本会话关联任务")}
               </span>
             ) : null}
-            {summary.tasks.map((task) => {
+            {overlayLinkedTasks.map((task) => {
+              const isSyntheticSession = task.id.startsWith("session:");
               const targetDisplay = resolveTaskTargetDisplay({
                 task,
                 botsById,
@@ -1835,14 +1906,16 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
                         : targetDisplay.targetLabel}
                     </span>
                   ) : null}
-                  <button
-                    type="button"
-                    onClick={() => openBotvisTaskDrawer(task.id)}
-                    className="text-[11px] text-primary hover:underline"
-                  >
-                    {t("Details", "详情")}
-                  </button>
-                  {canRetryTask(task) ? (
+                  {!isSyntheticSession ? (
+                    <button
+                      type="button"
+                      onClick={() => openBotvisTaskDrawer(task.id)}
+                      className="text-[11px] text-primary hover:underline"
+                    >
+                      {t("Details", "详情")}
+                    </button>
+                  ) : null}
+                  {!isSyntheticSession && canRetryTask(task) ? (
                     <button
                       type="button"
                       disabled={retryingTaskId === task.id}
@@ -2056,6 +2129,18 @@ function ThreadMessageFooterView(
     [botsById, context.tasks, enrichment, projectsById],
   );
 
+  const canOperateThread = useEnvironmentScope(props.environmentId, AuthOrchestrationOperateScope);
+
+  const parallelDispatchedGroup = useMemo(
+    () =>
+      expandParallelDispatchedTasks({
+        linkedTasks,
+        botsById,
+        projectsById,
+      }),
+    [botsById, linkedTasks, projectsById],
+  );
+
   if (!hasDetails && !linkedTasks.length) return null;
 
   const effectiveBotName = context?.bot?.name ?? t("Bot", "Bot");
@@ -2069,6 +2154,143 @@ function ThreadMessageFooterView(
     } finally {
       setRetryingTaskId((current) => (current === taskId ? null : current));
     }
+  };
+
+  const openLinkedTaskConversation = (task: (typeof linkedTasks)[number]["task"]) => {
+    const currentOrigin: SessionNavEntry =
+      props.isBotMode && context?.bot?.id
+        ? {
+            kind: "bot",
+            botId: context.bot.id,
+            conversationId: context.conversationId ?? null,
+            title: threadTitle || effectiveBotName,
+            ownerKind: "bot",
+            ownerLabel: effectiveBotName,
+          }
+        : {
+            kind: "thread",
+            environmentId: props.environmentId,
+            threadId: rawThreadId,
+            title: threadTitle || context?.project?.name || rawThreadId,
+            ownerKind: rawThreadId.startsWith("botvis:conv:") ? "bot" : "project",
+            ownerLabel: rawThreadId.startsWith("botvis:conv:")
+              ? effectiveBotName
+              : context?.project?.name || t("Project", "项目"),
+          };
+    const navTarget = resolveTaskNavigationTarget(task, {
+      isBotMode: Boolean(props.isBotMode),
+      botId: context?.bot?.id ?? null,
+      conversationId: context?.conversationId ?? null,
+      threadId: rawThreadId,
+    });
+    if (navTarget.kind === "bot") {
+      pushSessionNavOrigin(
+        currentOrigin,
+        makeBotSessionNavKey(navTarget.botId, navTarget.conversationId),
+      );
+      selectBotvisBot(navTarget.botId);
+      setBotvisDraftConversation(navTarget.botId, false);
+      if (navTarget.conversationId) {
+        selectBotvisConversation(navTarget.botId, navTarget.conversationId);
+      }
+      setBotvisWorkspaceMode("bot");
+      void navigate({ to: "/$", params: { _splat: "botvis" } });
+      return;
+    }
+    if (navTarget.kind === "thread") {
+      pushSessionNavOrigin(
+        currentOrigin,
+        makeThreadSessionNavKey(props.environmentId, navTarget.threadId),
+      );
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: {
+          environmentId: props.environmentId,
+          threadId: ThreadId.make(navTarget.threadId),
+        },
+      });
+      return;
+    }
+    openBotvisTaskDrawer(navTarget.taskId);
+  };
+
+  const renderLinkedTasksSection = () => {
+    if (linkedTasks.length === 0) return null;
+    if (parallelDispatchedGroup) {
+      return (
+        <div data-botvis-linked-tasks="">
+          <BotvisDispatchedSessionsCard
+            environmentId={props.environmentId}
+            parentThreadId={props.threadId}
+            group={parallelDispatchedGroup}
+            canOperateThread={canOperateThread}
+            retryingTaskId={retryingTaskId}
+            onOpenTaskConversation={openLinkedTaskConversation}
+            onRetryTask={(taskId) => void handleRetryTask(taskId)}
+          />
+        </div>
+      );
+    }
+    return (
+      <div className="space-y-1.5" data-botvis-linked-tasks="">
+        {linkedTasks.map(({ task, childTasks, targetKind, targetLabel }) => (
+          <div
+            key={task.id}
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card/80 px-3 py-2 text-xs"
+          >
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <TaskStatusBadge status={task.status} task={task} />
+                <button
+                  type="button"
+                  onClick={() => openLinkedTaskConversation(task)}
+                  className="truncate text-left font-medium text-foreground hover:text-primary hover:underline"
+                >
+                  {task.title}
+                </button>
+                <Badge variant="secondary" size="sm">
+                  {targetKind === "bot" ? (
+                    <BotIcon className="size-3" />
+                  ) : (
+                    <FolderGit2Icon className="size-3" />
+                  )}
+                  <span>{targetLabel}</span>
+                </Badge>
+                {childTasks.length > 0 ? (
+                  <Badge variant="outline" size="sm">
+                    {t(`${childTasks.length} subtasks`, `${childTasks.length} 个子任务`)}
+                  </Badge>
+                ) : null}
+              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              {canRetryTask(task) ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={retryingTaskId === task.id}
+                  onClick={() => void handleRetryTask(task.id)}
+                >
+                  <RotateCcwIcon className="size-3" />
+                  {retryingTaskId === task.id ? t("Retrying...", "重试中...") : t("Retry", "重试")}
+                </Button>
+              ) : null}
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={() => openLinkedTaskConversation(task)}
+              >
+                <SendIcon className="size-3" />
+                {t("View Details", "查看详情")}
+              </Button>
+            </div>
+          </div>
+        ))}
+      </div>
+    );
   };
 
   const handleResolveProjectAction = async (
@@ -2192,122 +2414,7 @@ function ThreadMessageFooterView(
         </div>
       ) : null}
 
-      {linkedTasks.length > 0 ? (
-        <div className="space-y-1.5" data-botvis-linked-tasks="">
-          {linkedTasks.map(({ task, childTasks, targetKind, targetLabel }) => {
-            const openTaskConversation = () => {
-              const currentOrigin: SessionNavEntry =
-                props.isBotMode && context?.bot?.id
-                  ? {
-                      kind: "bot",
-                      botId: context.bot.id,
-                      conversationId: context.conversationId ?? null,
-                      title: threadTitle || effectiveBotName,
-                      ownerKind: "bot",
-                      ownerLabel: effectiveBotName,
-                    }
-                  : {
-                      kind: "thread",
-                      environmentId: props.environmentId,
-                      threadId: rawThreadId,
-                      title: threadTitle || context?.project?.name || rawThreadId,
-                      ownerKind: rawThreadId.startsWith("botvis:conv:") ? "bot" : "project",
-                      ownerLabel: rawThreadId.startsWith("botvis:conv:")
-                        ? effectiveBotName
-                        : context?.project?.name || t("Project", "项目"),
-                    };
-              const navTarget = resolveTaskNavigationTarget(task, {
-                isBotMode: Boolean(props.isBotMode),
-                botId: context?.bot?.id ?? null,
-                conversationId: context?.conversationId ?? null,
-                threadId: rawThreadId,
-              });
-              if (navTarget.kind === "bot") {
-                pushSessionNavOrigin(
-                  currentOrigin,
-                  makeBotSessionNavKey(navTarget.botId, navTarget.conversationId),
-                );
-                selectBotvisBot(navTarget.botId);
-                setBotvisDraftConversation(navTarget.botId, false);
-                if (navTarget.conversationId) {
-                  selectBotvisConversation(navTarget.botId, navTarget.conversationId);
-                }
-                setBotvisWorkspaceMode("bot");
-                void navigate({ to: "/$", params: { _splat: "botvis" } });
-                return;
-              }
-              if (navTarget.kind === "thread") {
-                pushSessionNavOrigin(
-                  currentOrigin,
-                  makeThreadSessionNavKey(props.environmentId, navTarget.threadId),
-                );
-                void navigate({
-                  to: "/$environmentId/$threadId",
-                  params: {
-                    environmentId: props.environmentId,
-                    threadId: ThreadId.make(navTarget.threadId),
-                  },
-                });
-                return;
-              }
-              openBotvisTaskDrawer(navTarget.taskId);
-            };
-            return (
-              <div
-                key={task.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card/80 px-3 py-2 text-xs"
-              >
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <TaskStatusBadge status={task.status} task={task} />
-                    <button
-                      type="button"
-                      onClick={openTaskConversation}
-                      className="truncate text-left font-medium text-foreground hover:text-primary hover:underline"
-                    >
-                      {task.title}
-                    </button>
-                    <Badge variant="secondary" size="sm">
-                      {targetKind === "bot" ? (
-                        <BotIcon className="size-3" />
-                      ) : (
-                        <FolderGit2Icon className="size-3" />
-                      )}
-                      <span>{targetLabel}</span>
-                    </Badge>
-                    {childTasks.length > 0 ? (
-                      <Badge variant="outline" size="sm">
-                        {t(`${childTasks.length} subtasks`, `${childTasks.length} 个子任务`)}
-                      </Badge>
-                    ) : null}
-                  </div>
-                </div>
-
-                <div className="flex shrink-0 items-center gap-1.5">
-                  {canRetryTask(task) ? (
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      disabled={retryingTaskId === task.id}
-                      onClick={() => void handleRetryTask(task.id)}
-                    >
-                      <RotateCcwIcon className="size-3" />
-                      {retryingTaskId === task.id
-                        ? t("Retrying...", "重试中...")
-                        : t("Retry", "重试")}
-                    </Button>
-                  ) : null}
-                  <Button type="button" size="xs" variant="outline" onClick={openTaskConversation}>
-                    <SendIcon className="size-3" />
-                    {t("View Details", "查看详情")}
-                  </Button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      ) : null}
+      {renderLinkedTasksSection()}
 
       {choiceCard ? (
         <BotChoiceCardView card={choiceCard} onSubmit={(reply) => props.onSendPrompt(reply)} />

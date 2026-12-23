@@ -16,6 +16,11 @@ import {
   antigravityManagedPath,
   antigravityProfileRoot,
 } from "./AntigravityProfilePaths.ts";
+import {
+  parseAntigravityVerificationRequired,
+  readAntigravityLogVerification,
+  type AntigravityVerificationRequired,
+} from "../antigravityVerification.ts";
 
 // CORTEX_STEP_TYPE_ERROR_MESSAGE in the native trajectory.
 const ERROR_STEP_TYPE = 17;
@@ -142,6 +147,7 @@ function turnFailure(
   stopReason: EffectAcpSchema.StopReason,
   step: LastStep | undefined,
   now: DateTime.Utc,
+  logVerification?: AntigravityVerificationRequired,
 ):
   | {
       readonly failure: OrchestrationV2ProviderFailure;
@@ -166,6 +172,23 @@ function turnFailure(
         code: apiError?.status ?? "QUOTA_EXHAUSTED",
         retryable: true,
         resetAt: resetAtFrom(text, now) ?? null,
+      }),
+    );
+  }
+  const verification = parseAntigravityVerificationRequired({
+    bytes: step?.type === ERROR_STEP_TYPE ? (step.payload ?? undefined) : undefined,
+    text,
+  });
+  if (verification !== undefined) {
+    const resolved = verification.url ? verification : (logVerification ?? verification);
+    return reusable(
+      makeProviderFailure({
+        class: "permission_error",
+        message: resolved.message,
+        code: "VALIDATION_REQUIRED",
+        retryable: true,
+        ...(resolved.url ? { actionUrl: resolved.url } : {}),
+        ...(resolved.actionLabel ? { actionLabel: resolved.actionLabel } : {}),
       }),
     );
   }
@@ -249,9 +272,16 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
           () => true,
           () => false,
         );
-        return present ? undefined : { conversationsRoot, identity: undefined, startIndex: -1 };
+        return present
+          ? undefined
+          : { profileRoot: root, conversationsRoot, identity: undefined, startIndex: -1 };
       }
-      return { conversationsRoot, identity: database.info, startIndex: undefined };
+      return {
+        profileRoot: root,
+        conversationsRoot,
+        identity: database.info,
+        startIndex: undefined,
+      };
     },
     catch: sessionLogError,
   }).pipe(Effect.orElseSucceed(() => undefined));
@@ -289,6 +319,14 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
           Effect.orElseSucceed(() => undefined),
         )
       : undefined;
-    return turnFailure(result.stopReason, step, yield* DateTime.now);
+    const inlineVerification =
+      step?.type === ERROR_STEP_TYPE
+        ? parseAntigravityVerificationRequired({ bytes: step.payload ?? undefined })
+        : undefined;
+    const logVerification =
+      inlineVerification !== undefined && inlineVerification.url === undefined
+        ? yield* Effect.promise(() => readAntigravityLogVerification(before.profileRoot))
+        : undefined;
+    return turnFailure(result.stopReason, step, yield* DateTime.now, logVerification);
   });
 });

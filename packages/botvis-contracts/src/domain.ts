@@ -2157,6 +2157,7 @@ export interface BotvisOnboardingState {
   trialBonusCredits: number;
   trialBonusValidityDays: number;
   codexAutoSetupDone: boolean;
+  claudeAutoSetupDone?: boolean | undefined;
 }
 
 export type BotvisOfficialCodexInstallPhase =
@@ -2190,6 +2191,33 @@ export interface BotvisOfficialCodexSetupResult {
   ok: boolean;
   action: "configured" | "installing" | "already_configured" | "auth_required";
   status: BotvisOfficialCodexStatus;
+  persistedToServerSettings: boolean;
+  message: string;
+}
+
+export type BotvisOfficialClaudeInstallPhase = BotvisOfficialCodexInstallPhase;
+
+export interface BotvisOfficialClaudeStatus {
+  claudeCliInstalled: boolean;
+  claudeCliSource: "local" | "managed" | null;
+  claudeCliVersion: string | null;
+  claudeCliPath: string | null;
+  installPhase: BotvisOfficialClaudeInstallPhase;
+  installDownloadedBytes: number;
+  installTotalBytes: number | null;
+  installMessage: string | null;
+  installOperationId: string | null;
+  cliMirrorBaseUrl: string | null;
+  officialInstanceId: string;
+  officialInstanceConfigured: boolean;
+  officialGatewayUrl: string;
+  localClaudeProtected: boolean;
+}
+
+export interface BotvisOfficialClaudeSetupResult {
+  ok: boolean;
+  action: "configured" | "installing" | "already_configured" | "auth_required";
+  status: BotvisOfficialClaudeStatus;
   persistedToServerSettings: boolean;
   message: string;
 }
@@ -2242,6 +2270,7 @@ export interface BotvisWechatQrStartResponse {
   qrIframeUrl: string;
   expiresAt: string;
   colorScheme: "light" | "dark";
+  allowedOrigins?: string[] | undefined;
 }
 
 export interface BotvisWechatQrPollResponse {

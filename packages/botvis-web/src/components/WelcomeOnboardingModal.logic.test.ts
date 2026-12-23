@@ -2,7 +2,9 @@ import { describe, expect, it } from "vite-plus/test";
 import type { BotvisAccountState, BotvisOnboardingState } from "@botvis/contracts";
 import {
   computeCodexInstallProgressPercent,
+  extractWechatQrAllowedOrigins,
   formatByteProgress,
+  parseWechatQrPostMessage,
   resolveOnboardingStep,
   resolveZeroSdkLoginMethods,
   shouldAutoOpenWelcomeOnboarding,
@@ -111,5 +113,60 @@ describe("WelcomeOnboardingModal non-blocking state machine", () => {
     expect(computeCodexInstallProgressPercent(50 * 1024 * 1024, 200 * 1024 * 1024)).toBe(25);
     expect(computeCodexInstallProgressPercent(100, null)).toBeNull();
     expect(formatByteProgress(52.4 * 1024 * 1024, 165.9 * 1024 * 1024)).toBe("52.4 MB / 165.9 MB");
+  });
+
+  it("extracts trusted WeChat QR postMessage origins and parses LOGIN_SUCCESS / LOGIN_ERROR safely", () => {
+    const allowedOrigins = extractWechatQrAllowedOrigins({
+      qrIframeUrl:
+        "https://open.weixin.qq.com/connect/qrconnect?appid=wx1&redirect_uri=https%3A%2F%2Fpassport.yinziai.com%2Fcallback&state=abc",
+      allowedOrigins: ["https://pay.imgto.link"],
+    });
+    expect([...allowedOrigins]).toEqual(
+      expect.arrayContaining(["https://pay.imgto.link", "https://passport.yinziai.com"]),
+    );
+
+    // Rejects untrusted origin
+    expect(
+      parseWechatQrPostMessage(
+        {
+          origin: "https://evil.example.com",
+          data: { type: "LOGIN_SUCCESS", attemptId: "att_1", loginToken: "tok_x" },
+        },
+        { allowedOrigins, attemptId: "att_1" },
+      ),
+    ).toBeNull();
+
+    // Rejects mismatched attemptId
+    expect(
+      parseWechatQrPostMessage(
+        {
+          origin: "https://passport.yinziai.com",
+          data: { type: "LOGIN_SUCCESS", attemptId: "att_other", loginToken: "tok_x" },
+        },
+        { allowedOrigins, attemptId: "att_1" },
+      ),
+    ).toBeNull();
+
+    // Accepts valid LOGIN_SUCCESS from redirect_uri origin
+    expect(
+      parseWechatQrPostMessage(
+        {
+          origin: "https://passport.yinziai.com",
+          data: { type: "LOGIN_SUCCESS", attemptId: "att_1", loginToken: "tok_ok" },
+        },
+        { allowedOrigins, attemptId: "att_1" },
+      ),
+    ).toEqual({ kind: "success", loginToken: "tok_ok" });
+
+    // Accepts LOGIN_ERROR
+    expect(
+      parseWechatQrPostMessage(
+        {
+          origin: "https://pay.imgto.link",
+          data: { type: "LOGIN_ERROR", message: "用户取消授权" },
+        },
+        { allowedOrigins, attemptId: "att_1" },
+      ),
+    ).toEqual({ kind: "error", message: "用户取消授权" });
   });
 });

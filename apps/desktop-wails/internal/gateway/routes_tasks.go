@@ -283,7 +283,33 @@ func (s *Server) handleEnsureBotChatProfile(w http.ResponseWriter, r *http.Reque
 
 	intro := buildFallbackBotChatIntro(bot, name, managedProjectNames, isZh)
 	var prompts []domain.BotStarterPrompt
-	if isZh {
+	if isBuiltInDefaultPersonalBot(bot) {
+		if isZh {
+			intro = "你好，我是你的个人总控助手 Botvis。直接告诉我你想做什么，无论是配置专属智能体、搭建业务系统或智能客服，还是自动处理日常工作，我都能一步步帮你落地。"
+			prompts = []domain.BotStarterPrompt{
+				{
+					Label:  "配置专属智能体",
+					Prompt: "我想配置一个专属智能体（Bot）。请先问我它要负责什么具体场景（例如运营、私人助理、数据分析或内容创作），然后一步步帮我创建并配好职责、记忆和常用能力。",
+				},
+				{
+					Label:  "搭建业务系统或客服助手",
+					Prompt: "我想搭建一套自己用的业务管理系统或智能客服助手。请先用几个简短的问题帮我梳理需求和核心功能，再一步步帮我搭建出来。",
+				},
+			}
+		} else {
+			intro = "Hi, I am Botvis, your personal AI assistant. Tell me what you want to get done: configure a specialist Bot, build a business system or support assistant, or automate everyday work, and I will help you step by step."
+			prompts = []domain.BotStarterPrompt{
+				{
+					Label:  "Create a Specialist Bot",
+					Prompt: "I want to set up a specialist Bot. Ask what concrete role it should handle (such as ops, personal assistant, analyst, or content), then help me configure its instructions, memory, and tools step by step.",
+				},
+				{
+					Label:  "Build a Business System or Support Bot",
+					Prompt: "I want to build a business management system or customer support assistant. Ask a few short questions to clarify my workflow and core features, then help me set it up step by step.",
+				},
+			}
+		}
+	} else if isZh {
 		prompts = []domain.BotStarterPrompt{
 			{
 				Label:  "梳理「" + name + "」当前重点事项",
@@ -316,6 +342,23 @@ func (s *Server) handleEnsureBotChatProfile(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"bot": updated, "generated": true})
+}
+
+func isBuiltInDefaultPersonalBot(bot *domain.BotProfile) bool {
+	if bot == nil {
+		return false
+	}
+	desc := strings.ToLower(strings.TrimSpace(bot.Description))
+	instr := strings.ToLower(strings.TrimSpace(bot.Instructions))
+	hasDefaultDescPrefix := strings.HasPrefix(desc, "your self-growing personal bot across managed projects") ||
+		strings.HasPrefix(desc, "your self-growing personal bot: remembers context") ||
+		strings.HasPrefix(desc, "flexible personal coding and project operations bot")
+	isDefaultDesc := desc == "" || hasDefaultDescPrefix
+	isDefaultInstr := instr == "" || strings.HasPrefix(instr, "you are a self-growing personal agent independent of any single repository")
+	if bot.ID == "bot-default" {
+		return isDefaultDesc && isDefaultInstr
+	}
+	return hasDefaultDescPrefix && isDefaultInstr
 }
 
 func buildFallbackBotChatIntro(bot *domain.BotProfile, name string, projectNames []string, isZh bool) string {

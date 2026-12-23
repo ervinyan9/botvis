@@ -19,6 +19,7 @@ import * as Schema from "effect/Schema";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { antigravityAuthDirectory } from "./acp/AntigravityProfilePaths.ts";
+import { parseAntigravityVerificationRequired } from "./antigravityVerification.ts";
 
 /**
  * Antigravity usage MUST be queried exclusively through the official `agy usage --json` CLI.
@@ -422,7 +423,18 @@ export const makeAntigravityCliUsageProbe = Effect.fn("makeAntigravityCliUsagePr
           );
 
           const combined = `${stdout.text}\n${stderr.text}`;
+          const verification = parseAntigravityVerificationRequired({ text: combined });
           if (Number(exitCode) !== 0) {
+            if (verification) {
+              return makeUnavailableUsageLimits({
+                checkedAt,
+                reason: "probeFailed",
+                message: verification.message,
+                verificationRequired: true,
+                ...(verification.url ? { actionUrl: verification.url } : {}),
+                ...(verification.actionLabel ? { actionLabel: verification.actionLabel } : {}),
+              });
+            }
             if (isSignInRequiredOutput(combined)) {
               return makeUnavailableUsageLimits({
                 checkedAt,
@@ -440,6 +452,16 @@ export const makeAntigravityCliUsageProbe = Effect.fn("makeAntigravityCliUsagePr
 
           const windows = parseAntigravityCliUsageOutput(stdout.text, requestedAt);
           if (!windows || windows.length === 0) {
+            if (verification) {
+              return makeUnavailableUsageLimits({
+                checkedAt,
+                reason: "probeFailed",
+                message: verification.message,
+                verificationRequired: true,
+                ...(verification.url ? { actionUrl: verification.url } : {}),
+                ...(verification.actionLabel ? { actionLabel: verification.actionLabel } : {}),
+              });
+            }
             return makeUnavailableUsageLimits({
               checkedAt,
               reason: "probeFailed",

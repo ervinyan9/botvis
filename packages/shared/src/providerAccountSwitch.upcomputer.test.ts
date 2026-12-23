@@ -724,4 +724,69 @@ describe("summarizeProviderAccountQuotaWindows", () => {
       }),
     ).toBe(false);
   });
+
+  it("skips accounts marked verificationRequired and auto-switches away from them on new threads", () => {
+    const driver = ProviderDriverKind.make("antigravity");
+    const models = [
+      {
+        slug: "gemini-4-neon",
+        name: "Gemini Neon",
+        isCustom: false,
+        isDefault: true,
+        capabilities: {},
+      },
+    ];
+    const gated = makeProvider({
+      instanceId: "antigravity_gated",
+      driver,
+      models,
+      usageLimits: {
+        checkedAt: "2026-12-04T11:55:00.000Z",
+        windows: [],
+        unavailable: {
+          reason: "probeFailed",
+          message: "Verify your account to continue.",
+          verificationRequired: true,
+          actionUrl: "https://accounts.google.com/signin/continue?sarp=1",
+          actionLabel: "Verify account",
+        },
+      },
+    });
+    const healthy = makeProvider({
+      instanceId: "antigravity_healthy",
+      driver,
+      models,
+    });
+    const primary = makeProvider({
+      instanceId: "antigravity_primary",
+      driver,
+      models,
+    });
+
+    expect(
+      selectAutoSwitchSiblingAccount({
+        currentInstanceId: primary.instanceId,
+        model: "gemini-4-neon",
+        providers: [primary, gated, healthy],
+        now: NOW,
+      })?.instanceId,
+    ).toBe(healthy.instanceId);
+
+    expect(
+      resolveNewThreadModelSelectionWithAutoSwitch({
+        defaultSelection: { instanceId: gated.instanceId, model: "gemini-4-neon" },
+        fallbackSelection: null,
+        providers: [gated, healthy],
+        now: NOW,
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          autoSwitchProviderAccounts: true,
+          providerInstances: {
+            [gated.instanceId]: { driver, enabled: true },
+            [healthy.instanceId]: { driver, enabled: true },
+          },
+        },
+      }).selection,
+    ).toEqual({ instanceId: healthy.instanceId, model: "gemini-4-neon" });
+  });
 });

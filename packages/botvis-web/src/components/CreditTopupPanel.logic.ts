@@ -40,7 +40,7 @@ export function formatAmountMinor(amountMinor: number, currency: BillingCurrency
 export function formatLotSourceLabel(sourceType: string, locale: BotvisLocale): string {
   const normalized = sourceType.trim().toLowerCase();
   if (normalized === "free_trial" || normalized === "trial" || normalized === "signup_bonus") {
-    return locale === "zh" ? "新用户免费体验（30天）" : "Free Trial (30d)";
+    return locale === "zh" ? "新用户免费体验（永久有效）" : "Free Trial (Never expires)";
   }
   if (normalized === "bonus" || normalized === "promo" || normalized === "referral") {
     return locale === "zh" ? "活动赠送积分" : "Bonus Credits";
