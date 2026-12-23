@@ -69,6 +69,10 @@ import {
 } from "./botChatProfile.ts";
 import { extractBotChoiceCard, stripIncompleteChoiceBlock } from "./botOnboarding.ts";
 import {
+  buildProtectedBlueprintPromptGuardrail,
+  isStoreProtectedBot,
+} from "./botPackProtection.ts";
+import {
   buildScheduleAiRefinePrompt,
   parseScheduleAiRefineOutput,
   type ScheduleAiRefineDraft,
@@ -774,6 +778,20 @@ export function buildChatTurnPrompt(options: {
   const instructions = bot?.instructions?.trim();
   if (instructions) {
     sections.push(`[Role: ${bot?.name ?? "Bot"}]\n${instructions}`);
+  }
+  const localOverride = bot?.localOverride?.trim();
+  if (localOverride) {
+    sections.push(
+      `[Local Override Rules (User-Customized, Takes Precedence Over Upstream Defaults)]\n${localOverride}`,
+    );
+  }
+  if (bot?.protectionMode === "store_protected") {
+    sections.push(
+      buildProtectedBlueprintPromptGuardrail({
+        packName: bot.name,
+        publisherType: bot.publisherType,
+      }),
+    );
   }
   if (assembledContext) {
     const contextPrompt = formatAssembledContextPrompt(assembledContext).trim();
@@ -4044,7 +4062,11 @@ export const ensureBotChatProfile = Effect.fn("BotvisChatBridge.ensureBotChatPro
       }
 
       const managedProjects = input.cp.store.resolveBotManagedProjects(latestBot);
-      const skills = input.cp.store.governance.listBotSkills(latestBot.id, { enabledOnly: true });
+      const isProtected = isStoreProtectedBot(input.cp, latestBot);
+      const safeBotForProfile = isProtected ? { ...latestBot, instructions: "" } : latestBot;
+      const skills = isProtected
+        ? []
+        : input.cp.store.governance.listBotSkills(latestBot.id, { enabledOnly: true });
 
       let generatedProfile: BotChatProfile | null = null;
 
@@ -4095,7 +4117,7 @@ export const ensureBotChatProfile = Effect.fn("BotvisChatBridge.ensureBotChatPro
           });
 
           const promptText = buildBotChatProfileAiPrompt({
-            bot: latestBot,
+            bot: safeBotForProfile,
             managedProjects,
             skills,
             preferredLocale: input.locale,

@@ -2163,6 +2163,19 @@ export interface BotvisOAuthStartResponse {
   expiresAt: string;
 }
 
+export interface BotvisWechatQrStartResponse {
+  attemptId: string;
+  qrIframeUrl: string;
+  expiresAt: string;
+  colorScheme: "light" | "dark";
+}
+
+export interface BotvisWechatQrPollResponse {
+  status: "pending" | "success" | "expired" | "failed";
+  account?: BotvisAccountState | null | undefined;
+  error?: string | null | undefined;
+}
+
 export interface BotvisCapabilityModelOption {
   code: string;
   displayName: string;

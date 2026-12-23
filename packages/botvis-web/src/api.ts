@@ -70,6 +70,8 @@ import type {
   BotvisOfficialCodexSetupResult,
   BotvisOfficialCodexStatus,
   BotvisOnboardingState,
+  BotvisWechatQrPollResponse,
+  BotvisWechatQrStartResponse,
   GetTokenConfigureInput,
   GetTokenConfigureResult,
   GetTokenIntegrationStatus,
@@ -4192,6 +4194,22 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         { method: "POST", body: input },
       );
       return raw.account;
+    },
+
+    async startWechatQrLogin(input?: {
+      readonly locale?: string | undefined;
+      readonly colorScheme?: "light" | "dark" | undefined;
+    }): Promise<BotvisWechatQrStartResponse> {
+      return request<BotvisWechatQrStartResponse>(BOTVIS_HTTP_ROUTES.accountWechatQrStart, {
+        method: "POST",
+        body: input ?? {},
+      });
+    },
+
+    async pollWechatQrLogin(attemptId: string): Promise<BotvisWechatQrPollResponse> {
+      return request<BotvisWechatQrPollResponse>(
+        fillRoute(BOTVIS_HTTP_ROUTES.accountWechatQrPoll, { attemptId }),
+      );
     },
 
     async connectAccountApiKey(apiKey: string): Promise<BotvisAccountState> {

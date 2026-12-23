@@ -207,6 +207,8 @@ export const BOTVIS_HTTP_ROUTES = {
   accountOnboarding: `${BOTVIS_HTTP_BASE_PATH}/account/onboarding`,
   accountOAuthStart: `${BOTVIS_HTTP_BASE_PATH}/account/oauth/start`,
   accountOAuthComplete: `${BOTVIS_HTTP_BASE_PATH}/account/oauth/complete`,
+  accountWechatQrStart: `${BOTVIS_HTTP_BASE_PATH}/account/wechat-qr/start`,
+  accountWechatQrPoll: `${BOTVIS_HTTP_BASE_PATH}/account/wechat-qr/poll/:attemptId`,
   accountApiKeyConnect: `${BOTVIS_HTTP_BASE_PATH}/account/api-key`,
   accountWalletRefresh: `${BOTVIS_HTTP_BASE_PATH}/account/wallet/refresh`,
   accountLogout: `${BOTVIS_HTTP_BASE_PATH}/account/logout`,

@@ -892,4 +892,145 @@ describe("Botvis Non-Blocking Onboarding, In-App Billing Proxy & FEFO Wallet Syn
       cp.close();
     }
   });
+
+  it("supports inline WeChat QR start and poll -> auto desktop OAuth login with 500 trial credits", async () => {
+    let pollStep = 0;
+    const mockFetch = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+
+      if (url === "https://botvis.dev/api/v1/auth/config") {
+        return new Response(
+          JSON.stringify({
+            enabled: true,
+            appId: "app_botvis_prod",
+            loginUrl: "https://login.youidian.com",
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url === "https://login.youidian.com/api/v1/login/attempts") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          appId: string;
+          channel: string;
+        };
+        expect(body.appId).toBe("app_botvis_prod");
+        expect(body.channel).toBe("WECHAT_OPEN_SCAN");
+        return new Response(
+          JSON.stringify({
+            data: {
+              attemptId: "att_wx_qr_001",
+              widgetOptions: {
+                appid: "wx_open_12345",
+                scope: "snsapi_login",
+                redirectUri: "https://login.youidian.com/api/v1/login/wechat/callback",
+                state: "wx_state_xyz",
+                stylelite: 1,
+                fastLogin: 1,
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url === "https://login.youidian.com/api/v1/login/attempts/att_wx_qr_001") {
+        pollStep += 1;
+        if (pollStep === 1) {
+          return new Response(JSON.stringify({ data: { status: "PENDING" } }), { status: 200 });
+        }
+        return new Response(
+          JSON.stringify({
+            data: {
+              status: "SUCCESS",
+              result: { loginToken: "yd_login_token_wx_ok" },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url === "https://botvis.dev/api/v1/auth/login") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { loginToken: string };
+        expect(body.loginToken).toBe("yd_login_token_wx_ok");
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "Set-Cookie": "botvis_session=sess_cookie_abc; Path=/; HttpOnly" },
+        });
+      }
+
+      if (url === "https://botvis.dev/api/v1/auth/desktop/authorize") {
+        expect(headers.get("cookie")).toContain("botvis_session=sess_cookie_abc");
+        const body = JSON.parse(String(init?.body ?? "{}")) as { state: string };
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            redirectUrl: `botvis://auth/callback?code=wx_desktop_code_99&state=${body.state}`,
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url === "https://botvis.dev/api/v1/auth/desktop/exchange") {
+        return new Response(
+          JSON.stringify({
+            access_token: "bva_wx_token",
+            refresh_token: "bvr_wx_refresh",
+            expires_in: 1800,
+            session_id: "sess_wx_1",
+            user: { id: "usr_wx_1", name: "微信商家小李", email: null, avatarUrl: null },
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url === "https://botvis.dev/api/v1/account/wallet") {
+        return new Response(
+          JSON.stringify({
+            balanceCredits: 500,
+            frozenCredits: 0,
+            nextExpiring: { credits: 500, expiresAt: "2027-01-22T00:00:00.000Z" },
+            lots: [
+              {
+                id: "lot_wx_trial",
+                sourceType: "free_trial",
+                remainingCredits: 500,
+                expiresAt: "2027-01-22T00:00:00.000Z",
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const cp = createTempControlPlane({ gatewayFetch: mockFetch });
+    try {
+      const started = await cp.gateway.startWechatQrLogin({
+        locale: "zh-CN",
+        colorScheme: "light",
+      });
+      expect(started.attemptId).toBe("att_wx_qr_001");
+      const qrUrl = new URL(started.qrIframeUrl);
+      expect(qrUrl.origin).toBe("https://open.weixin.qq.com");
+      expect(qrUrl.pathname).toBe("/connect/qrconnect");
+      expect(qrUrl.searchParams.get("appid")).toBe("wx_open_12345");
+      expect(qrUrl.searchParams.get("stylelite")).toBe("1");
+
+      const poll1 = await cp.gateway.pollWechatQrLogin("att_wx_qr_001");
+      expect(poll1.status).toBe("pending");
+
+      const poll2 = await cp.gateway.pollWechatQrLogin("att_wx_qr_001");
+      expect(poll2.status).toBe("success");
+      expect(poll2.account?.connected).toBe(true);
+      expect(poll2.account?.user?.name).toBe("微信商家小李");
+      expect(poll2.account?.wallet?.balanceCredits).toBe(500);
+      expect(cp.gateway.getOnboardingState().status).toBe("completed");
+    } finally {
+      cp.close();
+    }
+  });
 });

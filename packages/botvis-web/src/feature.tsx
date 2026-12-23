@@ -6,8 +6,8 @@ import {
   KeyRoundIcon,
   ListTodoIcon,
   ShieldCheckIcon,
-  SparklesIcon,
   TerminalIcon,
+  UserRoundIcon,
 } from "lucide-react";
 import { msg } from "gt-react";
 
@@ -318,8 +318,8 @@ export const BOTVIS_WEB_FEATURE = defineExperimentalWebFeature({
   settings: [
     {
       ...BOTVIS_WEB_FEATURE_META.settings[0],
-      label: msg("Account & Connectors"),
-      icon: SparklesIcon,
+      label: msg("Account"),
+      icon: UserRoundIcon,
       load: () =>
         import("./views/BotvisAccountGatewaySettings.tsx").then((module) => ({
           default: module.BotvisAccountGatewaySettingsPage,

@@ -43,6 +43,7 @@ import {
   useBotvisRefreshEffect,
 } from "../context/BotvisContext.tsx";
 import { CreditTopupPanel } from "../components/CreditTopupPanel.tsx";
+import { computeDaysUntilExpiry, isExpiringSoon } from "../components/CreditTopupPanel.logic.ts";
 import { OfficialCodexStatusCard } from "../components/OfficialCodexStatusCard.tsx";
 import { useBotvisText } from "../i18n.ts";
 
@@ -492,18 +493,18 @@ export function BotvisAccountGatewaySettingsPage() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-base font-semibold tracking-tight text-foreground">
-            {t("Botvis Account & Credits", "Botvis 账号与积分")}
+            {t("Account", "账号")}
           </h1>
           <p className="mt-1 text-xs text-muted-foreground">
             {t(
-              "Sign in once to use official credits for AI chat, product images, video analysis, and vocal separation. Advanced users can also connect their own keys.",
-              "登录 Botvis 账号即可开箱使用智能对话、商品生图、白底图/换姿、视频解析与人声分离，也支持按需接入自定义服务密钥。",
+              "Manage your Botvis account, credit balance, and top-up packages. Sign in once to use AI chat, product visuals, video analysis, and vocal separation out of the box.",
+              "管理您的 Botvis 账号、可用积分与充值套餐。登录后即可开箱使用智能对话、商品主图/白底图、模特换姿与视频解析。",
             )}
           </p>
         </div>
         <Button size="xs" variant="outline" disabled={loading} onClick={() => void loadAll()}>
           <RefreshCwIcon className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
-          <span>{t("Sync Connectors", "同步连接器配置")}</span>
+          <span>{t("Refresh", "刷新数据")}</span>
         </Button>
       </div>
 
@@ -635,14 +636,17 @@ export function BotvisAccountGatewaySettingsPage() {
           </div>
         </div>
 
-        {/* Wallet stats */}
+        {/* Wallet stats (single source of truth on Account page) */}
         {account?.connected && account.wallet ? (
           <div className="mt-4 grid grid-cols-2 gap-3 border-t border-border/70 pt-4 sm:grid-cols-4">
             <div className="rounded-lg border border-border/60 bg-background/70 p-3">
               <div className="text-[11px] text-muted-foreground">
-                {t("Available Credits", "可用积分")}
+                {t("Available Credits", "当前可用积分")}
               </div>
-              <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-foreground">
+              <div
+                data-testid="account-wallet-balance"
+                className="mt-1 font-mono text-lg font-semibold tabular-nums text-foreground"
+              >
                 {account.wallet.balanceCredits.toLocaleString()}
               </div>
             </div>
@@ -664,12 +668,26 @@ export function BotvisAccountGatewaySettingsPage() {
             </div>
             <div className="rounded-lg border border-border/60 bg-background/70 p-3">
               <div className="text-[11px] text-muted-foreground">
-                {t("Daily Limit", "单日消费上限")}
+                {t("Next Expiring", "最近即将到期")}
               </div>
-              <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-foreground">
-                {account.wallet.dailyLimitCredits > 0
-                  ? account.wallet.dailyLimitCredits.toLocaleString()
-                  : t("Unlimited", "不限")}
+              <div className="mt-1 text-sm font-semibold tabular-nums text-foreground">
+                {account.wallet.nextExpiring ? (
+                  <span
+                    className={
+                      isExpiringSoon(account.wallet.nextExpiring.expiresAt)
+                        ? "text-amber-600 dark:text-amber-400"
+                        : "text-foreground"
+                    }
+                  >
+                    {account.wallet.nextExpiring.credits.toLocaleString()} {t("pts", "积分")} ·{" "}
+                    {computeDaysUntilExpiry(account.wallet.nextExpiring.expiresAt)}
+                    {t("d", "天")}
+                  </span>
+                ) : (
+                  <span className="text-xs font-normal text-muted-foreground">
+                    {t("None soon", "暂无到期")}
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -744,10 +762,11 @@ export function BotvisAccountGatewaySettingsPage() {
         </div>
       </section>
 
-      {/* 1.5. In-App Credit Store & FEFO Expiry Breakdown */}
+      {/* 1.5. In-App Credit Packages (Top) & Credit Batch Expiry Details (Below) */}
       <section className="rounded-xl border border-border bg-card p-5">
         <CreditTopupPanel
           account={account}
+          showWalletSummary={false}
           onAccountUpdated={(next) => {
             setAccount(next);
             syncBotvisAccountSummary(next);

@@ -389,6 +389,13 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                   </SidebarMenu>
                 )}
                 <div onKeyDown={handleSettingsSectionKeyDown} className="flex flex-col gap-4">
+                  {hasBotvisFeature ? (
+                    <div className="flex flex-col gap-1">
+                      <SidebarMenu>
+                        <ProductSettingsNavItems pathname={pathname} onlyIds={["botvis.account"]} />
+                      </SidebarMenu>
+                    </div>
+                  ) : null}
                   {SETTINGS_NAV_GROUPS.map((group, index) => (
                     <div
                       key={group.heading}
@@ -470,7 +477,10 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                           })}
                           {/* UpComputer: feature pages (Browser Use, Computer Use, Instructions) are agent settings. */}
                           {group.paths.includes("/settings/providers") ? (
-                            <ProductSettingsNavItems pathname={pathname} />
+                            <ProductSettingsNavItems
+                              pathname={pathname}
+                              excludeIds={["botvis.account"]}
+                            />
                           ) : null}
                         </SidebarMenu>
                       </div>

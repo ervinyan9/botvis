@@ -35,6 +35,8 @@ import {
   type BotvisOnboardingState,
   type BotvisWalletNextExpiring,
   type BotvisWalletSnapshot,
+  type BotvisWechatQrPollResponse,
+  type BotvisWechatQrStartResponse,
   type CloudBotStoreListResult,
   type CloudBotStoreListing,
   type CloudBotStorePublishInput,
@@ -180,6 +182,14 @@ interface PendingPkceSession {
   readonly expiresAtMs: number;
   readonly server?: NodeHttp.Server | undefined;
   readonly timeoutHandle?: ReturnType<typeof setTimeout> | undefined;
+}
+
+interface PendingWechatQrSession {
+  readonly attemptId: string;
+  readonly loginBaseUrl: string;
+  readonly appId: string;
+  readonly createdAtMs: number;
+  readonly expiresAtMs: number;
 }
 
 export interface BotvisGatewayServiceOptions {
@@ -517,6 +527,7 @@ export class BotvisGatewayService {
   private readonly fetchImpl: typeof fetch;
   private readonly now: () => Date;
   private readonly pendingOAuth = new Map<string, PendingPkceSession>();
+  private readonly pendingWechatQr = new Map<string, PendingWechatQrSession>();
   private cachedCatalog: BotvisCapabilityCatalog | null = null;
 
   constructor(cp: BotvisControlPlane, options: BotvisGatewayServiceOptions = {}) {
@@ -551,6 +562,7 @@ export class BotvisGatewayService {
       pending.server?.close();
     }
     this.pendingOAuth.clear();
+    this.pendingWechatQr.clear();
   }
 
   private readStoredSession(): StoredGatewaySession {
@@ -994,6 +1006,272 @@ export class BotvisGatewayService {
     } catch {
       return this.getAccountState();
     }
+  }
+
+  async startWechatQrLogin(options?: {
+    readonly locale?: string | undefined;
+    readonly colorScheme?: "light" | "dark" | undefined;
+  }): Promise<BotvisWechatQrStartResponse> {
+    const webUrl = this.getWebUrl();
+    const colorScheme: "light" | "dark" = options?.colorScheme === "dark" ? "dark" : "light";
+    const locale = options?.locale?.trim() || "zh-CN";
+
+    const cfgRes = await this.fetchImpl(`${webUrl}/api/v1/auth/config`, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+    });
+    const cfgPayload = parseJsonObject(await cfgRes.text());
+    if (!cfgRes.ok || cfgPayload.enabled === false || typeof cfgPayload.appId !== "string") {
+      throw new BotvisGatewayError(
+        "WECHAT_QR_UNAVAILABLE",
+        String(cfgPayload.error ?? "暂时无法加载微信登录二维码，请稍后重试"),
+        cfgRes.status || 503,
+      );
+    }
+
+    const appId = cfgPayload.appId.trim();
+    const loginBaseUrl = normalizeOrigin(
+      typeof cfgPayload.loginUrl === "string" ? cfgPayload.loginUrl : undefined,
+      "https://login.youidian.com",
+    );
+
+    const attemptRes = await this.fetchImpl(`${loginBaseUrl}/api/v1/login/attempts`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({
+        appId,
+        origin: webUrl,
+        channel: "WECHAT_OPEN_SCAN",
+        preferredChannel: "WECHAT_OPEN_SCAN",
+        locale,
+      }),
+    });
+    const rawAttemptPayload = parseJsonObject(await attemptRes.text());
+    const attemptData =
+      rawAttemptPayload.data &&
+      typeof rawAttemptPayload.data === "object" &&
+      !Array.isArray(rawAttemptPayload.data)
+        ? (rawAttemptPayload.data as Record<string, unknown>)
+        : rawAttemptPayload;
+
+    if (
+      !attemptRes.ok ||
+      typeof attemptData.attemptId !== "string" ||
+      !attemptData.attemptId.trim()
+    ) {
+      throw new BotvisGatewayError(
+        "WECHAT_QR_CREATE_FAILED",
+        String(attemptData.message ?? attemptData.error ?? "创建微信二维码会话失败，请重试"),
+        attemptRes.status || 502,
+      );
+    }
+
+    const attemptId = attemptData.attemptId.trim();
+    const rawWidget =
+      attemptData.widgetOptions && typeof attemptData.widgetOptions === "object"
+        ? (attemptData.widgetOptions as Record<string, unknown>)
+        : null;
+
+    let wxAppId = typeof rawWidget?.appid === "string" ? rawWidget.appid.trim() : "";
+    let wxScope = typeof rawWidget?.scope === "string" ? rawWidget.scope.trim() : "snsapi_login";
+    let wxRedirectUri =
+      typeof rawWidget?.redirectUri === "string"
+        ? rawWidget.redirectUri.trim()
+        : typeof rawWidget?.redirect_uri === "string"
+          ? rawWidget.redirect_uri.trim()
+          : "";
+    let wxState = typeof rawWidget?.state === "string" ? rawWidget.state.trim() : "";
+    const stylelite =
+      typeof rawWidget?.stylelite === "number" && Number.isFinite(rawWidget.stylelite)
+        ? rawWidget.stylelite
+        : 1;
+    const fastLogin =
+      typeof rawWidget?.fastLogin === "number" && Number.isFinite(rawWidget.fastLogin)
+        ? rawWidget.fastLogin
+        : 1;
+
+    if ((!wxAppId || !wxRedirectUri || !wxState) && typeof attemptData.authUrl === "string") {
+      try {
+        const parsedAuth = new URL(attemptData.authUrl);
+        wxAppId = wxAppId || parsedAuth.searchParams.get("appid") || "";
+        wxScope = parsedAuth.searchParams.get("scope") || wxScope;
+        wxRedirectUri = wxRedirectUri || parsedAuth.searchParams.get("redirect_uri") || "";
+        wxState = wxState || parsedAuth.searchParams.get("state") || "";
+      } catch {
+        // Ignore malformed authUrl fallback.
+      }
+    }
+
+    if (!wxAppId || !wxRedirectUri || !wxState) {
+      throw new BotvisGatewayError(
+        "WECHAT_QR_WIDGET_INVALID",
+        "微信扫码参数不完整，请稍后重试",
+        502,
+      );
+    }
+
+    const qrUrl = new URL("https://open.weixin.qq.com/connect/qrconnect");
+    qrUrl.searchParams.set("appid", wxAppId);
+    qrUrl.searchParams.set("scope", wxScope || "snsapi_login");
+    qrUrl.searchParams.set("redirect_uri", wxRedirectUri);
+    qrUrl.searchParams.set("state", wxState);
+    qrUrl.searchParams.set("login_type", "jssdk");
+    qrUrl.searchParams.set("self_redirect", "true");
+    qrUrl.searchParams.set("stylelite", String(stylelite));
+    qrUrl.searchParams.set("fast_login", String(fastLogin));
+    qrUrl.searchParams.set("color_scheme", colorScheme);
+    qrUrl.searchParams.set("lang", locale.toLowerCase().startsWith("zh") ? "zh_CN" : "en");
+
+    const nowMs = this.now().getTime();
+    const expiresAtMs = nowMs + 5 * 60 * 1000;
+    this.pendingWechatQr.set(attemptId, {
+      attemptId,
+      loginBaseUrl,
+      appId,
+      createdAtMs: nowMs,
+      expiresAtMs,
+    });
+
+    return {
+      attemptId,
+      qrIframeUrl: qrUrl.toString(),
+      expiresAt: new Date(expiresAtMs).toISOString(),
+      colorScheme,
+    };
+  }
+
+  async pollWechatQrLogin(attemptId: string): Promise<BotvisWechatQrPollResponse> {
+    const cleanId = attemptId.trim();
+    const pending = this.pendingWechatQr.get(cleanId);
+    if (!pending) {
+      return { status: "expired", account: null, error: "二维码已失效，请刷新二维码" };
+    }
+    if (this.now().getTime() > pending.expiresAtMs) {
+      this.pendingWechatQr.delete(cleanId);
+      return { status: "expired", account: null, error: "二维码已过期，请刷新二维码" };
+    }
+
+    const pollRes = await this.fetchImpl(
+      `${pending.loginBaseUrl}/api/v1/login/attempts/${encodeURIComponent(cleanId)}`,
+      { method: "GET", headers: { Accept: "application/json" } },
+    );
+    const rawPoll = parseJsonObject(await pollRes.text());
+    const pollData =
+      rawPoll.data && typeof rawPoll.data === "object" && !Array.isArray(rawPoll.data)
+        ? (rawPoll.data as Record<string, unknown>)
+        : rawPoll;
+
+    if (!pollRes.ok) {
+      if (pollRes.status >= 400 && pollRes.status < 500) {
+        this.pendingWechatQr.delete(cleanId);
+        return {
+          status: "failed",
+          account: null,
+          error: String(pollData.message ?? pollData.error ?? "微信登录状态查询失败"),
+        };
+      }
+      return { status: "pending", account: null, error: null };
+    }
+
+    const rawStatus = String(pollData.status ?? "PENDING").toUpperCase();
+    if (rawStatus === "EXPIRED") {
+      this.pendingWechatQr.delete(cleanId);
+      return { status: "expired", account: null, error: "二维码已过期，请点击刷新" };
+    }
+    if (rawStatus === "CANCELLED" || rawStatus === "ERROR" || rawStatus === "FAILED") {
+      this.pendingWechatQr.delete(cleanId);
+      return {
+        status: "failed",
+        account: null,
+        error: String(pollData.errorMessage ?? pollData.message ?? "微信扫码登录未完成，请重试"),
+      };
+    }
+    if (rawStatus !== "SUCCESS") {
+      return { status: "pending", account: null, error: null };
+    }
+
+    const resultObj =
+      pollData.result && typeof pollData.result === "object" && !Array.isArray(pollData.result)
+        ? (pollData.result as Record<string, unknown>)
+        : pollData;
+    const loginToken =
+      typeof resultObj.loginToken === "string"
+        ? resultObj.loginToken.trim()
+        : typeof resultObj.token === "string"
+          ? resultObj.token.trim()
+          : "";
+
+    this.pendingWechatQr.delete(cleanId);
+    if (!loginToken) {
+      return {
+        status: "failed",
+        account: null,
+        error: "微信登录凭证不完整，请重新扫码",
+      };
+    }
+
+    // Complete Zero-SDK web login -> issue PKCE desktop auth code -> exchange desktop tokens
+    const webUrl = this.getWebUrl();
+    const loginRes = await this.fetchImpl(`${webUrl}/api/v1/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ loginToken }),
+    });
+    const loginPayload = parseJsonObject(await loginRes.text());
+    if (!loginRes.ok) {
+      return {
+        status: "failed",
+        account: null,
+        error: String(loginPayload.error ?? "登录验证失败，请重试"),
+      };
+    }
+
+    const rawSetCookies =
+      typeof loginRes.headers.getSetCookie === "function"
+        ? loginRes.headers.getSetCookie()
+        : loginRes.headers.get("set-cookie")
+          ? [loginRes.headers.get("set-cookie")!]
+          : [];
+    const cookieHeader = rawSetCookies
+      .map((entry) => entry.split(";")[0]?.trim() ?? "")
+      .filter(Boolean)
+      .join("; ");
+
+    const pkceStart = await this.startDesktopOAuth({
+      redirectUri: "botvis://auth/callback",
+      useLoopbackServer: false,
+    });
+    const startUrl = new URL(pkceStart.authorizeUrl);
+    const codeChallenge = startUrl.searchParams.get("code_challenge") || "";
+
+    const authzRes = await this.fetchImpl(`${webUrl}/api/v1/auth/desktop/authorize`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+      },
+      body: JSON.stringify({
+        clientId: "botvis-desktop",
+        redirectUri: pkceStart.redirectUri,
+        state: pkceStart.state,
+        codeChallenge,
+        codeChallengeMethod: "S256",
+      }),
+    });
+    const authzPayload = parseJsonObject(await authzRes.text());
+    const redirectUrl =
+      typeof authzPayload.redirectUrl === "string" ? authzPayload.redirectUrl.trim() : "";
+    if (!authzRes.ok || !redirectUrl) {
+      return {
+        status: "failed",
+        account: null,
+        error: String(authzPayload.error ?? "签发客户端授权码失败，请重试"),
+      };
+    }
+
+    const account = await this.completeDesktopOAuth({ callbackUrl: redirectUrl });
+    return { status: "success", account, error: null };
   }
 
   async connectPersonalApiKey(apiKey: string): Promise<BotvisAccountState> {

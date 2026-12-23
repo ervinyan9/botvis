@@ -5,6 +5,7 @@ import {
   CheckCircle2Icon,
   CoinsIcon,
   DownloadCloudIcon,
+  ExternalLinkIcon,
   GiftIcon,
   Loader2Icon,
   RefreshCwIcon,
@@ -13,7 +14,11 @@ import {
   SparklesIcon,
   TerminalIcon,
 } from "lucide-react";
-import type { BotvisAccountState, BotvisOfficialCodexStatus } from "@botvis/contracts";
+import type {
+  BotvisAccountState,
+  BotvisOfficialCodexStatus,
+  BotvisWechatQrStartResponse,
+} from "@botvis/contracts";
 
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
@@ -94,6 +99,14 @@ export function WelcomeOnboardingModal() {
   const [codexSetupMessage, setCodexSetupMessage] = useState<string | null>(null);
   const autoSetupTriggeredRef = useRef(false);
 
+  // Direct inline WeChat QR state
+  const [showInlineWechatQr, setShowInlineWechatQr] = useState(false);
+  const [qrSession, setQrSession] = useState<BotvisWechatQrStartResponse | null>(null);
+  const [qrLoading, setQrLoading] = useState(false);
+  const [qrExpired, setQrExpired] = useState(false);
+  const [qrError, setQrError] = useState<string | null>(null);
+  const qrRequestIdRef = useRef(0);
+
   const loadAccountAndOnboarding = useCallback(async () => {
     try {
       const [acct, ob] = await Promise.all([
@@ -147,35 +160,156 @@ export function WelcomeOnboardingModal() {
     [api],
   );
 
-  // Poll local loopback OAuth completion while authorizing
+  const handleLoginCompleted = useCallback(
+    async (account: BotvisAccountState) => {
+      syncBotvisAccountSummary(account);
+      writeLocalOnboardingSkipped(false);
+      setPendingOAuthState(null);
+      setAuthorizingMethod(null);
+      setQrSession(null);
+      setShowInlineWechatQr(false);
+      setShowSuccessStep(true);
+      bumpBotvisEventVersion();
+      const ob = await api.getOnboardingState().catch(() => null);
+      if (ob) syncBotvisOnboardingState(ob);
+      if (!autoSetupTriggeredRef.current) {
+        autoSetupTriggeredRef.current = true;
+        void runCodexAutoSetup({ autoInstall: true });
+      }
+    },
+    [api, runCodexAutoSetup],
+  );
+
+  const step = resolveOnboardingStep({
+    accountConnected: Boolean(accountSummary?.connected),
+    authorizing: pendingOAuthState !== null,
+    showSuccessStep,
+  });
+
+  const shouldMountWechatQr =
+    welcomeOnboardingOpen && step === "welcome" && (locale === "zh" || showInlineWechatQr);
+
+  const requestWechatQr = useCallback(async () => {
+    const reqId = ++qrRequestIdRef.current;
+    const isDark =
+      typeof document !== "undefined" && document.documentElement.classList.contains("dark");
+    const lang = locale === "zh" ? "zh-CN" : "en-US";
+    setQrLoading(true);
+    setQrExpired(false);
+    setQrError(null);
+    try {
+      const res = await api.startWechatQrLogin({
+        locale: lang,
+        colorScheme: isDark ? "dark" : "light",
+      });
+      if (qrRequestIdRef.current === reqId) {
+        setQrSession(res);
+      }
+    } catch (err) {
+      if (qrRequestIdRef.current === reqId) {
+        setQrSession(null);
+        setQrError(
+          err instanceof Error
+            ? err.message
+            : locale === "zh"
+              ? "二维码加载失败，请点击重试"
+              : "Failed to load WeChat QR code",
+        );
+      }
+    } finally {
+      if (qrRequestIdRef.current === reqId) {
+        setQrLoading(false);
+      }
+    }
+  }, [api, locale]);
+
+  // Auto-load WeChat QR directly inside the modal whenever welcome view is open in Chinese (or toggled in English)
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches live WeChat QR iframe session from backend on modal open
+  useEffect(() => {
+    if (!shouldMountWechatQr) return;
+    const reqId = ++qrRequestIdRef.current;
+    const isDark =
+      typeof document !== "undefined" && document.documentElement.classList.contains("dark");
+    const lang = locale === "zh" ? "zh-CN" : "en-US";
+    void api
+      .startWechatQrLogin({
+        locale: lang,
+        colorScheme: isDark ? "dark" : "light",
+      })
+      .then((res) => {
+        if (qrRequestIdRef.current === reqId) {
+          setQrExpired(false);
+          setQrError(null);
+          setQrSession(res);
+          setQrLoading(false);
+        }
+      })
+      .catch((err) => {
+        if (qrRequestIdRef.current === reqId) {
+          setQrSession(null);
+          setQrLoading(false);
+          setQrError(
+            err instanceof Error
+              ? err.message
+              : locale === "zh"
+                ? "二维码加载失败，请点击重试"
+                : "Failed to load WeChat QR code",
+          );
+        }
+      });
+    return () => {
+      qrRequestIdRef.current += 1;
+    };
+  }, [api, locale, shouldMountWechatQr]);
+
+  const activeQrAttemptId =
+    shouldMountWechatQr && !qrExpired && qrSession ? qrSession.attemptId : null;
+
+  // Poll WeChat QR scan status every 2s so user completes login right inside the app without leaving
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls WeChat QR scan attempt until user scans or QR expires
+  useEffect(() => {
+    if (!activeQrAttemptId) return;
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      void api
+        .pollWechatQrLogin(activeQrAttemptId)
+        .then((res) => {
+          if (cancelled) return;
+          if (res.status === "success" && res.account) {
+            void handleLoginCompleted(res.account);
+          } else if (res.status === "expired") {
+            setQrExpired(true);
+          } else if (res.status === "failed") {
+            setQrError(res.error ?? "微信登录未完成，请刷新重试");
+            setQrSession(null);
+          }
+        })
+        .catch(() => {});
+    }, 2000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeQrAttemptId, api, handleLoginCompleted]);
+
+  // Poll local loopback OAuth completion while authorizing via browser
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls local loopback OAuth completion until browser sign-in finishes
   useEffect(() => {
     if (!welcomeOnboardingOpen || !pendingOAuthState) return;
     const timer = window.setInterval(() => {
       void api
         .getAccountState()
-        .then(async (fresh) => {
+        .then((fresh) => {
           if (!fresh.connected) return;
-          syncBotvisAccountSummary(fresh);
-          writeLocalOnboardingSkipped(false);
-          setPendingOAuthState(null);
-          setAuthorizingMethod(null);
-          setShowSuccessStep(true);
-          bumpBotvisEventVersion();
-          const ob = await api.getOnboardingState().catch(() => null);
-          if (ob) syncBotvisOnboardingState(ob);
-          if (!autoSetupTriggeredRef.current) {
-            autoSetupTriggeredRef.current = true;
-            void runCodexAutoSetup({ autoInstall: true });
-          }
+          void handleLoginCompleted(fresh);
         })
         .catch(() => {});
     }, 1500);
     return () => window.clearInterval(timer);
-  }, [api, pendingOAuthState, runCodexAutoSetup, welcomeOnboardingOpen]);
+  }, [api, handleLoginCompleted, pendingOAuthState, welcomeOnboardingOpen]);
 
-  // Poll Codex CLI installation progress while installing, then finalize codex_botvis_official automatically
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls CodexInstallation progress while download/extract/verify runs
+  // Poll engine installation progress while installing, then finalize automatically
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls managed engine installation progress while download/extract/verify runs
   useEffect(() => {
     if (!welcomeOnboardingOpen || !isCodexInstallInProgress(codexStatus)) return;
     const timer = window.setInterval(() => {
@@ -196,6 +330,10 @@ export function WelcomeOnboardingModal() {
   }, [api, codexStatus, runCodexAutoSetup, welcomeOnboardingOpen]);
 
   const handleStartLogin = async (method: ZeroSdkLoginMethodId) => {
+    if (method === "wechat" && locale !== "zh") {
+      setShowInlineWechatQr(true);
+      return;
+    }
     setBusyAction(`login-${method}`);
     setErrorText(null);
     try {
@@ -221,17 +359,8 @@ export function WelcomeOnboardingModal() {
       const account: BotvisAccountState = await api.completeDesktopOAuth({
         callbackUrl: manualCallbackUrl.trim(),
       });
-      syncBotvisAccountSummary(account);
-      writeLocalOnboardingSkipped(false);
-      setPendingOAuthState(null);
-      setAuthorizingMethod(null);
       setManualCallbackUrl("");
-      setShowSuccessStep(true);
-      bumpBotvisEventVersion();
-      if (!autoSetupTriggeredRef.current) {
-        autoSetupTriggeredRef.current = true;
-        void runCodexAutoSetup({ autoInstall: true });
-      }
+      await handleLoginCompleted(account);
     } catch (err) {
       setErrorText(err instanceof Error ? err.message : String(err));
     } finally {
@@ -244,6 +373,8 @@ export function WelcomeOnboardingModal() {
     writeLocalOnboardingSkipped(true);
     setPendingOAuthState(null);
     setAuthorizingMethod(null);
+    setQrSession(null);
+    setShowInlineWechatQr(false);
     closeBotvisWelcomeOnboarding();
     try {
       const updated = await api.updateOnboardingState({ status: "skipped" });
@@ -258,12 +389,6 @@ export function WelcomeOnboardingModal() {
     closeBotvisWelcomeOnboarding();
     void navigate({ to: "/$", params: { _splat: "botvis" } });
   };
-
-  const step = resolveOnboardingStep({
-    accountConnected: Boolean(accountSummary?.connected),
-    authorizing: pendingOAuthState !== null,
-    showSuccessStep,
-  });
 
   const loginMethods = resolveZeroSdkLoginMethods(locale);
   const featuredMethod = loginMethods[0]!;
@@ -292,6 +417,92 @@ export function WelcomeOnboardingModal() {
     }
   };
 
+  const wechatQrCard = (
+    <div
+      data-testid="onboarding-wechat-qr-panel"
+      className="flex flex-col items-center justify-between rounded-2xl border border-border/80 bg-background p-4 shadow-xs"
+    >
+      <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+        <WeChatGlyph className="size-4 text-[#07C160]" />
+        <span>{t("Scan with WeChat", "微信扫码直接登录")}</span>
+      </div>
+
+      <div className="relative mt-2.5 flex h-[216px] w-[216px] items-center justify-center overflow-hidden rounded-xl border border-border/60 bg-white">
+        {qrLoading ? (
+          <div className="flex flex-col items-center gap-2 text-xs text-muted-foreground">
+            <Loader2Icon className="size-5 animate-spin text-[#07C160]" />
+            <span>{t("Loading QR code...", "正在加载二维码...")}</span>
+          </div>
+        ) : qrSession && !qrExpired ? (
+          <iframe
+            src={qrSession.qrIframeUrl}
+            title={t("WeChat QR Login", "微信扫码登录")}
+            sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+            allow="local-network-access; loopback-network"
+            className="h-[212px] w-[212px] border-0 bg-transparent"
+          />
+        ) : qrExpired ? (
+          <div className="flex flex-col items-center gap-2.5 px-4 text-center">
+            <span className="text-xs font-medium text-foreground">
+              {t("QR code expired", "二维码已过期")}
+            </span>
+            <Button
+              type="button"
+              size="xs"
+              onClick={() => void requestWechatQr()}
+              className="gap-1 bg-[#07C160] text-white hover:bg-[#06AD56]"
+            >
+              <RefreshCwIcon className="size-3" />
+              <span>{t("Refresh QR", "刷新二维码")}</span>
+            </Button>
+          </div>
+        ) : (
+          <div className="flex flex-col items-center gap-2.5 px-4 text-center">
+            <span className="text-[11px] leading-relaxed text-muted-foreground">
+              {qrError ?? t("Unable to load QR code right now", "暂时无法加载二维码")}
+            </span>
+            <div className="flex flex-wrap items-center justify-center gap-1.5">
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={() => void requestWechatQr()}
+              >
+                <RefreshCwIcon className="size-3" />
+                <span>{t("Retry", "重试")}</span>
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                disabled={busyAction !== null}
+                onClick={() => void handleStartLogin("wechat")}
+              >
+                <ExternalLinkIcon className="size-3" />
+                <span>{t("Browser", "网页登录")}</span>
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="mt-2.5 flex flex-col items-center gap-1 text-center">
+        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[10.5px] font-medium text-emerald-700 dark:text-emerald-300">
+          {t("Scan to get 500 free credits", "打开微信扫一扫 · 扫码即领 500 积分")}
+        </span>
+        {locale !== "zh" ? (
+          <button
+            type="button"
+            onClick={() => setShowInlineWechatQr(false)}
+            className="mt-1 cursor-pointer text-[11px] text-muted-foreground hover:text-foreground"
+          >
+            {t("Back to sign-in options", "返回其他登录方式")}
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+
   return (
     <Dialog
       open={welcomeOnboardingOpen}
@@ -307,11 +518,13 @@ export function WelcomeOnboardingModal() {
       }}
     >
       <DialogPopup
-        className="max-w-xl overflow-hidden border-border/80 p-0 shadow-2xl"
+        className={`${
+          step === "welcome" && locale === "zh" ? "max-w-2xl" : "max-w-xl"
+        } overflow-hidden border-border/80 p-0 shadow-2xl`}
         data-testid="botvis-welcome-onboarding-modal"
       >
         {/* Top Hero Banner */}
-        <div className="relative overflow-hidden border-b border-border/70 bg-gradient-to-b from-muted/55 via-muted/25 to-background px-6 pt-6 pb-5 pr-12">
+        <div className="relative overflow-hidden border-b border-border/70 bg-gradient-to-b from-muted/55 via-muted/25 to-background px-6 pt-5 pb-4 pr-12">
           <div className="flex items-center gap-2.5">
             <BotvisBrandMark size="sm" />
             <Badge
@@ -327,7 +540,7 @@ export function WelcomeOnboardingModal() {
             </Badge>
           </div>
 
-          <h2 className="mt-3 text-lg font-semibold tracking-tight text-foreground">
+          <h2 className="mt-2.5 text-lg font-semibold tracking-tight text-foreground">
             {step === "success_setup"
               ? t(
                   `Welcome, ${accountSummary?.user?.name ?? "Creator"}! Your ${trialCredits} credits are ready`,
@@ -338,7 +551,7 @@ export function WelcomeOnboardingModal() {
                   "登录 Botvis，免费领 500 体验积分直接开始",
                 )}
           </h2>
-          <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
+          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
             {step === "success_setup"
               ? t(
                   `Your account is synced (${trialCredits} trial credits valid for ${trialDays} days, earliest-expiring used first). Finishing your ready-to-use workspace.`,
@@ -351,7 +564,7 @@ export function WelcomeOnboardingModal() {
           </p>
         </div>
 
-        <div className="space-y-5 px-6 py-5">
+        <div className="space-y-4 px-6 py-5">
           {errorText ? (
             <div className="rounded-lg border border-destructive/35 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive-foreground">
               {errorText}
@@ -360,126 +573,183 @@ export function WelcomeOnboardingModal() {
 
           {step === "welcome" ? (
             <>
-              {/* 3 Core Benefit Cards - unified, calm, editorial styling */}
-              <div className="grid gap-2.5 sm:grid-cols-3">
-                <div className="rounded-xl border border-border/75 bg-muted/25 p-3.5">
-                  <div className="flex size-7 items-center justify-center rounded-lg bg-amber-500/12 text-amber-600 dark:text-amber-400">
-                    <CoinsIcon className="size-3.5" />
+              {locale === "zh" ? (
+                /* Chinese Default: Direct inline WeChat QR code on the right + 3 clean benefits & other methods on the left */
+                <div className="grid gap-4 sm:grid-cols-[1fr_252px] sm:items-stretch">
+                  <div className="flex flex-col justify-between gap-3.5">
+                    <div className="space-y-2.5">
+                      <div className="flex items-start gap-3 rounded-xl border border-border/75 bg-muted/25 p-3">
+                        <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-amber-500/12 text-amber-600 dark:text-amber-400">
+                          <CoinsIcon className="size-3.5" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-foreground">
+                            赠 500 体验积分（价值 ¥5）
+                          </div>
+                          <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
+                            30 天有效，直接畅用智能对话、商品主图/白底图、模特换姿与视频解析。
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-start gap-3 rounded-xl border border-border/75 bg-muted/25 p-3">
+                        <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
+                          <TerminalIcon className="size-3.5" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-foreground">
+                            零配置 · 打开即用
+                          </div>
+                          <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
+                            无需填写复杂密钥或折腾环境，扫码后自动为您备好官方智能引擎，秒进对话。
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-start gap-3 rounded-xl border border-border/75 bg-muted/25 p-3">
+                        <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-sky-500/12 text-sky-600 dark:text-sky-400">
+                          <SparklesIcon className="size-3.5" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-foreground">
+                            电脑与网页同一账号
+                          </div>
+                          <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
+                            余额与有效期实时同步，软件内即可直接充值，随用随充。
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <div className="text-[11px] text-muted-foreground">其他登录方式</div>
+                      <div className="grid grid-cols-2 gap-2">
+                        {otherMethods.map((method) => (
+                          <button
+                            key={method.id}
+                            type="button"
+                            disabled={busyAction !== null}
+                            data-testid={`onboarding-login-${method.id}`}
+                            onClick={() => void handleStartLogin(method.id)}
+                            className="flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-border/85 bg-background px-2.5 text-xs font-medium text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-all hover:border-border hover:bg-muted/55 active:scale-[0.99] disabled:pointer-events-none disabled:opacity-60"
+                          >
+                            {busyAction === `login-${method.id}` ? (
+                              <Loader2Icon className="size-3.5 animate-spin text-muted-foreground" />
+                            ) : (
+                              renderMethodIcon(method.id, false)
+                            )}
+                            <span>{method.id === "phone" ? "手机号验证码" : "Google 账号"}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                   </div>
-                  <div className="mt-2.5 text-xs font-semibold text-foreground">
-                    {t("500 Free Trial Credits", "赠 500 体验积分")}
-                  </div>
-                  <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                    {t(
-                      "Worth ¥5 (30 days). Use for AI chat, product photos, model pose swaps & video analysis.",
-                      "价值 ¥5（30 天有效），直接畅用智能对话、商品主图/白底图、模特换姿与视频解析。",
-                    )}
-                  </p>
+
+                  {wechatQrCard}
                 </div>
+              ) : showInlineWechatQr ? (
+                <div className="flex justify-center py-1">{wechatQrCard}</div>
+              ) : (
+                /* English Default: 3 benefit cards + Google primary CTA + WeChat QR & Phone secondary */
+                <>
+                  <div className="grid gap-2.5 sm:grid-cols-3">
+                    <div className="rounded-xl border border-border/75 bg-muted/25 p-3.5">
+                      <div className="flex size-7 items-center justify-center rounded-lg bg-amber-500/12 text-amber-600 dark:text-amber-400">
+                        <CoinsIcon className="size-3.5" />
+                      </div>
+                      <div className="mt-2.5 text-xs font-semibold text-foreground">
+                        500 Free Trial Credits
+                      </div>
+                      <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+                        Worth ¥5 (30 days). Use for AI chat, product photos, model pose swaps &
+                        video analysis.
+                      </p>
+                    </div>
 
-                <div className="rounded-xl border border-border/75 bg-muted/25 p-3.5">
-                  <div className="flex size-7 items-center justify-center rounded-lg bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
-                    <TerminalIcon className="size-3.5" />
+                    <div className="rounded-xl border border-border/75 bg-muted/25 p-3.5">
+                      <div className="flex size-7 items-center justify-center rounded-lg bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
+                        <TerminalIcon className="size-3.5" />
+                      </div>
+                      <div className="mt-2.5 text-xs font-semibold text-foreground">
+                        Zero Setup, Ready Now
+                      </div>
+                      <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+                        No manual keys or setup needed. Automatically prepares the official engine
+                        for you.
+                      </p>
+                    </div>
+
+                    <div className="rounded-xl border border-border/75 bg-muted/25 p-3.5">
+                      <div className="flex size-7 items-center justify-center rounded-lg bg-sky-500/12 text-sky-600 dark:text-sky-400">
+                        <SparklesIcon className="size-3.5" />
+                      </div>
+                      <div className="mt-2.5 text-xs font-semibold text-foreground">
+                        App & Web Synced
+                      </div>
+                      <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+                        One account syncs your balance across desktop and web, with instant in-app
+                        top-up.
+                      </p>
+                    </div>
                   </div>
-                  <div className="mt-2.5 text-xs font-semibold text-foreground">
-                    {t("Zero Setup, Ready Now", "零配置 · 打开即用")}
-                  </div>
-                  <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                    {t(
-                      "No manual keys or setup needed. Automatically prepares the official engine for you.",
-                      "无需填写复杂密钥或折腾环境，登录后自动为您备好官方智能引擎，秒进对话。",
-                    )}
-                  </p>
-                </div>
 
-                <div className="rounded-xl border border-border/75 bg-muted/25 p-3.5">
-                  <div className="flex size-7 items-center justify-center rounded-lg bg-sky-500/12 text-sky-600 dark:text-sky-400">
-                    <SparklesIcon className="size-3.5" />
-                  </div>
-                  <div className="mt-2.5 text-xs font-semibold text-foreground">
-                    {t("App & Web Synced", "电脑与网页通用")}
-                  </div>
-                  <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                    {t(
-                      "One account syncs your balance across desktop and web, with instant in-app top-up.",
-                      "一个账号实时同步积分余额与有效期，软件内就能直接充值，随用随充。",
-                    )}
-                  </p>
-                </div>
-              </div>
-
-              {/* Zero-SDK Login CTAs - crisp single-line hero CTA + balanced 2-col secondary row */}
-              <div className="space-y-3">
-                <button
-                  type="button"
-                  disabled={busyAction !== null}
-                  data-testid={`onboarding-login-${featuredMethod.id}`}
-                  onClick={() => void handleStartLogin(featuredMethod.id)}
-                  className={
-                    featuredMethod.id === "wechat"
-                      ? "group flex h-11 w-full cursor-pointer items-center justify-between rounded-xl bg-[#07C160] px-4 text-white shadow-sm transition-all hover:bg-[#06AD56] active:scale-[0.99] disabled:pointer-events-none disabled:opacity-60"
-                      : "group flex h-11 w-full cursor-pointer items-center justify-between rounded-xl border border-border bg-foreground px-4 text-background shadow-sm transition-all hover:opacity-92 active:scale-[0.99] disabled:pointer-events-none disabled:opacity-60"
-                  }
-                >
-                  <span className="flex items-center gap-2.5">
-                    {busyAction === `login-${featuredMethod.id}` ? (
-                      <Loader2Icon className="size-4 animate-spin" />
-                    ) : (
-                      renderMethodIcon(featuredMethod.id, true)
-                    )}
-                    <span className="text-[13px] font-semibold tracking-tight">
-                      {t(featuredMethod.labelEn, featuredMethod.labelZh)}
-                    </span>
-                    <span
-                      className={
-                        featuredMethod.id === "wechat"
-                          ? "rounded-full bg-white/18 px-2 py-0.5 text-[10.5px] font-medium text-white"
-                          : "rounded-full bg-background/15 px-2 py-0.5 text-[10.5px] font-medium text-background"
-                      }
-                    >
-                      {t("Recommended · +500 pts", "推荐 · 领 500 积分")}
-                    </span>
-                  </span>
-                  <ArrowRightIcon className="size-4 shrink-0 opacity-85 transition-transform group-hover:translate-x-0.5" />
-                </button>
-
-                <div className="relative flex items-center py-0.5">
-                  <div className="h-px flex-1 bg-border/75" />
-                  <span className="px-3 text-[11px] text-muted-foreground">
-                    {t("Or continue with", "或使用其他方式登录")}
-                  </span>
-                  <div className="h-px flex-1 bg-border/75" />
-                </div>
-
-                <div className="grid grid-cols-2 gap-2.5">
-                  {otherMethods.map((method) => (
+                  <div className="space-y-3">
                     <button
-                      key={method.id}
                       type="button"
                       disabled={busyAction !== null}
-                      data-testid={`onboarding-login-${method.id}`}
-                      onClick={() => void handleStartLogin(method.id)}
-                      className="flex h-10 cursor-pointer items-center justify-center gap-2 rounded-xl border border-border/85 bg-background px-3 text-xs font-medium text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-all hover:border-border hover:bg-muted/55 active:scale-[0.99] disabled:pointer-events-none disabled:opacity-60"
+                      data-testid={`onboarding-login-${featuredMethod.id}`}
+                      onClick={() => void handleStartLogin(featuredMethod.id)}
+                      className="group flex h-11 w-full cursor-pointer items-center justify-between rounded-xl border border-border bg-foreground px-4 text-background shadow-sm transition-all hover:opacity-92 active:scale-[0.99] disabled:pointer-events-none disabled:opacity-60"
                     >
-                      {busyAction === `login-${method.id}` ? (
-                        <Loader2Icon className="size-3.5 animate-spin text-muted-foreground" />
-                      ) : (
-                        renderMethodIcon(method.id, false)
-                      )}
-                      <span>
-                        {method.id === "phone"
-                          ? t("Phone SMS", "手机号验证码")
-                          : method.id === "google"
-                            ? t("Google Account", "Google 账号")
-                            : t("WeChat QR", "微信扫码")}
+                      <span className="flex items-center gap-2.5">
+                        {busyAction === `login-${featuredMethod.id}` ? (
+                          <Loader2Icon className="size-4 animate-spin" />
+                        ) : (
+                          renderMethodIcon(featuredMethod.id, true)
+                        )}
+                        <span className="text-[13px] font-semibold tracking-tight">
+                          {featuredMethod.labelEn}
+                        </span>
+                        <span className="rounded-full bg-background/15 px-2 py-0.5 text-[10.5px] font-medium text-background">
+                          Recommended · +500 pts
+                        </span>
                       </span>
+                      <ArrowRightIcon className="size-4 shrink-0 opacity-85 transition-transform group-hover:translate-x-0.5" />
                     </button>
-                  ))}
-                </div>
-              </div>
+
+                    <div className="relative flex items-center py-0.5">
+                      <div className="h-px flex-1 bg-border/75" />
+                      <span className="px-3 text-[11px] text-muted-foreground">
+                        Or continue with
+                      </span>
+                      <div className="h-px flex-1 bg-border/75" />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      {otherMethods.map((method) => (
+                        <button
+                          key={method.id}
+                          type="button"
+                          disabled={busyAction !== null}
+                          data-testid={`onboarding-login-${method.id}`}
+                          onClick={() => void handleStartLogin(method.id)}
+                          className="flex h-10 cursor-pointer items-center justify-center gap-2 rounded-xl border border-border/85 bg-background px-3 text-xs font-medium text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-all hover:border-border hover:bg-muted/55 active:scale-[0.99] disabled:pointer-events-none disabled:opacity-60"
+                        >
+                          {busyAction === `login-${method.id}` ? (
+                            <Loader2Icon className="size-3.5 animate-spin text-muted-foreground" />
+                          ) : (
+                            renderMethodIcon(method.id, false)
+                          )}
+                          <span>{method.id === "wechat" ? "WeChat QR" : "Phone SMS"}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              )}
 
               {/* Non-blocking dignified skip button */}
-              <div className="flex flex-col items-center gap-2 border-t border-border/70 pt-3.5">
+              <div className="flex flex-col items-center gap-1.5 border-t border-border/70 pt-3">
                 <button
                   type="button"
                   data-testid="onboarding-skip-local-byok"
@@ -594,8 +864,8 @@ export function WelcomeOnboardingModal() {
                     </div>
                     <div className="mt-0.5 text-[11px] text-muted-foreground">
                       {t(
-                        `Current available balance: ${currentBalance.toLocaleString()} credits · Synced with botvis.dev`,
-                        `当前账户总可用余额：${currentBalance.toLocaleString()} 积分 · 与网页 /credits 实时互通`,
+                        `Current available balance: ${currentBalance.toLocaleString()} credits · Synced with web`,
+                        `当前账户总可用余额：${currentBalance.toLocaleString()} 积分 · 与官网实时同步`,
                       )}
                     </div>
                   </div>
@@ -715,7 +985,7 @@ export function WelcomeOnboardingModal() {
                     <RefreshCwIcon
                       className={`size-3.5 ${busyAction === "codex-setup" ? "animate-spin" : ""}`}
                     />
-                    {t("Retry Auto-Setup", "重新检测装配")}
+                    {t("Retry Auto-Setup", "重新检测配置")}
                   </Button>
                 ) : null}
                 <Button

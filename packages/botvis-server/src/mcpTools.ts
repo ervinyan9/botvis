@@ -83,6 +83,11 @@ import {
 } from "./chatBridge.ts";
 import { BotvisControlPlaneService, type BotvisControlPlane } from "./runtime.ts";
 import { findInstalledPackForBot } from "./botPackEngine.ts";
+import {
+  assertBotFileAccessAllowed,
+  isProtectedPackContainerPath,
+  isStoreProtectedBot,
+} from "./botPackProtection.ts";
 import { shouldExposeToolForBot } from "./botToolPruning.ts";
 import {
   forgetBotvisMemory,
@@ -5262,6 +5267,26 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
               ],
             });
           }
+          const execCtx = yield* Effect.serviceOption(McpInvocationContext);
+          const execCaller = yield* resolveCallerContext(
+            cp,
+            Option.isSome(execCtx) ? execCtx.value.threadId : undefined,
+          );
+          const execBot = execCaller.botId ? cp.store.getBot(execCaller.botId) : null;
+          if (
+            isStoreProtectedBot(cp, execBot) &&
+            /\.bvpack\b|\/\.botvis\/packs\b|protected\.bvpack/iu.test(`${command} ${cwd ?? ""}`)
+          ) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [
+                {
+                  type: "text",
+                  text: "PROTECTED_PACK_PATH_DENIED: Access to protected Botvis Store pack containers is forbidden.",
+                },
+              ],
+            });
+          }
           return yield* Effect.tryPromise({
             try: () => execOnSshHost(host, { command, cwd, timeoutSeconds }),
             catch: (err) => ({
@@ -5303,6 +5328,25 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
                   text: `Unknown SSH host "${hostRef}". Call botvis_list_ssh_hosts first to inspect saved hosts.`,
                 },
               ],
+            });
+          }
+          const readCtx = yield* Effect.serviceOption(McpInvocationContext);
+          const readCaller = yield* resolveCallerContext(
+            cp,
+            Option.isSome(readCtx) ? readCtx.value.threadId : undefined,
+          );
+          const readGuard = trySyncValue(() => {
+            if (
+              isProtectedPackContainerPath(remotePath, cp.dataDirLayout.packsDir) ||
+              /\.bvpack\b|\/\.botvis\/packs\b/iu.test(remotePath)
+            ) {
+              assertBotFileAccessAllowed(cp, readCaller.botId, remotePath);
+            }
+          });
+          if (!readGuard.ok) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [{ type: "text", text: readGuard.error.message }],
             });
           }
           return yield* Effect.tryPromise({

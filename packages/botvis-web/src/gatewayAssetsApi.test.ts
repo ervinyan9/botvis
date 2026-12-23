@@ -293,6 +293,29 @@ describe("BotvisApiClient gateway, GetToken, and Asset Hub methods", () => {
         );
       }
 
+      if (url.endsWith(BOTVIS_HTTP_ROUTES.accountWechatQrStart)) {
+        return new Response(
+          JSON.stringify({
+            attemptId: "att_qr_1",
+            qrIframeUrl: "https://open.weixin.qq.com/connect/qrconnect?appid=wx123",
+            expiresAt: "2026-12-23T01:00:00Z",
+            colorScheme: "light",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url.includes("/account/wechat-qr/poll/att_qr_1")) {
+        return new Response(
+          JSON.stringify({
+            status: "pending",
+            account: null,
+            error: null,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
       return new Response(JSON.stringify({ ok: true }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
@@ -325,5 +348,11 @@ describe("BotvisApiClient gateway, GetToken, and Asset Hub methods", () => {
     expect(codexRes.ok).toBe(true);
     expect(codexRes.status.officialInstanceId).toBe("codex_botvis_official");
     expect(codexRes.status.officialGatewayUrl).toBe("https://gateway.botvis.dev/v1/llm");
+
+    const qrStart = await api.startWechatQrLogin({ locale: "zh-CN", colorScheme: "light" });
+    expect(qrStart.attemptId).toBe("att_qr_1");
+    expect(qrStart.qrIframeUrl).toContain("open.weixin.qq.com");
+    const qrPoll = await api.pollWechatQrLogin("att_qr_1");
+    expect(qrPoll.status).toBe("pending");
   });
 });

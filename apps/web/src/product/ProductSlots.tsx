@@ -190,35 +190,47 @@ export function ProductSidebarFooterNavigation() {
   });
 }
 
-/** Feature settings sections, after core's in the settings navigation. */
-export function ProductSettingsNavItems(props: { readonly pathname: string }) {
+/** Feature settings sections, positioned in the settings navigation. */
+export function ProductSettingsNavItems(props: {
+  readonly pathname: string;
+  readonly onlyIds?: ReadonlyArray<string> | undefined;
+  readonly excludeIds?: ReadonlyArray<string> | undefined;
+}) {
   const m = useMessages();
   const navigate = useNavigate();
-  return WEB_PRODUCT.settings.map((page) => {
-    const Icon = page.icon;
-    return (
-      <SidebarMenuItem key={page.path}>
-        <SidebarMenuButton
-          data-track={`settings.nav.${page.id}`}
-          data-settings-section={page.path}
-          aria-current={props.pathname === page.path ? "page" : undefined}
-          isActive={props.pathname === page.path}
-          onClick={() => {
-            void navigate({
-              to: "/settings/$section",
-              params: { section: page.path.slice("/settings/".length) },
-              hash: "",
-              replace: true,
-              hashScrollIntoView: false,
-            });
-          }}
-        >
-          {Icon ? <Icon /> : null}
-          <span className="truncate">{m(page.label)}</span>
-        </SidebarMenuButton>
-      </SidebarMenuItem>
-    );
-  });
+  const onlySet = props.onlyIds ? new Set(props.onlyIds) : null;
+  const excludeSet = props.excludeIds ? new Set(props.excludeIds) : null;
+  return WEB_PRODUCT.settings
+    .filter((page) => {
+      if (onlySet && !onlySet.has(page.id)) return false;
+      if (excludeSet && excludeSet.has(page.id)) return false;
+      return true;
+    })
+    .map((page) => {
+      const Icon = page.icon;
+      return (
+        <SidebarMenuItem key={page.path}>
+          <SidebarMenuButton
+            data-track={`settings.nav.${page.id}`}
+            data-settings-section={page.path}
+            aria-current={props.pathname === page.path ? "page" : undefined}
+            isActive={props.pathname === page.path}
+            onClick={() => {
+              void navigate({
+                to: "/settings/$section",
+                params: { section: page.path.slice("/settings/".length) },
+                hash: "",
+                replace: true,
+                hashScrollIntoView: false,
+              });
+            }}
+          >
+            {Icon ? <Icon /> : null}
+            <span className="truncate">{m(page.label)}</span>
+          </SidebarMenuButton>
+        </SidebarMenuItem>
+      );
+    });
 }
 
 export function ProductThreadRowAccessory(props: ExperimentalWebThreadRowAccessoryProps) {

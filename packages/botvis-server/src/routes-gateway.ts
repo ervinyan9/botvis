@@ -462,6 +462,34 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
   ),
 
   defineBotvisRoute(
+    "gateway.account.wechat-qr.start",
+    "POST",
+    BOTVIS_HTTP_ROUTES.accountWechatQrStart,
+    async (ctx) => {
+      const body = ctx.readBody<{
+        locale?: string;
+        colorScheme?: "light" | "dark";
+      }>();
+      const result = await ctx.cp.gateway.startWechatQrLogin({
+        locale: typeof body.locale === "string" ? body.locale : undefined,
+        colorScheme: body.colorScheme === "dark" ? "dark" : "light",
+      });
+      return jsonResponse(result, 200);
+    },
+  ),
+
+  defineBotvisRoute(
+    "gateway.account.wechat-qr.poll",
+    "GET",
+    BOTVIS_HTTP_ROUTES.accountWechatQrPoll,
+    async (ctx) => {
+      const attemptId = requireParam(ctx.params, "attemptId");
+      const result = await ctx.cp.gateway.pollWechatQrLogin(attemptId);
+      return jsonResponse(result, 200);
+    },
+  ),
+
+  defineBotvisRoute(
     "gateway.account.api-key-connect",
     "POST",
     BOTVIS_HTTP_ROUTES.accountApiKeyConnect,
