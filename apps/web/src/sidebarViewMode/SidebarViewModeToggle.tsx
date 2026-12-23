@@ -153,7 +153,7 @@ export function SidebarViewModeToggle() {
         role="tablist"
         aria-label={gt("Sidebar view")}
         aria-orientation={compact ? "vertical" : "horizontal"}
-        className="relative isolate flex h-10 w-full items-center gap-0.5 rounded-lg border border-sidebar-border/80 bg-sidebar-row-hover/40 p-0.5"
+        className="relative isolate flex h-10 w-full items-center gap-0.5 rounded-xl border border-sidebar-border/80 bg-sidebar-row-hover/40 p-0.5 pointer-coarse:h-12"
       >
         <SlidingTabIndicator variant="compact" />
         {modes.map((category, index) => {
@@ -211,11 +211,14 @@ export function SidebarViewModeToggle() {
                       "relative z-1 inline-flex min-w-0 cursor-pointer items-center justify-center gap-1 rounded-md text-xs whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                       "h-full flex-1 px-1",
                       selected
-                        ? "bg-background font-medium text-sidebar-foreground shadow-2xs in-[[data-sliding-indicator-ready]]:bg-transparent in-[[data-sliding-indicator-ready]]:shadow-none"
+                        ? "bg-background font-semibold text-sidebar-foreground shadow-2xs in-[[data-sliding-indicator-ready]]:bg-transparent in-[[data-sliding-indicator-ready]]:shadow-none"
                         : "text-sidebar-muted-foreground hover:text-sidebar-foreground hover:bg-sidebar-row-hover",
                     )}
                   >
-                    <Icon aria-hidden className="size-3.5 shrink-0" />
+                    <Icon
+                      aria-hidden
+                      className={cn("size-3.5 shrink-0", selected && "text-primary")}
+                    />
                     <span className="truncate in-[[data-sidebar-compact=true]]:sr-only">
                       {labels[category]}
                     </span>

@@ -1,6 +1,13 @@
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
+import { Link } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
-import { CheckIcon, ChevronsUpDownIcon, LayersIcon } from "lucide-react";
+import {
+  CheckIcon,
+  ChevronRightIcon,
+  ChevronsUpDownIcon,
+  LayersIcon,
+  Settings2Icon,
+} from "lucide-react";
 import { useState } from "react";
 
 import { cn } from "../../lib/utils";
@@ -57,12 +64,16 @@ export function SettingsTargetMachineSwitcher({
     primaryEnvironmentId,
   });
 
-  if (items.length <= 1 && !settingsScope.isRemoteTarget) {
-    return null;
-  }
-
   const activeItem = items.find((item) => item.active) ?? null;
   const isAllMode = activeItem === null && settingsScope.scope.kind === "all";
+  const targetLabel =
+    activeItem?.label ??
+    (items.length === 0
+      ? gt("No environments")
+      : isAllMode
+        ? gt("All environments")
+        : gt("Select machine"));
+  const selectLabel = gt("Select environment");
   const onlineCount = items.filter((item) => item.phase === "connected").length;
   const isRemote = activeItem !== null && !activeItem.isLocal;
 
@@ -90,9 +101,9 @@ export function SettingsTargetMachineSwitcher({
               <button
                 type="button"
                 data-testid="settings-target-machine-trigger"
-                aria-label={gt("Switch settings target machine")}
+                aria-label={`${selectLabel}: ${targetLabel}`}
                 className={cn(
-                  "flex h-9 w-full cursor-pointer items-center gap-2 rounded-md border px-2 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                  "flex min-h-12 w-full cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                   isRemote
                     ? "border-primary/35 bg-primary/6 text-sidebar-foreground hover:bg-primary/10"
                     : "border-sidebar-border/80 bg-sidebar-row-hover/35 text-sidebar-foreground hover:bg-sidebar-row-hover",
@@ -114,12 +125,9 @@ export function SettingsTargetMachineSwitcher({
             {activeItem ? (
               <ConnectionStatusDot dotClassName={activeDotClass} pingClassName={activePingClass} />
             ) : null}
-            <span className="min-w-0 flex-1 truncate font-medium">
-              {activeItem
-                ? activeItem.label
-                : isAllMode
-                  ? gt("All machines")
-                  : gt("Select machine")}
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span className="truncate text-2xs text-sidebar-muted-foreground">{selectLabel}</span>
+              <span className="truncate font-semibold">{targetLabel}</span>
             </span>
             {activeItem ? (
               <span
@@ -150,7 +158,7 @@ export function SettingsTargetMachineSwitcher({
                     render={
                       <button
                         type="button"
-                        aria-label={gt("Switch settings target machine")}
+                        aria-label={`${selectLabel}: ${targetLabel}`}
                         className={cn(
                           "relative flex size-9 cursor-pointer items-center justify-center rounded-md border transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                           isRemote
@@ -180,11 +188,7 @@ export function SettingsTargetMachineSwitcher({
                   </PopoverTrigger>
                 }
               />
-              <TooltipPopup side="right">
-                {activeItem
-                  ? gt("Configuring: {label}", { label: activeItem.label })
-                  : gt("Configuring: All machines")}
-              </TooltipPopup>
+              <TooltipPopup side="right">{`${selectLabel}: ${targetLabel}`}</TooltipPopup>
             </Tooltip>
           </div>
         )}
@@ -192,7 +196,7 @@ export function SettingsTargetMachineSwitcher({
         <PopoverPopup side="bottom" align="start" padding="compact" width="sm" className="w-64">
           <div className="flex items-center justify-between px-1 pb-1.5">
             <span className="text-2xs font-semibold tracking-wide text-muted-foreground">
-              <T>Settings target</T>
+              {selectLabel}
             </span>
             <span className="text-2xs text-muted-foreground tabular-nums">
               {gt("{online}/{total} online", { online: onlineCount, total: items.length })}
@@ -205,6 +209,7 @@ export function SettingsTargetMachineSwitcher({
                 key={item.environmentId}
                 type="button"
                 data-settings-target-machine={item.environmentId}
+                aria-pressed={item.active}
                 onClick={() => handleSelectMachine(item.environmentId)}
                 className={cn(
                   "flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
@@ -248,11 +253,12 @@ export function SettingsTargetMachineSwitcher({
               </button>
             ))}
 
-            {!settingsScope.singleEnvironment ? (
+            {items.length > 0 && !settingsScope.singleEnvironment ? (
               <div className="mt-1 border-t border-border/60 pt-1">
                 <button
                   type="button"
                   data-settings-target-machine="all"
+                  aria-pressed={isAllMode}
                   onClick={() => handleSelectMachine(null)}
                   className={cn(
                     "flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
@@ -263,7 +269,7 @@ export function SettingsTargetMachineSwitcher({
                 >
                   <LayersIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
                   <span className="min-w-0 flex-1 truncate font-medium">
-                    <T>All machines</T>
+                    {gt("All environments")}
                   </span>
                   {isAllMode ? <CheckIcon className="size-3.5 shrink-0 text-primary" /> : null}
                 </button>
@@ -271,12 +277,19 @@ export function SettingsTargetMachineSwitcher({
             ) : null}
           </div>
 
-          <p className="mt-2 border-t border-border/60 px-1 pt-2 text-2xs leading-relaxed text-muted-foreground">
-            <T>
-              Defaults to your selected host. Switch here to configure another machine or this local
-              computer.
-            </T>
-          </p>
+          <div className="mt-1 border-t border-border/60 pt-1">
+            <Link
+              to="/settings/connections"
+              hash="remote-environments"
+              hashScrollIntoView={false}
+              onClick={() => setOpen(false)}
+              className="flex items-center gap-2 rounded-md px-2 py-2 text-xs font-medium hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            >
+              <Settings2Icon aria-hidden className="size-3.5 text-muted-foreground" />
+              <T>Open Environments</T>
+              <ChevronRightIcon aria-hidden className="ms-auto size-3.5 text-muted-foreground" />
+            </Link>
+          </div>
         </PopoverPopup>
       </Popover>
     </div>

@@ -368,7 +368,7 @@ export function BotProjectActionInlineCard({
 
   if (proposal.status === "confirmed") {
     return (
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2.5 text-xs">
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 workspace-card px-3 py-2.5 text-xs">
         <div className="flex min-w-0 items-center gap-2">
           <FolderGit2Icon className="size-3.5 shrink-0 text-primary" />
           <span className="truncate font-medium text-foreground">
@@ -393,10 +393,7 @@ export function BotProjectActionInlineCard({
   }
 
   return (
-    <div
-      className="mt-3 space-y-2.5 rounded-xl border border-border bg-card p-3.5"
-      data-botvis-project-action-card=""
-    >
+    <div className="mt-3 space-y-2.5 workspace-card p-3.5" data-botvis-project-action-card="">
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-2 text-[13px] font-semibold text-foreground">
           <FolderGit2Icon className="size-3.5 shrink-0 text-primary" />

@@ -1022,8 +1022,6 @@ export interface MobileTaskRunRowPresentation {
   readonly statusTone: StatusTone;
   readonly titleColorClassName: string;
   readonly titleBold: boolean;
-  /** Subtle breathing pulse while running (matches desktop `titlePulse`). */
-  readonly titlePulse: boolean;
   readonly errorBoxClassName: string;
   readonly errorIconColorClassName: string;
   readonly errorTextClassName: string;
@@ -1081,7 +1079,6 @@ export function resolveMobileTaskRunRowPresentation(input: {
       },
       titleColorClassName: "text-adaptive-amber-700-300",
       titleBold: true,
-      titlePulse: false,
       errorBoxClassName: "border-danger-border bg-danger",
       errorIconColorClassName: "accent-danger-foreground",
       errorTextClassName: "text-danger-foreground",
@@ -1101,7 +1098,6 @@ export function resolveMobileTaskRunRowPresentation(input: {
       },
       titleColorClassName: "text-adaptive-indigo-600-300",
       titleBold: true,
-      titlePulse: false,
       errorBoxClassName: "border-danger-border bg-danger",
       errorIconColorClassName: "accent-danger-foreground",
       errorTextClassName: "text-danger-foreground",
@@ -1121,7 +1117,6 @@ export function resolveMobileTaskRunRowPresentation(input: {
       },
       titleColorClassName: "text-foreground",
       titleBold: true,
-      titlePulse: true,
       errorBoxClassName: "border-danger-border bg-danger",
       errorIconColorClassName: "accent-danger-foreground",
       errorTextClassName: "text-danger-foreground",
@@ -1141,7 +1136,6 @@ export function resolveMobileTaskRunRowPresentation(input: {
       },
       titleColorClassName: "text-foreground",
       titleBold: true,
-      titlePulse: false,
       errorBoxClassName: "border-danger-border bg-danger",
       errorIconColorClassName: "accent-danger-foreground",
       errorTextClassName: "text-danger-foreground",
@@ -1161,7 +1155,6 @@ export function resolveMobileTaskRunRowPresentation(input: {
       },
       titleColorClassName: "text-adaptive-red-700-300",
       titleBold: true,
-      titlePulse: false,
       errorBoxClassName: "border-danger-border bg-danger",
       errorIconColorClassName: "accent-danger-foreground",
       errorTextClassName: "text-danger-foreground",
@@ -1189,7 +1182,6 @@ export function resolveMobileTaskRunRowPresentation(input: {
             },
       titleColorClassName: "text-foreground",
       titleBold: true,
-      titlePulse: false,
       errorBoxClassName: "border-danger-border bg-danger",
       errorIconColorClassName: "accent-danger-foreground",
       errorTextClassName: "text-danger-foreground",
@@ -1208,7 +1200,6 @@ export function resolveMobileTaskRunRowPresentation(input: {
     },
     titleColorClassName: "text-foreground-muted",
     titleBold: false,
-    titlePulse: false,
     errorBoxClassName: "border-border-subtle bg-grouped-card",
     errorIconColorClassName: "accent-icon-muted",
     errorTextClassName: "text-foreground-muted",

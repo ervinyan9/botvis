@@ -1,8 +1,10 @@
+import { SettingsPagePending } from "../components/settings/SettingsPagePending";
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { Outlet, createFileRoute, redirect, useLocation } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
-import { RotateCcwIcon } from "lucide-react";
+import { Empty, EmptyDescription, EmptyMedia } from "../components/ui/empty";
+import { RotateCcwIcon, UnplugIcon } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { useSettingsRestore } from "../components/settings/useSettingsRestore";
 
@@ -112,20 +114,26 @@ function SettingsScopeBoundary({ pathname, children }: { pathname: string; child
   if (SETTINGS_DEVICE_ONLY_PATHS.has(pathname) || pathname === "/settings/projects") {
     return children;
   }
-  if (scope.kind === "unavailable")
+  if (
+    scope.kind === "unavailable" ||
+    (scope.kind === "environment" && connectedEnvironments.length === 0)
+  ) {
     return (
       <SettingsPageContainer>
-        <p className="text-sm text-muted-foreground">{scope.message}</p>
-      </SettingsPageContainer>
-    );
-  if (scope.kind === "environment" && connectedEnvironments.length === 0) {
-    return (
-      <SettingsPageContainer>
-        <p className="text-sm text-muted-foreground">
-          <T>
-            Reconnect <Var>{scope.label}</Var> to change its settings.
-          </T>
-        </p>
+        <Empty size="compact">
+          <EmptyMedia variant="icon">
+            <UnplugIcon aria-hidden="true" />
+          </EmptyMedia>
+          <EmptyDescription>
+            {scope.kind === "unavailable" ? (
+              scope.message
+            ) : (
+              <T>
+                Reconnect <Var>{scope.label}</Var> to change its settings.
+              </T>
+            )}
+          </EmptyDescription>
+        </Empty>
       </SettingsPageContainer>
     );
   }
@@ -165,7 +173,7 @@ function SettingsContentLayout() {
         <SettingsSidebarNav pathname={location.pathname} />
         <div {...contentArea} className="flex min-h-0 min-w-0 flex-1 flex-col">
           {isUsagePage ? null : (
-            <header className="flex h-12 shrink-0 items-center gap-3 border-b ps-5 pe-2">
+            <header className="flex h-13 shrink-0 items-center gap-3 border-b border-border/80 ps-5 pe-3">
               <SettingsBreadcrumb pathname={location.pathname} />
               <div className="ms-auto flex shrink-0 items-center gap-1">
                 {location.pathname === "/settings/general" ? (
@@ -199,7 +207,16 @@ function SettingsContentLayout() {
               <SettingsScopeBoundary pathname={location.pathname}>
                 <Outlet />
               </SettingsScopeBoundary>
-            ) : null}
+            ) : (
+              <>
+                {isUsagePage ? (
+                  <div className="flex justify-end p-2">
+                    <AppRouteModalClose />
+                  </div>
+                ) : null}
+                <SettingsPagePending />
+              </>
+            )}
           </div>
         </div>
       </div>

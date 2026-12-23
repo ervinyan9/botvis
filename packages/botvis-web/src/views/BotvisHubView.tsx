@@ -1401,7 +1401,7 @@ function BotvisHubViewContent() {
             </div>
           ) : null}
 
-          <section className="mx-auto my-8 flex w-full max-w-2xl flex-col items-center gap-5 rounded-xl border border-border bg-card p-8 text-center">
+          <section className="mx-auto my-8 flex w-full max-w-2xl flex-col items-center gap-5 workspace-card p-8 text-center">
             <BotvisBrandMark size="lg" />
 
             <div className="space-y-1.5">

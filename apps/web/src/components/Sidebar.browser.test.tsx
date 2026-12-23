@@ -183,6 +183,8 @@ describe("sidebar render isolation", () => {
       </SidebarProvider>,
     );
     await expect.element(screen.getByText("Thread 4").first()).toBeInTheDocument();
+    // Establish keyboard focus before measuring renders caused by the terminal shortcut.
+    await userEvent.tab();
     const rowRenders = () => vi.mocked(SortableThreadRow).mock.calls.length;
 
     using _timers = fakeTimers();

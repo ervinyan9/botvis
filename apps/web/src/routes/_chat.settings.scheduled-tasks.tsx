@@ -1,3 +1,4 @@
+import { SettingsPagePending } from "../components/settings/SettingsPagePending";
 import { lazy, Suspense } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { validateScheduledTasksSearch } from "../components/settings/scheduledTasksSettings.logic";
@@ -17,7 +18,7 @@ function SettingsScheduledTasksRoute() {
   const { targetEnvironment, environment } = useSettingsScope();
   if (hasBotvisFeature) {
     return (
-      <Suspense fallback={null}>
+      <Suspense fallback={<SettingsPagePending />}>
         <BotvisSchedulesSettingsPage
           initialEnvironmentId={
             target.environmentId ?? targetEnvironment?.environmentId ?? environment?.environmentId

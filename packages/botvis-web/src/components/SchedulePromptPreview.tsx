@@ -78,7 +78,7 @@ export function SchedulePromptPreview({
         ref={attachObserver}
         id={contentId}
         className={cn(
-          "rounded-lg border border-border bg-card px-3.5 py-2.5 text-xs leading-relaxed text-foreground",
+          "workspace-card px-3.5 py-2.5 text-xs leading-relaxed text-foreground",
           !expanded && "max-h-[clamp(9rem,28dvh,16rem)] overflow-y-auto",
           boxClassName,
         )}

@@ -742,10 +742,10 @@ export function ScheduleDetailDrawer() {
         if (!open) closeBotvisScheduleDrawer();
       }}
     >
-      <SheetPopup side="right" className="w-full max-w-2xl">
+      <SheetPopup side="right" data-botvis-detail="" className="w-full max-w-2xl">
         <SheetHeader className="shrink-0 border-b border-border pb-4">
           <div className="flex flex-wrap items-center gap-2 pr-8">
-            <CalendarClockIcon className="size-4 shrink-0 text-muted-foreground" />
+            <CalendarClockIcon className="size-5 shrink-0 text-primary" />
             <SheetTitle>
               {isHost
                 ? (hostTask?.title ?? t("Schedule Details", "定时任务详情"))
@@ -762,7 +762,7 @@ export function ScheduleDetailDrawer() {
           </div>
 
           <SheetDescription>
-            <span className="inline-flex flex-wrap items-center gap-2 font-mono text-xs tabular-nums">
+            <span className="inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-5 tabular-nums">
               {isHost && hostTask ? (
                 <>
                   <span>{formatHostScheduleSummary(hostTask.schedule, locale)}</span>
@@ -900,7 +900,7 @@ export function ScheduleDetailDrawer() {
             ) : null}
 
             {isHost && hostTask ? (
-              <div className="divide-y divide-border">
+              <div className="botvis-detail-sections divide-y divide-border">
                 <section className="py-4 first:pt-1">
                   <SchedulePromptPreview
                     key={hostTask.id}
@@ -914,7 +914,7 @@ export function ScheduleDetailDrawer() {
                     {t("Schedule Configuration", "调度配置")}
                   </h3>
 
-                  <div className="grid gap-2 rounded-lg border border-border bg-card p-3 text-xs sm:grid-cols-2">
+                  <div className="grid gap-2 workspace-card p-3 text-xs sm:grid-cols-2">
                     <div className="space-y-0.5">
                       <div className="text-[11px] text-muted-foreground">
                         {t("Schedule", "触发频率")}
@@ -990,7 +990,7 @@ export function ScheduleDetailDrawer() {
                       )}
                     </div>
                   ) : (
-                    <div className="rounded-lg border border-border bg-card px-3.5 py-3 text-xs">
+                    <div className="workspace-card px-3.5 py-3 text-xs">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2">
                           <OccurrenceStatusBadge
@@ -1047,7 +1047,7 @@ export function ScheduleDetailDrawer() {
             ) : null}
 
             {!isHost && schedule && !editing ? (
-              <div className="divide-y divide-border">
+              <div className="botvis-detail-sections divide-y divide-border">
                 {/* Prompt Template */}
                 <section className="py-4 first:pt-1">
                   <SchedulePromptPreview
@@ -1063,7 +1063,7 @@ export function ScheduleDetailDrawer() {
                     {t("Schedule Configuration", "调度配置")}
                   </h3>
 
-                  <div className="grid gap-2 rounded-lg border border-border bg-card p-3 text-xs sm:grid-cols-2">
+                  <div className="grid gap-2 workspace-card p-3 text-xs sm:grid-cols-2">
                     <div className="space-y-0.5">
                       <div className="text-[11px] text-muted-foreground">
                         {t("Next Run", "下次执行")}
@@ -1197,7 +1197,7 @@ export function ScheduleDetailDrawer() {
                       )}
                     </div>
                   ) : (
-                    <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">
+                    <div className="divide-y divide-border overflow-hidden workspace-card">
                       {occurrences.map((occ) => (
                         <div
                           key={occ.id}

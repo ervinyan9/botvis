@@ -431,25 +431,24 @@ describe.skipIf(browser === null)("composer colors follow the theme", () => {
     return page.evaluate(measureComposerColors);
   }
 
-  it("keeps V1's exact composer in the Up.computer theme", async () => {
+  it("uses the Botvis composer palette and highlights enabled send buttons", async () => {
     const dark = await colorsIn(UPCOMPUTER_THEME, "dark");
-    expect(dark.card).toEqual([30, 30, 30, 255]);
-    expect(dark.cardShadow).toContain("rgba(255, 255, 255, 0.06) -1px -1px 1px 0px inset");
-    expect(dark.cardShadow).toContain("rgba(255, 255, 255, 0.12) 1px 1px 1px 0px inset");
-    expect(dark.cardShadow).toContain("rgba(9, 9, 9, 0.08) 0px 4px 14.4px 0px");
-    expect(dark.muted).toEqual([255, 255, 255, 128]);
-    expect(dark.rowIcon).toEqual([255, 255, 255, 128]);
-    expect(dark.separator).toEqual([255, 255, 255, 15]);
-    expect(dark.send).toEqual([212, 212, 212, 255]);
-    expect(dark.sendIdle).toEqual([212, 212, 212, 255]);
-    expect(dark.sendForeground).toEqual([23, 23, 23, 255]);
-    expect(dark.sendShadow).toContain("rgba(0, 0, 0, 0.17) 0px -1px 1px 0px inset");
+    expect(dark.card).toEqual([32, 32, 35, 255]);
+    expect(dark.cardShadow).toContain("rgba(255, 255, 255, 0.07) 0px 1px 0px 0px inset");
+    expect(dark.cardShadow).toContain("rgba(0, 0, 0, 0.45) 0px 10px 30px -8px");
+    expect(dark.muted).toEqual([242, 242, 240, 138]);
+    expect(dark.rowIcon).toEqual(dark.muted);
+    expect(dark.separator).toEqual([255, 255, 255, 20]);
+    expect(dark.send).toEqual([255, 90, 54, 255]);
+    expect(dark.sendIdle).toEqual([74, 74, 80, 255]);
+    expect(dark.sendForeground).toEqual([20, 20, 22, 255]);
+    expect(dark.sendShadow).toBe("none");
 
     const light = await colorsIn(UPCOMPUTER_THEME, "light");
     expect(light.card).toEqual([255, 255, 255, 255]);
-    expect(light.cardShadow).toContain("rgba(9, 9, 9, 0.035) 0px 4px 14.4px 0px");
-    expect(light.send).toEqual([34, 34, 34, 255]);
-    expect(light.sendIdle).toEqual([196, 196, 196, 255]);
+    expect(light.cardShadow).toContain("rgba(23, 23, 25, 0.1) 0px 12px 32px -8px");
+    expect(light.send).toEqual([201, 59, 29, 255]);
+    expect(light.sendIdle).toEqual([200, 200, 195, 255]);
     expect(light.sendForeground).toEqual([255, 255, 255, 255]);
   });
 

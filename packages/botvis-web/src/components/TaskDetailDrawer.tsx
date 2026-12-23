@@ -321,7 +321,7 @@ export function TaskDetailDrawer() {
         if (!open) closeBotvisTaskDrawer();
       }}
     >
-      <SheetPopup side="right" className="w-full max-w-2xl">
+      <SheetPopup side="right" data-botvis-detail="" className="w-full max-w-2xl">
         <SheetHeader className="border-b border-border pb-4">
           <div className="flex flex-wrap items-center gap-2 pr-8">
             <SheetTitle>
@@ -390,8 +390,10 @@ export function TaskDetailDrawer() {
           </div>
 
           <SheetDescription>
-            <span className="inline-flex flex-wrap items-center gap-2 font-mono text-xs tabular-nums">
-              <span>{activeTaskId}</span>
+            <span className="inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-5 tabular-nums">
+              <span className="select-all rounded-md bg-muted px-1.5 font-mono text-[11px]">
+                {activeTaskId}
+              </span>
               {detail?.task.scope ? (
                 <span>
                   · {t("scope", "范围")}: {detail.task.scope}
@@ -488,7 +490,7 @@ export function TaskDetailDrawer() {
             ) : null}
 
             {detail ? (
-              <div className="divide-y divide-border">
+              <div className="botvis-detail-sections divide-y divide-border">
                 {activeDispatchedNotice ? (
                   <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/8 px-3 py-2 text-xs">
                     <div className="flex min-w-0 items-center gap-2 text-emerald-700 dark:text-emerald-300">
@@ -534,7 +536,7 @@ export function TaskDetailDrawer() {
                       ) : null}
                     </div>
 
-                    <div className="space-y-2.5 rounded-lg border border-border bg-card p-3.5 text-xs">
+                    <div className="space-y-2.5 workspace-card p-3.5 text-xs">
                       {inboxProposal.recommendation ? (
                         <div className="rounded-md bg-muted/55 px-2.5 py-2 text-xs leading-relaxed text-foreground/90">
                           <span className="font-medium text-foreground">
@@ -713,7 +715,7 @@ export function TaskDetailDrawer() {
                     <h3 className="text-xs font-semibold text-foreground">
                       {t("Description", "任务描述")}
                     </h3>
-                    <p className="whitespace-pre-wrap rounded-lg border border-border bg-card px-3.5 py-2.5 text-xs leading-relaxed text-foreground">
+                    <p className="whitespace-pre-wrap workspace-card px-3.5 py-2.5 text-xs leading-relaxed text-foreground">
                       {detail.task.description}
                     </p>
                   </section>
@@ -731,7 +733,7 @@ export function TaskDetailDrawer() {
                     </span>
                   </div>
 
-                  <div className="divide-y divide-border rounded-lg border border-border bg-card">
+                  <div className="divide-y divide-border workspace-card">
                     <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
                       <span className="text-muted-foreground">{t("Parent Task", "父任务")}</span>
                       {detail.parentTask ? (
@@ -844,7 +846,7 @@ export function TaskDetailDrawer() {
                         return (
                           <div
                             key={approval.id}
-                            className={`space-y-2 rounded-lg border border-border bg-card p-3 text-xs ${
+                            className={`space-y-2 workspace-card p-3 text-xs ${
                               approval.status === "pending" && highRisk
                                 ? "border-l-2 border-l-primary"
                                 : ""
@@ -905,7 +907,7 @@ export function TaskDetailDrawer() {
                       {t("No provider runs recorded yet.", "暂无 Provider 执行记录。")}
                     </div>
                   ) : (
-                    <div className="divide-y divide-border rounded-lg border border-border bg-card">
+                    <div className="divide-y divide-border workspace-card">
                       {detail.runs.map((run) => (
                         <div
                           key={run.id}
@@ -1010,7 +1012,7 @@ export function TaskDetailDrawer() {
                   </div>
 
                   {inspectedHandoff ? (
-                    <div className="space-y-3 rounded-lg border border-border bg-card p-3.5 text-xs">
+                    <div className="space-y-3 workspace-card p-3.5 text-xs">
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5">
                         <div className="space-y-0.5">
                           <div className="font-mono font-medium text-foreground">
@@ -1145,7 +1147,7 @@ export function TaskDetailDrawer() {
                       {t("No timeline events recorded yet.", "暂无时间线事件。")}
                     </div>
                   ) : (
-                    <div className="divide-y divide-border rounded-lg border border-border bg-card">
+                    <div className="divide-y divide-border workspace-card">
                       {detail.timeline.map((entry) => (
                         <div
                           key={entry.id}

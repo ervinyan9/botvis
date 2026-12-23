@@ -281,7 +281,7 @@ function AssetHubSettingsPanel({
       ) : null}
 
       {/* Master Toggle Card */}
-      <section className="rounded-xl border border-border bg-card p-5">
+      <section className="workspace-card p-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex items-center gap-2">
@@ -337,7 +337,7 @@ function AssetHubSettingsPanel({
       {status.enabled ? (
         <>
           {/* Storage Directory & Smart OS Disk Adaptation */}
-          <section className="rounded-xl border border-border bg-card p-5 space-y-4">
+          <section className="workspace-card p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <HardDriveIcon className="size-4 text-muted-foreground" />
@@ -517,7 +517,7 @@ function AssetHubSettingsPanel({
           </section>
 
           {/* Browser Extension & Remote API Card */}
-          <section className="rounded-xl border border-border bg-card p-5 space-y-4">
+          <section className="workspace-card p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <GlobeIcon className="size-4 text-muted-foreground" />
@@ -1269,7 +1269,7 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
           {t("Loading Local Asset Hub...", "正在加载本地资产库...")}
         </div>
       ) : status && !status.enabled ? (
-        <div className="mx-auto flex max-w-lg flex-col items-center gap-4 rounded-xl border border-border bg-card p-8 text-center">
+        <div className="mx-auto flex max-w-lg flex-col items-center gap-4 workspace-card p-8 text-center">
           <FolderArchiveIcon className="size-10 text-muted-foreground/60" />
           <div className="space-y-1">
             <h2 className="text-base font-semibold text-foreground">
@@ -1306,7 +1306,7 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
 
           {/* KPI Summary Strip */}
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded-xl border border-border bg-card p-3.5">
+            <div className="workspace-card p-3.5">
               <div className="text-[11px] text-muted-foreground">
                 {t("Content Packages", "内容包")}
               </div>
@@ -1318,7 +1318,7 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
                 </span>
               </div>
             </div>
-            <div className="rounded-xl border border-border bg-card p-3.5">
+            <div className="workspace-card p-3.5">
               <div className="text-[11px] text-muted-foreground">
                 {t("Media Assets", "媒体素材")}
               </div>
@@ -1329,7 +1329,7 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
                 </span>
               </div>
             </div>
-            <div className="rounded-xl border border-border bg-card p-3.5">
+            <div className="workspace-card p-3.5">
               <div className="text-[11px] text-muted-foreground">{t("Projects", "项目")}</div>
               <div className="mt-1 flex items-baseline justify-between">
                 <span className="text-xl font-semibold tabular-nums">{projects.length}</span>
@@ -1338,7 +1338,7 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
                 </span>
               </div>
             </div>
-            <div className="rounded-xl border border-border bg-card p-3.5">
+            <div className="workspace-card p-3.5">
               <div className="flex items-center justify-between text-[11px] text-muted-foreground">
                 <span>{t("Extension API", "插件 API")}</span>
                 <Badge
@@ -1656,7 +1656,7 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
 
                   {/* Right: Live Detail Preview & Direct Media Playback */}
                   {activePackage ? (
-                    <div className="flex flex-col gap-4 rounded-xl border border-border bg-card p-4 sm:p-5">
+                    <div className="flex flex-col gap-4 workspace-card p-4 sm:p-5">
                       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border/70 pb-3">
                         <div className="min-w-0 flex-1 space-y-1.5">
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -2270,7 +2270,7 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
                   )}
                 </div>
               ) : assetViewMode === "list" ? (
-                <div className="overflow-hidden rounded-xl border border-border bg-card">
+                <div className="overflow-hidden workspace-card">
                   <div className="divide-y divide-border/70">
                     {filteredAssets.map((asset, idx) => {
                       const mediaSrc = api.resolveAssetHubMediaUrl(asset.r2_key);
@@ -2412,7 +2412,7 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
                     return (
                       <div
                         key={asset.id}
-                        className="group flex flex-col overflow-hidden rounded-xl border border-border bg-card"
+                        className="group flex flex-col overflow-hidden workspace-card"
                       >
                         {isVideo && isInlinePlaying ? (
                           <div className="relative aspect-video w-full bg-black">
@@ -2597,7 +2597,7 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
                 projects.map((proj) => (
                   <div
                     key={proj.id}
-                    className="flex flex-col justify-between gap-3 rounded-xl border border-border bg-card p-4"
+                    className="flex flex-col justify-between gap-3 workspace-card p-4"
                   >
                     <div className="space-y-1">
                       <div className="flex items-center justify-between gap-2">

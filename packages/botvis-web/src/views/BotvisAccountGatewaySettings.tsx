@@ -392,7 +392,7 @@ export function BotvisAccountGatewaySettingsPage() {
       ) : null}
 
       {/* 1. Botvis Unified Account Card */}
-      <section className="rounded-xl border border-border bg-card p-5">
+      <section className="workspace-card p-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex items-start gap-3">
             {account?.connected && account.user?.avatarUrl ? (
@@ -643,10 +643,7 @@ export function BotvisAccountGatewaySettingsPage() {
               ) ?? catalogItem?.models[0];
 
             return (
-              <div
-                key={capability}
-                className="rounded-xl border border-border bg-card p-4 transition-colors"
-              >
+              <div key={capability} className="workspace-card p-4 transition-colors">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <div className="flex items-center gap-2">

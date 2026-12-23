@@ -340,7 +340,7 @@ function BotStoreDetailModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xl">
+      <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden workspace-card shadow-2xl">
         {/* Modal Header */}
         <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-4">
           <div className="flex items-start gap-3">
@@ -529,7 +529,7 @@ function BotStoreDetailModal({
                     return (
                       <div
                         key={member.templateId}
-                        className="relative flex flex-col justify-between gap-2.5 rounded-xl border border-border bg-card p-3"
+                        className="relative flex flex-col justify-between gap-2.5 workspace-card p-3"
                       >
                         <div className="space-y-2">
                           <div className="flex items-center justify-between gap-2">
@@ -1171,7 +1171,7 @@ export function BotvisBotStoreContent({
   return (
     <div className="mx-auto flex w-full max-w-[1320px] flex-col gap-5 p-4 sm:p-6">
       {/* Store Banner */}
-      <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-border bg-card p-5">
+      <section className="flex flex-wrap items-center justify-between gap-4 workspace-card p-5">
         <div className="flex items-start gap-3">
           <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
             <StoreIcon className="size-5" />
@@ -1232,7 +1232,7 @@ export function BotvisBotStoreContent({
 
       {/* Filter & Search Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1 rounded-lg border border-border bg-card p-1 text-xs">
+        <div className="flex flex-wrap items-center gap-1 workspace-card p-1 text-xs">
           {(
             [
               { value: "all", en: "All Templates", zh: "全部模板" },
@@ -1537,7 +1537,7 @@ export function BotvisBotStoreContent({
           aria-modal="true"
           data-bot-store-publish-dialog=""
         >
-          <div className="flex w-full max-w-lg flex-col gap-4 rounded-2xl border border-border bg-card p-5 shadow-2xl">
+          <div className="flex w-full max-w-lg flex-col gap-4 workspace-card p-5 shadow-2xl">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <CloudUploadIcon className="size-4 text-primary" />

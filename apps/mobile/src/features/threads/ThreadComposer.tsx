@@ -504,6 +504,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const isVoiceInputPresented = voicePresentation.statusKind === "active";
   const isExpanded = isFocused || settingsSheetPresentation.keepsComposerExpanded;
   const { usesLargeControls, paddingVertical: surfacePaddingVertical } = useComposerChrome();
+  const composerRadius = usesLargeControls ? 24 : 20;
   // Keep the two-row composer open by default so model and thinking effort stay visible.
   const compactEditor = useCompactComposerEditor(
     bodyText,
@@ -974,8 +975,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         <ComposerSurface
           animateLayout={false}
           style={{
-            borderRadius: usesLargeControls ? 31 : 27,
-            borderCurve: "circular",
+            borderRadius: composerRadius,
+            borderCurve: "continuous",
             overflow: "hidden",
             paddingVertical: surfacePaddingVertical,
           }}
@@ -1285,15 +1286,22 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
               </ComposerToolbarRow>
             </ComposerDictationToolbar>
           </Animated.View>
+          {isFocused ? (
+            <View
+              pointerEvents="none"
+              className="absolute inset-0 border border-primary/45"
+              style={{ borderRadius: composerRadius, borderCurve: "continuous" }}
+            />
+          ) : null}
         </ComposerSurface>
 
         {showsFooterMeta ? (
-          <View className="mt-1.5 flex-row items-center justify-between gap-2 px-1.5">
+          <View className="mt-2 flex-row items-center justify-between gap-2 px-2">
             {footerProjectTitle ? (
               <View className="min-w-0 shrink flex-row items-center gap-1">
                 <SymbolView
                   name="folder"
-                  size={11}
+                  size={13}
                   tintColorClassName="accent-icon-muted"
                   type="monochrome"
                 />
@@ -1318,7 +1326,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 >
                   <SymbolView
                     name="person.crop.circle"
-                    size={11}
+                    size={13}
                     tintColorClassName="accent-icon-muted"
                     type="monochrome"
                   />
@@ -1344,7 +1352,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   hitSlop={6}
                   disabled={!usageLimitsOffered}
                   onPress={openUsageLimits}
-                  className="shrink-0 flex-row items-center gap-1 active:opacity-70"
+                  className="shrink-0 flex-row items-center gap-1 rounded-full bg-subtle px-2 py-0.5 active:opacity-70"
                 >
                   {footerQuotaDotClassName ? (
                     <View className={`size-1.5 rounded-full ${footerQuotaDotClassName}`} />

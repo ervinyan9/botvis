@@ -635,7 +635,7 @@ export function ProjectManagementView({
               ) : null}
             </div>
           ) : (
-            <div className="divide-y divide-border/70 overflow-hidden rounded-xl border border-border/70 bg-card/50">
+            <div className="workspace-card @container/projects divide-y divide-border/70 overflow-hidden">
               {visibleEntries.map(({ group, members }) => {
                 const leadMember = members[0]!;
                 const projectThreads = threadsByGroupKey.get(group.projectKey) ?? [];
@@ -658,7 +658,7 @@ export function ProjectManagementView({
 
                 return (
                   <div key={group.projectKey} className="bg-background/40">
-                    <div className="flex items-center gap-2 px-3 py-2.5 sm:px-4">
+                    <div className="flex flex-wrap items-center gap-2 px-3 py-2.5 sm:px-4">
                       <Checkbox
                         checked={isChecked}
                         disabled={!canDeleteGroup || isDeleting}
@@ -735,7 +735,7 @@ export function ProjectManagementView({
                         </div>
                       </button>
 
-                      <div className="flex shrink-0 items-center gap-1">
+                      <div className="flex shrink-0 items-center gap-1 @max-md/projects:basis-full @max-md/projects:justify-end">
                         <Button
                           type="button"
                           size="xs"

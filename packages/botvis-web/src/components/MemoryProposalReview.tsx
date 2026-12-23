@@ -152,7 +152,7 @@ function ProposalCard({
   };
 
   return (
-    <article className="min-w-0 space-y-2 rounded-lg border border-border bg-card p-3 wrap-anywhere">
+    <article className="min-w-0 space-y-2 workspace-card p-3 wrap-anywhere">
       <div className="flex flex-wrap items-center gap-1.5">
         {isHistory && (
           <Badge size="sm" variant="info">

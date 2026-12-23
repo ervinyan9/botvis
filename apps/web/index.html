@@ -57,16 +57,16 @@
         const BUILT_IN_THEME_PALETTES = {
           upcomputer: {
             light: {
-              background: "oklch(0.997025 0 0)",
-              foreground: "oklch(0.273936 0.005477 286.033)",
-              accent: "oklch(0.487701 0.217531 264.105)",
-              chrome: "oklch(0.997025 0 0)",
+              background: "oklch(1 0 0)",
+              foreground: "oklch(0.205481 0.003923 286.049)",
+              accent: "oklch(0.559639 0.183609 33.422)",
+              chrome: "oklch(1 0 0)",
             },
             dark: {
-              background: "oklch(0.186741 0 0)",
-              foreground: "oklch(0.970151 0 0)",
-              accent: "oklch(0.570912 0.210134 263.99)",
-              chrome: "oklch(0.186741 0 0)",
+              background: "oklch(0.209886 0.003902 286.059)",
+              foreground: "oklch(0.960593 0.002653 106.449)",
+              accent: "oklch(0.683939 0.206921 33.858)",
+              chrome: "oklch(0.209886 0.003902 286.059)",
             },
           },
           "t3-chat": {
@@ -488,9 +488,64 @@
       }
 
       #boot-shell-logo {
-        width: 64px;
-        height: 64px;
+        width: 100%;
+        height: 100%;
         object-fit: contain;
+        border-radius: 24%;
+        box-shadow: 0 12px 28px -10px rgb(102 49 24 / 28%);
+      }
+
+      #boot-shell-card > span {
+        position: absolute;
+        top: calc(100% + 20px);
+        font-size: 24px;
+        letter-spacing: -0.6px;
+        font-weight: 700;
+      }
+
+      /* Keep the ripple on the persistent root across React's splash handoff. */
+      @media (prefers-reduced-motion: no-preference) {
+        #root:has(#boot-shell-card)::after {
+          content: "";
+          pointer-events: none;
+          position: fixed;
+          z-index: 2;
+          top: 50%;
+          left: 50%;
+          width: 196px;
+          height: 196px;
+          border-radius: 50%;
+          border: 1px solid #ff5a36;
+          mask-image: linear-gradient(black 70%, transparent 90%);
+          animation: boot-ripple 720ms ease-out both;
+        }
+
+        @keyframes boot-ripple {
+          from {
+            opacity: 0;
+            transform: translate(-50%, -50%) scale(0.7);
+          }
+          30% {
+            opacity: 0.42;
+          }
+          to {
+            opacity: 0;
+            transform: translate(-50%, -50%) scale(1.5);
+          }
+        }
+
+        #boot-shell[data-initial] #boot-shell-logo {
+          animation: boot-arrive 540ms cubic-bezier(0.2, 0.8, 0.3, 1);
+        }
+
+        @keyframes boot-arrive {
+          from {
+            transform: translateY(6px) scale(0.92);
+          }
+          60% {
+            transform: translateY(-2px) scale(1.025);
+          }
+        }
       }
 
       /* App CSS locks body and #root scrolling once main loads, so the error screen scrolls itself. */
@@ -733,9 +788,10 @@
   </head>
   <body>
     <div id="root">
-      <div id="boot-shell">
+      <div id="boot-shell" data-initial>
         <div id="boot-shell-card" aria-label="Botvis splash screen">
-          <img id="boot-shell-logo" src="/boot-logo.gif" alt="Botvis" />
+          <img id="boot-shell-logo" src="/icon-192x192.png" alt="Botvis" />
+          <span aria-hidden="true">Botvis</span>
         </div>
       </div>
     </div>

@@ -265,6 +265,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
 
   return (
     <nav
+      data-settings-nav=""
       {...navArea}
       role="navigation"
       className={cn(
@@ -273,10 +274,16 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
           "max-md:absolute max-md:inset-y-0 max-md:start-0 max-md:z-10 max-md:w-full",
       )}
     >
-      <SidebarContent className="overflow-x-hidden">
+      <SidebarContent
+        className="overflow-x-hidden"
+        fixedHeader={
+          <SidebarGroup>
+            <SettingsTargetMachineSwitcher compactSearchOpen={compactSearchOpen} />
+          </SidebarGroup>
+        }
+      >
         <SidebarGroup>
           <div className="flex flex-col gap-2">
-            <SettingsTargetMachineSwitcher compactSearchOpen={compactSearchOpen} />
             <div
               className={cn(
                 "flex h-8 items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
@@ -397,7 +404,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                       <h3
                         id={`settings-nav-group-${index}`}
                         className={cn(
-                          "px-2 text-xs font-medium text-sidebar-muted-foreground/80",
+                          "px-2 text-xs font-semibold text-sidebar-muted-foreground",
                           group.headingHidden ? "sr-only" : !compactSearchOpen && "max-md:sr-only",
                         )}
                       >

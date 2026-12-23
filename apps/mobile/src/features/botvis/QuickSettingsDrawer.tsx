@@ -57,7 +57,7 @@ function DrawerRow(props: { readonly item: QuickSettingItem; readonly isLast: bo
         item.disabled && "opacity-45",
       )}
     >
-      <View className="size-8 items-center justify-center rounded-xl bg-subtle">
+      <View className="size-9 items-center justify-center rounded-xl bg-screen">
         <SymbolView name={item.icon} size={17} tintColorClassName="accent-icon" />
       </View>
       <View className="min-w-0 flex-1">
@@ -322,7 +322,7 @@ export function QuickSettingsDrawer() {
                 {/* Drawer Header */}
                 <View className="flex-row items-center justify-between px-4 pt-3 pb-3">
                   <View className="flex-row items-center gap-2.5">
-                    <BotvisLogoMark size={26} />
+                    <BotvisLogoMark size={40} />
                     <View>
                       <Text textRole="headline" className="font-t3-bold text-foreground">
                         Botvis
@@ -350,20 +350,23 @@ export function QuickSettingsDrawer() {
                 >
                   {/* Host / Environments Card */}
                   <View className="gap-1.5">
-                    <Text textRole="micro" className="px-1 font-t3-medium text-foreground-muted">
+                    <Text
+                      textRole="caption"
+                      className="px-1 font-t3-semibold text-foreground-muted"
+                    >
                       {t("ENVIRONMENT", "运行环境")}
                     </Text>
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel={t("Manage Environments", "管理运行环境")}
                       onPress={() => navigateDirect("SettingsEnvironments")}
-                      className="flex-row items-center gap-3 rounded-2xl border border-border-subtle bg-card px-3.5 py-3 active:opacity-75"
+                      className="flex-row items-center gap-3 rounded-[18px] border border-primary/20 bg-primary/10 px-3.5 py-4 active:opacity-75"
                     >
-                      <View className="size-8 items-center justify-center rounded-xl bg-subtle">
+                      <View className="size-9 items-center justify-center rounded-xl bg-screen">
                         <SymbolView
                           name="desktopcomputer"
-                          size={17}
-                          tintColorClassName="accent-icon"
+                          size={19}
+                          tintColorClassName="accent-primary-text"
                         />
                       </View>
                       <View className="min-w-0 flex-1 gap-0.5">
@@ -394,10 +397,13 @@ export function QuickSettingsDrawer() {
 
                   {/* Preferences */}
                   <View className="gap-1.5">
-                    <Text textRole="micro" className="px-1 font-t3-medium text-foreground-muted">
+                    <Text
+                      textRole="caption"
+                      className="px-1 font-t3-semibold text-foreground-muted"
+                    >
                       {t("PREFERENCES", "常用设置")}
                     </Text>
-                    <View className="overflow-hidden rounded-2xl border border-border-subtle bg-card">
+                    <View className="overflow-hidden rounded-[18px] border border-border-subtle bg-card">
                       {preferencesItems.map((item, index) => (
                         <DrawerRow
                           key={item.id}
@@ -410,10 +416,13 @@ export function QuickSettingsDrawer() {
 
                   {/* System & Agents */}
                   <View className="gap-1.5">
-                    <Text textRole="micro" className="px-1 font-t3-medium text-foreground-muted">
+                    <Text
+                      textRole="caption"
+                      className="px-1 font-t3-semibold text-foreground-muted"
+                    >
                       {t("SYSTEM", "系统与账号")}
                     </Text>
-                    <View className="overflow-hidden rounded-2xl border border-border-subtle bg-card">
+                    <View className="overflow-hidden rounded-[18px] border border-border-subtle bg-card">
                       {systemItems.map((item, index) => (
                         <DrawerRow
                           key={item.id}

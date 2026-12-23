@@ -1010,7 +1010,7 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
     const entity = entityDetail?.entity ?? entitiesById.get(selectedEntityId) ?? null;
 
     return (
-      <aside className="flex w-full shrink-0 flex-col gap-3 rounded-xl border border-border bg-card p-4 text-xs lg:w-[370px]">
+      <aside className="flex w-full shrink-0 flex-col gap-3 workspace-card p-4 text-xs lg:w-[370px]">
         <div className="flex items-start justify-between gap-2 border-b border-border pb-3">
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-1.5">
@@ -1385,7 +1385,7 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
 
       {/* Top Summary Strip */}
       <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
-        <div className="rounded-xl border border-border bg-card p-3">
+        <div className="workspace-card p-3">
           <div className="text-[11px] text-muted-foreground">
             {t("Ontology Entities", "本体实体")}
           </div>
@@ -1393,13 +1393,13 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
             {graph.stats.entityCount}
           </div>
         </div>
-        <div className="rounded-xl border border-border bg-card p-3">
+        <div className="workspace-card p-3">
           <div className="text-[11px] text-muted-foreground">{t("Relations", "关系边数")}</div>
           <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-foreground">
             {graph.stats.relationCount}
           </div>
         </div>
-        <div className="rounded-xl border border-border bg-card p-3">
+        <div className="workspace-card p-3">
           <div className="text-[11px] text-muted-foreground">
             {t("Global Shared Memories", "全局共享记忆")}
           </div>
@@ -1407,7 +1407,7 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
             {Math.max(graph.stats.globalMemoryCount, globalMemories.length)}
           </div>
         </div>
-        <div className="rounded-xl border border-border bg-card p-3">
+        <div className="workspace-card p-3">
           <div className="text-[11px] text-muted-foreground">
             {t("Project Shared Memories", "跨 Bot 项目记忆")}
           </div>
@@ -1415,7 +1415,7 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
             {graph.stats.sharedProjectMemoryCount}
           </div>
         </div>
-        <div className="rounded-xl border border-border bg-card p-3">
+        <div className="workspace-card p-3">
           <div className="flex items-center justify-between">
             <span className="text-[11px] text-muted-foreground">
               {t("Pending Memory Proposals", "待确认记忆提案")}
@@ -1447,7 +1447,7 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
       />
 
       {/* Main Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border bg-card p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 workspace-card p-3">
         <div className="flex flex-wrap items-center gap-2">
           {/* View mode switcher */}
           <div className="inline-flex items-center rounded-lg border border-border bg-background p-0.5">
@@ -1554,7 +1554,7 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
       {quickPanel === "global_memory" ? (
         <form
           onSubmit={(e) => void handleCreateGlobalMemory(e)}
-          className="grid gap-3 rounded-xl border border-border bg-card p-4 sm:grid-cols-3"
+          className="grid gap-3 workspace-card p-4 sm:grid-cols-3"
         >
           <div className="sm:col-span-3 flex items-center justify-between">
             <span className="font-semibold text-foreground">
@@ -1647,7 +1647,7 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
       ) : null}
 
       {quickPanel === "entity_relation" ? (
-        <div className="grid gap-4 rounded-xl border border-border bg-card p-4 lg:grid-cols-2">
+        <div className="grid gap-4 workspace-card p-4 lg:grid-cols-2">
           <form onSubmit={(e) => void handleCreateEntity(e)} className="space-y-2.5">
             <div className="font-semibold text-foreground">
               {t("Create Ontology Entity", "新建本体实体")}
@@ -1776,7 +1776,7 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
       {quickPanel === "session_link" ? (
         <form
           onSubmit={(e) => void handleLinkSessions(e)}
-          className="grid gap-3 rounded-xl border border-border bg-card p-4 sm:grid-cols-4"
+          className="grid gap-3 workspace-card p-4 sm:grid-cols-4"
         >
           <div className="sm:col-span-4 flex items-center justify-between">
             <span className="font-semibold text-foreground">
@@ -1892,7 +1892,7 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
               onSelectEntity={handleSelectEntity}
             />
           ) : (
-            <div className="space-y-3 rounded-xl border border-border bg-card p-4">
+            <div className="space-y-3 workspace-card p-4">
               {/* Registry Sub-Tabs */}
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
                 <div className="flex flex-wrap items-center gap-1.5">

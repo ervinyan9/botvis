@@ -367,15 +367,15 @@ export function ProjectsTabScreen(
 
       {/* Fixed filter & status toolbar pinned below the top header; only the list below scrolls. */}
       <View
-        style={barOverlap > 0 ? { paddingTop: barOverlap + 4 } : { paddingTop: 4 }}
+        style={{ paddingTop: barOverlap + 10 }}
         className="border-b border-border-subtle bg-screen px-3.5 pb-2"
       >
         <View className="flex-row flex-wrap items-center justify-between gap-1.5">
-          <View className="flex-row flex-wrap items-center gap-1.5">
+          <View className="max-w-full flex-row flex-wrap items-center gap-2">
             {props.viewMode && props.onChangeViewMode ? (
               <SessionsViewModeToggle value={props.viewMode} onChange={props.onChangeViewMode} />
             ) : null}
-            <View className="flex-row items-center gap-1">
+            <View className="flex-row flex-wrap items-center gap-1">
               <Chip
                 variant="neutral"
                 label={t(`All (${allEntries.length})`, `全部项目 ${allEntries.length}`)}
@@ -482,8 +482,8 @@ export function ProjectsTabScreen(
           />
         }
         contentContainerStyle={{
-          paddingHorizontal: 0,
-          paddingTop: 0,
+          paddingHorizontal: 14,
+          paddingTop: 12,
           paddingBottom: Math.max(bottomSafeArea, workspace?.bottomClearance ?? 0) + 16,
         }}
         keyboardDismissMode="on-drag"
@@ -501,8 +501,8 @@ export function ProjectsTabScreen(
               : t(`View all`, `查看全部`);
 
           return (
-            <View className="border-b-[5px] border-subtle bg-screen">
-              <View className="flex-row items-center gap-2.5 px-3.5 pt-2.5 pb-2">
+            <View className="mb-3 overflow-hidden rounded-[18px] border border-border-subtle bg-card">
+              <View className="flex-row items-center gap-2.5 px-3.5 py-3.5">
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={item.project.title}
@@ -524,7 +524,7 @@ export function ProjectsTabScreen(
                     <View className="flex-row items-center gap-1.5">
                       <Text
                         textRole="body"
-                        className="shrink font-t3-bold text-[15px] text-foreground"
+                        className="shrink font-t3-bold text-foreground"
                         numberOfLines={1}
                       >
                         {item.project.title}
@@ -588,7 +588,7 @@ export function ProjectsTabScreen(
               </View>
 
               {item.inlineThreads.length > 0 ? (
-                <View className="border-t border-border-subtle bg-card/60">
+                <View className="border-t border-border-subtle bg-screen">
                   {item.inlineThreads.map((thread, index) => {
                     const dotClassName = resolveProjectSessionDotClassName(thread);
                     const titlePresentation = resolveProjectSessionTitlePresentation(thread);
@@ -599,7 +599,7 @@ export function ProjectsTabScreen(
                         accessibilityRole="button"
                         accessibilityLabel={thread.title || t("Untitled session", "未命名会话")}
                         onPress={() => openProjectThread(thread)}
-                        className={`flex-row items-center gap-2 px-3.5 py-2 active:bg-subtle/70 ${
+                        className={`min-h-[44px] flex-row items-center gap-2.5 px-3.5 py-2.5 active:bg-subtle/70 ${
                           isLast ? "" : "border-b border-border-subtle"
                         }`}
                       >
@@ -637,7 +637,7 @@ export function ProjectsTabScreen(
                     void Haptics.selectionAsync().catch(() => {});
                     setSelectedProjectKey(item.key);
                   }}
-                  className="flex-row items-center justify-between border-t border-border-subtle px-3.5 py-2 active:bg-subtle/60"
+                  className="min-h-[44px] flex-row items-center justify-between border-t border-border-subtle px-3.5 py-2 active:bg-subtle/60"
                 >
                   <Text textRole="caption" className="text-foreground-tertiary">
                     {item.threads.length === 0
@@ -648,7 +648,7 @@ export function ProjectsTabScreen(
                   </Text>
                   {item.threads.length > 0 ? (
                     <View className="flex-row items-center gap-1">
-                      <Text textRole="caption" className="font-t3-medium text-foreground-secondary">
+                      <Text textRole="caption" className="font-t3-medium text-primary-text">
                         {moreLabel}
                       </Text>
                       <SymbolView

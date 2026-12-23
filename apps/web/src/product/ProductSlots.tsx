@@ -1,3 +1,4 @@
+import { SettingsPagePending } from "../components/settings/SettingsPagePending";
 import { createElement, lazy, Suspense, type ComponentType, type ReactNode } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { useMessages } from "gt-react";
@@ -304,7 +305,11 @@ export function ProductRoutePage(props: { readonly pathname: string }) {
 /** The feature settings section at a path; the route has already checked it exists. */
 export function ProductSettingsPage(props: { readonly pathname: string }) {
   return (
-    <ProductPage key={props.pathname} page={settingsPages.get(props.pathname)} fallback={null} />
+    <ProductPage
+      key={props.pathname}
+      page={settingsPages.get(props.pathname)}
+      fallback={<SettingsPagePending />}
+    />
   );
 }
 

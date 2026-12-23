@@ -467,7 +467,7 @@ export function getMobileThemeVariables(
     themeId === DEFAULT_MOBILE_THEME_ID
       ? appearance === "light"
         ? colors.toolbarControlHover
-        : colors.sidebarRowActive
+        : colors.surfaceRaised
       : themeId === "t3-chat"
         ? appearance === "light"
           ? colors.toolbarControl

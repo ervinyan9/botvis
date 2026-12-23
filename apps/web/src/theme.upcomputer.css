@@ -37,8 +37,8 @@
 html[data-theme-id="upcomputer"] {
   --botvis-signal: #e54826;
   --composer-surface: #ffffff;
-  --composer-shadow: 0 1px 2px rgb(23 23 25 / 4%), 0 4px 12px rgb(23 23 25 / 3%);
-  --composer-send: #18181a;
+  --composer-shadow: 0 2px 4px rgb(23 23 25 / 4%), 0 12px 32px -8px rgb(23 23 25 / 10%);
+  --composer-send: var(--primary);
   --composer-send-idle: #c8c8c3;
   --composer-send-foreground: #ffffff;
   --composer-send-shadow: none;
@@ -46,11 +46,11 @@ html[data-theme-id="upcomputer"] {
   @variant dark {
     --botvis-signal: #ff5a36;
     --composer-surface: #202023;
-    --composer-shadow: inset 0 1px 0 rgb(255 255 255 / 7%), 0 2px 10px rgb(0 0 0 / 28%);
+    --composer-shadow: inset 0 1px 0 rgb(255 255 255 / 7%), 0 10px 30px -8px rgb(0 0 0 / 45%);
     --composer-muted: rgb(242 242 240 / 54%);
     --composer-bright: rgb(242 242 240 / 90%);
     --composer-separator: rgb(255 255 255 / 8%);
-    --composer-send: #f2f2f0;
+    --composer-send: var(--botvis-signal);
     --composer-send-idle: #4a4a50;
     --composer-send-foreground: #141416;
     --composer-send-shadow: none;
@@ -60,6 +60,44 @@ html[data-theme-id="upcomputer"] {
 html[data-theme-id="upcomputer"] {
   /* The Botvis look has no fractal-noise grain on its surfaces. */
   --surface-grain: none;
+}
+
+html[data-theme-id="upcomputer"] [data-chat-composer-surface]:has([contenteditable="true"]:focus) {
+  border-color: color-mix(in srgb, var(--botvis-signal) 48%, var(--border));
+  outline-color: color-mix(in srgb, var(--botvis-signal) 52%, transparent);
+}
+
+html[data-theme-id="upcomputer"] [data-user-message-bubble].bg-message {
+  border-end-end-radius: 0.375rem;
+}
+
+.botvis-workspace-emblem {
+  position: relative;
+  isolation: isolate;
+  align-items: center;
+  justify-content: center;
+  padding: 1.25rem;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--primary) 16%, transparent),
+    transparent 72%
+  );
+}
+
+.botvis-workspace-emblem::before,
+.botvis-workspace-emblem::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0.375rem;
+  border-radius: inherit;
+  border: 1px solid color-mix(in srgb, var(--primary) 18%, transparent);
+}
+
+.botvis-workspace-emblem::after {
+  inset: -0.5rem;
+  opacity: 0.5;
 }
 
 /* Sidebar text and icons use graphite/alabaster ink with alpha so over the
@@ -88,16 +126,16 @@ html.electron[data-upcomputer-sidebar-vibrancy][data-theme-id="upcomputer"]:has(
 html.electron[data-upcomputer-sidebar-vibrancy][data-theme-id="upcomputer"] [data-app-sidebar] {
   --sidebar-border: rgb(23 23 25 / 9%);
   --sidebar-row-hover: rgb(23 23 25 / 5%);
-  --sidebar-row-active: rgb(255 255 255 / 72%);
-  --sidebar-row-selected: rgb(255 255 255 / 72%);
+  --sidebar-row-active: color-mix(in srgb, var(--botvis-signal) 16%, transparent);
+  --sidebar-row-selected: color-mix(in srgb, var(--botvis-signal) 16%, transparent);
   --sidebar-control-surface: rgb(23 23 25 / 5%);
   border-color: rgb(23 23 25 / 7%);
 
   @variant dark {
     --sidebar-border: rgb(255 255 255 / 8%);
     --sidebar-row-hover: rgb(255 255 255 / 5%);
-    --sidebar-row-active: rgb(255 255 255 / 9%);
-    --sidebar-row-selected: rgb(255 255 255 / 9%);
+    --sidebar-row-active: color-mix(in srgb, var(--botvis-signal) 16%, transparent);
+    --sidebar-row-selected: color-mix(in srgb, var(--botvis-signal) 16%, transparent);
     --sidebar-control-surface: rgb(255 255 255 / 5%);
     border-color: rgb(255 255 255 / 6%);
   }
@@ -169,6 +207,190 @@ html[data-theme-id="upcomputer"]
   [data-slot="toggle-group"][data-variant^="segmented"]
   > [data-pressed]:not(:focus-visible) {
   box-shadow: none;
+}
+
+html[data-theme-id="upcomputer"] {
+  --studio-hairline: color-mix(in srgb, var(--foreground) 11%, transparent);
+  --studio-panel: color-mix(in srgb, var(--card) 55%, var(--background));
+  --studio-hover: color-mix(in srgb, var(--primary) 7%, transparent);
+  --studio-tint: color-mix(in srgb, var(--primary) 11%, transparent);
+  --studio-elevation: 0 2px 5px rgb(20 16 12 / 5%), 0 18px 54px -12px rgb(20 16 12 / 21%);
+
+  @variant dark {
+    --studio-panel: var(--surface-raised);
+    --studio-elevation: inset 0 1px 0 rgb(255 255 255 / 5%), 0 20px 56px -10px rgb(0 0 0 / 58%);
+  }
+
+  [data-slot="workspace-header"] {
+    border-bottom: 1px solid var(--studio-hairline);
+    background-color: var(--background);
+  }
+
+  :is([data-slot="dialog-header"], [data-slot="sheet-header"], [data-slot="alert-dialog-header"]) {
+    border-color: var(--studio-hairline);
+  }
+
+  :is(
+    [data-slot="dialog-footer"],
+    [data-slot="alert-dialog-footer"],
+    [data-slot="command-footer"]
+  ) {
+    background-color: var(--studio-panel);
+    border-color: var(--studio-hairline);
+  }
+
+  :is([data-slot="alert-dialog-popup"], [data-slot="command-dialog-popup"]) {
+    border-color: var(--studio-hairline);
+    box-shadow: var(--studio-elevation);
+  }
+
+  :is(
+      [data-slot="menu-item"],
+      [data-slot="menu-radio-item"],
+      [data-slot="menu-checkbox-item"]
+    )[data-highlighted]:not([data-variant="destructive"]) {
+    background-color: var(--studio-tint);
+  }
+
+  [data-slot="empty-title"] {
+    text-wrap: balance;
+    letter-spacing: -0.015em;
+  }
+
+  [data-settings-nav] [data-settings-section] {
+    min-height: 2.125rem;
+    border-radius: 0.625rem;
+  }
+
+  [data-right-panel-tabbar] [data-active-tab="true"] {
+    background-color: var(--studio-tint);
+    color: var(--foreground);
+    font-weight: 600;
+  }
+
+  [data-settings-nav] [aria-current="page"] {
+    background-color: var(--sidebar-row-selected);
+    font-weight: 600;
+  }
+
+  [data-settings-nav] [aria-current="page"] > svg {
+    color: var(--primary);
+  }
+
+  [data-settings-page-scroll] [data-settings-scroll-target] h2::before {
+    content: "";
+    width: 0.22rem;
+    height: 0.92rem;
+    flex: none;
+    border-radius: 1rem;
+    background: var(--primary);
+  }
+
+  [data-slot="settings-group"][data-variant="grouped"]:not([data-provider-detail] *) {
+    background-color: var(--studio-panel);
+    border-color: var(--studio-hairline);
+    box-shadow: 0 2px 4px rgb(0 0 0 / 3%);
+  }
+
+  [data-slot="settings-group"][data-variant="grouped"] > [data-slot="settings-row"]:first-child {
+    border-start-start-radius: inherit;
+    border-start-end-radius: inherit;
+  }
+
+  [data-slot="settings-group"][data-variant="grouped"] > [data-slot="settings-row"]:last-child {
+    border-end-start-radius: inherit;
+    border-end-end-radius: inherit;
+  }
+
+  [data-slot="settings-row"]:has(:focus-visible) {
+    background-color: var(--studio-hover);
+  }
+
+  :is([data-app-modal], .dialog-glass) {
+    border-color: var(--studio-hairline);
+    box-shadow: var(--studio-elevation);
+  }
+
+  .dialog-backdrop {
+    background-color: color-mix(in srgb, var(--background) 38%, rgb(27 22 20 / 24%));
+    @variant dark {
+      background-color: rgb(0 0 0 / 46%);
+    }
+  }
+
+  :is([data-slot="dialog-title"], [data-slot="sheet-title"]) {
+    letter-spacing: -0.02em;
+    text-wrap: balance;
+  }
+
+  :is(
+    [data-slot="dialog-description"],
+    [data-slot="sheet-description"],
+    [data-slot="empty-description"]
+  ) {
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+  }
+
+  :is(
+    [data-slot="menu-popup"],
+    [data-slot="combobox-popup"],
+    [data-slot="select-popup"],
+    [data-slot="popover-popup"]
+  ) {
+    border-color: var(--studio-hairline);
+    box-shadow: var(--studio-elevation);
+  }
+
+  :is(
+    [data-slot="command-item"],
+    [data-slot="select-item"],
+    [data-slot="combobox-item"]
+  )[data-highlighted] {
+    background: var(--studio-tint);
+    color: var(--foreground);
+  }
+
+  [data-slot="command-item"][data-highlighted] > svg:first-child,
+  [data-slot="empty-media"][data-variant="icon"] > div:last-child {
+    color: var(--primary);
+  }
+
+  [data-slot="empty-media"][data-variant="icon"] > div[aria-hidden] {
+    background-color: color-mix(in srgb, var(--primary) 8%, var(--card));
+    border-color: color-mix(in srgb, var(--primary) 20%, var(--border));
+  }
+
+  [data-botvis-detail] [data-slot="sheet-header"] {
+    background: var(--studio-panel);
+    border-color: var(--studio-hairline);
+    max-height: 45dvh;
+    overflow-y: auto;
+  }
+
+  .botvis-detail-sections > section {
+    padding-block: 1.25rem;
+    overflow-wrap: anywhere;
+  }
+
+  .botvis-detail-sections > section:first-child {
+    padding-top: 0.25rem;
+  }
+
+  .botvis-detail-sections > section h3 {
+    font-size: 0.875rem;
+    line-height: 1.375rem;
+  }
+}
+
+@layer components {
+  .workspace-card {
+    min-width: 0;
+    border: 1px solid var(--studio-hairline, var(--border));
+    border-radius: 1rem;
+    background-color: var(--studio-panel, var(--card));
+    box-shadow: 0 2px 4px rgb(0 0 0 / 3%);
+  }
 }
 
 /* Status pulses and pings run only while on screen and the window is visible.

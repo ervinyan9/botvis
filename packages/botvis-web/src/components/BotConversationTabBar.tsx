@@ -472,14 +472,16 @@ export function BotConversationTabBar({
               }`}
             >
               <span
-                className={`inline-flex min-w-0 items-center gap-1.5 py-1 pl-2.5 ${
+                className={`inline-flex min-w-0 items-center gap-1.5 py-1 pl-2.5 pointer-coarse:min-h-9 ${
                   tab.close ? "pr-1" : "pr-2.5"
                 }`}
               >
                 <span className="size-3 shrink-0" />
                 <span className="truncate">{tab.title}</span>
               </span>
-              {tab.close ? <span className="mr-1 inline-flex size-4 shrink-0" /> : null}
+              {tab.close ? (
+                <span className="mr-1 inline-flex size-4 shrink-0 pointer-coarse:size-7" />
+              ) : null}
             </div>
           ))}
           <span
@@ -523,7 +525,7 @@ export function BotConversationTabBar({
                   data-conv-tab={tab.active ? "active" : undefined}
                   className={`relative z-1 inline-flex max-w-[12.5rem] shrink-0 items-center rounded-md text-xs transition-colors ${
                     tab.active
-                      ? "bg-accent font-medium text-foreground in-[[data-sliding-indicator-ready]]:bg-transparent"
+                      ? "bg-accent font-medium text-foreground after:absolute after:inset-x-2.5 after:bottom-0 after:h-0.5 after:rounded-full after:bg-primary after:pointer-events-none in-[[data-sliding-indicator-ready]]:bg-transparent"
                       : tab.status === "unread"
                         ? "font-medium text-foreground/90 hover:bg-accent/50 hover:text-foreground"
                         : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
@@ -534,7 +536,7 @@ export function BotConversationTabBar({
                     role="tab"
                     aria-selected={tab.active}
                     onClick={tab.select}
-                    className={`inline-flex min-w-0 items-center gap-1.5 py-1 pl-2.5 ${tab.close ? "pr-1" : "pr-2.5"}`}
+                    className={`inline-flex min-w-0 items-center gap-1.5 py-1 pl-2.5 pointer-coarse:min-h-9 ${tab.close ? "pr-1" : "pr-2.5"}`}
                   >
                     {tab.icon}
                     <span className="truncate">{tab.title}</span>
@@ -547,7 +549,7 @@ export function BotConversationTabBar({
                             type="button"
                             aria-label={tab.closeLabel}
                             onClick={tab.close}
-                            className="mr-1 inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-70 transition-opacity hover:bg-background/70 hover:text-foreground hover:opacity-100"
+                            className="mr-1 inline-flex size-4 shrink-0 pointer-coarse:size-7 items-center justify-center rounded-sm text-muted-foreground opacity-70 transition-opacity hover:bg-background/70 hover:text-foreground hover:opacity-100"
                           >
                             <XIcon className="size-2.5" />
                           </button>

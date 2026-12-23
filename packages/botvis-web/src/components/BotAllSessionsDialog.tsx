@@ -5,7 +5,6 @@ import {
   CheckCheckIcon,
   ClockIcon,
   FolderGit2Icon,
-  Loader2Icon,
   MessagesSquareIcon,
 } from "lucide-react";
 
@@ -124,7 +123,7 @@ function SessionStatusBadge({
   if (status === "running") {
     return (
       <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-500/14 px-2 py-0.5 text-[10.5px] font-medium text-sky-700 dark:text-sky-400">
-        <Loader2Icon aria-hidden="true" className="size-2.5 motion-safe:animate-spin" />
+        <span aria-hidden="true" className="size-1.5 rounded-full bg-sky-500" />
         <span>{t("Processing", "处理中")}</span>
       </span>
     );
@@ -233,7 +232,7 @@ function SessionRow({
       data-session-bucket={item.bucket}
       data-session-status={item.status}
       onClick={() => onSelect(item)}
-      className={`group flex w-full cursor-pointer items-start gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors ${
+      className={`group flex w-full cursor-pointer items-start gap-3 rounded-xl border px-3.5 py-3 text-left transition-colors ${
         item.status === "unread"
           ? "border-emerald-500/25 bg-emerald-500/[0.04] hover:border-emerald-500/45 hover:bg-emerald-500/[0.08]"
           : item.status === "attention"
@@ -248,7 +247,9 @@ function SessionRow({
       <div className="min-w-0 flex-1 space-y-1">
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-1.5">
-            <span className="shrink-0 text-xs font-semibold text-foreground">{item.ownerName}</span>
+            <span className="max-w-[55%] truncate text-sm font-semibold text-foreground">
+              {item.ownerName}
+            </span>
             {showSeparateTitle ? (
               <>
                 <span aria-hidden="true" className="shrink-0 text-muted-foreground/50">
@@ -282,7 +283,7 @@ function SessionRow({
         </div>
 
         <p
-          className={`line-clamp-2 text-[11.5px] leading-relaxed ${
+          className={`line-clamp-2 wrap-anywhere text-[13px] leading-5 ${
             item.status === "running"
               ? "text-sky-700/90 dark:text-sky-300/90"
               : item.status === "unread" || item.status === "attention"
@@ -293,7 +294,7 @@ function SessionRow({
           {replyPreview}
         </p>
 
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10.5px] text-muted-foreground/80">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
           {createdLabel ? (
             <span className="inline-flex items-center gap-1">
               <ClockIcon className="size-2.5 shrink-0 opacity-75" />
@@ -338,7 +339,7 @@ function SectionGroup({
   return (
     <section className="space-y-1.5">
       <div className="flex items-center justify-between gap-2 px-0.5">
-        <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
           <span aria-hidden="true" className={`size-1.5 rounded-full ${dotClassName}`} />
           <span>{title}</span>
           <span className="font-mono text-[10.5px] tabular-nums opacity-75">{count}</span>

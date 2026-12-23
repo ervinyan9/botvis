@@ -177,8 +177,8 @@ function PendingProposalBody({
     <div
       className={
         compact
-          ? "space-y-2 rounded-lg border border-border bg-card p-2.5 text-xs"
-          : "mt-3 space-y-2.5 rounded-xl border border-border bg-card p-3.5 text-xs"
+          ? "space-y-2 workspace-card p-2.5 text-xs"
+          : "mt-3 space-y-2.5 workspace-card p-3.5 text-xs"
       }
       data-botvis-quick-command-proposal=""
     >
@@ -530,8 +530,8 @@ export function QuickCommandProposalCard({
       <div
         className={
           compact
-            ? "space-y-1.5 rounded-lg border border-border bg-card px-2.5 py-2 text-xs"
-            : "mt-3 space-y-2 rounded-lg border border-border bg-card px-3 py-2.5 text-xs"
+            ? "space-y-1.5 workspace-card px-2.5 py-2 text-xs"
+            : "mt-3 space-y-2 workspace-card px-3 py-2.5 text-xs"
         }
       >
         <div className="flex flex-wrap items-center justify-between gap-2">

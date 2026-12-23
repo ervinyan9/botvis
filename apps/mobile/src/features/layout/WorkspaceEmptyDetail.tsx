@@ -1,7 +1,11 @@
 import { T, useGT } from "gt-react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
-import { Platform, Pressable, View } from "react-native";
+import Svg from "react-native-svg";
+import { Platform, Pressable, ScrollView, View } from "react-native";
 
+import { BotvisLogoMark } from "../../components/BotvisLogoMark";
+import { WorkspaceHalo } from "../../components/WorkspaceHalo";
+import { useControlTheme } from "../../components/ui/useControlTheme";
 import { AppText as Text } from "../../components/ui/AppText";
 import { NewThreadButton } from "../../components/NewThreadButton";
 import { FloatingActionButton } from "../../components/ui/FloatingActionButton";
@@ -19,15 +23,46 @@ export function WorkspaceEmptyDetail(props: {
   const projects = props.tab === "projects";
   const schedules = props.tab === "schedules";
   const settings = props.tab === "settings";
+  const { colors } = useControlTheme();
+  const accent = colors["--color-primary"];
+  const symbol = props.onAddConnection
+    ? "desktopcomputer"
+    : settings
+      ? "gearshape"
+      : bots
+        ? "robot"
+        : projects
+          ? "folder"
+          : schedules
+            ? "calendar.badge.clock"
+            : "bubble.left.and.bubble.right";
+
   return (
     <ScreenContent surface="screen">
-      <View
-        className={
-          Platform.OS === "android"
-            ? "flex-1 items-center justify-center px-10"
-            : "flex-1 items-center justify-center bg-screen px-10"
-        }
+      <ScrollView
+        className="flex-1 bg-screen"
+        contentContainerStyle={{
+          flexGrow: 1,
+          alignItems: "center",
+          justifyContent: "center",
+          paddingHorizontal: 24,
+          paddingVertical: 32,
+        }}
       >
+        <View
+          className="h-[164px] w-[232px] items-center justify-center"
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          pointerEvents="none"
+        >
+          <Svg width={232} height={164} viewBox="0 0 232 164" style={{ position: "absolute" }}>
+            <WorkspaceHalo accent={accent} />
+          </Svg>
+          <BotvisLogoMark size={84} />
+          <View className="absolute top-[100px] left-[134px] size-9 items-center justify-center rounded-full border border-border bg-card">
+            <SymbolView name={symbol} size={19} tintColor={accent} />
+          </View>
+        </View>
         {props.onAddConnection ? (
           <View className="w-full max-w-[430px]">
             <EmptyState
@@ -46,14 +81,8 @@ export function WorkspaceEmptyDetail(props: {
             />
           </View>
         ) : (
-          <View className="max-w-[360px] items-center gap-3">
-            <SymbolView
-              name="sidebar.left"
-              size={34}
-              tintColorClassName="accent-icon-subtle"
-              type="hierarchical"
-            />
-            <Text className="text-center text-xl font-t3-bold">
+          <View className="mt-5 max-w-[360px] items-center gap-2.5">
+            <Text className="text-center text-2xl font-t3-bold tracking-tight text-foreground">
               {settings
                 ? gt("Select a setting")
                 : bots
@@ -64,7 +93,7 @@ export function WorkspaceEmptyDetail(props: {
                       ? gt("Select a schedule")
                       : gt("Select a session")}
             </Text>
-            <Text className="text-center text-base text-foreground-muted">
+            <Text className="text-center text-base leading-relaxed text-foreground-muted">
               {settings
                 ? gt("Choose a page from the sidebar.")
                 : bots
@@ -94,7 +123,7 @@ export function WorkspaceEmptyDetail(props: {
             ) : null}
           </View>
         )}
-      </View>
+      </ScrollView>
     </ScreenContent>
   );
 }

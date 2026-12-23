@@ -83,7 +83,7 @@ export function ThreadFeedLoadingState(props: {
       >
         <View style={{ gap: 16 }}>
           <View
-            className="self-end rounded-[20px] border border-border-subtle bg-row-hover"
+            className="self-end rounded-[20px] rounded-br-[7px] border border-border-subtle bg-row-hover"
             style={{ width: "58%", maxWidth: 240, height: 44 }}
           />
           <View className="px-1" style={{ gap: 9 }}>
@@ -95,7 +95,7 @@ export function ThreadFeedLoadingState(props: {
 
         <View style={{ gap: 16 }}>
           <View
-            className="self-end rounded-[20px] border border-border-subtle bg-row-hover"
+            className="self-end rounded-[20px] rounded-br-[7px] border border-border-subtle bg-row-hover"
             style={{ width: "42%", maxWidth: 180, height: 36 }}
           />
           <View className="px-1" style={{ gap: 9 }}>

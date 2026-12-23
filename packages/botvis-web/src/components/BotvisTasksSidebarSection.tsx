@@ -1631,7 +1631,7 @@ export function BotvisTasksSidebarSection() {
                               className={cn(
                                 "flex w-full cursor-pointer items-start gap-2 rounded-xl px-2 py-2 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
                                 active
-                                  ? "bg-foreground/[0.09] text-sidebar-foreground dark:bg-white/[0.11]"
+                                  ? "bg-sidebar-row-selected text-sidebar-foreground ring-1 ring-inset ring-primary/15"
                                   : "text-sidebar-foreground hover:bg-sidebar-row-hover/75",
                               )}
                             >
@@ -2004,7 +2004,7 @@ export function BotvisTasksSidebarSection() {
                                   className={cn(
                                     "group/run-row flex w-full cursor-pointer items-start gap-1.5 rounded-lg px-2 py-1.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
                                     active
-                                      ? "bg-foreground/[0.09] text-sidebar-foreground dark:bg-white/[0.11]"
+                                      ? "bg-sidebar-row-selected text-sidebar-foreground ring-1 ring-inset ring-primary/15"
                                       : "text-sidebar-foreground hover:bg-sidebar-row-hover/75",
                                   )}
                                 >

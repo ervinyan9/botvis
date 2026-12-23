@@ -390,7 +390,7 @@ export function BotvisAssetsContent({
       </div>
 
       {/* Multi-dimensional Filter Bar */}
-      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card p-3">
+      <div className="flex flex-wrap items-center gap-2 workspace-card p-3">
         <div className="relative min-w-[180px] flex-1">
           <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input

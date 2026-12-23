@@ -17,7 +17,6 @@ import {
   ChevronRightIcon,
   FolderIcon,
   FolderOpenIcon,
-  Loader2Icon,
   PanelLeftOpenIcon,
   PinIcon,
   PinOffIcon,
@@ -194,19 +193,13 @@ function BotActivityDot({
   readonly className?: string;
   readonly label?: string | null;
 }) {
-  const haloClass = kind === "running" ? "bg-sky-400/75" : "bg-muted-foreground/50";
   const dotClass = kind === "running" ? "bg-sky-500" : "bg-muted-foreground";
   return (
     <span
       aria-label={label ?? undefined}
       aria-hidden={label ? undefined : true}
-      className={`relative inline-flex size-2 shrink-0 items-center justify-center ${className}`}
-    >
-      <span
-        className={`absolute inline-flex size-full rounded-full opacity-75 motion-safe:animate-ping ${haloClass}`}
-      />
-      <span className={`relative inline-flex size-2 rounded-full ${dotClass}`} />
-    </span>
+      className={`inline-flex size-2 shrink-0 rounded-full ${dotClass} ${className}`}
+    />
   );
 }
 
@@ -981,7 +974,7 @@ function BotvisBotsSidebarSection() {
               "relative flex w-full cursor-pointer select-none items-center justify-center rounded-xl transition-[background-color,box-shadow,transform] duration-150 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:scale-95",
               hero ? "h-10" : "h-9",
               active
-                ? "bg-foreground/[0.09] text-sidebar-foreground ring-1 ring-inset ring-sidebar-border/85 dark:bg-white/[0.12]"
+                ? "bg-sidebar-row-selected text-sidebar-foreground ring-1 ring-inset ring-primary/15"
                 : "text-sidebar-foreground/85 hover:bg-sidebar-row-hover/80 hover:text-sidebar-foreground",
             )}
           >
@@ -1200,7 +1193,7 @@ function BotvisBotsSidebarSection() {
           onClick={() => openBot(bot.id)}
           className={`relative flex min-w-0 flex-1 cursor-pointer select-none items-center gap-3 rounded-2xl px-2.5 py-2.5 text-left transition-[background-color,transform] duration-150 outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.985] ${
             active
-              ? "bg-foreground/[0.09] text-sidebar-foreground dark:bg-white/[0.11]"
+              ? "bg-sidebar-row-selected text-sidebar-foreground ring-1 ring-inset ring-primary/15"
               : "text-sidebar-foreground hover:bg-sidebar-row-hover/75"
           }`}
         >
@@ -1257,9 +1250,7 @@ function BotvisBotsSidebarSection() {
                   <span
                     aria-hidden="true"
                     className={`size-1.5 shrink-0 rounded-full ${
-                      status.kind === "running"
-                        ? "bg-sky-500 motion-safe:animate-pulse"
-                        : "bg-muted-foreground"
+                      status.kind === "running" ? "bg-sky-500" : "bg-muted-foreground"
                     }`}
                   />
                   <span className="tabular-nums">{status.compactLabel}</span>
@@ -1282,22 +1273,8 @@ function BotvisBotsSidebarSection() {
                 </span>
               ) : null}
             </div>
-            <p
-              className={`mt-0.5 flex items-center gap-1 truncate text-[12px] leading-snug ${
-                status.kind === "running"
-                  ? "text-sky-700/90 dark:text-sky-400/90"
-                  : active || status.kind === "unread"
-                    ? "text-sidebar-foreground/75"
-                    : "text-sidebar-muted-foreground"
-              }`}
-            >
-              {status.kind === "running" ? (
-                <Loader2Icon
-                  aria-hidden="true"
-                  className="size-2.5 shrink-0 motion-safe:animate-spin text-sky-600 dark:text-sky-400"
-                />
-              ) : null}
-              <span className="min-w-0 truncate">{preview}</span>
+            <p className="mt-0.5 truncate text-xs leading-snug text-sidebar-muted-foreground">
+              {preview}
             </p>
           </div>
         </button>
@@ -1492,15 +1469,9 @@ function BotvisBotsSidebarSection() {
             {group.collapsed && hasAttention ? (
               <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-amber-500" />
             ) : group.collapsed && hasRunning ? (
-              <span
-                aria-hidden="true"
-                className="size-1.5 shrink-0 rounded-full bg-sky-500 motion-safe:animate-pulse"
-              />
+              <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-sky-500" />
             ) : group.collapsed && hasWaiting ? (
-              <span
-                aria-hidden="true"
-                className="size-1.5 shrink-0 rounded-full bg-amber-500 motion-safe:animate-pulse"
-              />
+              <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-amber-500" />
             ) : group.collapsed && hasUnread ? (
               <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-sky-500" />
             ) : null}
@@ -1627,7 +1598,7 @@ function BotvisBotsSidebarSection() {
         {/* Adaptive Pinned Bots Grid (auto-fills columns by sidebar width, fixed above the scrollable bot list) */}
         {pinnedBots.length > 0 ? (
           <div
-            className="grid max-h-[30dvh] grid-cols-[repeat(auto-fill,minmax(4.5rem,1fr))] overflow-y-auto gap-x-1 gap-y-1.5 px-2.5 pt-1 pb-2"
+            className="grid max-h-[30dvh] grid-cols-[repeat(auto-fill,minmax(4.5rem,1fr))] overflow-y-auto gap-1.5 px-2.5 pt-1 pb-2"
             data-botvis-pinned-grid=""
           >
             {pinnedBots.map((bot) => {
@@ -1717,10 +1688,10 @@ function BotvisBotsSidebarSection() {
                     data-bot-interactive=""
                     data-active={active ? "true" : undefined}
                     onClick={() => openBot(bot.id)}
-                    className={`relative flex w-full cursor-pointer select-none flex-col items-center gap-1 rounded-xl px-1 py-1.5 text-center transition-[background-color,color,transform] duration-150 outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.97] ${
+                    className={`relative flex h-full w-full cursor-pointer select-none flex-col items-center gap-1 rounded-2xl px-1 py-2 text-center transition-[background-color,color,transform] duration-150 outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.97] ${
                       active
-                        ? "bg-foreground/[0.09] text-sidebar-foreground dark:bg-white/[0.11]"
-                        : "text-sidebar-foreground/85 hover:bg-sidebar-row-hover/65 hover:text-sidebar-foreground"
+                        ? "bg-sidebar-row-selected text-sidebar-foreground ring-1 ring-inset ring-primary/15"
+                        : "bg-card/55 text-sidebar-foreground/85 ring-1 ring-inset ring-sidebar-border/60 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
                     }`}
                   >
                     <div className="relative flex size-[44px] items-center justify-center">
@@ -1777,7 +1748,7 @@ function BotvisBotsSidebarSection() {
                       >
                         <span
                           aria-hidden="true"
-                          className={`size-1.5 shrink-0 rounded-full motion-safe:animate-pulse ${
+                          className={`size-1.5 shrink-0 rounded-full ${
                             status.kind === "running" ? "bg-sky-500" : "bg-amber-500"
                           }`}
                         />

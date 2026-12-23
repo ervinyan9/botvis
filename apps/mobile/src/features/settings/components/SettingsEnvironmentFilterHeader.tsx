@@ -1,6 +1,14 @@
 import { useGT } from "gt-react-native";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts";
 
+import { View } from "react-native";
+import { AppText } from "../../../components/ui/AppText";
+import { SymbolView } from "../../../components/ui/AppSymbol";
+import { Menu } from "../../../components/ui/Menu";
+import {
+  findAppBarMenuItem,
+  menuActionsFromAppBarItems,
+} from "../../../components/ui/menuActionItems";
 import type { AppBarMenu } from "../../../components/ui/AppBar.types";
 import { ENVIRONMENT_MACHINE_SYMBOLS } from "../../../components/EnvironmentMachineSymbol";
 import { useSettingsEnvironmentFilter } from "../settings-environment-filter";
@@ -28,11 +36,13 @@ export function useSettingsEnvironmentMenu(): AppBarMenu {
       {
         id: "environments",
         title:
-          selectedIds === null
-            ? gt("All environments")
-            : gt("{count, plural, one {{count} environment} other {{count} environments}}", {
-                count: selectedTargets.length,
-              }),
+          selectedIds !== null && selectedTargets.length === 1
+            ? selectedTargets[0]!.label
+            : selectedIds === null
+              ? gt("All environments")
+              : gt("{count, plural, one {{count} environment} other {{count} environments}}", {
+                  count: selectedTargets.length,
+                }),
         items: [
           {
             id: "all",
@@ -74,4 +84,34 @@ export function useSettingsEnvironmentMenu(): AppBarMenu {
       },
     ],
   };
+}
+
+export function SettingsEnvironmentPicker() {
+  const menu = useSettingsEnvironmentMenu();
+  const label = menu.items.find((item) => item.id === "environments")?.title;
+  const project = menu.items.find((item) => item.id === "projects")?.title;
+  return (
+    <Menu
+      title={menu.title}
+      accessibilityRole="button"
+      accessibilityLabel={[menu.title, label, project].join(", ")}
+      actions={menuActionsFromAppBarItems(menu.items)}
+      onPressAction={({ nativeEvent }) =>
+        findAppBarMenuItem(menu.items, nativeEvent.event)?.onPress()
+      }
+    >
+      <View className="workspace-card flex-row items-center gap-3 px-4 py-3">
+        <SymbolView name="desktopcomputer" size={20} tintColorClassName="accent-primary-text" />
+        <View className="min-w-0 flex-1 gap-1">
+          <AppText textRole="label" className="text-foreground-muted">
+            {menu.title}
+          </AppText>
+          <AppText textRole="footnote" className="font-t3-bold" numberOfLines={2}>
+            {label} · {project}
+          </AppText>
+        </View>
+        <SymbolView name="chevron.down" size={14} tintColorClassName="accent-chevron" />
+      </View>
+    </Menu>
+  );
 }

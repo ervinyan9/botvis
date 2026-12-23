@@ -527,7 +527,7 @@ export function BotvisPortfolioContent({ embedded = true }: { readonly embedded?
   );
 
   const body = (
-    <div className="mx-auto flex max-w-7xl flex-col gap-3.5">
+    <div className="mx-auto flex w-full min-w-0 max-w-7xl flex-col gap-5">
       {embedded ? (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -551,7 +551,7 @@ export function BotvisPortfolioContent({ embedded = true }: { readonly embedded?
       ) : null}
 
       {/* Collapsible Root Directories Strip */}
-      <section className="overflow-hidden rounded-lg border border-border bg-card">
+      <section className="overflow-hidden workspace-card">
         <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2">
           <button
             type="button"
@@ -838,7 +838,7 @@ export function BotvisPortfolioContent({ embedded = true }: { readonly embedded?
 
       {/* Tab Panel: Pending Candidates */}
       {activeTab === "pending" ? (
-        <section className="overflow-hidden rounded-lg border border-border bg-background">
+        <section className="workspace-card overflow-hidden bg-background">
           {pendingCandidates.length === 0 ? (
             <div className="py-14 text-center text-xs text-muted-foreground">
               {t(
@@ -1013,7 +1013,7 @@ export function BotvisPortfolioContent({ embedded = true }: { readonly embedded?
         </section>
       ) : (
         /* Two-Pane Split: Project List + Structured Inspector */
-        <div className="grid overflow-hidden rounded-lg border border-border bg-background lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">
+        <div className="grid workspace-card overflow-hidden bg-background lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">
           {/* Left Pane: High-Density Project List */}
           <section
             aria-label={t("Confirmed projects list", "已确认项目列表")}

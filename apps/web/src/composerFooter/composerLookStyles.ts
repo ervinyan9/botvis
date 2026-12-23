@@ -84,7 +84,7 @@ export const COMPOSER_EDITOR_CLASS = "min-h-14";
  * V1's placeholder: its tone, on one line that ends in an ellipsis when the
  * composer is narrow, so it never wraps into the footer row. Typed text wraps.
  */
-export const COMPOSER_PLACEHOLDER_CLASS = "truncate text-muted-foreground/35";
+export const COMPOSER_PLACEHOLDER_CLASS = "truncate text-muted-foreground/85";
 
 /**
  * V1's composer card: opaque, a border in light and an inset highlight in
@@ -94,7 +94,7 @@ export const COMPOSER_PLACEHOLDER_CLASS = "truncate text-muted-foreground/35";
  * spot in both forms. Rem-based, so it follows the interface font size.
  */
 export const COMPOSER_CARD_CLASS =
-  "rounded-[calc(1.5rem+1px)] bg-(--composer-surface) shadow-(--composer-shadow) not-dark:border not-dark:border-border dark:outline dark:outline-1 dark:-outline-offset-1 dark:outline-white/12";
+  "rounded-[calc(1.5rem+1px)] bg-(--composer-surface) shadow-(--composer-shadow) not-dark:border not-dark:border-border dark:outline dark:outline-1 dark:-outline-offset-1 dark:outline-foreground/12";
 
 /**
  * On upstream's composer shell: its translucent glass backdrop and the host's

@@ -10,6 +10,7 @@ import { AppRoot } from "~/AppRoot";
 import "~/components/ChatView";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { useRightPanelStore } from "~/rightPanelStore";
+import { getSidebarViewMode, resetSidebarViewModeForTest } from "~/sidebarViewMode/sidebarViewMode";
 import { getRouter } from "~/router";
 import {
   ENVIRONMENT_ID,
@@ -47,6 +48,9 @@ vi.mock(import("~/state/server"), async (original) => {
 
 it("leaves thread shortcuts and their hints to the preview when their rules exclude it", async () => {
   const [first, second] = [threadWithHistory("thread-a", 1), threadWithHistory("thread-b", 1)];
+  const previousMode = getSidebarViewMode();
+  using _mode = { [Symbol.dispose]: () => resetSidebarViewModeForTest(previousMode) };
+  resetSidebarViewModeForTest("projects");
   using _environment = installFakeEnvironment([first, second]);
   using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
   __setClientSettingsForTests({

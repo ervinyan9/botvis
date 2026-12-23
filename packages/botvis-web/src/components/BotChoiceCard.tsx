@@ -138,7 +138,7 @@ export function BotChoiceCardView({ card, disabled = false, onSubmit }: BotChoic
 
   return (
     <div
-      className="mt-3 space-y-3 rounded-xl border border-border bg-card p-3.5"
+      className="mt-3 space-y-3 workspace-card p-3.5"
       data-botvis-choice-card=""
       data-selection-mode={card.selectionMode}
     >

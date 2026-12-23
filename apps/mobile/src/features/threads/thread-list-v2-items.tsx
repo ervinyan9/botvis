@@ -37,28 +37,9 @@ import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import type { MenuAction } from "@react-native-menu/menu";
 import { useNavigation } from "@react-navigation/native";
 import { msg, T, useGT, useMessages } from "gt-react-native";
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-  type ComponentProps,
-  type ReactNode,
-} from "react";
+import { memo, useCallback, useMemo, useState, type ComponentProps } from "react";
 import { Platform, Pressable, Text as RNText, useWindowDimensions, View } from "react-native";
 import type { SwipeableMethods } from "react-native-gesture-handler/ReanimatedSwipeable";
-import Animated, {
-  Easing,
-  cancelAnimation,
-  useAnimatedStyle,
-  useReducedMotion,
-  useSharedValue,
-  withRepeat,
-  withSequence,
-  withTiming,
-} from "react-native-reanimated";
-
 import type { ThreadListProvider } from "../../state/thread-list-environments";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -121,49 +102,6 @@ import {
   resolveProjectSessionStatusTone,
 } from "../botvis/projectSessions.logic";
 import type { ThreadBotBadgeInfo } from "../botvis/state";
-
-function BreathingTitleWrapActive(props: { readonly children: ReactNode }) {
-  const reducedMotion = useReducedMotion();
-  const opacity = useSharedValue(1);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drives a Reanimated breathing opacity loop while the thread is running
-  useEffect(() => {
-    if (reducedMotion) {
-      cancelAnimation(opacity);
-      // oxlint-disable-next-line react/immutability -- Reanimated SharedValue assignment
-      opacity.value = 1;
-      return;
-    }
-    opacity.value = withRepeat(
-      withSequence(
-        withTiming(0.58, { duration: 1050, easing: Easing.inOut(Easing.ease) }),
-        withTiming(1, { duration: 1050, easing: Easing.inOut(Easing.ease) }),
-      ),
-      -1,
-      false,
-    );
-    return () => {
-      cancelAnimation(opacity);
-    };
-  }, [opacity, reducedMotion]);
-
-  const animatedStyle = useAnimatedStyle(() => ({
-    opacity: opacity.value,
-  }));
-
-  return (
-    <Animated.View className="min-w-0 flex-1" style={animatedStyle}>
-      {props.children}
-    </Animated.View>
-  );
-}
-
-function BreathingTitleWrap(props: { readonly active: boolean; readonly children: ReactNode }) {
-  if (!props.active) {
-    return <View className="min-w-0 flex-1">{props.children}</View>;
-  }
-  return <BreathingTitleWrapActive>{props.children}</BreathingTitleWrapActive>;
-}
 
 // DM Sans has no tabular figures, so a ticking timer in it reflows the row every second.
 const TABULAR_DURATION_STYLE = {
@@ -257,14 +195,14 @@ function ThreadListV2Section(props: {
   const snoozed = props.tone === "snoozed";
   const sidebarPane = props.pane === "sidebar";
   const className = cn(
-    "mb-1.5 mt-4 flex-row items-center gap-2.5",
+    "mb-1 mt-3 flex-row items-center gap-2.5",
     props.pane === "sidebar" ? "px-3" : "px-5",
   );
   const content = (
     <>
       <Text
         className={cn(
-          "text-xs font-t3-medium",
+          "text-xs font-t3-semibold",
           sidebarPane
             ? "text-drawer-foreground-muted"
             : snoozed
@@ -461,6 +399,14 @@ const DRAFT_TASK_MENU_ACTIONS: MenuAction[] = [
     attributes: { destructive: true },
   },
 ];
+
+function SidebarSelectionMark() {
+  return (
+    <View pointerEvents="none" className="absolute inset-y-0 left-1 justify-center">
+      <View className="h-5 w-[3px] rounded-full bg-primary" />
+    </View>
+  );
+}
 
 export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props: {
   readonly pendingTask: PendingNewTask;
@@ -734,6 +680,7 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
               onPress={() => onSelectPendingTask(pendingTask)}
               style={rowAppearance.cardStyle}
             >
+              {sidebarPane && selected ? <SidebarSelectionMark /> : null}
               {sidebarPane ? (
                 rowContent
               ) : (
@@ -1419,11 +1366,11 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             />
           </View>
         ) : null}
-        <BreathingTitleWrap active={titlePresentation.pulse && !isRegeneratingTitle}>
+        <View className="min-w-0 flex-1">
           <Text
             className={cn(
               "text-base",
-              titlePresentation.bold && "font-t3-medium",
+              titlePresentation.bold && "font-t3-semibold",
               titlePresentation.colorClassName,
               isRegeneratingTitle && "opacity-55",
             )}
@@ -1441,7 +1388,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           >
             {thread.title}
           </Text>
-        </BreathingTitleWrap>
+        </View>
         <View className="flex-row items-center gap-1.5" style={{ minHeight: titleLineHeight }}>
           {props.hasQueuedMessages ? <QueuedMessageIcon selected={selected} /> : null}
           {pinnedRow ? (
@@ -1541,11 +1488,14 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           />
         </View>
       ) : null}
-      <View className="mt-1 flex-row items-center gap-2" style={{ paddingLeft: titleTextInset }}>
+      <View
+        className="mt-1.5 flex-row items-center gap-1.5"
+        style={{ paddingLeft: titleTextInset }}
+      >
         {props.bot ? (
           <View
             className={cn(
-              "max-w-[140px] shrink rounded-md px-1.5 py-0.5",
+              "max-w-[140px] shrink rounded-full px-2 py-0.5",
               selected ? "bg-white/15" : "bg-subtle",
             )}
           >
@@ -1565,7 +1515,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         {visibleProject?.title ? (
           <View
             className={cn(
-              "max-w-[140px] shrink rounded-md px-1.5 py-0.5",
+              "max-w-[140px] shrink rounded-full px-2 py-0.5",
               selected ? "bg-white/15" : "bg-subtle",
             )}
           >
@@ -1730,6 +1680,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         }}
         style={rowAppearance.cardStyle}
       >
+        {sidebarPane && selected ? <SidebarSelectionMark /> : null}
         {sidebarPane ? (
           fadedCardContent
         ) : (
@@ -1757,6 +1708,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         }}
         style={rowAppearance.style}
       >
+        {sidebarPane && selected ? <SidebarSelectionMark /> : null}
         <View
           className={cn(
             THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME,

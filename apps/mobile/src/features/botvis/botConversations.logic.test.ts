@@ -144,12 +144,10 @@ describe("botConversations.logic", () => {
     });
     expect(resolveBotConversationTitlePresentation(null)).toEqual({
       bold: false,
-      pulse: false,
       colorClassName: "text-foreground-muted",
     });
     expect(resolveBotConversationTitlePresentation(null, { selected: true })).toEqual({
       bold: true,
-      pulse: false,
       colorClassName: "text-primary-text",
     });
   });

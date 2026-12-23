@@ -5,6 +5,7 @@ import { useRef } from "react";
 import { Linking } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { BrandMark } from "../../components/BrandMark";
 import * as Dialog from "../../components/ui/Dialog";
 import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListRowLayout } from "../../components/ui/ListRowLayout";
@@ -36,6 +37,7 @@ export function SettingsAboutRouteScreen() {
         contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
+        <BrandMark compact stageLabel={Application.nativeApplicationVersion ?? gt("Unavailable")} />
         <UpdatesSection />
         <AppSettingsSection />
       </ScrollView>

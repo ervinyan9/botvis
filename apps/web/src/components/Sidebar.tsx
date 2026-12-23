@@ -84,6 +84,7 @@ import {
   useLayoutEffect,
   useReducer,
   useRef,
+  memo,
   useState,
   useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -1157,6 +1158,8 @@ function readRouteThreadKey(router: AnyRouter): string | null {
   return ref === null ? null : scopedThreadKey(ref);
 }
 
+const MemoizedSortableThreadRow = memo(SortableThreadRow);
+
 export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReveal }) {
   const gt = useGT();
   const messages = useMessages();
@@ -2205,7 +2208,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     renamingOriginalTitleRef.current = title;
   });
   const cancelThreadRename = () => setRenamingThreadRef(null);
-  const commitThreadRename = (threadRef: ScopedThreadRef, title: string) => {
+  const commitThreadRename = useStableCallback((threadRef: ScopedThreadRef, title: string) => {
     const originalTitle = renamingOriginalTitleRef.current;
     void (async () => {
       if (!readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope)) return;
@@ -2231,36 +2234,38 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         );
       }
     })();
-  };
+  });
 
   const readOpensPullRequestsInRightPanel = useStableCallback(() => routeThreadRef !== null);
-  const handleThreadClick = (event: ReactMouseEvent, threadRef: ScopedThreadRef) => {
-    if (isSidebarNestedLinkClick(event.target)) return;
-    const isMac = isMacPlatform(navigator.platform);
-    const isModClick =
-      (isMac ? event.metaKey || event.ctrlKey : event.ctrlKey) && event.button === 0;
-    const threadKey = scopedThreadKey(threadRef);
-    if (isModClick) {
-      event.preventDefault();
-      toggleThreadSelection(threadKey);
-      return;
-    }
-    if (event.shiftKey) {
-      event.preventDefault();
-      if (
-        useThreadSelectionStore.getState().anchorThreadKey === null &&
-        routeRowThreadKey !== null
-      ) {
-        setSelectionAnchor(routeRowThreadKey);
+  const handleThreadClick = useStableCallback(
+    (event: ReactMouseEvent, threadRef: ScopedThreadRef) => {
+      if (isSidebarNestedLinkClick(event.target)) return;
+      const isMac = isMacPlatform(navigator.platform);
+      const isModClick =
+        (isMac ? event.metaKey || event.ctrlKey : event.ctrlKey) && event.button === 0;
+      const threadKey = scopedThreadKey(threadRef);
+      if (isModClick) {
+        event.preventDefault();
+        toggleThreadSelection(threadKey);
+        return;
       }
-      rangeSelectTo(threadKey, orderedThreadKeysRef.current);
-      return;
-    }
-    if (isTrailingDoubleClick(event.detail)) {
-      return;
-    }
-    navigateToThread(threadRef);
-  };
+      if (event.shiftKey) {
+        event.preventDefault();
+        if (
+          useThreadSelectionStore.getState().anchorThreadKey === null &&
+          routeRowThreadKey !== null
+        ) {
+          setSelectionAnchor(routeRowThreadKey);
+        }
+        rangeSelectTo(threadKey, orderedThreadKeysRef.current);
+        return;
+      }
+      if (isTrailingDoubleClick(event.detail)) {
+        return;
+      }
+      navigateToThread(threadRef);
+    },
+  );
 
   // Snapshot navigation before partition mutation; background parks use a null plan.
   const planForwardNavigation = (
@@ -2287,43 +2292,42 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         : () => void router.navigate({ to: "/" });
   };
 
-  const attemptSettle = (
-    threadRef: ScopedThreadRef,
-    opts: { coSettlingKeys?: ReadonlySet<string> } = {},
-  ) => {
-    void (async () => {
-      const threadKey = scopedThreadKey(threadRef);
-      if (settlingThreadKeysRef.current.has(threadKey)) return;
-      settlingThreadKeysRef.current.add(threadKey);
-      const navigateAfterSettle = planForwardNavigation(threadKey, opts.coSettlingKeys);
-      const result = await settleThread(threadRef);
-      settlingThreadKeysRef.current.delete(threadKey);
-      if (result._tag === "Failure") {
-        if (!isAtomCommandInterrupted(result)) {
-          const error = squashAtomCommandFailure(result);
-          toastManager.add(
-            stackedThreadToast({
-              type: "error",
-              title: gt("Failed to settle thread"),
-              description: errorToastDescription(error),
-            }),
-          );
+  const attemptSettle = useStableCallback(
+    (threadRef: ScopedThreadRef, opts: { coSettlingKeys?: ReadonlySet<string> } = {}) => {
+      void (async () => {
+        const threadKey = scopedThreadKey(threadRef);
+        if (settlingThreadKeysRef.current.has(threadKey)) return;
+        settlingThreadKeysRef.current.add(threadKey);
+        const navigateAfterSettle = planForwardNavigation(threadKey, opts.coSettlingKeys);
+        const result = await settleThread(threadRef);
+        settlingThreadKeysRef.current.delete(threadKey);
+        if (result._tag === "Failure") {
+          if (!isAtomCommandInterrupted(result)) {
+            const error = squashAtomCommandFailure(result);
+            toastManager.add(
+              stackedThreadToast({
+                type: "error",
+                title: gt("Failed to settle thread"),
+                description: errorToastDescription(error),
+              }),
+            );
+          }
+          return;
         }
-        return;
-      }
-      if (
-        shouldNavigateAfterThreadPark({
-          threadKey,
-          currentThreadKey: readRouteThreadKey(router),
-          action: "settle",
-          now: new Date().toISOString(),
-          thread: readThreadShell(threadRef),
-        })
-      ) {
-        navigateAfterSettle?.();
-      }
-    })();
-  };
+        if (
+          shouldNavigateAfterThreadPark({
+            threadKey,
+            currentThreadKey: readRouteThreadKey(router),
+            action: "settle",
+            now: new Date().toISOString(),
+            thread: readThreadShell(threadRef),
+          })
+        ) {
+          navigateAfterSettle?.();
+        }
+      })();
+    },
+  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this sidebar's settle handler in the module-level settleAndAdvance registry
   useEffect(() => registerSettleAndAdvance(attemptSettle), [attemptSettle]);
   const settleThreads = (threadKeys: readonly string[]) => {
@@ -2334,7 +2338,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       attemptSettle(scopeThreadRef(thread.environmentId, thread.id), { coSettlingKeys });
     }
   };
-  const attemptUnsettle = (threadRef: ScopedThreadRef) => {
+  const attemptUnsettle = useStableCallback((threadRef: ScopedThreadRef) => {
     void (async () => {
       const result = await unsettleThread(threadRef);
       if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
@@ -2348,8 +2352,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         );
       }
     })();
-  };
-  const attemptUnsnooze = (threadRef: ScopedThreadRef) => {
+  });
+  const attemptUnsnooze = useStableCallback((threadRef: ScopedThreadRef) => {
     void (async () => {
       const result = await unsnoozeThread(threadRef);
       if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
@@ -2363,7 +2367,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         );
       }
     })();
-  };
+  });
   const restrictBelowPins: Modifier = (args) =>
     restrictBelowSidebarLabel(args, dragLabelOffsetRef.current);
   const dndModifiers = [
@@ -2567,7 +2571,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       }
     })();
   };
-  const attemptUnpin = (threadRef: ScopedThreadRef) => {
+  const attemptUnpin = useStableCallback((threadRef: ScopedThreadRef) => {
     void (async () => {
       const result = await confirmAndUnpinThread(threadRef);
       if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
@@ -2581,7 +2585,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         );
       }
     })();
-  };
+  });
 
   const handleThreadDragStart = (event: DragStartEvent) => {
     const activeKey = String(event.active.id);
@@ -3028,8 +3032,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       if (confirmed._tag === "Failure" || !confirmed.value) return;
     }
 
-    setIsBatchArchiving(true);
-    try {
+    const archiveSelection = async () => {
       const archivedKeys: string[] = [];
       let firstError: unknown = null;
       let failureCount = 0;
@@ -3039,7 +3042,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         const result = await archiveThread(threadRef);
         if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
           failureCount += 1;
-          firstError ??= squashAtomCommandFailure(result);
+          if (firstError == null) firstError = squashAtomCommandFailure(result);
         } else {
           archivedKeys.push(scopedThreadKey(threadRef));
         }
@@ -3071,9 +3074,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           }),
         });
       }
-    } finally {
-      setIsBatchArchiving(false);
-    }
+    };
+    setIsBatchArchiving(true);
+    await archiveSelection().finally(() => setIsBatchArchiving(false));
   });
 
   const handleMultiSelectContextMenu = useStableCallback(
@@ -3847,7 +3850,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         serverConfigs.get(thread.environmentId)?.scratchWorkspaceRoot,
       );
     return (
-      <SortableThreadRow
+      <MemoizedSortableThreadRow
         key={threadKey}
         sortableId={threadKey}
         contextDrag={isContextDrag}
@@ -5013,7 +5016,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       className={cn(
                         "relative flex h-9 w-full cursor-pointer items-center justify-center rounded-xl transition-[background-color,box-shadow,transform] duration-150 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:scale-95",
                         active
-                          ? "bg-foreground/[0.09] text-sidebar-foreground ring-1 ring-inset ring-sidebar-border/85 dark:bg-white/[0.12]"
+                          ? "bg-sidebar-row-selected text-sidebar-foreground ring-1 ring-inset ring-primary/15"
                           : "text-sidebar-foreground/85 hover:bg-sidebar-row-hover/80 hover:text-sidebar-foreground",
                       )}
                     >

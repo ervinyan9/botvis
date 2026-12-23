@@ -1,6 +1,6 @@
 import * as Haptics from "expo-haptics";
 import { useState } from "react";
-import { Modal, Platform, Pressable, ScrollView, View } from "react-native";
+import { Modal, Platform, Pressable, ScrollView, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { BotvisLogoMark } from "../../components/BotvisLogoMark";
@@ -165,6 +165,7 @@ export function BotsHeaderControls(props: {
   const mode = props.mode ?? "bots";
   const t = useBotvisMobileText();
   const { scale } = useAndroidControlSizing();
+  const { width } = useWindowDimensions();
   const primaryEnv = usePrimaryBotvisEnvironment();
   const headerSummary = useBotvisHeaderSummary();
   const unreadFilterOnly = useBotvisUnreadFilterOnly();
@@ -173,6 +174,11 @@ export function BotsHeaderControls(props: {
   const deviceLabel =
     primaryEnv.label?.trim() ||
     (primaryEnv.hasConnections ? t("Host", "主机") : t("No Host", "未连接"));
+  const shortHostLabel =
+    mode === "bots" &&
+    primaryEnv.hasConnections &&
+    primaryEnv.environmentId !== null &&
+    !primaryEnv.isConnected;
   const dotClass = primaryEnv.isConnected
     ? "bg-emerald-500"
     : primaryEnv.isConnecting
@@ -181,6 +187,11 @@ export function BotsHeaderControls(props: {
 
   const unreadCount = headerSummary.unreadCount;
   const showUnreadPill = mode === "bots" && unreadCount > 0;
+  const compactBrand =
+    showUnreadPill &&
+    (props.maxWidth !== undefined
+      ? props.maxWidth < (shortHostLabel ? 240 : 288) * scale
+      : width < (shortHostLabel ? 360 : 408) * scale);
 
   const handleToggleUnreadFilter = () => {
     void Haptics.selectionAsync();
@@ -207,22 +218,24 @@ export function BotsHeaderControls(props: {
         accessibilityRole="button"
         accessibilityLabel={t("Open Botvis quick settings", "打开 Botvis 快捷设置侧边栏")}
         accessibilityHint={t("Opens the quick settings sidebar", "展开常用设置快捷侧边栏")}
-        hitSlop={6}
+        hitSlop={{ left: 3, right: 3, top: 12, bottom: 12 }}
         onPress={() => {
           void Haptics.selectionAsync();
           openQuickSettingsDrawer();
         }}
         className="shrink-0 flex-row items-center gap-1.5 active:opacity-70"
       >
-        <BotvisLogoMark size={Math.round(22 * scale)} />
-        <Text
-          allowFontScaling={false}
-          maxFontSizeMultiplier={BRAND_MAX_FONT_SCALE}
-          className="font-t3-bold text-foreground"
-          style={{ fontSize: 18 * scale, letterSpacing: -0.4 * scale }}
-        >
-          Botvis
-        </Text>
+        <BotvisLogoMark size={Math.round((compactBrand ? 28 : 22) * scale)} />
+        {!compactBrand ? (
+          <Text
+            allowFontScaling={false}
+            maxFontSizeMultiplier={BRAND_MAX_FONT_SCALE}
+            className="font-t3-bold text-foreground"
+            style={{ fontSize: 18 * scale, letterSpacing: -0.4 * scale }}
+          >
+            Botvis
+          </Text>
+        ) : null}
       </Pressable>
 
       <Pressable
@@ -232,7 +245,7 @@ export function BotsHeaderControls(props: {
           deviceLabel,
         )}
         accessibilityHint={t("Switch or manage environments", "切换或管理运行环境")}
-        hitSlop={4}
+        hitSlop={{ left: 3, right: 3, top: 10, bottom: 10 }}
         onPress={() => {
           void Haptics.selectionAsync();
           setSwitcherOpen(true);
@@ -249,7 +262,7 @@ export function BotsHeaderControls(props: {
           className="min-w-0 shrink font-t3-medium text-foreground"
           style={{ fontSize: 12 * scale }}
         >
-          {deviceLabel}
+          {shortHostLabel ? t("Host", "主机") : deviceLabel}
         </Text>
         <SymbolView
           name={switcherOpen ? "chevron.up" : "chevron.down"}
@@ -267,23 +280,20 @@ export function BotsHeaderControls(props: {
             String(unreadCount),
           )}
           accessibilityHint={t("Toggle unread filter", "切换仅看未读")}
-          hitSlop={4}
+          hitSlop={{ left: 3, right: 3, top: 10, bottom: 10 }}
           onPress={handleToggleUnreadFilter}
           className={cn(
-            "shrink-0 flex-row items-center gap-1 rounded-full px-2 py-1 active:opacity-75",
-            unreadFilterOnly ? "bg-sky-500" : "bg-sky-500/15",
+            "shrink-0 rounded-full px-2 py-1 active:opacity-75",
+            unreadFilterOnly ? "bg-sky-700" : "bg-adaptive-sky-500-a12-a16",
           )}
         >
-          <View
-            className={cn(
-              "size-1.5 shrink-0 rounded-full",
-              unreadFilterOnly ? "bg-white" : "bg-sky-500",
-            )}
-          />
           <Text
             allowFontScaling={false}
             numberOfLines={1}
-            className={cn("font-t3-bold", unreadFilterOnly ? "text-white" : "text-sky-600")}
+            className={cn(
+              "font-t3-bold",
+              unreadFilterOnly ? "text-white" : "text-adaptive-sky-700-300",
+            )}
             style={{ fontSize: 11.5 * scale }}
           >
             {t("{count} Unread", "未读 {count}").replace("{count}", String(unreadCount))}

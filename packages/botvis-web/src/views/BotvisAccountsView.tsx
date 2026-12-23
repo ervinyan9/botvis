@@ -220,7 +220,7 @@ export function BotvisAccountsContent() {
   const healthyCount = accounts.filter((account) => account.health === "healthy").length;
 
   return (
-    <div className="mx-auto flex max-w-7xl flex-col gap-3.5">
+    <div className="mx-auto flex w-full min-w-0 max-w-7xl flex-col gap-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-muted-foreground">
           {t(
@@ -247,7 +247,7 @@ export function BotvisAccountsContent() {
       ) : null}
 
       {/* Hairline-Divided Metric Summary Strip */}
-      <section className="grid divide-y divide-border overflow-hidden rounded-lg border border-border bg-card sm:grid-cols-2 sm:divide-x sm:divide-y-0 lg:grid-cols-4">
+      <section className="grid divide-y divide-border overflow-hidden workspace-card sm:grid-cols-2 sm:divide-x sm:divide-y-0 lg:grid-cols-4">
         <div className="px-4 py-3">
           <div className="text-[11px] text-muted-foreground">
             {t("Live Providers", "在线服务商")}
@@ -302,7 +302,7 @@ export function BotvisAccountsContent() {
       {showAddAccount ? (
         <form
           onSubmit={(e) => void handleAddAccount(e)}
-          className="overflow-hidden rounded-lg border border-border bg-card text-xs"
+          className="overflow-hidden workspace-card text-xs"
         >
           <div className="flex items-start gap-2.5 border-b border-border bg-warning/8 px-4 py-2.5">
             <ShieldAlertIcon className="mt-0.5 size-4 shrink-0 text-warning-foreground" />
@@ -419,7 +419,7 @@ export function BotvisAccountsContent() {
       ) : null}
 
       {/* Provider Matrix */}
-      <section className="overflow-hidden rounded-lg border border-border bg-background text-xs">
+      <section className="workspace-card overflow-hidden bg-background text-xs">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-4 py-2.5">
           <div className="flex items-center gap-2">
             <CpuIcon className="size-3.5 text-muted-foreground" />
@@ -502,7 +502,7 @@ export function BotvisAccountsContent() {
       </section>
 
       {/* Agent Accounts Broker Table */}
-      <section className="overflow-hidden rounded-lg border border-border bg-background text-xs">
+      <section className="workspace-card overflow-hidden bg-background text-xs">
         <div className="flex items-center justify-between gap-2 border-b border-border bg-card px-4 py-2.5">
           <div className="flex items-center gap-2">
             <KeyRoundIcon className="size-3.5 text-muted-foreground" />
@@ -625,7 +625,7 @@ export function BotvisAccountsContent() {
       </section>
 
       {/* Hairline-Split Quota Snapshots & Active Concurrency Leases */}
-      <div className="grid divide-y divide-border overflow-hidden rounded-lg border border-border bg-background text-xs lg:grid-cols-2 lg:divide-x lg:divide-y-0">
+      <div className="grid divide-y divide-border workspace-card overflow-hidden bg-background text-xs lg:grid-cols-2 lg:divide-x lg:divide-y-0">
         <section>
           <div className="flex items-center justify-between border-b border-border bg-card px-4 py-2.5">
             <h3 className="font-semibold text-foreground">{t("Quota Snapshots", "额度快照")}</h3>

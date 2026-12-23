@@ -128,7 +128,7 @@ export function OntologyGraphCanvas({
 
   if (layout.nodes.length === 0) {
     return (
-      <div className="flex min-h-[420px] flex-col items-center justify-center gap-2 rounded-xl border border-border bg-card p-8 text-center text-xs text-muted-foreground">
+      <div className="flex min-h-[420px] flex-col items-center justify-center gap-2 workspace-card p-8 text-center text-xs text-muted-foreground">
         <p className="font-medium text-foreground">
           {t("No ontology entities match the current filter.", "当前筛选条件下暂无本体实体节点。")}
         </p>
@@ -143,7 +143,7 @@ export function OntologyGraphCanvas({
   }
 
   return (
-    <div className="relative flex min-h-[480px] flex-1 flex-col overflow-hidden rounded-xl border border-border bg-card">
+    <div className="relative flex min-h-[480px] flex-1 flex-col overflow-hidden workspace-card">
       {/* Top-right Zoom & Fit controls */}
       <div className="absolute top-3 right-3 z-10 flex items-center gap-1 rounded-lg border border-border bg-background/90 p-1 shadow-xs backdrop-blur-xs">
         <Button

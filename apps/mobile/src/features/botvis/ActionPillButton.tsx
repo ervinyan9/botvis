@@ -17,6 +17,7 @@ export interface ActionPillButtonProps {
   readonly size?: "sm" | "md";
   readonly loading?: boolean;
   readonly disabled?: boolean;
+  readonly haptics?: boolean;
   readonly onPress: (event: GestureResponderEvent) => void;
 }
 
@@ -25,7 +26,7 @@ export function ActionPillButton(props: ActionPillButtonProps) {
   const tone = props.tone ?? "secondary";
   const size = props.size ?? "sm";
   const isDisabled = Boolean(props.disabled || props.loading);
-  const iconSize = size === "md" ? 14 : 12;
+  const iconSize = size === "md" ? 16 : 14;
   const { animatedStyle, onPressIn, onPressOut } = useSpringPressScale(
     MOBILE_PRESS_SCALE.pill,
     isDisabled,
@@ -65,18 +66,18 @@ export function ActionPillButton(props: ActionPillButtonProps) {
         accessibilityLabel={props.accessibilityLabel ?? props.label}
         accessibilityState={{ disabled: isDisabled, busy: Boolean(props.loading) }}
         disabled={isDisabled}
-        hitSlop={4}
+        hitSlop={{ top: 6, bottom: 6, left: 3, right: 3 }}
         onPressIn={onPressIn}
         onPressOut={onPressOut}
         onPress={(event) => {
-          void Haptics.selectionAsync().catch(() => {});
+          if (props.haptics !== false) void Haptics.selectionAsync().catch(() => {});
           props.onPress(event);
         }}
         className={cn(
           "shrink-0 flex-row items-center justify-center gap-1 active:opacity-85",
           size === "md"
             ? "min-h-[36px] rounded-full px-3.5 py-1.5"
-            : "min-h-[28px] rounded-[8px] px-2.5 py-1",
+            : "min-h-[32px] rounded-full px-3 py-1",
           containerClass,
         )}
       >

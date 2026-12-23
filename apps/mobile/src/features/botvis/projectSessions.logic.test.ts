@@ -322,7 +322,7 @@ describe("projectSessions.logic", () => {
     ).toEqual(["unread"]);
   });
 
-  it("maps mobile thread title colors and running pulse by session status", () => {
+  it("maps mobile thread title colors and weight by session status", () => {
     const base = {
       foregroundClassName: "text-foreground",
       mutedForegroundClassName: "text-foreground-muted",
@@ -339,7 +339,6 @@ describe("projectSessions.logic", () => {
     ).toEqual({
       colorClassName: "text-foreground-muted",
       bold: false,
-      pulse: false,
     });
 
     expect(
@@ -352,7 +351,6 @@ describe("projectSessions.logic", () => {
     ).toEqual({
       colorClassName: "text-foreground",
       bold: true,
-      pulse: false,
     });
 
     expect(
@@ -365,7 +363,6 @@ describe("projectSessions.logic", () => {
     ).toEqual({
       colorClassName: "text-foreground",
       bold: true,
-      pulse: true,
     });
 
     expect(
@@ -378,7 +375,6 @@ describe("projectSessions.logic", () => {
     ).toEqual({
       colorClassName: "text-adaptive-red-700-300",
       bold: true,
-      pulse: false,
     });
 
     expect(
@@ -391,7 +387,6 @@ describe("projectSessions.logic", () => {
     ).toEqual({
       colorClassName: "text-adaptive-amber-700-300",
       bold: true,
-      pulse: false,
     });
 
     expect(
@@ -404,13 +399,11 @@ describe("projectSessions.logic", () => {
     ).toEqual({
       colorClassName: "text-adaptive-indigo-600-300",
       bold: true,
-      pulse: false,
     });
 
     expect(resolveProjectSessionTitlePresentation(makeThread("idle"), { now: NOW })).toMatchObject({
       colorClassName: "text-foreground-muted",
       bold: false,
-      pulse: false,
     });
   });
 });

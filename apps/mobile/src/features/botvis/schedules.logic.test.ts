@@ -710,7 +710,6 @@ describe("mobile schedule runs helpers", () => {
       },
       titleColorClassName: "text-foreground",
       titleBold: true,
-      titlePulse: false,
     });
 
     // Read settled runs clear semantic green/red colors and indicators to match desktop.
@@ -730,7 +729,6 @@ describe("mobile schedule runs helpers", () => {
       },
       titleColorClassName: "text-foreground-muted",
       titleBold: false,
-      titlePulse: false,
       summaryColorClassName: "text-foreground-muted opacity-75",
     });
 
@@ -788,7 +786,6 @@ describe("mobile schedule runs helpers", () => {
       },
       titleColorClassName: "text-foreground",
       titleBold: true,
-      titlePulse: true,
     });
 
     expect(
@@ -806,7 +803,6 @@ describe("mobile schedule runs helpers", () => {
       },
       titleColorClassName: "text-adaptive-amber-700-300",
       titleBold: true,
-      titlePulse: false,
     });
 
     expect(
@@ -824,7 +820,6 @@ describe("mobile schedule runs helpers", () => {
       },
       titleColorClassName: "text-adaptive-indigo-600-300",
       titleBold: true,
-      titlePulse: false,
     });
   });
 

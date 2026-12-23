@@ -103,13 +103,11 @@ export function resolveBotConversationTitlePresentation(
   if (options?.selected) {
     return {
       bold: true,
-      pulse: false,
       colorClassName: "text-primary-text",
     };
   }
   return {
     bold: false,
-    pulse: false,
     colorClassName: "text-foreground-muted",
   };
 }

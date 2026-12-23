@@ -177,7 +177,7 @@ function ThemeCard(props: {
   );
 
   return (
-    <View className="min-w-36 flex-1 basis-[47%] gap-3 rounded-[24px] border border-border bg-grouped-card px-2 py-4">
+    <View className="min-w-36 flex-1 basis-[47%] gap-3 workspace-card px-2 py-4">
       <Pressable
         accessibilityHint={gt("Sets both light and dark appearances")}
         accessibilityLabel={gt("{theme} theme", { theme: props.label })}

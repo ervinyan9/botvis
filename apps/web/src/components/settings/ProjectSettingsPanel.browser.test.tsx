@@ -34,6 +34,7 @@ type SessionResult = AsyncResult.AsyncResult<AuthSessionState, Error>;
 const state = vi.hoisted(() => ({
   sessions: new Map<EnvironmentId, Atom.Writable<SessionResult>>(),
   projects: [] as Project[],
+  localOnly: false,
   update:
     vi.fn<
       (request: {
@@ -69,7 +70,9 @@ vi.mock(import("@t3tools/client-runtime/state/session"), async (original) => {
 });
 vi.mock(import("~/state/environments"), async (original) => ({
   ...(await original()),
-  useEnvironments: (() => ({ environments })) as never,
+  useEnvironments: (() => ({
+    environments: state.localOnly ? environments.slice(0, 1) : environments,
+  })) as never,
   readEnvironment: ((id: EnvironmentId) =>
     environments.find((environment) => environment.environmentId === id) ?? null) as never,
   usePrimaryEnvironmentId: () => primaryId,
@@ -182,6 +185,7 @@ function deferred<T>() {
 }
 
 function setup() {
+  state.localOnly = false;
   vi.clearAllMocks();
   state.sessions.clear();
   for (const id of [primaryId, remoteId])
@@ -659,7 +663,25 @@ describe("project settings scope", () => {
   const primaryOption = () => page.getByRole("menuitemradio", { name: /^primary/ });
   const remoteOption = () => page.getByRole("menuitemradio", { name: /^remote/ });
 
-  it("switches a remote settings scope back to the local machine", async () => {
+  it("keeps environment selection and management reachable with only the local host", async () => {
+    setup();
+    state.localOnly = true;
+    state.projects = state.projects.filter((project) => project.environmentId === primaryId);
+    await using screen = await mountSettings({});
+    const trigger = page.getByTestId("settings-target-machine-trigger");
+    await expect.element(trigger).toBeVisible();
+    await userEvent.click(trigger);
+    await userEvent.click(page.getByRole("button", { name: /^primary\s*Local/ }));
+    await expect.element(environmentMenu()).toHaveAccessibleName(/primary/);
+    await userEvent.click(trigger);
+    await userEvent.click(page.getByRole("link", { name: "Open Environments" }));
+    await vi.waitFor(() =>
+      expect(screen.router.state.location.pathname).toBe("/settings/connections"),
+    );
+    expect(screen.router.state.location.hash).toBe("remote-environments");
+  });
+
+  it("switches settings between remote, local and all environments", async () => {
     setup();
     await using _screen = await mountSettings({ machine: remoteId });
     const trigger = page.getByTestId("settings-target-machine-trigger");
@@ -667,6 +689,12 @@ describe("project settings scope", () => {
     await userEvent.click(trigger);
     await userEvent.click(page.getByRole("button", { name: /^primary\s*Local/ }));
     await expect.element(environmentMenu()).toHaveAccessibleName(/primary/);
+    await userEvent.click(trigger);
+    await userEvent.click(page.getByRole("button", { name: "All environments", exact: true }));
+    await expect.element(environmentMenu()).toHaveAccessibleName(/All environments/);
+    await userEvent.click(trigger);
+    await userEvent.click(page.getByRole("button", { name: /^remote\s*Remote/ }));
+    await expect.element(environmentMenu()).toHaveAccessibleName(/remote/);
   });
 
   it("offers every environment while no project is selected", async () => {

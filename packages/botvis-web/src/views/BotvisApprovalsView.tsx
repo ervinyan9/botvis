@@ -335,7 +335,7 @@ export function BotvisApprovalsAndOpsContent({
   ];
 
   return (
-    <div className="mx-auto flex max-w-7xl flex-col gap-3.5">
+    <div className="mx-auto flex w-full min-w-0 max-w-7xl flex-col gap-5">
       {error ? (
         <div className="rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs text-destructive-foreground">
           {error}
@@ -392,7 +392,7 @@ export function BotvisApprovalsAndOpsContent({
 
       {/* Approvals Queue */}
       {tab === "approvals" ? (
-        <section className="overflow-hidden rounded-lg border border-border bg-background text-xs">
+        <section className="workspace-card overflow-hidden bg-background text-xs">
           <div className="flex items-center justify-between border-b border-border bg-card px-4 py-2.5">
             <div className="flex items-center gap-2">
               <span className="font-semibold text-foreground">
@@ -536,7 +536,7 @@ export function BotvisApprovalsAndOpsContent({
 
       {/* Immutable Audit Log Table */}
       {tab === "audit" ? (
-        <section className="overflow-hidden rounded-lg border border-border bg-background text-xs">
+        <section className="workspace-card overflow-hidden bg-background text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-4 py-2.5">
             <div className="flex items-center gap-2">
               <span className="font-semibold text-foreground">
@@ -626,7 +626,7 @@ export function BotvisApprovalsAndOpsContent({
         <section className="space-y-3.5 text-xs">
           <form
             onSubmit={(e) => void handleSaveMemory(e)}
-            className="overflow-hidden rounded-lg border border-border bg-card"
+            className="overflow-hidden workspace-card"
           >
             <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
               <span className="font-semibold text-foreground">
@@ -738,7 +738,7 @@ export function BotvisApprovalsAndOpsContent({
             </div>
           </form>
 
-          <div className="overflow-hidden rounded-lg border border-border bg-background">
+          <div className="workspace-card overflow-hidden bg-background">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-4 py-2.5">
               <div className="flex items-center gap-2">
                 <span className="font-semibold text-foreground">
@@ -824,7 +824,7 @@ export function BotvisApprovalsAndOpsContent({
 
       {/* Rebuild Projections & Backup Export / Restore */}
       {tab === "backup" ? (
-        <section className="grid divide-y divide-border overflow-hidden rounded-lg border border-border bg-background text-xs lg:grid-cols-2 lg:divide-x lg:divide-y-0">
+        <section className="grid divide-y divide-border workspace-card overflow-hidden bg-background text-xs lg:grid-cols-2 lg:divide-x lg:divide-y-0">
           <div className="flex flex-col">
             <div className="border-b border-border bg-card px-4 py-2.5">
               <h3 className="font-semibold text-foreground">

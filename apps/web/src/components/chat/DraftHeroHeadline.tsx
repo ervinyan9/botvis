@@ -418,6 +418,9 @@ export function DraftHeroHeadline({
 
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col items-center">
+      <div className="botvis-workspace-emblem mb-5 hidden [@media(min-height:48rem)]:flex">
+        <img alt="" width={72} height={72} src="/icon-192x192.png" />
+      </div>
       {hasResolvedProject && !isScratchDraft ? (
         <DraftHeroProjectHeading projectName={activeProjectTitle ?? gt("Choose a project")}>
           {projectSelector}

@@ -489,18 +489,20 @@ export function BotvisBotChatView({
     () => (
       <div className="flex min-h-full flex-1 flex-col items-center px-4 text-center">
         <div className="flex flex-1 flex-col items-center justify-center gap-3.5 py-8">
-          <BotvisBotAvatar
-            avatar={activeBot.avatar}
-            botId={activeBot.id}
-            state={activeBotCharacterState}
-            active
-            size={76}
-          />
-          <div className="max-w-xl space-y-1.5">
-            <h2 className="text-base font-semibold tracking-tight text-foreground">
+          <div className="botvis-workspace-emblem">
+            <BotvisBotAvatar
+              avatar={activeBot.avatar}
+              botId={activeBot.id}
+              state={activeBotCharacterState}
+              active
+              size={80}
+            />
+          </div>
+          <div className="max-w-md space-y-2 break-words">
+            <h2 className="text-xl font-semibold tracking-tight text-foreground">
               {activeBot.name}
             </h2>
-            <p className="text-xs leading-relaxed text-muted-foreground">
+            <p className="text-sm leading-relaxed text-muted-foreground">
               {effectiveChatIntro ??
                 activeBot.description ??
                 t(BOTVIS_V02_LABELS.hub.unboundHint[0], BOTVIS_V02_LABELS.hub.unboundHint[1])}
@@ -514,10 +516,10 @@ export function BotvisBotChatView({
                 key={item.label}
                 type="button"
                 onClick={() => applyStarterPrompt(item.prompt)}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border/80 bg-card/80 px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-primary/40 hover:bg-primary/5"
+                className="inline-flex max-w-full cursor-pointer items-center gap-2 rounded-xl border border-border bg-card px-3.5 py-2 text-left text-[13px] font-medium text-foreground shadow-2xs transition-colors hover:border-primary/40 hover:bg-primary/5 pointer-coarse:min-h-11"
               >
-                <SparklesIcon className="size-3.5 text-primary" />
-                <span>{item.label}</span>
+                <SparklesIcon className="size-3.5 shrink-0 text-primary" />
+                <span className="min-w-0 break-words">{item.label}</span>
               </button>
             ))}
           </div>
@@ -739,7 +741,7 @@ export function BotvisBotChatView({
         ) : null}
         {isCompactedArchive && selectedConversation ? (
           <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto p-6 scrollbar-gutter-both">
-            <div className="w-full max-w-xl space-y-4 rounded-xl border border-border bg-card p-6">
+            <div className="w-full max-w-xl space-y-4 workspace-card p-6">
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-center gap-2.5">
                   <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-amber-500/12 text-amber-600 dark:text-amber-400">

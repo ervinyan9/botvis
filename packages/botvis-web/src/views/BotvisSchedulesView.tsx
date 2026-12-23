@@ -47,6 +47,7 @@ import {
 } from "~/components/settings/ScheduledTasksSettings";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
+import { Empty, EmptyHeader, EmptyDescription, EmptyMedia } from "~/components/ui/empty";
 import { Checkbox } from "~/components/ui/checkbox";
 import {
   Dialog,
@@ -1162,13 +1163,13 @@ export function BotvisSchedulesContent({
       className={
         embedded
           ? "mx-auto flex h-full min-h-0 w-full max-w-7xl flex-1 flex-col gap-3.5"
-          : "mx-auto flex max-w-7xl flex-col gap-3.5"
+          : "mx-auto flex w-full min-w-0 max-w-7xl flex-col gap-5"
       }
     >
       {embedded ? (
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-semibold text-foreground">
+          <div className="space-y-1">
+            <h2 className="text-lg font-semibold tracking-tight text-foreground">
               {t("Scheduled Tasks", "定时任务")}
             </h2>
             <p className="text-xs text-muted-foreground">
@@ -1204,7 +1205,7 @@ export function BotvisSchedulesContent({
       {showCreate ? (
         <form
           onSubmit={(e) => void handleCreateSchedule(e)}
-          className="overflow-hidden rounded-lg border border-border bg-card text-xs"
+          className="overflow-hidden workspace-card text-xs"
         >
           <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
             <div className="flex items-center gap-2">
@@ -1552,8 +1553,8 @@ export function BotvisSchedulesContent({
       <div
         className={
           embedded
-            ? "grid min-h-0 flex-1 overflow-hidden rounded-lg border border-border bg-background lg:grid-cols-[minmax(0,25rem)_minmax(0,1fr)]"
-            : "grid overflow-hidden rounded-lg border border-border bg-background lg:grid-cols-[minmax(0,25rem)_minmax(0,1fr)]"
+            ? "grid min-h-0 flex-1 workspace-card overflow-hidden bg-background lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]"
+            : "grid workspace-card overflow-hidden bg-background lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]"
         }
       >
         {/* Left Pane: Hairline-Divided Schedule List */}
@@ -1565,7 +1566,7 @@ export function BotvisSchedulesContent({
               : "border-b border-border lg:border-r lg:border-b-0"
           }
         >
-          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-3.5 py-2 text-xs">
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-4 py-3 text-sm">
             <div className="flex items-center gap-2">
               {totalScheduleCount > 0 ? (
                 <Checkbox
@@ -1792,7 +1793,11 @@ export function BotvisSchedulesContent({
                       }
                     }}
                     className={`relative cursor-pointer space-y-2 px-3.5 py-3 text-xs transition-colors ${
-                      selected ? "bg-muted/55" : isChecked ? "bg-primary/5" : "hover:bg-muted/30"
+                      selected
+                        ? "bg-sidebar-row-selected"
+                        : isChecked
+                          ? "bg-primary/5"
+                          : "hover:bg-muted/30"
                     }`}
                   >
                     {selected ? (
@@ -1913,7 +1918,11 @@ export function BotvisSchedulesContent({
                       }
                     }}
                     className={`relative cursor-pointer space-y-2 px-3.5 py-3 text-xs transition-colors ${
-                      selected ? "bg-muted/55" : isChecked ? "bg-primary/5" : "hover:bg-muted/30"
+                      selected
+                        ? "bg-sidebar-row-selected"
+                        : isChecked
+                          ? "bg-primary/5"
+                          : "hover:bg-muted/30"
                     }`}
                   >
                     {selected ? (
@@ -2036,12 +2045,19 @@ export function BotvisSchedulesContent({
           }
         >
           {!selectedSchedule && !selectedHostTask ? (
-            <div className="px-6 py-16 text-center text-muted-foreground">
-              {t(
-                "Select a schedule to inspect its policy and occurrence history.",
-                "选择一个定时任务以查看策略详情与历史执行记录。",
-              )}
-            </div>
+            <Empty className="h-full">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <CalendarClockIcon aria-hidden="true" />
+                </EmptyMedia>
+                <EmptyDescription>
+                  {t(
+                    "Select a schedule to inspect its policy and occurrence history.",
+                    "选择一个定时任务以查看策略详情与历史执行记录。",
+                  )}
+                </EmptyDescription>
+              </EmptyHeader>
+            </Empty>
           ) : selectedHostTask ? (
             <div className="flex flex-col">
               <div className="space-y-2.5 border-b border-border p-4">
@@ -2055,7 +2071,7 @@ export function BotvisSchedulesContent({
                             : "bg-muted-foreground/45"
                         }`}
                       />
-                      <h3 className="text-[15px] font-semibold tracking-tight text-foreground">
+                      <h3 className="wrap-anywhere text-base font-semibold tracking-tight text-foreground">
                         {selectedHostTask.title}
                       </h3>
                       <span className="font-mono text-[11px] text-muted-foreground">
@@ -2214,7 +2230,7 @@ export function BotvisSchedulesContent({
                 {editingKey === `host:${selectedHostTask.id}` && hostEditDraft ? (
                   <form
                     onSubmit={(e) => void handleSaveHostEdit(e)}
-                    className="space-y-2.5 rounded-lg border border-border bg-card p-3"
+                    className="space-y-2.5 workspace-card p-3"
                   >
                     <label className="block space-y-1">
                       <span className="text-[11px] font-medium text-foreground">
@@ -2391,7 +2407,7 @@ export function BotvisSchedulesContent({
                 </div>
               ) : (
                 <div className="p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3 workspace-card px-4 py-3">
                     <div className="min-w-0 space-y-1">
                       <div className="flex items-center gap-2">
                         <span
@@ -2447,7 +2463,7 @@ export function BotvisSchedulesContent({
                             : "bg-muted-foreground/45"
                         }`}
                       />
-                      <h3 className="text-[15px] font-semibold tracking-tight text-foreground">
+                      <h3 className="wrap-anywhere text-base font-semibold tracking-tight text-foreground">
                         {selectedSchedule.name}
                       </h3>
                       <span className="font-mono text-[11px] text-muted-foreground">
@@ -2540,7 +2556,7 @@ export function BotvisSchedulesContent({
                 {editingKey === `botvis:${selectedSchedule.id}` && botvisEditDraft ? (
                   <form
                     onSubmit={(e) => void handleSaveBotvisEdit(e)}
-                    className="grid gap-3 rounded-lg border border-border bg-card p-3.5 sm:grid-cols-2"
+                    className="grid gap-3 workspace-card p-3.5 sm:grid-cols-2"
                   >
                     <label className="space-y-1">
                       <span className="text-[11px] font-medium text-foreground">

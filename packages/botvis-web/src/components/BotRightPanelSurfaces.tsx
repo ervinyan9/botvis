@@ -3,6 +3,7 @@ import { useGT } from "gt-react";
 import { CalendarClockIcon, ListTodoIcon, PlusIcon, TerminalIcon } from "lucide-react";
 
 import { Button } from "~/components/ui/button";
+import { EmptyMedia } from "~/components/ui/empty";
 import type { ExperimentalWebRightPanelSurfaceProps } from "~/product/WebFeature";
 
 import { BotQuickCommandsPane } from "./BotQuickCommandsPane.tsx";
@@ -20,7 +21,9 @@ export function BotTasksRightPanelSurface(props: ExperimentalWebRightPanelSurfac
         className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground"
         data-botvis-bot-tasks-empty=""
       >
-        <ListTodoIcon className="size-6 opacity-50" aria-hidden="true" />
+        <EmptyMedia variant="icon">
+          <ListTodoIcon aria-hidden="true" />
+        </EmptyMedia>
         <div className="font-medium text-foreground">{gt("No active Bot context")}</div>
         <div className="max-w-xs leading-relaxed">
           {gt("Open a Bot conversation to view and manage tasks dispatched by that Bot.")}
@@ -64,7 +67,9 @@ export function BotSchedulesRightPanelSurface(props: ExperimentalWebRightPanelSu
         className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground"
         data-botvis-bot-schedules-empty=""
       >
-        <CalendarClockIcon className="size-6 opacity-50" aria-hidden="true" />
+        <EmptyMedia variant="icon">
+          <CalendarClockIcon aria-hidden="true" />
+        </EmptyMedia>
         <div className="font-medium text-foreground">{gt("No active Bot context")}</div>
         <div className="max-w-xs leading-relaxed">
           {gt("Open a Bot conversation to inspect and edit scheduled tasks linked to that Bot.")}

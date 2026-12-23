@@ -592,7 +592,7 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
       {showCreate ? (
         <form
           onSubmit={(e) => void handleCreateTask(e)}
-          className="grid gap-3 rounded-xl border border-border bg-card p-4 sm:grid-cols-2"
+          className="grid gap-3 workspace-card p-4 sm:grid-cols-2"
         >
           <div className="flex items-center justify-between border-b border-border pb-2.5 sm:col-span-2">
             <span className="text-xs font-semibold text-foreground">
@@ -700,7 +700,7 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
             </div>
 
             {loading && tasks.length === 0 && approvals.length === 0 ? (
-              <div className="rounded-xl border border-border bg-card px-4 py-8 text-center text-xs text-muted-foreground">
+              <div className="workspace-card px-4 py-8 text-center text-xs text-muted-foreground">
                 {t("Loading inbox...", "正在加载收件箱...")}
               </div>
             ) : decision.totalPendingDecisions === 0 ? (
@@ -817,7 +817,7 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
                     <div
                       key={task.id}
                       data-testid={`inbox-proposal-card-${task.id}`}
-                      className="rounded-xl border border-border bg-card p-3.5 transition-colors hover:border-foreground/20"
+                      className="workspace-card p-3.5 transition-colors hover:border-foreground/20"
                     >
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <div className="min-w-0 flex-1 space-y-2">
@@ -1045,7 +1045,7 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
                     <div
                       key={task.id}
                       data-testid={`inbox-attention-card-${task.id}`}
-                      className="rounded-xl border border-border bg-card p-3.5 transition-colors hover:border-foreground/20"
+                      className="workspace-card p-3.5 transition-colors hover:border-foreground/20"
                     >
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <div className="min-w-0 flex-1 space-y-1.5">
@@ -1150,7 +1150,7 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
                 {t("No background updates yet.", "暂无后台执行进展。")}
               </div>
             ) : (
-              <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+              <div className="divide-y divide-border overflow-hidden workspace-card">
                 {displayedUpdates.map((task) => {
                   const project = task.primaryProjectId
                     ? projectMap.get(task.primaryProjectId)
@@ -1260,7 +1260,7 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
       ) : (
         /* Full Filter & Batch Management View */
         <div className="flex flex-col gap-3.5" data-testid="botvis-all-tasks-view">
-          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card p-2.5">
+          <div className="flex flex-wrap items-center gap-2 workspace-card p-2.5">
             <div className="inline-flex items-center rounded-md border border-border bg-background p-0.5 text-xs">
               {(
                 [
@@ -1369,7 +1369,7 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
             </div>
           ) : null}
 
-          <div className="overflow-hidden rounded-xl border border-border bg-card">
+          <div className="overflow-hidden workspace-card">
             <div className="flex items-center justify-between border-b border-border px-3.5 py-2 text-xs text-muted-foreground">
               <label className="inline-flex cursor-pointer items-center gap-2">
                 <Checkbox

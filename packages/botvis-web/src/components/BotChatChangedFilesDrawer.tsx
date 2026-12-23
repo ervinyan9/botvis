@@ -75,10 +75,7 @@ export const BotChatChangedFilesDrawer = memo(function BotChatChangedFilesDrawer
               const hasDiff = Boolean(file.diff && file.diff.trim().length > 0);
               const isExpanded = expandedPaths.has(file.path);
               return (
-                <div
-                  key={file.path}
-                  className="overflow-hidden rounded-lg border border-border bg-card"
-                >
+                <div key={file.path} className="overflow-hidden workspace-card">
                   <div className="flex items-center justify-between gap-2 px-3 py-2">
                     <button
                       type="button"

@@ -11,12 +11,8 @@ export function BootSplash() {
   return (
     <div id="boot-shell">
       <div id="boot-shell-card" aria-label={gt("Botvis splash screen")}>
-        <img
-          id="boot-shell-logo"
-          src="/boot-logo.gif"
-          // oxlint-disable-next-line t3code/no-untranslated-copy -- product name
-          alt="Botvis"
-        />
+        <img id="boot-shell-logo" src="/icon-192x192.png" alt="Botvis" />
+        <span aria-hidden="true">Botvis</span>
       </div>
     </div>
   );

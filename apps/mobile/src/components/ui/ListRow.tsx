@@ -26,7 +26,7 @@ export function ListRow(
       onPress={props.onPress}
       android_ripple={{ color: rippleStyle.backgroundColor }}
       unstable_pressDelay={Platform.OS === "android" ? 50 : undefined}
-      className="bg-grouped-card"
+      className={props.selected ? "bg-thread-selected" : "bg-grouped-card"}
     >
       <ListRowLayout
         {...props}

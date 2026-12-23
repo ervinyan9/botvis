@@ -708,7 +708,7 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
 
         {/* External Data Directory & Asset Migration Panel */}
         <section className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_24rem]">
-          <div className="space-y-3 rounded-xl border border-border bg-card p-4">
+          <div className="space-y-3 workspace-card p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <HardDriveIcon className="size-4 text-muted-foreground" />
@@ -786,7 +786,7 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
             )}
           </div>
 
-          <div className="flex flex-col justify-between gap-3 rounded-xl border border-border bg-card p-4">
+          <div className="flex flex-col justify-between gap-3 workspace-card p-4">
             <div className="space-y-1.5">
               <div className="flex items-center gap-1.5">
                 <FolderLockIcon className="size-4 text-muted-foreground" />
@@ -827,7 +827,7 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
 
         {/* Collapsible Asset Migration Import Panel */}
         {showMigrationImport ? (
-          <section className="space-y-3 rounded-xl border border-border bg-card p-4">
+          <section className="space-y-3 workspace-card p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-semibold text-foreground">
                 {t("Import Asset Migration Bundle (botvis-migration-v1)", "导入资产迁移包")}
@@ -892,7 +892,7 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
         ) : null}
 
         {/* Secret Vault List */}
-        <section className="space-y-3 rounded-xl border border-border bg-card p-4">
+        <section className="space-y-3 workspace-card p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <KeyRoundIcon className="size-4 text-muted-foreground" />
@@ -1189,10 +1189,7 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
         </section>
 
         {/* Secret Access Audit Logs */}
-        <section
-          ref={auditLogsSectionRef}
-          className="space-y-3 rounded-xl border border-border bg-card p-4"
-        >
+        <section ref={auditLogsSectionRef} className="space-y-3 workspace-card p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-foreground">
               {t(
@@ -1893,10 +1890,7 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
                             const checked = selectedKeychainIds.includes(cand.id);
                             const editedKey = keychainKeyOverrides[cand.id] ?? cand.suggestedKey;
                             return (
-                              <div
-                                key={cand.id}
-                                className="space-y-1.5 rounded-lg border border-border bg-card p-2.5"
-                              >
+                              <div key={cand.id} className="space-y-1.5 workspace-card p-2.5">
                                 <div className="flex flex-wrap items-start justify-between gap-2">
                                   <label className="flex cursor-pointer items-start gap-2">
                                     <input

@@ -70,7 +70,7 @@ export function MemoryHistoryPanel({
   };
 
   return (
-    <section className="space-y-1.5 rounded-xl border border-border bg-card px-3 py-2">
+    <section className="space-y-1.5 workspace-card px-3 py-2">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
         <span className="font-medium">
           {t("Memories from past chats", "历史记忆整理")} · {statusLabel}

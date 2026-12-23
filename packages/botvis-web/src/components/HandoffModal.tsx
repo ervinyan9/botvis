@@ -172,7 +172,7 @@ function HandoffModalForm({ target }: { readonly target: BotvisHandoffModalTarge
         ) : null}
 
         {result ? (
-          <div className="space-y-1.5 rounded-lg border border-border bg-card p-3 text-xs">
+          <div className="space-y-1.5 workspace-card p-3 text-xs">
             <div className="flex items-center justify-between gap-2">
               <span className="flex items-center gap-2 font-semibold text-foreground">
                 <span className="inline-block size-1.5 rounded-full bg-success" />
@@ -190,7 +190,7 @@ function HandoffModalForm({ target }: { readonly target: BotvisHandoffModalTarge
         ) : null}
 
         {/* Source Context Metadata Strip */}
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-border bg-card px-3 py-2 font-mono text-[11px] text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 workspace-card px-3 py-2 font-mono text-[11px] text-muted-foreground">
           <span>
             {t("task", "任务")}={target.taskId}
           </span>

@@ -359,7 +359,7 @@ export function BotEditorForm({
         </div>
       ) : null}
 
-      <div className="space-y-3 rounded-xl border border-border bg-background p-3.5">
+      <div className="space-y-3 rounded-2xl border border-border bg-card/60 p-4">
         <div className="flex flex-wrap items-center gap-4">
           <div
             className={`relative flex size-18 shrink-0 items-center justify-center rounded-2xl bg-muted/40 transition-shadow ${
@@ -552,8 +552,8 @@ export function BotEditorForm({
         />
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2">
-        <label className="space-y-1 text-xs">
+      <div className="grid gap-4 sm:grid-cols-2">
+        <label className="min-w-0 space-y-1.5 text-[13px]">
           <span className="font-medium text-foreground">{t("Bot Name", "Bot 名称")}</span>
           <Input
             size="sm"
@@ -564,7 +564,7 @@ export function BotEditorForm({
           />
         </label>
 
-        <label className="space-y-1 text-xs">
+        <label className="min-w-0 space-y-1.5 text-[13px]">
           <span className="font-medium text-foreground">
             {t("Custom Role Label (optional)", "自定义标签（可选）")}
           </span>
@@ -583,7 +583,7 @@ export function BotEditorForm({
         </div>
       ) : null}
 
-      <label className="block space-y-1 text-xs">
+      <label className="block space-y-1.5 text-[13px]">
         <span className="font-medium text-foreground">{t("Description", "简介")}</span>
         <Input
           size="sm"
@@ -593,7 +593,7 @@ export function BotEditorForm({
         />
       </label>
 
-      <label className="block space-y-1 text-xs">
+      <label className="block space-y-1.5 text-[13px]">
         <span className="font-medium text-foreground">
           {t("Instructions & Behavior", "基础指令与行为准则")}
         </span>
@@ -1040,8 +1040,8 @@ export function BotEditorForm({
   }
 
   return (
-    <form onSubmit={(e) => void handleSubmit(e)}>
-      <DialogPanel className="max-h-[72vh] space-y-4 overflow-y-auto">{formBody}</DialogPanel>
+    <form className="flex min-h-0 flex-col" onSubmit={(e) => void handleSubmit(e)}>
+      <DialogPanel>{formBody}</DialogPanel>
       <DialogFooter>{footerActions}</DialogFooter>
     </form>
   );
@@ -1117,7 +1117,7 @@ function BotQuickCreateForm({
   };
 
   return (
-    <form onSubmit={(e) => void handleCreate(e)}>
+    <form className="flex min-h-0 flex-col" onSubmit={(e) => void handleCreate(e)}>
       <DialogPanel className="space-y-5">
         {error ? (
           <div className="rounded-md border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs text-destructive-foreground">
@@ -1236,8 +1236,8 @@ function BotQuickCreateForm({
                   setAvatarUploadError(null);
                   setShape(item.id);
                 }}
-                className={`flex size-12 cursor-pointer items-center justify-center rounded-2xl transition-colors ${
-                  selected ? "bg-accent ring-2 ring-foreground/45" : "hover:bg-accent/55"
+                className={`flex aspect-square w-full max-w-12 cursor-pointer items-center justify-center rounded-2xl transition-colors ${
+                  selected ? "bg-primary/10 ring-2 ring-primary/55" : "hover:bg-accent/55"
                 }`}
               >
                 <ConfigurableBotCharacter
@@ -1252,7 +1252,7 @@ function BotQuickCreateForm({
         </div>
 
         {/* Color swatch grid */}
-        <div className="grid grid-cols-6 justify-items-center gap-3 px-6 pt-1">
+        <div className="grid grid-cols-6 justify-items-center gap-2 px-2 pt-1">
           {botColors.map((item) => {
             const selected = !customAvatarUrl && color === item.id;
             return (

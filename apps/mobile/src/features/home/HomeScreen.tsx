@@ -764,58 +764,62 @@ export function HomeScreen(props: HomeScreenProps) {
     void Haptics.selectionAsync().catch(() => {});
     setStatusFilter((current) => toggleSessionStatusFilter(current, target));
   };
-  const statusFilterPills = (
-    <>
-      {sessionStatusSummary.abnormalCount > 0 || statusFilter === "abnormal" ? (
-        <StatusPill
-          size="compact"
-          dotClassName="bg-adaptive-amber-700-400"
-          label={t(
-            `Alert ${sessionStatusSummary.abnormalCount}`,
-            `待处理 ${sessionStatusSummary.abnormalCount}`,
-          )}
-          pillClassName="bg-adaptive-amber-500-a12-a16"
-          textClassName="text-adaptive-amber-700-300"
-          selected={statusFilter === "abnormal"}
-          selectedClassName="border border-adaptive-amber-700-400"
-          accessibilityHint={t("Filter sessions needing attention", "切换仅看待处理会话")}
-          onPress={() => handleToggleStatusFilter("abnormal")}
-        />
-      ) : null}
-      {sessionStatusSummary.activeCount > 0 || statusFilter === "running" ? (
-        <StatusPill
-          size="compact"
-          dotClassName="bg-adaptive-sky-600-400"
-          label={t(
-            `Running ${sessionStatusSummary.activeCount}`,
-            `运行中 ${sessionStatusSummary.activeCount}`,
-          )}
-          pillClassName="bg-adaptive-sky-500-a12-a16"
-          textClassName="text-adaptive-sky-700-300"
-          selected={statusFilter === "running"}
-          selectedClassName="border border-adaptive-sky-600-400"
-          accessibilityHint={t("Filter running sessions", "切换仅看运行中会话")}
-          onPress={() => handleToggleStatusFilter("running")}
-        />
-      ) : null}
-      {sessionStatusSummary.unreadCount > 0 || statusFilter === "unread" ? (
-        <StatusPill
-          size="compact"
-          dotClassName="bg-adaptive-emerald-600-400"
-          label={t(
-            `Unread ${sessionStatusSummary.unreadCount}`,
-            `未读 ${sessionStatusSummary.unreadCount}`,
-          )}
-          pillClassName="bg-adaptive-emerald-500-a12-a16"
-          textClassName="text-adaptive-emerald-700-300"
-          selected={statusFilter === "unread"}
-          selectedClassName="border border-adaptive-emerald-600-400"
-          accessibilityHint={t("Filter unread sessions", "切换仅看未读会话")}
-          onPress={() => handleToggleStatusFilter("unread")}
-        />
-      ) : null}
-    </>
-  );
+  const statusFilterPills =
+    statusFilter !== null ||
+    sessionStatusSummary.abnormalCount > 0 ||
+    sessionStatusSummary.activeCount > 0 ||
+    sessionStatusSummary.unreadCount > 0 ? (
+      <View className="mt-2 flex-row flex-wrap items-center gap-2 px-3.5">
+        {sessionStatusSummary.abnormalCount > 0 || statusFilter === "abnormal" ? (
+          <StatusPill
+            size="compact"
+            dotClassName="bg-adaptive-amber-700-400"
+            label={t(
+              `Alert ${sessionStatusSummary.abnormalCount}`,
+              `待处理 ${sessionStatusSummary.abnormalCount}`,
+            )}
+            pillClassName="bg-adaptive-amber-500-a12-a16"
+            textClassName="text-adaptive-amber-700-300"
+            selected={statusFilter === "abnormal"}
+            selectedClassName="border border-adaptive-amber-700-400"
+            accessibilityHint={t("Filter sessions needing attention", "切换仅看待处理会话")}
+            onPress={() => handleToggleStatusFilter("abnormal")}
+          />
+        ) : null}
+        {sessionStatusSummary.activeCount > 0 || statusFilter === "running" ? (
+          <StatusPill
+            size="compact"
+            dotClassName="bg-adaptive-sky-600-400"
+            label={t(
+              `Running ${sessionStatusSummary.activeCount}`,
+              `运行中 ${sessionStatusSummary.activeCount}`,
+            )}
+            pillClassName="bg-adaptive-sky-500-a12-a16"
+            textClassName="text-adaptive-sky-700-300"
+            selected={statusFilter === "running"}
+            selectedClassName="border border-adaptive-sky-600-400"
+            accessibilityHint={t("Filter running sessions", "切换仅看运行中会话")}
+            onPress={() => handleToggleStatusFilter("running")}
+          />
+        ) : null}
+        {sessionStatusSummary.unreadCount > 0 || statusFilter === "unread" ? (
+          <StatusPill
+            size="compact"
+            dotClassName="bg-adaptive-emerald-600-400"
+            label={t(
+              `Unread ${sessionStatusSummary.unreadCount}`,
+              `未读 ${sessionStatusSummary.unreadCount}`,
+            )}
+            pillClassName="bg-adaptive-emerald-500-a12-a16"
+            textClassName="text-adaptive-emerald-700-300"
+            selected={statusFilter === "unread"}
+            selectedClassName="border border-adaptive-emerald-600-400"
+            accessibilityHint={t("Filter unread sessions", "切换仅看未读会话")}
+            onPress={() => handleToggleStatusFilter("unread")}
+          />
+        ) : null}
+      </View>
+    ) : null;
   const projectFilterOptions = useMemo(() => {
     const scratchRootsByEnv = new Map<string, string | undefined>();
     for (const [envId, config] of serverConfigs.entries()) {
@@ -842,7 +846,7 @@ export function HomeScreen(props: HomeScreenProps) {
       className={cn("border-b border-border-subtle", contentBackground)}
       style={{
         zIndex: 1,
-        paddingTop: barOverlap > 0 ? barOverlap + 4 : 4,
+        paddingTop: barOverlap + 10,
         paddingLeft: contentSideInsets?.left ?? 0,
         paddingRight: contentSideInsets?.right ?? 0,
       }}
@@ -851,13 +855,12 @@ export function HomeScreen(props: HomeScreenProps) {
         <View className="gap-1.5 pb-1">
           {props.viewMode && props.onChangeViewMode ? (
             <View className="flex-row flex-wrap items-center justify-between gap-1.5 px-3.5">
-              <View className="min-w-0 flex-1 flex-row flex-wrap items-center gap-1.5">
+              <View className="min-w-0 flex-1 flex-row flex-wrap items-center gap-2">
                 <SessionsViewModeToggle value={props.viewMode} onChange={props.onChangeViewMode} />
-                {statusFilterPills}
               </View>
               {props.catalogState.hasConnections ? (
                 <ActionPillButton
-                  tone="secondary"
+                  tone="primary"
                   size="sm"
                   icon="plus"
                   label={gt("New session", { $context: "button to start a new session" })}
@@ -866,6 +869,7 @@ export function HomeScreen(props: HomeScreenProps) {
               ) : null}
             </View>
           ) : null}
+          {statusFilterPills}
           <View className="flex-row items-center gap-2">
             <View className="min-w-0 flex-1">
               <ThreadListFilters
@@ -881,7 +885,7 @@ export function HomeScreen(props: HomeScreenProps) {
             {props.catalogState.hasConnections && (!props.viewMode || !props.onChangeViewMode) ? (
               <View className="shrink-0 pr-3.5">
                 <ActionPillButton
-                  tone="secondary"
+                  tone="primary"
                   size="sm"
                   icon="plus"
                   label={gt("New session", { $context: "button to start a new session" })}
@@ -892,26 +896,28 @@ export function HomeScreen(props: HomeScreenProps) {
           </View>
         </View>
       ) : (
-        <View className="flex-row flex-wrap items-center justify-between gap-1.5 px-3.5 pb-2">
-          <View className="min-w-0 flex-1 flex-row flex-wrap items-center gap-1.5">
-            {props.viewMode && props.onChangeViewMode ? (
-              <SessionsViewModeToggle value={props.viewMode} onChange={props.onChangeViewMode} />
-            ) : (
-              <Text textRole="caption" className="text-foreground-muted">
-                {gt("{count} sessions", { count: props.threads.length })}
-              </Text>
-            )}
-            {statusFilterPills}
+        <View className="pb-2.5">
+          <View className="flex-row flex-wrap items-center justify-between gap-1.5 px-3.5">
+            <View className="min-w-0 flex-1 flex-row flex-wrap items-center gap-2">
+              {props.viewMode && props.onChangeViewMode ? (
+                <SessionsViewModeToggle value={props.viewMode} onChange={props.onChangeViewMode} />
+              ) : (
+                <Text textRole="caption" className="text-foreground-muted">
+                  {gt("{count} sessions", { count: props.threads.length })}
+                </Text>
+              )}
+            </View>
+            {props.catalogState.hasConnections ? (
+              <ActionPillButton
+                tone="primary"
+                size="sm"
+                icon="plus"
+                label={gt("New session", { $context: "button to start a new session" })}
+                onPress={props.onStartNewTask}
+              />
+            ) : null}
           </View>
-          {props.catalogState.hasConnections ? (
-            <ActionPillButton
-              tone="secondary"
-              size="sm"
-              icon="plus"
-              label={gt("New session", { $context: "button to start a new session" })}
-              onPress={props.onStartNewTask}
-            />
-          ) : null}
+          {statusFilterPills}
         </View>
       )}
     </View>

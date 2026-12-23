@@ -39,10 +39,10 @@ export function ListRowLayout({
       )}
     >
       {icon ? (
-        <View className="size-6 items-center justify-center">
+        <View className="size-8 items-center justify-center rounded-[10px] bg-subtle">
           <SymbolView
             name={icon}
-            size={Platform.OS === "android" ? 24 : 22}
+            size={Platform.OS === "android" ? 20 : 19}
             tintColorClassName={tone === "danger" ? "accent-danger-foreground" : "accent-icon"}
             type="monochrome"
             weight="regular"
@@ -54,7 +54,10 @@ export function ListRowLayout({
       <View className="min-w-0 flex-1 gap-1">
         <AppText
           textRole="body"
-          className={tone === "danger" ? "text-danger-foreground" : "text-foreground"}
+          className={cn(
+            "font-t3-medium",
+            tone === "danger" ? "text-danger-foreground" : "text-foreground",
+          )}
         >
           {label}
         </AppText>

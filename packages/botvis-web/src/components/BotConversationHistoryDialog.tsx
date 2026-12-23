@@ -230,7 +230,7 @@ export function BotConversationHistoryDialog({
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               placeholder={t("Search title or summary...", "搜索标题或压缩摘要...")}
-              className="h-8 w-full rounded-md border border-input bg-background pr-3 pl-8 text-xs text-foreground placeholder:text-muted-foreground focus:ring-1 focus:ring-ring focus:outline-none"
+              className="h-9 w-full rounded-xl border border-input bg-background pr-3 pl-8 text-sm text-foreground placeholder:text-muted-foreground focus:ring-1 focus:ring-ring focus:outline-none"
             />
           </div>
 
@@ -248,10 +248,11 @@ export function BotConversationHistoryDialog({
                 <button
                   key={tab.id}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => setFilter(tab.id)}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs transition-colors ${
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs transition-colors ${
                     active
-                      ? "bg-accent font-medium text-foreground"
+                      ? "bg-primary/10 font-semibold text-foreground"
                       : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
                   }`}
                 >
@@ -289,7 +290,7 @@ export function BotConversationHistoryDialog({
               return (
                 <div
                   key={conv.id}
-                  className="group flex items-start gap-2 rounded-lg border border-border/60 bg-card/40 px-3 py-2.5 transition-colors hover:border-border hover:bg-accent/35"
+                  className="group flex items-start gap-2 rounded-xl border border-border/75 bg-card/50 px-3 py-3 transition-colors hover:border-border hover:bg-accent/35"
                 >
                   <button
                     type="button"
@@ -302,7 +303,7 @@ export function BotConversationHistoryDialog({
                     <Icon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex items-center gap-1.5">
-                        <span className="truncate text-xs font-medium text-foreground">
+                        <span className="truncate text-sm font-medium text-foreground">
                           {conv.title}
                         </span>
                         {isCompacted ? (

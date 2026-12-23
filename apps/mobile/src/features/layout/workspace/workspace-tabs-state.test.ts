@@ -240,7 +240,12 @@ vi.mock("../AdaptiveWorkspaceLayout", () => ({
     startNewTask: () => undefined,
   }),
 }));
-vi.mock("@react-navigation/native", () => ({ useIsFocused: () => true }));
+vi.mock("@react-navigation/native", () => ({
+  useIsFocused: () => true,
+  useNavigation: () => ({}),
+}));
+vi.mock("../../botvis/BotsHeaderControls", () => ({ BotsHeaderControls: () => null }));
+vi.mock("../../botvis/QuickSettingsDrawer", () => ({ QuickSettingsDrawer: () => null }));
 vi.mock("../adaptive-workspace-context", () => ({
   useAdaptiveWorkspaceLayout: () => ({ openWorkspaceTab: mocks.openWorkspaceTab }),
 }));

@@ -17,18 +17,8 @@ import {
 } from "@t3tools/client-runtime/state/task-run-badges";
 import { AuthOrchestrationOperateScope, ThreadId, type EnvironmentId } from "@t3tools/contracts";
 import * as Haptics from "expo-haptics";
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Platform, Pressable, View } from "react-native";
-import Animated, {
-  Easing,
-  cancelAnimation,
-  useAnimatedStyle,
-  useReducedMotion,
-  useSharedValue,
-  withRepeat,
-  withSequence,
-  withTiming,
-} from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { StatusPill, type StatusTone } from "../../components/StatusPill";
@@ -65,6 +55,7 @@ import {
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 import { openSettings } from "../settings/settings-navigation";
+import { WorkspaceViewToggle } from "./WorkspaceViewToggle";
 import { ActionPillButton } from "./ActionPillButton";
 import { botvisMobileApi } from "./api";
 import { BotvisMobileBotAvatar } from "./BotvisMobileBotAvatar";
@@ -208,108 +199,6 @@ function scheduleStatusTone(
         textClassName: "text-warning-foreground",
       };
   }
-}
-
-function BreathingRunTitleActive(props: { readonly children: ReactNode }) {
-  const reducedMotion = useReducedMotion();
-  const opacity = useSharedValue(1);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drives a Reanimated breathing opacity loop while a scheduled run is active
-  useEffect(() => {
-    if (reducedMotion) {
-      cancelAnimation(opacity);
-      // oxlint-disable-next-line react/immutability -- Reanimated SharedValue assignment
-      opacity.value = 1;
-      return;
-    }
-    opacity.value = withRepeat(
-      withSequence(
-        withTiming(0.58, { duration: 1050, easing: Easing.inOut(Easing.ease) }),
-        withTiming(1, { duration: 1050, easing: Easing.inOut(Easing.ease) }),
-      ),
-      -1,
-      false,
-    );
-    return () => {
-      cancelAnimation(opacity);
-    };
-  }, [opacity, reducedMotion]);
-
-  const animatedStyle = useAnimatedStyle(() => ({
-    opacity: opacity.value,
-  }));
-
-  return <Animated.View style={animatedStyle}>{props.children}</Animated.View>;
-}
-
-function BreathingRunTitle(props: { readonly active: boolean; readonly children: ReactNode }) {
-  if (!props.active) {
-    return <>{props.children}</>;
-  }
-  return <BreathingRunTitleActive>{props.children}</BreathingRunTitleActive>;
-}
-
-function SchedulesViewModeToggle(props: {
-  readonly value: MobileSchedulesViewMode;
-  readonly onChange: (mode: MobileSchedulesViewMode) => void;
-}) {
-  const t = useBotvisMobileText();
-
-  const handleSelect = (mode: MobileSchedulesViewMode) => {
-    if (mode === props.value) return;
-    void Haptics.selectionAsync().catch(() => {});
-    props.onChange(mode);
-  };
-
-  return (
-    <View
-      accessibilityRole="tablist"
-      className="flex-row items-center rounded-full border border-border-subtle bg-subtle p-0.5"
-    >
-      <Pressable
-        accessibilityRole="tab"
-        accessibilityState={{ selected: props.value === "runs" }}
-        accessibilityLabel={t("Execution runs view", "按执行记录视图")}
-        onPress={() => handleSelect("runs")}
-        className={cn(
-          "rounded-full px-2.5 py-1 active:opacity-75",
-          props.value === "runs" ? "bg-card" : "bg-transparent",
-        )}
-      >
-        <Text
-          textRole="caption"
-          className={cn(
-            props.value === "runs"
-              ? "font-t3-semibold text-foreground"
-              : "font-t3-medium text-foreground-muted",
-          )}
-        >
-          {t("Runs", "按记录")}
-        </Text>
-      </Pressable>
-      <Pressable
-        accessibilityRole="tab"
-        accessibilityState={{ selected: props.value === "schedules" }}
-        accessibilityLabel={t("Schedules view", "按定时器视图")}
-        onPress={() => handleSelect("schedules")}
-        className={cn(
-          "rounded-full px-2.5 py-1 active:opacity-75",
-          props.value === "schedules" ? "bg-card" : "bg-transparent",
-        )}
-      >
-        <Text
-          textRole="caption"
-          className={cn(
-            props.value === "schedules"
-              ? "font-t3-semibold text-foreground"
-              : "font-t3-medium text-foreground-muted",
-          )}
-        >
-          {t("Schedules", "按定时")}
-        </Text>
-      </Pressable>
-    </View>
-  );
 }
 
 export function SchedulesTabScreen(
@@ -958,8 +847,23 @@ export function SchedulesTabScreen(
         ListHeaderComponent={
           <View className="gap-2.5 pb-3">
             {/* Sub-view mode switch + summary */}
-            <View className="flex-row items-center justify-between gap-2">
-              <SchedulesViewModeToggle value={viewMode} onChange={setViewMode} />
+            <View className="flex-row flex-wrap items-center justify-between gap-2">
+              <WorkspaceViewToggle<MobileSchedulesViewMode>
+                value={viewMode}
+                onChange={setViewMode}
+                options={[
+                  {
+                    value: "runs",
+                    label: t("Runs", "按记录"),
+                    accessibilityLabel: t("Execution runs view", "按执行记录视图"),
+                  },
+                  {
+                    value: "schedules",
+                    label: t("Schedules", "按定时"),
+                    accessibilityLabel: t("Schedules view", "按定时器视图"),
+                  },
+                ]}
+              />
               <Text textRole="caption" className="tabular-nums text-foreground-muted">
                 {viewMode === "runs"
                   ? runSummary.todayFailed > 0
@@ -984,6 +888,7 @@ export function SchedulesTabScreen(
             {viewMode === "runs" ? (
               <View className="flex-row flex-wrap items-center gap-2">
                 <Chip
+                  size="small"
                   label={t(`All (${runSummary.total})`, `全部 (${runSummary.total})`)}
                   selected={runFilter === "all"}
                   onPress={() => {
@@ -992,6 +897,7 @@ export function SchedulesTabScreen(
                   }}
                 />
                 <Chip
+                  size="small"
                   label={t(`Failed (${runSummary.failed})`, `失败 (${runSummary.failed})`)}
                   selected={runFilter === "failed"}
                   onPress={() => {
@@ -1000,6 +906,7 @@ export function SchedulesTabScreen(
                   }}
                 />
                 <Chip
+                  size="small"
                   label={t(`Running (${runSummary.running})`, `运行中 (${runSummary.running})`)}
                   selected={runFilter === "running"}
                   onPress={() => {
@@ -1008,6 +915,7 @@ export function SchedulesTabScreen(
                   }}
                 />
                 <Chip
+                  size="small"
                   label={t(`Done (${runSummary.completed})`, `成功 (${runSummary.completed})`)}
                   selected={runFilter === "completed"}
                   onPress={() => {
@@ -1019,6 +927,7 @@ export function SchedulesTabScreen(
             ) : (
               <View className="flex-row flex-wrap items-center gap-2">
                 <Chip
+                  size="small"
                   label={t(`All (${scheduleSummary.total})`, `全部 (${scheduleSummary.total})`)}
                   selected={scheduleFilter === "all"}
                   onPress={() => {
@@ -1027,6 +936,7 @@ export function SchedulesTabScreen(
                   }}
                 />
                 <Chip
+                  size="small"
                   label={t(
                     `Enabled (${scheduleSummary.enabled})`,
                     `已启用 (${scheduleSummary.enabled})`,
@@ -1038,6 +948,7 @@ export function SchedulesTabScreen(
                   }}
                 />
                 <Chip
+                  size="small"
                   label={t(
                     `Failed (${scheduleSummary.failed})`,
                     `最近失败 (${scheduleSummary.failed})`,
@@ -1049,6 +960,7 @@ export function SchedulesTabScreen(
                   }}
                 />
                 <Chip
+                  size="small"
                   label={t(
                     `Paused (${scheduleSummary.paused})`,
                     `已暂停 (${scheduleSummary.paused})`,
@@ -1136,13 +1048,7 @@ export function SchedulesTabScreen(
                     tintColorClassName="accent-icon-muted"
                     type="monochrome"
                   />
-                  <Text
-                    textRole="caption"
-                    className={cn(
-                      "font-t3-semibold",
-                      row.isExpanded ? "text-foreground-muted" : "text-foreground",
-                    )}
-                  >
+                  <Text textRole="footnote" className="font-t3-semibold text-foreground">
                     {row.label}
                   </Text>
                 </View>
@@ -1186,16 +1092,16 @@ export function SchedulesTabScreen(
                 disabled={openingRunKey !== null}
                 onPress={() => void handleOpenRunSession(run)}
                 className={cn(
-                  "mb-2.5 gap-2 rounded-[20px] border bg-card p-3.5 active:opacity-75",
+                  "mb-3 gap-2.5 rounded-[18px] border bg-card px-4 pt-4 pb-3 active:opacity-75",
                   presentation.cardBorderClassName,
                 )}
               >
                 <View className="flex-row items-center justify-between gap-2">
                   <View className="min-w-0 flex-1 flex-row items-center gap-1.5">
                     <StatusPill {...presentation.statusTone} size="compact" />
-                    <View className="min-w-0 flex-row items-center gap-1 rounded-full bg-grouped-card px-2 py-0.5">
+                    <View className="min-w-0 shrink flex-row items-center gap-1.5">
                       {run.kind === "bot" && run.botId ? (
-                        <BotvisMobileBotAvatar avatar={run.botAvatar} botId={run.botId} size={14} />
+                        <BotvisMobileBotAvatar avatar={run.botAvatar} botId={run.botId} size={20} />
                       ) : (
                         <SymbolView
                           name={run.kind === "bot" ? "robot" : "folder"}
@@ -1204,7 +1110,7 @@ export function SchedulesTabScreen(
                         />
                       )}
                       <Text
-                        className="max-w-36 text-2xs font-t3-medium text-foreground-muted"
+                        className="max-w-36 shrink text-2xs font-t3-medium text-foreground-muted"
                         numberOfLines={1}
                       >
                         {run.ownerName}
@@ -1230,18 +1136,16 @@ export function SchedulesTabScreen(
                   </View>
                 </View>
 
-                <BreathingRunTitle active={presentation.titlePulse}>
-                  <Text
-                    textRole="body"
-                    className={cn(
-                      presentation.titleBold && "font-t3-medium",
-                      presentation.titleColorClassName,
-                    )}
-                    numberOfLines={1}
-                  >
-                    {run.scheduleTitle}
-                  </Text>
-                </BreathingRunTitle>
+                <Text
+                  textRole="body"
+                  className={cn(
+                    presentation.titleBold ? "font-t3-bold" : "font-t3-medium",
+                    presentation.titleColorClassName,
+                  )}
+                  numberOfLines={1}
+                >
+                  {run.scheduleTitle}
+                </Text>
 
                 {run.error ? (
                   <View
@@ -1264,7 +1168,7 @@ export function SchedulesTabScreen(
                   </View>
                 ) : run.summary ? (
                   <Text
-                    textRole="caption"
+                    textRole="label"
                     className={presentation.summaryColorClassName}
                     numberOfLines={2}
                   >
@@ -1272,8 +1176,8 @@ export function SchedulesTabScreen(
                   </Text>
                 ) : null}
 
-                <View className="flex-row items-center justify-between">
-                  <Text className="text-2xs text-foreground-tertiary">
+                <View className="flex-row items-center justify-between gap-2 border-t border-border-subtle pt-2">
+                  <Text className="shrink text-2xs text-foreground-tertiary">
                     {hasDirectSession
                       ? t("Tap to open session", "点击查看执行会话")
                       : t("Tap to inspect details", "点击查看执行详情")}
@@ -1290,14 +1194,14 @@ export function SchedulesTabScreen(
                         scheduleId: run.scheduleId,
                       });
                     }}
-                    className="flex-row items-center gap-1 rounded-full bg-subtle px-2 py-0.5 active:opacity-70"
+                    className="min-h-[28px] flex-row items-center gap-1 rounded-full bg-primary/10 px-2.5 active:opacity-70"
                   >
                     <SymbolView
                       name="calendar.badge.clock"
-                      size={11}
-                      tintColorClassName="accent-icon-muted"
+                      size={13}
+                      tintColorClassName="accent-primary-text"
                     />
-                    <Text className="text-2xs font-t3-medium text-foreground-muted">
+                    <Text className="text-2xs font-t3-medium text-primary-text">
                       {t("Schedule", "定时器")}
                     </Text>
                   </Pressable>
@@ -1324,7 +1228,7 @@ export function SchedulesTabScreen(
           const failedRunCount = scheduleRuns.filter((r) => r.status === "failed").length;
 
           return (
-            <View className="mb-3 overflow-hidden rounded-[22px] border border-border bg-card">
+            <View className="mb-3 overflow-hidden rounded-[18px] border border-border-subtle bg-card">
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={title}
@@ -1334,12 +1238,12 @@ export function SchedulesTabScreen(
                 <View className="flex-row items-start justify-between gap-2">
                   <View className="min-w-0 flex-1 gap-1.5">
                     <View className="flex-row flex-wrap items-center gap-1.5">
-                      <View className="flex-row items-center gap-1 rounded-full bg-grouped-card px-2 py-0.5">
+                      <View className="min-w-0 shrink flex-row items-center gap-1.5">
                         {item.kind === "bot" ? (
                           <BotvisMobileBotAvatar
                             avatar={botAvatarById.get(item.botId) ?? null}
                             botId={item.botId}
-                            size={14}
+                            size={20}
                           />
                         ) : (
                           <SymbolView
@@ -1349,7 +1253,7 @@ export function SchedulesTabScreen(
                           />
                         )}
                         <Text
-                          className="max-w-44 text-2xs font-t3-medium text-foreground-muted"
+                          className="max-w-44 shrink text-2xs font-t3-medium text-foreground-muted"
                           numberOfLines={1}
                         >
                           {item.kind === "bot" ? item.botName : item.projectName}

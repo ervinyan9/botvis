@@ -272,7 +272,7 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
   return (
     <>
       <div className="pointer-events-auto inline-flex h-5 max-w-full min-w-0 items-center gap-1.5 [-webkit-app-region:no-drag] group-data-[sidebar-compact=true]/sidebar-wrapper:hidden">
-        <T3Wordmark aria-hidden className="size-3.5 shrink-0 rounded-xs" />
+        <T3Wordmark aria-hidden className="size-5 shrink-0 rounded-md" />
         <Popover open={open} onOpenChange={setOpen}>
           <PopoverTrigger
             render={
