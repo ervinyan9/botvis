@@ -56,3 +56,9 @@ export {
 } from "@t3tools/shared/productFlags";
 export * as HostProcess from "@t3tools/shared/HostProcess";
 export { BackgroundNotices } from "./background/BackgroundNotices.ts";
+export {
+  registerStaticUiBundleProvider,
+  resolveDynamicStaticUiBundle,
+  bumpStaticUiBundleGeneration,
+  type ActiveStaticUiBundle,
+} from "./uiBundleRegistry.ts";

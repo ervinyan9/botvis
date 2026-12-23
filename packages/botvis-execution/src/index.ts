@@ -19,3 +19,4 @@ export * from "./quick-command-runner.ts";
 export * from "./backup.ts";
 export * from "./asset-hub-storage.ts";
 export * from "./asset-hub-store.ts";
+export * from "./os-platform-store.ts";

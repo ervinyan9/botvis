@@ -5,6 +5,7 @@ import {
   FolderArchiveIcon,
   KeyRoundIcon,
   ListTodoIcon,
+  ServerIcon,
   ShieldCheckIcon,
   SparklesIcon,
   TerminalIcon,
@@ -76,6 +77,12 @@ const LazyBotTasksRightPanelSurface = lazy(() =>
 const LazyBotSchedulesRightPanelSurface = lazy(() =>
   import("./components/BotRightPanelSurfaces.tsx").then((module) => ({
     default: module.BotSchedulesRightPanelSurface,
+  })),
+);
+
+const LazyBotSystemsRightPanelSurface = lazy(() =>
+  import("./components/BotRightPanelSurfaces.tsx").then((module) => ({
+    default: module.BotSystemsRightPanelSurface,
   })),
 );
 
@@ -153,6 +160,14 @@ function BotSchedulesRightPanelSurfaceSlot(props: ExperimentalWebRightPanelSurfa
   return (
     <Suspense fallback={null}>
       <LazyBotSchedulesRightPanelSurface {...props} />
+    </Suspense>
+  );
+}
+
+function BotSystemsRightPanelSurfaceSlot(props: ExperimentalWebRightPanelSurfaceProps) {
+  return (
+    <Suspense fallback={null}>
+      <LazyBotSystemsRightPanelSurface {...props} />
     </Suspense>
   );
 }
@@ -385,6 +400,15 @@ export const BOTVIS_WEB_FEATURE = defineExperimentalWebFeature({
       description: msg("Scheduled tasks linked to this Bot and their recent execution history."),
       icon: CalendarClockIcon,
       load: () => Promise.resolve({ default: BotSchedulesRightPanelSurfaceSlot }),
+    },
+    {
+      ...BOTVIS_WEB_FEATURE_META.rightPanelSurfaces[4],
+      label: msg("Systems"),
+      description: msg(
+        "Managed business systems, built-in MCP tools, and embedded management UIs.",
+      ),
+      icon: ServerIcon,
+      load: () => Promise.resolve({ default: BotSystemsRightPanelSurfaceSlot }),
     },
   ],
 });

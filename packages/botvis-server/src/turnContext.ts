@@ -32,6 +32,8 @@ import type {
   TurnContextInput,
 } from "../../../apps/server/src/orchestration-v2/TurnContext.ts";
 import { buildBotProjectActionGuidance } from "./botProjectAction.ts";
+import { buildTapFirstGuidance } from "./botFormCard.ts";
+import { buildGoldenStackAndSystemsGuidance } from "./goldenAppScaffold.ts";
 import { captureUserMemory, inheritedSchedulePolicy } from "./memoryCapture.ts";
 import { extractInlineMentionTokens, extractProjectHintsFromText } from "./projectMentions.ts";
 import { BotvisControlPlaneService, type BotvisControlPlane } from "./runtime.ts";
@@ -925,6 +927,10 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
       fleetGuidance,
       buildBotMemoryGuidance(),
     ];
+    const tapFirstGuidance = buildTapFirstGuidance(target.bot);
+    if (tapFirstGuidance) {
+      stableSections.push(tapFirstGuidance);
+    }
     const instructions = target.bot?.instructions?.trim();
     if (instructions) {
       stableSections.push(`[Role: ${target.bot?.name ?? "Bot"}]\n${instructions}`);
@@ -939,6 +945,22 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
     if (assetHubGuidance) {
       stableSections.push(assetHubGuidance);
     }
+    const accessibleSystems = cp.managedSystems
+      .listSystems()
+      .filter((sys) => cp.managedSystems.canBotAccessSystem(sys, target.bot?.id ?? null))
+      .map((sys) => ({
+        slug: sys.slug,
+        name: sys.name,
+        status: sys.status,
+        ownerBotId: sys.botId,
+        toolCount: sys.discoveredTools.length,
+      }));
+    stableSections.push(
+      buildGoldenStackAndSystemsGuidance({
+        botId: target.bot?.id ?? null,
+        accessibleSystems,
+      }),
+    );
 
     if (rendered.stableText) stableSections.push(rendered.stableText);
     if (rendered.dynamicText) dynamicSections.push(rendered.dynamicText);

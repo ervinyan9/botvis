@@ -127,6 +127,9 @@ import {
   executeTaskHandoff,
 } from "./runtime-routing.ts";
 import { LocalAssetHubManager } from "./assetHubServer.ts";
+import { BusinessDatabaseService } from "./businessDatabase.ts";
+import { ManagedSystemService } from "./managedSystems.ts";
+import { UiBundleManager } from "./uiBundleManager.ts";
 import { BOT_TEMPLATES, DEFAULT_BOT_ID, seedControlPlaneDefaults } from "./seed.ts";
 import { checkTemplateDependencies, installTemplateDependency } from "./templateDependencies.ts";
 
@@ -177,6 +180,9 @@ export class BotvisControlPlane {
   private readonly stopMemoryMirror: () => void;
   readonly vault: SecretVaultService;
   readonly gateway: BotvisGatewayService;
+  readonly uiBundles: UiBundleManager;
+  readonly businessDb: BusinessDatabaseService;
+  readonly managedSystems: ManagedSystemService;
   readonly contextAssembler: BotContextAssembler;
   readonly artifacts: ArtifactStore;
   readonly healthMonitor: ProjectHealthMonitor;
@@ -254,6 +260,36 @@ export class BotvisControlPlane {
       fetchImpl: options.gatewayFetch,
       now: options.now,
     });
+    this.uiBundles = new UiBundleManager({
+      bundlesDir: this.dataDirLayout.uiBundlesDir,
+      now: options.now,
+      registerWithCoreHttp: !process.env.VITEST,
+      onChanged: (state) => {
+        this.publishDomainEvent("system", "ui-bundles", "ui.bundle_updated", {
+          activeVersion: state.activeVersion,
+          updatedAt: state.updatedAt,
+        });
+      },
+    });
+    this.businessDb = new BusinessDatabaseService({
+      store: this.store,
+      vault: this.vault,
+      dataDir: this.dataDirLayout.dataDir,
+      backupsDir: this.dataDirLayout.businessDbBackupsDir,
+      autoBackupEnabled: !process.env.VITEST,
+      now: options.now,
+    });
+    this.managedSystems = new ManagedSystemService({
+      store: this.store,
+      vault: this.vault,
+      businessDb: this.businessDb,
+      dataDir: this.dataDirLayout.dataDir,
+      stateDir: this.dataDirLayout.managedSystemsStateDir,
+      now: options.now,
+      onEvent: (eventType, systemId, payload) => {
+        this.publishDomainEvent("managed_system", systemId, eventType, payload);
+      },
+    });
     this.contextAssembler = new BotContextAssembler(this.store.governance, this.store.ontology);
     this.artifacts = new ArtifactStore({ baseDir: artifactsDir, db: this.store.database });
     this.healthMonitor = new ProjectHealthMonitor([new GitHealthAdapter()]);
@@ -328,6 +364,25 @@ export class BotvisControlPlane {
     payload: Record<string, unknown>,
   ): DomainEvent {
     const event = this.store.events.append(aggregateType, aggregateId, type, payload);
+    const runId =
+      aggregateType === "run"
+        ? aggregateId
+        : typeof payload.runId === "string" && payload.runId.trim()
+          ? payload.runId.trim()
+          : null;
+    if (runId) {
+      try {
+        this.store.osPlatform.appendRunStreamEvent({
+          runId,
+          kind: type,
+          status: typeof payload.status === "string" ? payload.status : undefined,
+          message: typeof payload.message === "string" ? payload.message : undefined,
+          payload,
+        });
+      } catch {
+        // Best-effort run stream mirror.
+      }
+    }
     this.broadcastEvent(event);
     return event;
   }
@@ -2279,6 +2334,9 @@ export class BotvisControlPlane {
   }
 
   close(): void {
+    this.managedSystems.dispose();
+    this.businessDb.stopAutoBackupScheduler();
+    this.uiBundles.dispose();
     this.assetHub.close();
     this.gateway.dispose();
     this.quickCommandRunner.close();
@@ -2349,6 +2407,8 @@ function resolveBotvisControlPlaneDataDir(serverConfig?: {
   return serverConfig?.stateDir;
 }
 
+const IS_VITEST_RUNTIME = Boolean(process.env.VITEST);
+
 export class BotvisControlPlaneService extends Context.Service<
   BotvisControlPlaneService,
   BotvisControlPlane
@@ -2368,6 +2428,14 @@ export const BotvisControlPlaneLive = Layer.effect(
       });
       yield* Effect.forkDetach(reconcileStaleBotvisChatMessages(cp).pipe(Effect.ignore));
       yield* Effect.forkDetach(watchBotvisRestartContinuations(cp).pipe(Effect.ignore));
+      yield* Effect.forkDetach(
+        Effect.tryPromise({
+          try: () =>
+            cp.managedSystems.reattachSurvivingProcesses({ startAutoStart: !IS_VITEST_RUNTIME }),
+          catch: () => undefined,
+        }).pipe(Effect.ignore),
+      );
+      cp.businessDb.startAutoBackupScheduler();
       yield* Effect.forkScoped(startBotvisScheduleRunner(cp).pipe(Effect.ignore));
       return cp;
     }),

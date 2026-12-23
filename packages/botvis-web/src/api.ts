@@ -28,6 +28,16 @@ import type {
   BotAssetRelayResult,
   BotAssetUpdatePatch,
   BotChoiceSelectionMode,
+  BotFormCard,
+  BusinessDatabaseBackupRecord,
+  BusinessDatabaseStatus,
+  ManagedSystem,
+  ManagedSystemLogEntry,
+  ManagedSystemMcpAccessPolicy,
+  ManagedSystemMcpTool,
+  ManagedSystemStack,
+  RunStreamResumeSnapshot,
+  UiBundleState,
   CloudBotStoreListResult,
   CloudBotStoreListing,
   CloudBotStorePublishInput,
@@ -223,6 +233,7 @@ export interface BotUpsertInput {
   readonly toolWhitelist?: string[] | undefined;
   readonly tags?: string[] | undefined;
   readonly capabilities?: string[] | undefined;
+  readonly tapFirstInteractive?: boolean | undefined;
   readonly autoOnboard?: boolean | undefined;
   readonly locale?: "zh" | "en" | undefined;
 }
@@ -4166,6 +4177,228 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         { method: "POST", body: input ?? {} },
       );
       return raw.asset;
+    },
+
+    // Botvis OS Phase 1 & Phase 2: Forms, UI Bundles, Resumable Run Streams, Business DB & Managed Systems
+    async submitThreadForm(
+      threadId: string,
+      input: {
+        readonly messageId?: string | undefined;
+        readonly formId?: string | undefined;
+        readonly values: Record<string, unknown>;
+        readonly card?: BotFormCard | undefined;
+      },
+    ): Promise<{
+      readonly ok: boolean;
+      readonly formCard: BotFormCard;
+      readonly mcpResult?: unknown;
+      readonly summary?: string | undefined;
+    }> {
+      return request<{
+        ok: boolean;
+        formCard: BotFormCard;
+        mcpResult?: unknown;
+        summary?: string;
+      }>(fillRoute(BOTVIS_HTTP_ROUTES.threadFormSubmit, { threadId }), {
+        method: "POST",
+        body: input,
+      });
+    },
+
+    async getUiBundlesState(): Promise<UiBundleState> {
+      const raw = await request<{ state: UiBundleState }>(BOTVIS_HTTP_ROUTES.uiBundles);
+      return raw.state;
+    },
+
+    async installUiBundle(input: {
+      readonly version: string;
+      readonly sourceDir?: string | undefined;
+      readonly files?: Record<string, string> | undefined;
+      readonly activate?: boolean | undefined;
+      readonly metadata?: Record<string, unknown> | undefined;
+    }): Promise<UiBundleState> {
+      const raw = await request<{ state: UiBundleState }>(BOTVIS_HTTP_ROUTES.uiBundleInstall, {
+        method: "POST",
+        body: input,
+      });
+      return raw.state;
+    },
+
+    async activateUiBundle(version: string): Promise<UiBundleState> {
+      const raw = await request<{ state: UiBundleState }>(BOTVIS_HTTP_ROUTES.uiBundleActivate, {
+        method: "POST",
+        body: { version },
+      });
+      return raw.state;
+    },
+
+    async reloadUiBundles(): Promise<UiBundleState> {
+      const raw = await request<{ state: UiBundleState }>(BOTVIS_HTTP_ROUTES.uiBundleReload, {
+        method: "POST",
+      });
+      return raw.state;
+    },
+
+    async getRunEvents(runId: string, afterSeq = 0): Promise<RunStreamResumeSnapshot> {
+      const qs = toQueryString({ afterSeq });
+      return request<RunStreamResumeSnapshot>(
+        `${fillRoute(BOTVIS_HTTP_ROUTES.runEvents, { runId })}${qs}`,
+      );
+    },
+
+    async getBusinessDbStatus(): Promise<BusinessDatabaseStatus> {
+      const raw = await request<{ status: BusinessDatabaseStatus }>(
+        BOTVIS_HTTP_ROUTES.businessDbStatus,
+      );
+      return raw.status;
+    },
+
+    async createBusinessDbBackup(input: {
+      readonly scope?: "schema" | "full" | undefined;
+      readonly slug?: string | undefined;
+    }): Promise<BusinessDatabaseBackupRecord> {
+      const raw = await request<{ backup: BusinessDatabaseBackupRecord }>(
+        BOTVIS_HTTP_ROUTES.businessDbBackup,
+        { method: "POST", body: input },
+      );
+      return raw.backup;
+    },
+
+    async restoreBusinessDbBackup(
+      backupId: string,
+      targetSlug?: string,
+    ): Promise<{
+      readonly backup: BusinessDatabaseBackupRecord;
+      readonly restoredSchema: string | null;
+      readonly restoredRows: number;
+    }> {
+      return request(fillRoute(BOTVIS_HTTP_ROUTES.businessDbRestore, { backupId }), {
+        method: "POST",
+        body: targetSlug ? { targetSlug } : {},
+      });
+    },
+
+    async listManagedSystems(botId?: string): Promise<ManagedSystem[]> {
+      const qs = toQueryString(botId ? { botId } : undefined);
+      const raw = await request<{ systems: ManagedSystem[] }>(
+        `${BOTVIS_HTTP_ROUTES.managedSystems}${qs}`,
+      );
+      return unwrapArray<ManagedSystem>(raw, "systems");
+    },
+
+    async createManagedSystem(input: {
+      readonly botId: string;
+      readonly slug: string;
+      readonly name: string;
+      readonly description?: string | null | undefined;
+      readonly stack?: ManagedSystemStack | undefined;
+      readonly confirmCustomStack?: boolean | undefined;
+      readonly rootDir?: string | undefined;
+      readonly buildCommand?: string | undefined;
+      readonly startCommand?: string | undefined;
+      readonly healthPath?: string | undefined;
+      readonly mcpPath?: string | undefined;
+      readonly embeddable?: boolean | undefined;
+      readonly autoStart?: boolean | undefined;
+      readonly lanExposed?: boolean | undefined;
+      readonly lanPasscode?: string | null | undefined;
+      readonly mcpAccessPolicy?: ManagedSystemMcpAccessPolicy | undefined;
+      readonly mcpAllowedBotIds?: ReadonlyArray<string> | undefined;
+      readonly scaffold?: boolean | undefined;
+      readonly autoStartNow?: boolean | undefined;
+    }): Promise<{ readonly system: ManagedSystem }> {
+      return request<{ system: ManagedSystem }>(BOTVIS_HTTP_ROUTES.managedSystems, {
+        method: "POST",
+        body: input,
+      });
+    },
+
+    async updateManagedSystem(
+      systemId: string,
+      patch: Partial<{
+        readonly name: string;
+        readonly description: string | null;
+        readonly autoStart: boolean;
+        readonly lanExposed: boolean;
+        readonly lanPasscode: string | null;
+        readonly embeddable: boolean;
+        readonly mcpAccessPolicy: ManagedSystemMcpAccessPolicy;
+        readonly mcpAllowedBotIds: ReadonlyArray<string>;
+      }>,
+    ): Promise<ManagedSystem> {
+      const raw = await request<{ system: ManagedSystem }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.managedSystemById, { systemId }),
+        { method: "PATCH", body: patch },
+      );
+      return raw.system;
+    },
+
+    async deleteManagedSystem(systemId: string, removeFiles = false): Promise<boolean> {
+      const qs = removeFiles ? "?removeFiles=true" : "";
+      const raw = await request<{ ok: boolean }>(
+        `${fillRoute(BOTVIS_HTTP_ROUTES.managedSystemById, { systemId })}${qs}`,
+        { method: "DELETE" },
+      );
+      return Boolean(raw.ok);
+    },
+
+    async startManagedSystem(systemId: string): Promise<ManagedSystem> {
+      const raw = await request<{ system: ManagedSystem }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.managedSystemStart, { systemId }),
+        { method: "POST" },
+      );
+      return raw.system;
+    },
+
+    async stopManagedSystem(systemId: string): Promise<ManagedSystem> {
+      const raw = await request<{ system: ManagedSystem }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.managedSystemStop, { systemId }),
+        { method: "POST" },
+      );
+      return raw.system;
+    },
+
+    async restartManagedSystem(systemId: string): Promise<ManagedSystem> {
+      const raw = await request<{ system: ManagedSystem }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.managedSystemRestart, { systemId }),
+        { method: "POST" },
+      );
+      return raw.system;
+    },
+
+    async getManagedSystemLogs(systemId: string, tail = 200): Promise<ManagedSystemLogEntry[]> {
+      const qs = toQueryString({ tail });
+      const raw = await request<{ logs: ManagedSystemLogEntry[] }>(
+        `${fillRoute(BOTVIS_HTTP_ROUTES.managedSystemLogs, { systemId })}${qs}`,
+      );
+      return unwrapArray<ManagedSystemLogEntry>(raw, "logs");
+    },
+
+    async listManagedSystemTools(
+      systemId: string,
+      refresh = false,
+    ): Promise<ManagedSystemMcpTool[]> {
+      const qs = refresh ? "?refresh=true" : "";
+      const raw = await request<{ tools: ManagedSystemMcpTool[] }>(
+        `${fillRoute(BOTVIS_HTTP_ROUTES.managedSystemTools, { systemId })}${qs}`,
+      );
+      return unwrapArray<ManagedSystemMcpTool>(raw, "tools");
+    },
+
+    async invokeManagedSystemTool(
+      systemId: string,
+      toolName: string,
+      args: Record<string, unknown>,
+      callerBotId?: string,
+    ): Promise<unknown> {
+      const raw = await request<{ result: unknown }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.managedSystemInvokeTool, { systemId, toolName }),
+        {
+          method: "POST",
+          body: { arguments: args, ...(callerBotId ? { callerBotId } : {}) },
+        },
+      );
+      return raw.result;
     },
 
     subscribeEvents(handlers: {

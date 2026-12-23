@@ -3,3 +3,4 @@ export * from "./domain.ts";
 export * from "./rpc.ts";
 export * from "./http.ts";
 export * from "./asset-hub.ts";
+export * from "./os-platform.ts";

@@ -241,7 +241,11 @@ interface FeatureSurfaceAction {
   readonly onClick: () => void;
 }
 
-const BOT_ONLY_FEATURE_SURFACE_IDS = ["botvis.bot-tasks", "botvis.bot-schedules"] as const;
+const BOT_ONLY_FEATURE_SURFACE_IDS = [
+  "botvis.bot-tasks",
+  "botvis.bot-schedules",
+  "botvis.bot-systems",
+] as const;
 
 const BOT_MODE_HIDDEN_FEATURE_SURFACE_IDS = [
   "tasks",

@@ -48,6 +48,7 @@ import {
   type MemoryLookup,
 } from "@botvis/execution";
 import { manageBotWebhook } from "./botWebhooks.ts";
+import { normalizeBotFormCard } from "./botFormCard.ts";
 import { ScheduledTaskService } from "../../../apps/server/src/scheduledTasks/ScheduledTaskService.ts";
 import { OrchestratorMcpFailure, ThreadId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -4450,6 +4451,185 @@ const BotvisRegisterAssetTool = Tool.dynamic("botvis_register_asset", {
   .annotate(Tool.Readonly, false)
   .addDependency(McpInvocationContext)
   .addDependency(BotvisControlPlaneService);
+const ASK_FORM_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  properties: {
+    id: { type: "string", description: "Optional stable form card ID." },
+    title: { type: "string", description: "Concise heading for the interactive form/table card." },
+    description: {
+      type: "string",
+      description: "Optional brief helper text explaining what the user should fill or select.",
+    },
+    fields: {
+      type: "array",
+      description:
+        "JSON Schema-driven fields. Supported types: text, textarea, number, date, select, multi_select, toggle, file_upload, csv_import, data_table, export_action.",
+      items: {
+        type: "object",
+        properties: {
+          name: { type: "string" },
+          label: { type: "string" },
+          type: {
+            type: "string",
+            enum: [
+              "text",
+              "textarea",
+              "number",
+              "date",
+              "select",
+              "multi_select",
+              "toggle",
+              "file_upload",
+              "csv_import",
+              "data_table",
+              "export_action",
+            ],
+          },
+          description: { type: "string" },
+          placeholder: { type: "string" },
+          required: { type: "boolean" },
+          defaultValue: {},
+          options: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                value: { type: "string" },
+                label: { type: "string" },
+                description: { type: "string" },
+              },
+              required: ["value", "label"],
+            },
+          },
+          min: { type: "number" },
+          max: { type: "number" },
+          step: { type: "number" },
+          accept: { type: "string" },
+          multiple: { type: "boolean" },
+          columns: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                key: { type: "string" },
+                label: { type: "string" },
+                align: { type: "string", enum: ["left", "center", "right"] },
+              },
+              required: ["key", "label"],
+            },
+          },
+          rows: { type: "array", items: { type: "object" } },
+          selectable: { type: "boolean" },
+          exportFormats: { type: "array", items: { type: "string", enum: ["csv", "json"] } },
+          exportFileName: { type: "string" },
+          maxPreviewRows: { type: "integer" },
+        },
+        required: ["name", "label", "type"],
+      },
+    },
+    presets: {
+      type: "array",
+      description: "Optional one-tap preset value buttons.",
+      items: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          label: { type: "string" },
+          description: { type: "string" },
+          values: { type: "object" },
+        },
+        required: ["label", "values"],
+      },
+    },
+    submitLabel: { type: "string" },
+    submitTarget: {
+      type: "object",
+      description:
+        'Where form submissions go: { mode: "chat" } (default) or { mode: "mcp_tool", appSlug, toolName, alsoNotifyChat }.',
+      properties: {
+        mode: { type: "string", enum: ["chat", "mcp_tool"] },
+        appSlug: { type: "string" },
+        toolName: { type: "string" },
+        alsoNotifyChat: { type: "boolean" },
+      },
+      required: ["mode"],
+    },
+  },
+  required: ["title", "fields"],
+  additionalProperties: false,
+};
+
+const BotvisAskFormTool = Tool.dynamic("botvis_ask_form", {
+  description:
+    "Render an interactive Tap-First form/table/import/export card (BotFormCard) directly in the current conversation so the user can fill structured parameters, pick table rows, upload CSV/TSV, or export CSV/JSON without manual typing.",
+  parameters: ASK_FORM_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const APP_LIST_TOOLS_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  properties: {
+    appSlug: {
+      type: "string",
+      description:
+        "Optional Managed System slug to filter tools. Omit to list tools across all authorized workspace Managed Systems.",
+    },
+    refresh: {
+      type: "boolean",
+      description:
+        "When true, actively probe running systems' /mcp endpoints to refresh discovered tools.",
+    },
+  },
+  additionalProperties: false,
+};
+
+const APP_CALL_TOOL_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  properties: {
+    appSlug: {
+      type: "string",
+      description:
+        "Target Managed System slug (optional if toolName is qualified as app_<slug>__<tool>).",
+    },
+    toolName: {
+      type: "string",
+      description: "Tool name on the target Managed System, or qualified name app_<slug>__<tool>.",
+    },
+    arguments: {
+      type: "object",
+      description: "JSON arguments to pass to the Managed System's MCP tool.",
+    },
+  },
+  required: ["toolName"],
+  additionalProperties: false,
+};
+
+const BotvisAppListToolsTool = Tool.dynamic("botvis_app_list_tools", {
+  description:
+    "Discover MCP tools exposed by Managed Systems (associated business apps) authorized for the current Bot across the workspace.",
+  parameters: APP_LIST_TOOLS_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, true)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisAppCallTool = Tool.dynamic("botvis_app_call_tool", {
+  description:
+    "Invoke an MCP tool exposed by any authorized Managed System in the workspace (cross-Bot tool bus). Mutations automatically notify embedded App Views to refresh.",
+  parameters: APP_CALL_TOOL_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
 export const BotvisMcpToolkit = Toolkit.make(
   listTopics,
   getTopic,
@@ -4490,6 +4670,9 @@ export const BotvisMcpToolkit = Toolkit.make(
   BotvisParseVideoTool,
   BotvisVocalSeparateTool,
   BotvisRegisterAssetTool,
+  BotvisAskFormTool,
+  BotvisAppListToolsTool,
+  BotvisAppCallTool,
 );
 
 const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
@@ -6021,6 +6204,194 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
             isError: false,
             content: [{ type: "text", text: JSON.stringify(tried.value, null, 2) }],
           });
+        }),
+      ),
+      botvis_ask_form: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const invocation = yield* McpInvocationContext;
+          const caller = yield* resolveCallerContext(cp, invocation.thread?.threadId);
+          const formCard = normalizeBotFormCard(rawArgs);
+          if (!formCard) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [
+                {
+                  type: "text",
+                  text: "Invalid form card definition: 'title' and at least one valid field in 'fields' are required.",
+                },
+              ],
+            });
+          }
+          const threadId = invocation.thread?.threadId
+            ? String(invocation.thread.threadId)
+            : caller.conversationId
+              ? botConversationThreadId(caller.conversationId)
+              : null;
+          let messageId = `form:${formCard.id}`;
+          if (threadId && Option.isSome(threads)) {
+            const shell = yield* threads.value
+              .getThreadShell(ThreadId.make(threadId))
+              .pipe(Effect.orElseSucceed(() => null));
+            if (shell?.activeRunId) {
+              const records = yield* threads.value
+                .getThreadRecords(ThreadId.make(threadId), ["runs"], {
+                  runIds: [shell.activeRunId],
+                })
+                .pipe(Effect.orElseSucceed(() => null));
+              const activeRun = records?.runs.find((r) => r.id === shell.activeRunId);
+              if (activeRun?.userMessageId) {
+                messageId = String(activeRun.userMessageId);
+              }
+            }
+          }
+          if (threadId) {
+            cp.store.inbox.upsertThreadTurnContext({
+              threadId,
+              messageId,
+              botId: caller.botId,
+              projectId: caller.projectId,
+              patch: { formCard },
+            });
+            cp.publishDomainEvent("thread", threadId, "thread.context_updated", {
+              threadId,
+              messageId,
+              conversationId: caller.conversationId,
+              formCardId: formCard.id,
+            });
+          }
+          return new McpSchema.CallToolResult({
+            isError: false,
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify(
+                  {
+                    ok: true,
+                    threadId,
+                    messageId,
+                    formCard,
+                    next: "Interactive BotFormCard has been pushed to the conversation. Briefly invite the user to fill/submit the card below and end your turn to wait for their response.",
+                  },
+                  null,
+                  2,
+                ),
+              },
+            ],
+          });
+        }),
+      ),
+      botvis_app_list_tools: McpToolAccess.reads((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const invocation = yield* McpInvocationContext;
+          const caller = yield* resolveCallerContext(cp, invocation.thread?.threadId);
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const appSlug =
+            typeof raw.appSlug === "string" && raw.appSlug.trim() ? raw.appSlug.trim() : undefined;
+          const refresh = raw.refresh === true;
+          return yield* Effect.tryPromise({
+            try: async () => {
+              if (refresh) {
+                const systems = cp.managedSystems
+                  .listSystems()
+                  .filter(
+                    (s) =>
+                      s.status === "running" &&
+                      cp.managedSystems.canBotAccessSystem(s, caller.botId) &&
+                      (!appSlug || s.slug === appSlug),
+                  );
+                for (const sys of systems) {
+                  await cp.managedSystems.discoverSystemMcpTools(sys.id).catch(() => {});
+                }
+              }
+              const tools = cp.managedSystems.listAccessibleMcpTools(caller.botId, appSlug);
+              const systems = cp.managedSystems
+                .listSystems()
+                .filter((s) => cp.managedSystems.canBotAccessSystem(s, caller.botId))
+                .map((s) => ({
+                  id: s.id,
+                  slug: s.slug,
+                  name: s.name,
+                  status: s.status,
+                  ownerBotId: s.botId,
+                  mcpAccessPolicy: s.mcpAccessPolicy,
+                }));
+              return { callerBotId: caller.botId, systems, tools };
+            },
+            catch: (err) => ({
+              _tag: "BotvisManagedSystemToolError" as const,
+              message: err instanceof Error ? err.message : String(err),
+            }),
+          }).pipe(
+            Effect.match({
+              onSuccess: (payload) =>
+                new McpSchema.CallToolResult({
+                  isError: false,
+                  content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+                }),
+              onFailure: (err) =>
+                new McpSchema.CallToolResult({
+                  isError: true,
+                  content: [{ type: "text", text: err.message }],
+                }),
+            }),
+          );
+        }),
+      ),
+      botvis_app_call_tool: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const invocation = yield* McpInvocationContext;
+          const caller = yield* resolveCallerContext(cp, invocation.thread?.threadId);
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const toolName = typeof raw.toolName === "string" ? raw.toolName.trim() : "";
+          const appSlug =
+            typeof raw.appSlug === "string" && raw.appSlug.trim() ? raw.appSlug.trim() : undefined;
+          const args =
+            raw.arguments && typeof raw.arguments === "object" && !Array.isArray(raw.arguments)
+              ? (raw.arguments as Record<string, unknown>)
+              : {};
+          if (!toolName) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [{ type: "text", text: "Field 'toolName' is required." }],
+            });
+          }
+          return yield* Effect.tryPromise({
+            try: () =>
+              cp.managedSystems.invokeMcpTool({
+                appSlug,
+                toolName,
+                arguments: args,
+                callerBotId: caller.botId,
+              }),
+            catch: (err) => ({
+              _tag: "BotvisManagedSystemToolError" as const,
+              message: err instanceof Error ? err.message : String(err),
+            }),
+          }).pipe(
+            Effect.match({
+              onSuccess: (result) =>
+                new McpSchema.CallToolResult({
+                  isError: result.isError,
+                  content: [
+                    {
+                      type: "text",
+                      text: JSON.stringify(result, null, 2),
+                    },
+                  ],
+                }),
+              onFailure: (err) =>
+                new McpSchema.CallToolResult({
+                  isError: true,
+                  content: [{ type: "text", text: err.message }],
+                }),
+            }),
+          );
         }),
       ),
     } as McpToolAccess.Handlers<typeof BotvisMcpToolkit.tools>;

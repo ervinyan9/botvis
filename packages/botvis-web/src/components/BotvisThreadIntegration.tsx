@@ -126,6 +126,8 @@ import {
 } from "../scheduledTasksAdapter.ts";
 import { abandonTask, dismissTasksAttention } from "../taskActions.ts";
 import { BotChoiceCardView, extractMessageChoiceCard } from "./BotChoiceCard.tsx";
+import { BotFormCardView } from "./BotFormCard.tsx";
+import { extractMessageFormCard } from "./BotFormCard.logic.ts";
 import { resolveActiveConversationForBot } from "./botLiveStatus.logic.ts";
 import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
 import { BotvisProjectIcon, type BotvisProjectIconTarget } from "./BotvisProjectIdentity.tsx";
@@ -851,6 +853,7 @@ export function BotModeSidebarStatusPanel(props: {
   readonly cancellingProjectActionId?: string | null | undefined;
   readonly pendingApprovalCount: number;
   readonly onInsertPrompt: (text: string) => void;
+  readonly onSendPrompt?: ((text: string) => void) | undefined;
   readonly onOpenChangedFiles?: (() => void) | undefined;
   readonly onRefreshContext: () => Promise<void>;
 }) {
@@ -1413,6 +1416,8 @@ export function BotModeSidebarStatusPanel(props: {
       onStopSessionBackgroundTask: handleStopBackgroundTaskCb,
       onRestartSessionBackgroundTask: handleRestartBackgroundTaskCb,
       onOpenSessionBackgroundLogs,
+      onSendPrompt: props.onSendPrompt,
+      onInsertPrompt,
     }),
     [
       abandoningTaskId,
@@ -1443,7 +1448,9 @@ export function BotModeSidebarStatusPanel(props: {
       onOpenSession,
       onOpenSessionBackgroundLogs,
       onOpenTaskDetail,
+      onInsertPrompt,
       props.botId,
+      props.onSendPrompt,
       props.cancellingProjectActionId,
       props.conversationId,
       props.onCancelPendingProjectAction,
@@ -1863,6 +1870,7 @@ function useFooterDetails(props: ThreadFooterProps) {
     return {
       messageId: legacy.id,
       choiceCard: extractMessageChoiceCard(meta),
+      formCard: extractMessageFormCard(meta),
       projectAction: extractMessageProjectAction(meta),
       quickCommandProposal: extractMessageQuickCommandProposal(meta),
     };
@@ -1883,6 +1891,7 @@ function useFooterDetails(props: ThreadFooterProps) {
   const citations = enrichment?.citations ?? [];
   const ontologyHighlights = enrichment?.ontologyHighlights ?? [];
   const choiceCard = enrichment?.choiceCard ?? legacyFallback?.choiceCard ?? null;
+  const formCard = enrichment?.formCard ?? legacyFallback?.formCard ?? null;
   const useBotAction =
     legacyFallback?.projectAction &&
     (!enrichment?.projectAction || enrichment.projectAction.status === "pending");
@@ -1912,6 +1921,7 @@ function useFooterDetails(props: ThreadFooterProps) {
     citations.length > 0 ||
     ontologyHighlights.length > 0 ||
     choiceCard !== null ||
+    formCard !== null ||
     quickCommandProposal !== null ||
     projectAction !== null;
   if (!hasDetails && !enrichment?.dispatchedTaskIds?.length) return null;
@@ -1920,6 +1930,7 @@ function useFooterDetails(props: ThreadFooterProps) {
     citations,
     ontologyHighlights,
     choiceCard,
+    formCard,
     quickCommandProposal,
     projectAction,
     targetActionMessageId,
@@ -1942,6 +1953,7 @@ function ThreadMessageFooterView(
     citations,
     ontologyHighlights,
     choiceCard,
+    formCard,
     quickCommandProposal,
     projectAction,
     targetActionMessageId,
@@ -2234,6 +2246,41 @@ function ThreadMessageFooterView(
 
       {choiceCard ? (
         <BotChoiceCardView card={choiceCard} onSubmit={(reply) => props.onSendPrompt(reply)} />
+      ) : null}
+
+      {formCard ? (
+        <BotFormCardView
+          card={formCard}
+          onSubmitChat={async (reply, submittedValues) => {
+            try {
+              await api.submitThreadForm(rawThreadId, {
+                messageId: targetActionMessageId,
+                formId: formCard.id,
+                values: submittedValues,
+                card: formCard,
+              });
+              bumpBotvisEventVersion();
+              await refresh();
+            } catch {
+              // Still deliver reply to chat even if context persistence fails transiently.
+            }
+            props.onSendPrompt(reply);
+          }}
+          onSubmitMcpTool={async ({ card, values }) => {
+            const res = await api.submitThreadForm(rawThreadId, {
+              messageId: targetActionMessageId,
+              formId: card.id,
+              values,
+              card,
+            });
+            bumpBotvisEventVersion();
+            await refresh();
+            return {
+              summary: res.summary,
+              notifyChatText: `已通过表单「${card.title}」调用 ${res.summary ?? "MCP Tool"}：\n\`\`\`json\n${JSON.stringify(res.mcpResult ?? values, null, 2)}\n\`\`\``,
+            };
+          }}
+        />
       ) : null}
 
       {quickCommandProposal ? (

@@ -1,0 +1,1223 @@
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off
+import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodeNet from "node:net";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import {
+  BOTVIS_HTTP_BASE_PATH,
+  type ManagedSystem,
+  type ManagedSystemLogEntry,
+  type ManagedSystemMcpAccessPolicy,
+  type ManagedSystemMcpTool,
+  type ManagedSystemRuntimeProcessState,
+  type ManagedSystemStack,
+  type ManagedSystemStackPolicyDecision,
+} from "@botvis/contracts";
+import type {
+  BotvisProjectionsStore,
+  SecretVaultService,
+  StoredManagedSystemRow,
+} from "@botvis/execution";
+import {
+  type BusinessDatabaseService,
+  normalizeAppSlug,
+  schemaNameForSlug,
+  toSqlIdentifierSlug,
+} from "./businessDatabase.ts";
+import { ConflictError, NotFoundError, ValidationError } from "./errors.ts";
+import {
+  evaluateManagedSystemStackPolicy,
+  GOLDEN_STACK_ID,
+  scaffoldGoldenApp,
+} from "./goldenAppScaffold.ts";
+
+export const DEFAULT_PORT_POOL_MIN = 18000;
+export const DEFAULT_PORT_POOL_MAX = 18999;
+
+export interface ManagedSystemServiceOptions {
+  readonly store: BotvisProjectionsStore;
+  readonly vault: SecretVaultService;
+  readonly businessDb: BusinessDatabaseService;
+  readonly dataDir: string;
+  readonly stateDir: string;
+  readonly portPoolMin?: number | undefined;
+  readonly portPoolMax?: number | undefined;
+  readonly serverPort?: number | undefined;
+  readonly now?: (() => Date) | undefined;
+  readonly onEvent?:
+    | ((type: string, systemId: string, payload: Record<string, unknown>) => void)
+    | undefined;
+  readonly fetchImpl?: typeof fetch | undefined;
+}
+
+export interface CreateManagedSystemInput {
+  readonly botId: string;
+  readonly slug: string;
+  readonly name: string;
+  readonly description?: string | null | undefined;
+  readonly stack?: ManagedSystemStack | undefined;
+  readonly confirmCustomStack?: boolean | undefined;
+  readonly rootDir?: string | undefined;
+  readonly buildCommand?: string | undefined;
+  readonly startCommand?: string | undefined;
+  readonly healthPath?: string | undefined;
+  readonly mcpPath?: string | undefined;
+  readonly embeddable?: boolean | undefined;
+  readonly autoStart?: boolean | undefined;
+  readonly lanExposed?: boolean | undefined;
+  readonly lanPasscode?: string | null | undefined;
+  readonly mcpAccessPolicy?: ManagedSystemMcpAccessPolicy | undefined;
+  readonly mcpAllowedBotIds?: ReadonlyArray<string> | undefined;
+  readonly scaffold?: boolean | undefined;
+  readonly autoStartNow?: boolean | undefined;
+}
+
+export interface UpdateManagedSystemInput {
+  readonly name?: string | undefined;
+  readonly description?: string | null | undefined;
+  readonly buildCommand?: string | undefined;
+  readonly startCommand?: string | undefined;
+  readonly healthPath?: string | undefined;
+  readonly mcpPath?: string | undefined;
+  readonly embeddable?: boolean | undefined;
+  readonly autoStart?: boolean | undefined;
+  readonly lanExposed?: boolean | undefined;
+  readonly lanPasscode?: string | null | undefined;
+  readonly mcpAccessPolicy?: ManagedSystemMcpAccessPolicy | undefined;
+  readonly mcpAllowedBotIds?: ReadonlyArray<string> | undefined;
+}
+
+export interface CreateManagedSystemResult {
+  readonly system: ManagedSystem;
+  readonly policy: ManagedSystemStackPolicyDecision;
+  readonly scaffoldFiles?: ReadonlyArray<string> | undefined;
+}
+
+export interface InvokeManagedSystemToolInput {
+  readonly appSlug?: string | undefined;
+  readonly toolName: string;
+  readonly arguments?: Record<string, unknown> | undefined;
+  readonly callerBotId?: string | null | undefined;
+}
+
+export interface InvokeManagedSystemToolResult {
+  readonly appSlug: string;
+  readonly toolName: string;
+  readonly qualifiedName: string;
+  readonly isError: boolean;
+  readonly content: ReadonlyArray<{ readonly type: string; readonly text?: string }>;
+  readonly structuredContent?: unknown;
+  readonly mutatesData: boolean;
+}
+
+export function secretKeyForAppMcpToken(slug: string): string {
+  return `botvis/apps/${normalizeAppSlug(slug)}/mcp-token`;
+}
+
+export function proxyBasePathForSlug(slug: string): string {
+  return `${BOTVIS_HTTP_BASE_PATH}/apps/${normalizeAppSlug(slug)}`;
+}
+
+export function qualifiedMcpToolName(slug: string, toolName: string): string {
+  return `app_${toSqlIdentifierSlug(slug)}__${toolName}`;
+}
+
+export function parseQualifiedMcpToolName(
+  qualified: string,
+): { readonly sqlSlug: string; readonly toolName: string } | null {
+  const match = /^app_([a-z0-9_]+)__(.+)$/.exec(qualified.trim());
+  if (!match || !match[1] || !match[2]) return null;
+  return { sqlSlug: match[1], toolName: match[2] };
+}
+
+export function hashLanPasscode(passcode: string): string {
+  const salt = NodeCrypto.randomBytes(12).toString("hex");
+  const digest = NodeCrypto.createHash("sha256").update(`${salt}:${passcode}`).digest("hex");
+  return `${salt}:${digest}`;
+}
+
+export function verifyLanPasscodeHash(
+  storedHash: string | null,
+  candidate: string | null,
+): boolean {
+  if (!storedHash) return true;
+  if (!candidate) return false;
+  const parts = storedHash.split(":");
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return false;
+  const [salt, expectedHex] = parts;
+  const actualHex = NodeCrypto.createHash("sha256").update(`${salt}:${candidate}`).digest("hex");
+  const expectedBuf = Buffer.from(expectedHex, "hex");
+  const actualBuf = Buffer.from(actualHex, "hex");
+  if (expectedBuf.length !== actualBuf.length) return false;
+  return NodeCrypto.timingSafeEqual(expectedBuf, actualBuf);
+}
+
+export function isLoopbackAddress(remoteAddress: string | null | undefined): boolean {
+  if (!remoteAddress) return true;
+  const normalized = remoteAddress.trim().toLowerCase();
+  return (
+    normalized === "127.0.0.1" ||
+    normalized === "::1" ||
+    normalized === "::ffff:127.0.0.1" ||
+    normalized === "localhost"
+  );
+}
+
+export function detectLanIpv4Addresses(): string[] {
+  const ifaces = NodeOS.networkInterfaces();
+  const addresses: string[] = [];
+  for (const entries of Object.values(ifaces)) {
+    if (!entries) continue;
+    for (const addr of entries) {
+      if (addr.family === "IPv4" && !addr.internal && addr.address) {
+        addresses.push(addr.address);
+      }
+    }
+  }
+  return Array.from(new Set(addresses));
+}
+
+export function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === "EPERM";
+  }
+}
+
+export function isPortAvailable(port: number, host = "127.0.0.1"): Promise<boolean> {
+  return new Promise((resolve) => {
+    const server = NodeNet.createServer();
+    server.unref();
+    server.once("error", () => {
+      resolve(false);
+    });
+    server.listen(port, host, () => {
+      server.close(() => resolve(true));
+    });
+  });
+}
+
+function inferToolMutatesData(toolName: string, explicit?: boolean): boolean {
+  if (typeof explicit === "boolean") return explicit;
+  const lower = toolName.toLowerCase();
+  if (
+    /(?:^|_)(?:list|get|read|find|search|query|stats|summary|count|export|inspect)(?:$|_)/.test(
+      lower,
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export class ManagedSystemService {
+  private readonly store: BotvisProjectionsStore;
+  private readonly vault: SecretVaultService;
+  private readonly businessDb: BusinessDatabaseService;
+  readonly appsBaseDir: string;
+  readonly runtimeStateDir: string;
+  private readonly portPoolMin: number;
+  private readonly portPoolMax: number;
+  private readonly serverPort: number;
+  private readonly now: () => Date;
+  private readonly onEvent?:
+    | ((type: string, systemId: string, payload: Record<string, unknown>) => void)
+    | undefined;
+  private readonly fetchImpl: typeof fetch;
+  private readonly reservedPorts = new Set<number>();
+  private readonly restartAttempts = new Map<string, number[]>();
+  private readonly intentionalStops = new Set<string>();
+  private readonly restartTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private disposed = false;
+
+  constructor(options: ManagedSystemServiceOptions) {
+    this.store = options.store;
+    this.vault = options.vault;
+    this.businessDb = options.businessDb;
+    this.appsBaseDir = NodePath.join(options.dataDir, "managed-apps");
+    this.runtimeStateDir = NodePath.resolve(options.stateDir);
+    this.portPoolMin = options.portPoolMin ?? DEFAULT_PORT_POOL_MIN;
+    this.portPoolMax = options.portPoolMax ?? DEFAULT_PORT_POOL_MAX;
+    this.serverPort = options.serverPort ?? Number(process.env.T3CODE_PORT || 3773);
+    this.now = options.now ?? (() => new Date());
+    this.onEvent = options.onEvent;
+    this.fetchImpl = options.fetchImpl ?? fetch;
+
+    NodeFS.mkdirSync(this.appsBaseDir, { recursive: true });
+    NodeFS.mkdirSync(this.runtimeStateDir, { recursive: true });
+  }
+
+  /**
+   * Core Server shutdown cleanup: NEVER kills running detached business apps.
+   * Only cancels pending restart timers so running services survive restarts and
+   * can be reattached automatically when Core Server starts up again.
+   */
+  dispose(): void {
+    this.disposed = true;
+    for (const timer of this.restartTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.restartTimers.clear();
+  }
+
+  private pidStatePath(slug: string): string {
+    return NodePath.join(this.runtimeStateDir, `${normalizeAppSlug(slug)}.pid.json`);
+  }
+
+  private logFilePath(slug: string): string {
+    return NodePath.join(this.runtimeStateDir, `${normalizeAppSlug(slug)}.log`);
+  }
+
+  private writeRuntimePidState(state: ManagedSystemRuntimeProcessState): void {
+    const filePath = this.pidStatePath(state.slug);
+    const tmpPath = `${filePath}.tmp.${process.pid}`;
+    NodeFS.writeFileSync(tmpPath, `${JSON.stringify(state, null, 2)}\n`, "utf8");
+    NodeFS.renameSync(tmpPath, filePath);
+  }
+
+  private readRuntimePidState(slug: string): ManagedSystemRuntimeProcessState | null {
+    const filePath = this.pidStatePath(slug);
+    if (!NodeFS.existsSync(filePath)) return null;
+    try {
+      const parsed = JSON.parse(
+        NodeFS.readFileSync(filePath, "utf8"),
+      ) as ManagedSystemRuntimeProcessState;
+      if (parsed && typeof parsed.pid === "number" && typeof parsed.port === "number") {
+        return parsed;
+      }
+    } catch {
+      // Ignore malformed pid state.
+    }
+    return null;
+  }
+
+  private removeRuntimePidState(slug: string): void {
+    try {
+      NodeFS.rmSync(this.pidStatePath(slug), { force: true });
+    } catch {
+      // Ignore missing pid file.
+    }
+  }
+
+  private toPublicSystem(row: StoredManagedSystemRow): ManagedSystem {
+    const { lanPasscodeHash: _hidden, ...rest } = row;
+    const lanUrls = row.lanExposed
+      ? detectLanIpv4Addresses().map((ip) => `http://${ip}:${this.serverPort}${row.proxyBasePath}/`)
+      : [];
+    return {
+      ...rest,
+      lanUrls,
+    };
+  }
+
+  getSystem(systemIdOrSlug: string): ManagedSystem | null {
+    const row =
+      this.store.osPlatform.getManagedSystem(systemIdOrSlug) ??
+      this.store.osPlatform.getManagedSystemBySlug(systemIdOrSlug);
+    return row ? this.toPublicSystem(row) : null;
+  }
+
+  listSystems(filter?: { botId?: string | undefined }): ManagedSystem[] {
+    return this.store.osPlatform.listManagedSystems(filter).map((row) => this.toPublicSystem(row));
+  }
+
+  canBotAccessSystem(
+    system: Pick<ManagedSystem, "botId" | "mcpAccessPolicy" | "mcpAllowedBotIds">,
+    callerBotId?: string | null,
+  ): boolean {
+    if (!callerBotId) return true;
+    if (system.botId === callerBotId) return true;
+    if (system.mcpAccessPolicy === "workspace") return true;
+    if (system.mcpAccessPolicy === "allowlist") {
+      return system.mcpAllowedBotIds.includes(callerBotId);
+    }
+    return false;
+  }
+
+  async allocatePort(preferredPort?: number | null): Promise<number> {
+    const dbUsedPorts = new Set<number>();
+    for (const sys of this.store.osPlatform.listManagedSystems()) {
+      if (sys.port && (sys.status === "running" || sys.status === "starting")) {
+        dbUsedPorts.add(sys.port);
+      }
+    }
+    if (
+      preferredPort &&
+      preferredPort >= this.portPoolMin &&
+      preferredPort <= this.portPoolMax &&
+      !this.reservedPorts.has(preferredPort) &&
+      !dbUsedPorts.has(preferredPort) &&
+      (await isPortAvailable(preferredPort))
+    ) {
+      this.reservedPorts.add(preferredPort);
+      return preferredPort;
+    }
+
+    for (let port = this.portPoolMin; port <= this.portPoolMax; port += 1) {
+      if (this.reservedPorts.has(port) || dbUsedPorts.has(port)) continue;
+      if (await isPortAvailable(port)) {
+        this.reservedPorts.add(port);
+        return port;
+      }
+    }
+    throw new ValidationError(
+      `No free port available in Managed Systems pool (${this.portPoolMin}-${this.portPoolMax})`,
+    );
+  }
+
+  private ensureMcpToken(slug: string, botId: string): { secretKey: string; token: string } {
+    const secretKey = secretKeyForAppMcpToken(slug);
+    const existing = this.vault.getSecretMetadata(secretKey);
+    if (existing) {
+      const resolved = this.vault.resolveSecretForRuntime({
+        secretRef: secretKey,
+        botId,
+        actor: "managed-system-service",
+      });
+      return { secretKey, token: resolved.value };
+    }
+    const token = `bvmcp_${NodeCrypto.randomBytes(24).toString("base64url")}`;
+    this.vault.upsertSecret({
+      key: secretKey,
+      label: `Managed System MCP Token (${slug})`,
+      value: token,
+      kind: "token",
+      scope: "global",
+      botId,
+      actor: "managed-system-service",
+      overwrite: true,
+    });
+    return { secretKey, token };
+  }
+
+  async createSystem(input: CreateManagedSystemInput): Promise<CreateManagedSystemResult> {
+    const slug = normalizeAppSlug(input.slug);
+    const name = input.name.trim();
+    if (!name) throw new ValidationError("Field 'name' is required");
+    if (!input.botId.trim()) throw new ValidationError("Field 'botId' is required");
+
+    const existing = this.store.osPlatform.getManagedSystemBySlug(slug);
+    if (existing) {
+      throw new ConflictError(`Managed system with slug "${slug}" already exists`);
+    }
+
+    const policy = evaluateManagedSystemStackPolicy({
+      stack: input.stack,
+      confirmCustomStack: input.confirmCustomStack,
+    });
+    if (!policy.allowed) {
+      throw new ValidationError(policy.warning ?? "Custom stack requires explicit confirmation");
+    }
+
+    const rootDir = input.rootDir?.trim()
+      ? NodePath.resolve(input.rootDir.trim())
+      : NodePath.join(this.appsBaseDir, slug);
+    const schemaName = schemaNameForSlug(slug);
+
+    let scaffoldFiles: ReadonlyArray<string> | undefined;
+    let manifestBuildCommand = input.buildCommand?.trim() || "npm run build";
+    let manifestStartCommand = input.startCommand?.trim() || "node runtime/boot.mjs";
+    let manifestHealthPath = input.healthPath?.trim() || "/health";
+    let manifestMcpPath = input.mcpPath?.trim() || "/mcp";
+
+    const shouldScaffold =
+      input.scaffold ??
+      (policy.stack === GOLDEN_STACK_ID &&
+        !NodeFS.existsSync(NodePath.join(rootDir, "botvis-app.json")));
+
+    if (shouldScaffold && policy.stack === GOLDEN_STACK_ID) {
+      const scaffolded = scaffoldGoldenApp({
+        slug,
+        name,
+        description: input.description ?? undefined,
+        targetDir: rootDir,
+        lanExposed: input.lanExposed,
+        autoStart: input.autoStart,
+      });
+      scaffoldFiles = scaffolded.filesCreated;
+      manifestBuildCommand = input.buildCommand?.trim() || scaffolded.manifest.buildCommand;
+      manifestStartCommand = input.startCommand?.trim() || scaffolded.manifest.startCommand;
+      manifestHealthPath = input.healthPath?.trim() || scaffolded.manifest.healthPath;
+      manifestMcpPath = input.mcpPath?.trim() || scaffolded.manifest.mcpPath;
+    } else {
+      NodeFS.mkdirSync(rootDir, { recursive: true });
+    }
+
+    const provisionedDb = this.businessDb.provisionSchema({
+      slug,
+      botId: input.botId,
+    });
+    const mcpAuth = this.ensureMcpToken(slug, input.botId);
+
+    const saved = this.store.osPlatform.saveManagedSystem({
+      botId: input.botId,
+      slug,
+      name,
+      description: input.description ?? null,
+      stack: policy.stack,
+      rootDir,
+      schemaName,
+      databaseSecretKey: provisionedDb.secretKey,
+      mcpTokenSecretKey: mcpAuth.secretKey,
+      buildCommand: manifestBuildCommand,
+      startCommand: manifestStartCommand,
+      healthPath: manifestHealthPath,
+      mcpPath: manifestMcpPath,
+      status: "stopped",
+      reattached: false,
+      embeddable: input.embeddable ?? policy.stack === GOLDEN_STACK_ID,
+      autoStart: Boolean(input.autoStart),
+      lanExposed: Boolean(input.lanExposed),
+      lanPasscodeHash: input.lanPasscode?.trim() ? hashLanPasscode(input.lanPasscode.trim()) : null,
+      mcpAccessPolicy: input.mcpAccessPolicy ?? "workspace",
+      mcpAllowedBotIds: input.mcpAllowedBotIds ?? [],
+      proxyBasePath: proxyBasePathForSlug(slug),
+    });
+
+    // Update app_id link in business_db_schemas
+    this.store.osPlatform.saveBusinessDbSchema({
+      ...provisionedDb.record,
+      appId: saved.id,
+    });
+
+    let publicSystem = this.toPublicSystem(saved);
+    this.onEvent?.("managed_system.created", saved.id, { system: publicSystem });
+
+    if (input.autoStartNow) {
+      publicSystem = await this.startSystem(saved.id);
+    }
+
+    return { system: publicSystem, policy, scaffoldFiles };
+  }
+
+  updateSystem(systemId: string, patch: UpdateManagedSystemInput): ManagedSystem {
+    const existing = this.store.osPlatform.getManagedSystem(systemId);
+    if (!existing) throw new NotFoundError(`Managed system "${systemId}" not found`);
+
+    const nextPasscodeHash =
+      patch.lanPasscode === undefined
+        ? existing.lanPasscodeHash
+        : patch.lanPasscode && patch.lanPasscode.trim()
+          ? hashLanPasscode(patch.lanPasscode.trim())
+          : null;
+
+    const updated = this.store.osPlatform.saveManagedSystem({
+      ...existing,
+      ...(patch.name !== undefined ? { name: patch.name.trim() || existing.name } : {}),
+      ...(patch.description !== undefined ? { description: patch.description } : {}),
+      ...(patch.buildCommand !== undefined ? { buildCommand: patch.buildCommand } : {}),
+      ...(patch.startCommand !== undefined ? { startCommand: patch.startCommand } : {}),
+      ...(patch.healthPath !== undefined ? { healthPath: patch.healthPath } : {}),
+      ...(patch.mcpPath !== undefined ? { mcpPath: patch.mcpPath } : {}),
+      ...(patch.embeddable !== undefined ? { embeddable: patch.embeddable } : {}),
+      ...(patch.autoStart !== undefined ? { autoStart: patch.autoStart } : {}),
+      ...(patch.lanExposed !== undefined ? { lanExposed: patch.lanExposed } : {}),
+      lanPasscodeHash: nextPasscodeHash,
+      ...(patch.mcpAccessPolicy !== undefined ? { mcpAccessPolicy: patch.mcpAccessPolicy } : {}),
+      ...(patch.mcpAllowedBotIds !== undefined ? { mcpAllowedBotIds: patch.mcpAllowedBotIds } : {}),
+    });
+
+    const publicSystem = this.toPublicSystem(updated);
+    this.onEvent?.("managed_system.updated", updated.id, { system: publicSystem });
+    return publicSystem;
+  }
+
+  private async probeHealth(port: number, healthPath: string, timeoutMs = 1500): Promise<boolean> {
+    const pathPart = healthPath.startsWith("/") ? healthPath : `/${healthPath}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await this.fetchImpl(`http://127.0.0.1:${port}${pathPart}`, {
+        method: "GET",
+        signal: controller.signal,
+      });
+      return res.ok;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async waitForHealth(
+    port: number,
+    healthPath: string,
+    timeoutMs = 10_000,
+  ): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (await this.probeHealth(port, healthPath, 1000)) {
+        return true;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+    return false;
+  }
+
+  async startSystem(
+    systemId: string,
+    options?: { readonly healthTimeoutMs?: number },
+  ): Promise<ManagedSystem> {
+    const existing = this.store.osPlatform.getManagedSystem(systemId);
+    if (!existing) throw new NotFoundError(`Managed system "${systemId}" not found`);
+
+    // Already alive & healthy? Re-confirm and return.
+    if (existing.pid && existing.port && isProcessAlive(existing.pid)) {
+      if (await this.probeHealth(existing.port, existing.healthPath)) {
+        const refreshed = this.store.osPlatform.saveManagedSystem({
+          ...existing,
+          status: "running",
+          lastHealthAt: this.now().toISOString(),
+          lastError: null,
+        });
+        return this.toPublicSystem(refreshed);
+      }
+    }
+
+    this.intentionalStops.delete(existing.id);
+    const port = await this.allocatePort(existing.port);
+    const databaseUrl =
+      this.businessDb.resolveSchemaDatabaseUrl(existing.slug, existing.botId) ?? "";
+    const mcpAuth = this.ensureMcpToken(existing.slug, existing.botId);
+
+    const logPath = this.logFilePath(existing.slug);
+    NodeFS.mkdirSync(NodePath.dirname(logPath), { recursive: true });
+    const outFd = NodeFS.openSync(logPath, "a");
+    const errFd = NodeFS.openSync(logPath, "a");
+
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      PORT: String(port),
+      HOST: "127.0.0.1",
+      DATABASE_URL: databaseUrl,
+      BOTVIS_APP_SLUG: existing.slug,
+      BOTVIS_APP_SCHEMA: existing.schemaName,
+      BOTVIS_APP_BASE_PATH: existing.proxyBasePath,
+      BOTVIS_APP_MCP_TOKEN: mcpAuth.token,
+    };
+
+    const simpleNodeMatch = /^node\s+([^\s"'|&;<>]+)$/.exec(existing.startCommand.trim());
+    const child = simpleNodeMatch
+      ? NodeChildProcess.spawn(process.execPath, [simpleNodeMatch[1]!], {
+          cwd: existing.rootDir,
+          env,
+          detached: true,
+          stdio: ["ignore", outFd, errFd],
+        })
+      : NodeChildProcess.spawn(existing.startCommand, {
+          cwd: existing.rootDir,
+          env,
+          shell: true,
+          detached: true,
+          stdio: ["ignore", outFd, errFd],
+        });
+    const pid = child.pid ?? null;
+    NodeFS.closeSync(outFd);
+    NodeFS.closeSync(errFd);
+
+    if (!pid) {
+      this.reservedPorts.delete(port);
+      throw new ValidationError(`Failed to spawn managed system "${existing.slug}"`);
+    }
+
+    const startedAt = this.now().toISOString();
+    this.writeRuntimePidState({
+      systemId: existing.id,
+      slug: existing.slug,
+      botId: existing.botId,
+      pid,
+      pgid: pid,
+      port,
+      healthPath: existing.healthPath,
+      mcpPath: existing.mcpPath,
+      rootDir: existing.rootDir,
+      startedAt,
+      updatedAt: startedAt,
+    });
+
+    // Detach so Core Server restarts never terminate this business system!
+    child.unref();
+
+    // Crash auto-restart handler while Core Server is running
+    child.on("exit", (code, signal) => {
+      this.reservedPorts.delete(port);
+      if (
+        this.disposed ||
+        this.intentionalStops.has(existing.id) ||
+        !this.store.database.isOpen()
+      ) {
+        return;
+      }
+      const latest = this.store.osPlatform.getManagedSystem(existing.id);
+      if (!latest || latest.pid !== pid) return;
+      this.removeRuntimePidState(existing.slug);
+      this.store.osPlatform.saveManagedSystem({
+        ...latest,
+        status: "error",
+        pid: null,
+        lastError: `Process exited unexpectedly (code=${code ?? "null"}, signal=${signal ?? "null"})`,
+      });
+      this.scheduleAutoRestart(existing.id);
+    });
+
+    this.store.osPlatform.saveManagedSystem({
+      ...existing,
+      port,
+      pid,
+      status: "starting",
+      reattached: false,
+      startedAt,
+      lastError: null,
+    });
+
+    const healthy = await this.waitForHealth(
+      port,
+      existing.healthPath,
+      options?.healthTimeoutMs ?? 10_000,
+    );
+    if (!healthy) {
+      const unhealthy = this.store.osPlatform.saveManagedSystem({
+        ...existing,
+        port,
+        pid: isProcessAlive(pid) ? pid : null,
+        status: isProcessAlive(pid) ? "unhealthy" : "error",
+        lastError: `Health check failed at http://127.0.0.1:${port}${existing.healthPath}`,
+      });
+      return this.toPublicSystem(unhealthy);
+    }
+
+    const running = this.store.osPlatform.saveManagedSystem({
+      ...existing,
+      port,
+      pid,
+      status: "running",
+      reattached: false,
+      startedAt,
+      lastHealthAt: this.now().toISOString(),
+      lastError: null,
+    });
+
+    let discoveredTools: ManagedSystemMcpTool[] = [];
+    try {
+      discoveredTools = await this.discoverSystemMcpTools(running.id);
+    } catch {
+      // Non-fatal: custom stacks may not implement /mcp yet.
+    }
+
+    const finalRow = this.store.osPlatform.getManagedSystem(running.id) ?? {
+      ...running,
+      discoveredTools,
+    };
+    const publicSystem = this.toPublicSystem(finalRow);
+    this.onEvent?.("managed_system.started", finalRow.id, { system: publicSystem });
+    return publicSystem;
+  }
+
+  private scheduleAutoRestart(systemId: string): void {
+    const nowMs = Date.now();
+    const recent = (this.restartAttempts.get(systemId) ?? []).filter((ts) => nowMs - ts < 60_000);
+    if (recent.length >= 3) return;
+    recent.push(nowMs);
+    this.restartAttempts.set(systemId, recent);
+    const delayMs = 500 * Math.pow(2, recent.length - 1);
+    const timer = setTimeout(() => {
+      this.restartTimers.delete(systemId);
+      if (this.intentionalStops.has(systemId)) return;
+      void this.startSystem(systemId).catch(() => {
+        // Recorded in system.lastError.
+      });
+    }, delayMs);
+    timer.unref?.();
+    this.restartTimers.set(systemId, timer);
+  }
+
+  async stopSystem(systemId: string): Promise<ManagedSystem> {
+    const existing = this.store.osPlatform.getManagedSystem(systemId);
+    if (!existing) throw new NotFoundError(`Managed system "${systemId}" not found`);
+
+    this.intentionalStops.add(existing.id);
+    const pendingTimer = this.restartTimers.get(existing.id);
+    if (pendingTimer) {
+      clearTimeout(pendingTimer);
+      this.restartTimers.delete(existing.id);
+    }
+
+    const pidState = this.readRuntimePidState(existing.slug);
+    const targetPid = existing.pid ?? pidState?.pid ?? null;
+
+    if (targetPid && targetPid !== process.pid && isProcessAlive(targetPid)) {
+      try {
+        // Kill the detached process group first; fallback to direct pid.
+        process.kill(-targetPid, "SIGTERM");
+      } catch {
+        try {
+          process.kill(targetPid, "SIGTERM");
+        } catch {
+          // Process may have exited already.
+        }
+      }
+      const deadline = Date.now() + 2500;
+      while (Date.now() < deadline && isProcessAlive(targetPid)) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      if (isProcessAlive(targetPid)) {
+        try {
+          process.kill(-targetPid, "SIGKILL");
+        } catch {
+          try {
+            process.kill(targetPid, "SIGKILL");
+          } catch {
+            // Ignore.
+          }
+        }
+      }
+    }
+
+    if (existing.port) {
+      this.reservedPorts.delete(existing.port);
+    }
+    this.removeRuntimePidState(existing.slug);
+
+    const stopped = this.store.osPlatform.saveManagedSystem({
+      ...existing,
+      pid: null,
+      status: "stopped",
+      reattached: false,
+      lastError: null,
+    });
+    const publicSystem = this.toPublicSystem(stopped);
+    this.onEvent?.("managed_system.stopped", stopped.id, { system: publicSystem });
+    return publicSystem;
+  }
+
+  async restartSystem(systemId: string): Promise<ManagedSystem> {
+    await this.stopSystem(systemId);
+    return this.startSystem(systemId);
+  }
+
+  async deleteSystem(
+    systemId: string,
+    options?: { readonly removeFiles?: boolean },
+  ): Promise<boolean> {
+    const existing = this.store.osPlatform.getManagedSystem(systemId);
+    if (!existing) return false;
+    await this.stopSystem(systemId);
+    const deleted = this.store.osPlatform.deleteManagedSystem(systemId);
+    if (options?.removeFiles && existing.rootDir.startsWith(`${this.appsBaseDir}${NodePath.sep}`)) {
+      NodeFS.rmSync(existing.rootDir, { recursive: true, force: true });
+    }
+    if (deleted) {
+      this.onEvent?.("managed_system.deleted", systemId, { systemId, slug: existing.slug });
+    }
+    return deleted;
+  }
+
+  /**
+   * P1-3 / P2-3 Startup Reattach:
+   * Probes all persisted PID/Port state files after Core Server starts up and reclaims
+   * surviving detached business apps without restarting or interrupting them!
+   */
+  async reattachSurvivingProcesses(options?: { readonly startAutoStart?: boolean }): Promise<{
+    readonly reattachedIds: string[];
+    readonly stoppedIds: string[];
+  }> {
+    const reattachedIds: string[] = [];
+    const stoppedIds: string[] = [];
+    const systems = this.store.osPlatform.listManagedSystems();
+
+    for (const sys of systems) {
+      const pidState = this.readRuntimePidState(sys.slug);
+      const pid = pidState?.pid ?? sys.pid;
+      const port = pidState?.port ?? sys.port;
+      if (pid && port && isProcessAlive(pid)) {
+        const healthy = await this.probeHealth(port, sys.healthPath, 1500);
+        if (healthy) {
+          this.reservedPorts.add(port);
+          const nowIso = this.now().toISOString();
+          this.store.osPlatform.saveManagedSystem({
+            ...sys,
+            pid,
+            port,
+            status: "running",
+            reattached: true,
+            lastHealthAt: nowIso,
+            lastError: null,
+          });
+          try {
+            await this.discoverSystemMcpTools(sys.id);
+          } catch {
+            // Best-effort tool refresh on reattach.
+          }
+          reattachedIds.push(sys.id);
+          continue;
+        }
+      }
+
+      this.removeRuntimePidState(sys.slug);
+      if (sys.status !== "stopped") {
+        this.store.osPlatform.saveManagedSystem({
+          ...sys,
+          pid: null,
+          status: "stopped",
+          reattached: false,
+        });
+        stoppedIds.push(sys.id);
+      }
+
+      if (options?.startAutoStart && sys.autoStart) {
+        try {
+          await this.startSystem(sys.id);
+        } catch {
+          // Recorded on system.lastError.
+        }
+      }
+    }
+
+    return { reattachedIds, stoppedIds };
+  }
+
+  readLogs(systemId: string, tail = 200): ManagedSystemLogEntry[] {
+    const existing = this.store.osPlatform.getManagedSystem(systemId);
+    if (!existing) throw new NotFoundError(`Managed system "${systemId}" not found`);
+    const logPath = this.logFilePath(existing.slug);
+    if (!NodeFS.existsSync(logPath)) return [];
+    const raw = NodeFS.readFileSync(logPath, "utf8");
+    const lines = raw.split(/\r?\n/).filter((line) => line.length > 0);
+    const sliced = lines.slice(-Math.max(1, Math.min(1000, tail)));
+    const startSeq = Math.max(1, lines.length - sliced.length + 1);
+    const fallbackTs = this.now().toISOString();
+    return sliced.map((line, index) => ({
+      seq: startSeq + index,
+      stream: line.toLowerCase().includes("error") ? "stderr" : "stdout",
+      line,
+      timestamp: fallbackTs,
+    }));
+  }
+
+  private resolveMcpToken(row: StoredManagedSystemRow): string {
+    if (!row.mcpTokenSecretKey) return "";
+    try {
+      return this.vault.resolveSecretForRuntime({
+        secretRef: row.mcpTokenSecretKey,
+        botId: row.botId,
+        actor: "managed-system-mcp-bus",
+      }).value;
+    } catch {
+      return "";
+    }
+  }
+
+  private async callUpstreamMcpRpc(
+    row: StoredManagedSystemRow,
+    method: string,
+    params: Record<string, unknown> = {},
+  ): Promise<Record<string, unknown>> {
+    if (!row.port) {
+      throw new ValidationError(`Managed system "${row.slug}" is not running`);
+    }
+    const mcpPath = row.mcpPath.startsWith("/") ? row.mcpPath : `/${row.mcpPath}`;
+    const token = this.resolveMcpToken(row);
+    const res = await this.fetchImpl(`http://127.0.0.1:${row.port}${mcpPath}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        ...(token ? { authorization: `Bearer ${token}`, "x-botvis-mcp-token": token } : {}),
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: NodeCrypto.randomUUID(),
+        method,
+        params,
+      }),
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      throw new ValidationError(
+        `Managed system "${row.slug}" MCP request failed (${res.status}): ${errText.slice(0, 200)}`,
+      );
+    }
+    return (await res.json()) as Record<string, unknown>;
+  }
+
+  async discoverSystemMcpTools(systemId: string): Promise<ManagedSystemMcpTool[]> {
+    const row = this.store.osPlatform.getManagedSystem(systemId);
+    if (!row) throw new NotFoundError(`Managed system "${systemId}" not found`);
+    if (!row.port || row.status === "stopped") {
+      return [];
+    }
+
+    await this.callUpstreamMcpRpc(row, "initialize", {
+      protocolVersion: "2025-03-26",
+      clientInfo: { name: "botvis-mcp-bus", version: "1.0.0" },
+      capabilities: {},
+    });
+
+    const listResp = await this.callUpstreamMcpRpc(row, "tools/list", {});
+    const result =
+      listResp.result && typeof listResp.result === "object"
+        ? (listResp.result as { tools?: unknown[] })
+        : {};
+    const rawTools = Array.isArray(result.tools) ? result.tools : [];
+    const discovered: ManagedSystemMcpTool[] = [];
+    for (const item of rawTools) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const t = item as Record<string, unknown>;
+      const name = typeof t.name === "string" ? t.name.trim() : "";
+      if (!name) continue;
+      const description = typeof t.description === "string" ? t.description : "";
+      const inputSchema =
+        t.inputSchema && typeof t.inputSchema === "object" && !Array.isArray(t.inputSchema)
+          ? (t.inputSchema as Record<string, unknown>)
+          : { type: "object", properties: {} };
+      discovered.push({
+        appSlug: row.slug,
+        qualifiedName: qualifiedMcpToolName(row.slug, name),
+        name,
+        description,
+        inputSchema,
+        mutatesData: inferToolMutatesData(
+          name,
+          typeof t.mutatesData === "boolean" ? t.mutatesData : undefined,
+        ),
+      });
+    }
+
+    this.store.osPlatform.saveManagedSystem({
+      ...row,
+      discoveredTools: discovered,
+    });
+    this.onEvent?.("managed_system.tools_discovered", row.id, {
+      systemId: row.id,
+      slug: row.slug,
+      toolCount: discovered.length,
+    });
+    return discovered;
+  }
+
+  listAccessibleMcpTools(callerBotId?: string | null, appSlug?: string): ManagedSystemMcpTool[] {
+    const systems = this.store.osPlatform.listManagedSystems();
+    const result: ManagedSystemMcpTool[] = [];
+    for (const sys of systems) {
+      if (appSlug && sys.slug !== normalizeAppSlug(appSlug)) continue;
+      if (!this.canBotAccessSystem(sys, callerBotId)) continue;
+      for (const tool of sys.discoveredTools) {
+        result.push(tool);
+      }
+    }
+    return result;
+  }
+
+  async invokeMcpTool(input: InvokeManagedSystemToolInput): Promise<InvokeManagedSystemToolResult> {
+    let targetSlug = input.appSlug?.trim() ? normalizeAppSlug(input.appSlug) : null;
+    let targetToolName = input.toolName.trim();
+
+    const parsedQualified = parseQualifiedMcpToolName(targetToolName);
+    if (parsedQualified) {
+      targetToolName = parsedQualified.toolName;
+      if (!targetSlug) {
+        const matched = this.store.osPlatform
+          .listManagedSystems()
+          .find((s) => toSqlIdentifierSlug(s.slug) === parsedQualified.sqlSlug);
+        if (matched) targetSlug = matched.slug;
+      }
+    }
+
+    if (!targetSlug) {
+      throw new ValidationError(
+        `Missing 'appSlug' for tool "${input.toolName}". Provide appSlug or qualified name app_<slug>__<toolName>.`,
+      );
+    }
+
+    const row = this.store.osPlatform.getManagedSystemBySlug(targetSlug);
+    if (!row) {
+      throw new NotFoundError(`Managed system "${targetSlug}" not found`);
+    }
+    if (!this.canBotAccessSystem(row, input.callerBotId)) {
+      throw new ValidationError(
+        `Bot "${input.callerBotId ?? "unknown"}" is not authorized to invoke MCP tools on system "${row.slug}" (policy=${row.mcpAccessPolicy})`,
+      );
+    }
+    if (!row.port || row.status !== "running") {
+      throw new ValidationError(
+        `Managed system "${row.slug}" is currently ${row.status}; start it first.`,
+      );
+    }
+
+    const rpcResp = await this.callUpstreamMcpRpc(row, "tools/call", {
+      name: targetToolName,
+      arguments: input.arguments ?? {},
+    });
+
+    if (rpcResp.error && typeof rpcResp.error === "object") {
+      const errObj = rpcResp.error as { message?: string };
+      return {
+        appSlug: row.slug,
+        toolName: targetToolName,
+        qualifiedName: qualifiedMcpToolName(row.slug, targetToolName),
+        isError: true,
+        content: [{ type: "text", text: errObj.message ?? "MCP tool error" }],
+        mutatesData: false,
+      };
+    }
+
+    const resultObj =
+      rpcResp.result && typeof rpcResp.result === "object"
+        ? (rpcResp.result as {
+            isError?: boolean;
+            content?: Array<{ type: string; text?: string }>;
+            structuredContent?: unknown;
+          })
+        : {};
+    const toolMeta = row.discoveredTools.find((t) => t.name === targetToolName);
+    const mutatesData = inferToolMutatesData(targetToolName, toolMeta?.mutatesData);
+    const isError = Boolean(resultObj.isError);
+
+    if (!isError && mutatesData) {
+      this.onEvent?.("managed_system.data_changed", row.id, {
+        systemId: row.id,
+        appSlug: row.slug,
+        toolName: targetToolName,
+        callerBotId: input.callerBotId ?? null,
+        timestamp: this.now().toISOString(),
+      });
+    }
+
+    return {
+      appSlug: row.slug,
+      toolName: targetToolName,
+      qualifiedName: qualifiedMcpToolName(row.slug, targetToolName),
+      isError,
+      content: Array.isArray(resultObj.content)
+        ? resultObj.content
+        : [{ type: "text", text: JSON.stringify(resultObj, null, 2) }],
+      ...(resultObj.structuredContent !== undefined
+        ? { structuredContent: resultObj.structuredContent }
+        : {}),
+      mutatesData,
+    };
+  }
+
+  async proxyRequest(input: {
+    readonly appSlug: string;
+    readonly method: string;
+    readonly subpath: string;
+    readonly search: string;
+    readonly headers: Readonly<Record<string, string | undefined>>;
+    readonly body?: Uint8Array | string | null | undefined;
+    readonly remoteAddress?: string | null | undefined;
+    readonly queryPasscode?: string | null | undefined;
+  }): Promise<{
+    readonly status: number;
+    readonly headers: Record<string, string>;
+    readonly body: Uint8Array;
+  }> {
+    const slug = normalizeAppSlug(input.appSlug);
+    const row = this.store.osPlatform.getManagedSystemBySlug(slug);
+    if (!row) {
+      return {
+        status: 404,
+        headers: { "content-type": "application/json; charset=utf-8" },
+        body: Buffer.from(JSON.stringify({ error: `Managed system "${slug}" not found` })),
+      };
+    }
+
+    const fromLoopback = isLoopbackAddress(input.remoteAddress);
+    if (!fromLoopback && !row.lanExposed) {
+      return {
+        status: 403,
+        headers: { "content-type": "application/json; charset=utf-8" },
+        body: Buffer.from(
+          JSON.stringify({ error: `LAN access is disabled for managed system "${slug}"` }),
+        ),
+      };
+    }
+
+    if (!fromLoopback && row.lanPasscodeHash) {
+      const candidate = input.headers["x-botvis-app-passcode"] ?? input.queryPasscode ?? null;
+      if (!verifyLanPasscodeHash(row.lanPasscodeHash, candidate)) {
+        return {
+          status: 401,
+          headers: { "content-type": "application/json; charset=utf-8" },
+          body: Buffer.from(
+            JSON.stringify({
+              error: "Passcode required for LAN access",
+              passcodeRequired: true,
+            }),
+          ),
+        };
+      }
+    }
+
+    if (!row.port || row.status !== "running") {
+      return {
+        status: 503,
+        headers: { "content-type": "application/json; charset=utf-8" },
+        body: Buffer.from(
+          JSON.stringify({
+            error: `Managed system "${slug}" is not running (status=${row.status})`,
+          }),
+        ),
+      };
+    }
+
+    const cleanSubpath = input.subpath.startsWith("/") ? input.subpath : `/${input.subpath}`;
+    const targetUrl = `http://127.0.0.1:${row.port}${cleanSubpath}${input.search}`;
+    const forwardHeaders: Record<string, string> = {};
+    for (const [k, v] of Object.entries(input.headers)) {
+      if (!v) continue;
+      const lower = k.toLowerCase();
+      if (
+        lower === "host" ||
+        lower === "connection" ||
+        lower === "content-length" ||
+        lower === "x-botvis-app-passcode"
+      ) {
+        continue;
+      }
+      forwardHeaders[lower] = v;
+    }
+    forwardHeaders["x-forwarded-prefix"] = row.proxyBasePath;
+    if (input.remoteAddress) {
+      forwardHeaders["x-forwarded-for"] = input.remoteAddress;
+    }
+
+    const hasBody =
+      input.method !== "GET" &&
+      input.method !== "HEAD" &&
+      input.body !== undefined &&
+      input.body !== null;
+    const upstream = await this.fetchImpl(targetUrl, {
+      method: input.method,
+      headers: forwardHeaders,
+      ...(hasBody
+        ? { body: typeof input.body === "string" ? input.body : Buffer.from(input.body!) }
+        : {}),
+    });
+
+    const respHeaders: Record<string, string> = {};
+    upstream.headers.forEach((value, key) => {
+      const lower = key.toLowerCase();
+      if (lower === "transfer-encoding" || lower === "connection") return;
+      if (row.embeddable && (lower === "x-frame-options" || lower === "content-security-policy")) {
+        return;
+      }
+      respHeaders[lower] = value;
+    });
+    if (row.embeddable) {
+      respHeaders["content-security-policy"] = "frame-ancestors 'self'";
+    }
+
+    const arrBuf = await upstream.arrayBuffer();
+    return {
+      status: upstream.status,
+      headers: respHeaders,
+      body: new Uint8Array(arrBuf),
+    };
+  }
+}

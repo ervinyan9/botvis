@@ -7,6 +7,7 @@ import { id, stableProjectKey } from "./id.ts";
 import { InboxStore } from "./inbox-store.ts";
 import { assertValidCredentialRef } from "./keychain.ts";
 import { OntologyStore } from "./ontology-store.ts";
+import { OsPlatformStore } from "./os-platform-store.ts";
 import {
   BotvisDatabase,
   EventLogStore,
@@ -56,6 +57,7 @@ export * from "./governance-store.ts";
 export * from "./ontology-store.ts";
 export * from "./quick-command-store.ts";
 export * from "./asset-store.ts";
+export * from "./os-platform-store.ts";
 
 export interface BotvisProjectionsStoreOptions extends BotvisDatabaseOptions {
   dbPath?: string | undefined;
@@ -259,6 +261,10 @@ function rowToBot(row: Record<string, unknown>): BotProfile {
       : undefined,
     triggerStatuses: parseJson<TaskStatus[]>(row.trigger_statuses, []),
     fallbackBotId: row.fallback_bot_id ? String(row.fallback_bot_id) : null,
+    tapFirstInteractive:
+      row.tap_first_interactive === undefined || row.tap_first_interactive === null
+        ? true
+        : Boolean(row.tap_first_interactive),
     createdAt: row.created_at ? String(row.created_at) : undefined,
     updatedAt: row.updated_at ? String(row.updated_at) : undefined,
   };
@@ -276,6 +282,7 @@ export class BotvisProjectionsStore {
   readonly ontology: OntologyStore;
   readonly quickCommands: QuickCommandStore;
   readonly assets: BotAssetStore;
+  readonly osPlatform: OsPlatformStore;
   private readonly now: () => Date;
 
   constructor(options: BotvisProjectionsStoreOptions = {}) {
@@ -291,6 +298,7 @@ export class BotvisProjectionsStore {
     this.ontology = new OntologyStore(this.database, this.governance, this.events, this.now);
     this.quickCommands = new QuickCommandStore(this.database, this.now);
     this.assets = new BotAssetStore(this.database, this.now);
+    this.osPlatform = new OsPlatformStore(this.database, this.now);
   }
 
   onMemoriesChanged(listener: (entries: readonly BotMemoryEntry[]) => void): () => void {
@@ -605,14 +613,18 @@ export class BotvisProjectionsStore {
       memoryPolicy,
       skillIds,
       skills: skillIds,
+      tapFirstInteractive:
+        bot.tapFirstInteractive !== undefined
+          ? bot.tapFirstInteractive
+          : (existing?.tapFirstInteractive ?? true),
       createdAt: existing?.createdAt ?? bot.createdAt ?? nowIso,
       updatedAt: nowIso,
     };
     this.sqliteHandle
       .prepare(
         `INSERT INTO bots
-          (id, name, role, enabled, avatar, description, instructions, chat_intro, starter_prompts, custom_role_label, project_scope_json, skill_ids, memory_policy_json, default_instance_id, default_provider, default_model, default_model_options_json, policy_ref, tags, capabilities, provider, model, allowed_root_group_ids, allowed_tags, tool_whitelist, skills, permission_mode, trigger_statuses, fallback_bot_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          (id, name, role, enabled, avatar, description, instructions, chat_intro, starter_prompts, custom_role_label, project_scope_json, skill_ids, memory_policy_json, default_instance_id, default_provider, default_model, default_model_options_json, policy_ref, tags, capabilities, provider, model, allowed_root_group_ids, allowed_tags, tool_whitelist, skills, permission_mode, trigger_statuses, fallback_bot_id, tap_first_interactive, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
           name = excluded.name,
           role = excluded.role,
@@ -642,6 +654,7 @@ export class BotvisProjectionsStore {
           permission_mode = excluded.permission_mode,
           trigger_statuses = excluded.trigger_statuses,
           fallback_bot_id = excluded.fallback_bot_id,
+          tap_first_interactive = excluded.tap_first_interactive,
           updated_at = excluded.updated_at`,
       )
       .run(
@@ -674,6 +687,7 @@ export class BotvisProjectionsStore {
         stored.permissionMode ?? null,
         JSON.stringify(stored.triggerStatuses ?? []),
         stored.fallbackBotId ?? null,
+        stored.tapFirstInteractive !== false ? 1 : 0,
         stored.createdAt ?? nowIso,
         nowIso,
       );

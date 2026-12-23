@@ -212,6 +212,9 @@ export function BotEditorForm({
     initialScope.excludeProjectIds ?? [],
   );
   const [memoryPolicy, setMemoryPolicy] = useState<BotMemoryPolicy>(initialPolicy);
+  const [tapFirstInteractive, setTapFirstInteractive] = useState<boolean>(
+    bot?.tapFirstInteractive !== false,
+  );
 
   const [submitting, setSubmitting] = useState(false);
   const [savedNotice, setSavedNotice] = useState(initialSavedNotice);
@@ -283,6 +286,7 @@ export function BotEditorForm({
       permissionMode: permissionMode ?? "",
       projectScope,
       memoryPolicy,
+      tapFirstInteractive,
       enabled: bot?.enabled ?? true,
       ...(!bot ? { autoOnboard: true, locale } : {}),
     };
@@ -836,10 +840,28 @@ export function BotEditorForm({
       {/* Memory Evolution Policy */}
       <div className="space-y-2.5 rounded-lg border border-border bg-background p-3 text-xs">
         <div className="font-semibold text-foreground">
-          {t("Memory Evolution Policy", "记忆演化策略")}
+          {t("Interactive UX & Memory Policy", "交互体验与记忆演化策略")}
         </div>
 
         <div className="space-y-2">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <div className="font-medium text-foreground">
+                {t("Tap-First interactive forms", "少打字交互优先（表单 / 表格卡片）")}
+              </div>
+              <div className="text-[11px] text-muted-foreground">
+                {t(
+                  "Prefer popping interactive forms, tables, and CSV import/export cards over long text prompts.",
+                  "需要澄清参数、收集数据、批量勾选或导入导出时，优先弹出交互式表单与表格卡片。",
+                )}
+              </div>
+            </div>
+            <Switch
+              size="sm"
+              checked={tapFirstInteractive}
+              onCheckedChange={setTapFirstInteractive}
+            />
+          </div>
           <div className="flex items-center justify-between gap-3">
             <div>
               <div className="font-medium text-foreground">

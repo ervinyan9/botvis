@@ -203,6 +203,30 @@ export const BOTVIS_HTTP_ROUTES = {
   assetsBundle: `${BOTVIS_HTTP_BASE_PATH}/assets/bundle`,
   assetRelay: `${BOTVIS_HTTP_BASE_PATH}/assets/:assetId/relay`,
   assetFeishuSync: `${BOTVIS_HTTP_BASE_PATH}/assets/:assetId/feishu-sync`,
+
+  // Botvis OS Phase 1: Interactive Forms, Web UI Hot-Reload Bundles & Resumable Run Streams
+  threadFormSubmit: `${BOTVIS_HTTP_BASE_PATH}/threads/:threadId/form-submit`,
+  uiBundles: `${BOTVIS_HTTP_BASE_PATH}/ui-bundles`,
+  uiBundleInstall: `${BOTVIS_HTTP_BASE_PATH}/ui-bundles/install`,
+  uiBundleActivate: `${BOTVIS_HTTP_BASE_PATH}/ui-bundles/activate`,
+  uiBundleReload: `${BOTVIS_HTTP_BASE_PATH}/ui-bundles/reload`,
+  runEvents: `${BOTVIS_HTTP_BASE_PATH}/runs/:runId/events`,
+  runEventsStream: `${BOTVIS_HTTP_BASE_PATH}/runs/:runId/events/stream`,
+
+  // Botvis OS Phase 2: Multi-Schema Business DB & Managed Systems + Reverse Proxy + Global MCP Bus
+  businessDbStatus: `${BOTVIS_HTTP_BASE_PATH}/business-db/status`,
+  businessDbSchemas: `${BOTVIS_HTTP_BASE_PATH}/business-db/schemas`,
+  businessDbBackup: `${BOTVIS_HTTP_BASE_PATH}/business-db/backups`,
+  businessDbRestore: `${BOTVIS_HTTP_BASE_PATH}/business-db/backups/:backupId/restore`,
+  managedSystems: `${BOTVIS_HTTP_BASE_PATH}/managed-systems`,
+  managedSystemById: `${BOTVIS_HTTP_BASE_PATH}/managed-systems/:systemId`,
+  managedSystemStart: `${BOTVIS_HTTP_BASE_PATH}/managed-systems/:systemId/start`,
+  managedSystemStop: `${BOTVIS_HTTP_BASE_PATH}/managed-systems/:systemId/stop`,
+  managedSystemRestart: `${BOTVIS_HTTP_BASE_PATH}/managed-systems/:systemId/restart`,
+  managedSystemLogs: `${BOTVIS_HTTP_BASE_PATH}/managed-systems/:systemId/logs`,
+  managedSystemTools: `${BOTVIS_HTTP_BASE_PATH}/managed-systems/:systemId/tools`,
+  managedSystemInvokeTool: `${BOTVIS_HTTP_BASE_PATH}/managed-systems/:systemId/tools/:toolName/invoke`,
+  managedSystemAppProxy: `${BOTVIS_HTTP_BASE_PATH}/apps/*`,
 } as const;
 
 export type BotvisHttpRoute = (typeof BOTVIS_HTTP_ROUTES)[keyof typeof BOTVIS_HTTP_ROUTES];

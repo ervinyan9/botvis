@@ -1557,6 +1557,7 @@ export class InboxStore {
       const {
         hostMessageId,
         choiceCard,
+        formCard,
         projectAction,
         quickCommandProposal,
         kind,
@@ -1567,6 +1568,7 @@ export class InboxStore {
       if (
         !hostMessageId &&
         !choiceCard &&
+        !formCard &&
         !projectAction &&
         !quickCommandProposal &&
         kind !== "bot_onboarding"
@@ -1578,6 +1580,7 @@ export class InboxStore {
         metadata: {
           hostMessageId,
           choiceCard,
+          formCard,
           projectAction,
           quickCommandProposal,
           ...(kind === "bot_onboarding" ? { kind, suggestedDirections, locale } : {}),

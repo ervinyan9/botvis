@@ -138,6 +138,8 @@ export type PermissionMode = "read_only" | "workspace_write" | "approval_require
 
 export type ConversationScope = "bot" | "global" | "portfolio" | "project";
 
+import type { BotFormCard } from "./os-platform.ts";
+
 export type BotProjectScopeMode = "all" | "filter" | "explicit";
 
 export interface BotProjectScope {
@@ -212,6 +214,7 @@ export interface BotProfile {
   permissionMode?: PermissionMode | null | undefined;
   triggerStatuses?: TaskStatus[] | undefined;
   fallbackBotId?: string | null | undefined;
+  tapFirstInteractive?: boolean | undefined;
   createdAt?: string | undefined;
   updatedAt?: string | undefined;
 }
@@ -1882,6 +1885,7 @@ export interface ThreadProjectHint {
 
 export interface ThreadTurnEnrichmentPayload {
   choiceCard?: BotChoiceCard | null | undefined;
+  formCard?: BotFormCard | null | undefined;
   projectAction?: BotProjectActionProposal | null | undefined;
   quickCommandProposal?: QuickCommandProposal | null | undefined;
   quickCommandProposalIds?: string[] | undefined;

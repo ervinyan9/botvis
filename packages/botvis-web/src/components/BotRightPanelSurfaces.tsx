@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { useGT } from "gt-react";
-import { CalendarClockIcon, ListTodoIcon, PlusIcon, TerminalIcon } from "lucide-react";
+import { CalendarClockIcon, ListTodoIcon, PlusIcon, ServerIcon, TerminalIcon } from "lucide-react";
 
 import { Button } from "~/components/ui/button";
 import { EmptyMedia } from "~/components/ui/empty";
 import type { ExperimentalWebRightPanelSurfaceProps } from "~/product/WebFeature";
 
+import { BotManagedSystemsPanel } from "./BotManagedSystemsPanel.tsx";
 import { BotQuickCommandsPane } from "./BotQuickCommandsPane.tsx";
 import { BotSchedulesPanelContent, BotTasksPanelContent } from "./BotTaskStatusBar.tsx";
 import { useBotRightPanelBridgeState } from "./botRightPanelBridge.ts";
@@ -97,6 +98,38 @@ export function BotSchedulesRightPanelSurface(props: ExperimentalWebRightPanelSu
         showHeader
       />
     </div>
+  );
+}
+
+export function BotSystemsRightPanelSurface(props: ExperimentalWebRightPanelSurfaceProps) {
+  const gt = useGT();
+  const state = useBotRightPanelBridgeState(props.environmentId, props.threadId);
+
+  if (!state) {
+    return (
+      <div
+        className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground"
+        data-botvis-bot-systems-empty=""
+      >
+        <EmptyMedia variant="icon">
+          <ServerIcon aria-hidden="true" />
+        </EmptyMedia>
+        <div className="font-medium text-foreground">{gt("No active Bot context")}</div>
+        <div className="max-w-xs leading-relaxed">
+          {gt(
+            "Open a Bot conversation to manage its associated business systems and embedded views.",
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <BotManagedSystemsPanel
+      botId={state.botId}
+      onSendPrompt={state.onSendPrompt}
+      onInsertPrompt={state.onInsertPrompt}
+    />
   );
 }
 
