@@ -429,6 +429,27 @@ function friendlyCapabilityTitle(
         subZh: "分离纯净人声与背景音乐伴奏",
         subEn: "Separate clean vocals from background music",
       };
+    case "audio.tts":
+      return {
+        zh: `智能文本转语音 · ${model.displayName}`,
+        en: `Text to Speech · ${model.displayName}`,
+        subZh: "商品口播配音、情感旁白与音频生成",
+        subEn: "Voiceover narration and audio synthesis",
+      };
+    case "audio.voice_clone":
+      return {
+        zh: `专属声音克隆 · ${model.displayName}`,
+        en: `Voice Cloning · ${model.displayName}`,
+        subZh: "上传短人声样本，快速复刻专属主播音色",
+        subEn: "Clone a custom voice from a short vocal sample",
+      };
+    case "audio.asr":
+      return {
+        zh: `语音转文字 · ${model.displayName}`,
+        en: `Speech to Text · ${model.displayName}`,
+        subZh: "录音、播客与视频口播自动转逐字稿",
+        subEn: "Transcribe audio into editable text",
+      };
     default:
       return {
         zh: `${cap.name} · ${model.displayName}`,

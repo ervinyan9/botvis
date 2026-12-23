@@ -591,6 +591,12 @@ function defaultByokEndpointPath(capability: BotvisCapabilityCode): string {
       return "/v1/video/parse";
     case "audio.vocal_separate":
       return "/v1/audio/vocal-separate";
+    case "audio.tts":
+      return "/v1/audio/speech";
+    case "audio.voice_clone":
+      return "/v1/voice_clone";
+    case "audio.asr":
+      return "/v1/audio/transcriptions";
     case "model.standard":
       return "/v1/chat/completions";
     case "ecommerce.white_background":
@@ -650,9 +656,11 @@ function extractMediaOutputsFromPayload(
     const b64 =
       typeof item.b64_json === "string" && item.b64_json.trim()
         ? item.b64_json.trim()
-        : typeof item.base64 === "string" && item.base64.trim()
-          ? item.base64.trim()
-          : undefined;
+        : typeof item.audio_base64 === "string" && item.audio_base64.trim()
+          ? item.audio_base64.trim()
+          : typeof item.base64 === "string" && item.base64.trim()
+            ? item.base64.trim()
+            : undefined;
     if (!url && !b64) return;
     results.push({
       kind,
@@ -755,6 +763,37 @@ function extractMediaOutputsFromPayload(
     }
     if (results.length === 0) {
       pushUrlOrBase64(data, "audio", "audio/mpeg", "");
+    }
+    return results;
+  }
+
+  if (capability === "audio.tts" || capability === "audio.voice_clone") {
+    const mime =
+      typeof data.mime_type === "string" && data.mime_type.trim()
+        ? data.mime_type.trim()
+        : "audio/mpeg";
+    if (typeof data.demo_audio === "string" && data.demo_audio.trim()) {
+      pushUrlOrBase64({ url: data.demo_audio.trim(), mimeType: mime }, "audio", mime, " (试听)");
+    }
+    pushUrlOrBase64({ ...data, mimeType: mime }, "audio", mime, "");
+    return results;
+  }
+
+  if (capability === "audio.asr") {
+    const transcript =
+      typeof data.text === "string"
+        ? data.text
+        : typeof data.transcript === "string"
+          ? data.transcript
+          : null;
+    if (transcript) {
+      results.push({
+        kind: "markdown",
+        title: `语音转写 (${model})`,
+        mimeType: "text/markdown; charset=utf-8",
+        contentText: transcript,
+        metadata: { capability, model, audioUrl: params.audio_url ?? params.url ?? null },
+      });
     }
     return results;
   }

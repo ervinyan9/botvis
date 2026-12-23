@@ -89,6 +89,27 @@ const CAPABILITY_META: Readonly<
     descZh: "分离纯净口播人声与背景音乐伴奏轨道。",
     toolName: "botvis_vocal_separate",
   },
+  "audio.tts": {
+    titleEn: "Text to Speech (MiniMax / AI Voice)",
+    titleZh: "文本转语音（AI 配音）",
+    descEn: "Natural voiceover narration via MiniMax Speech-02 or official audio channels.",
+    descZh: "使用 MiniMax 等官方语音通道，一键生成自然流畅的口播配音。",
+    toolName: "botvis_text_to_speech",
+  },
+  "audio.voice_clone": {
+    titleEn: "Voice Cloning (MiniMax)",
+    titleZh: "声音克隆（音色复刻）",
+    descEn: "Clone a custom voice from a short clean vocal sample for brand narration.",
+    descZh: "上传 10 秒~5 分钟人声样本即可复刻专属主播音色，供配音持续复用。",
+    toolName: "botvis_voice_clone",
+  },
+  "audio.asr": {
+    titleEn: "Speech to Text",
+    titleZh: "语音转文字",
+    descEn: "Transcribe audio recordings or voice clips into clean editable text.",
+    descZh: "将口播录音、会议或短视频音频一键转为可编辑文字稿。",
+    toolName: "botvis_speech_to_text",
+  },
   "model.standard": {
     titleEn: "Standard Model Capability",
     titleZh: "标准模型能力",

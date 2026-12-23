@@ -4380,6 +4380,101 @@ const VOCAL_SEPARATE_SCHEMA: JsonSchema.JsonSchema = {
   additionalProperties: false,
 };
 
+const LIST_CAPABILITY_MODELS_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  properties: {
+    capability: {
+      type: "string",
+      enum: [
+        "image.generate",
+        "video.generate",
+        "audio.tts",
+        "audio.voice_clone",
+        "audio.asr",
+        "audio.vocal_separate",
+        "video.parse",
+        "ecommerce.white_background",
+        "ecommerce.pose_change",
+        "llm.inference",
+      ],
+      description:
+        "Capability to inspect available models and live credit pricing for. Omit to list all configured capabilities.",
+    },
+    question: {
+      type: "string",
+      description:
+        "Optional custom prompt question for the returned interactive model-picker choice card.",
+    },
+  },
+  additionalProperties: false,
+};
+
+const TEXT_TO_SPEECH_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  properties: {
+    text: { type: "string", description: "Text script to synthesize into spoken audio." },
+    model: {
+      type: "string",
+      description:
+        "Optional TTS model code (e.g. speech-02-hd, speech-02-turbo, seed-audio-1.5). Call botvis_list_capability_models to let the user pick.",
+    },
+    voiceId: {
+      type: "string",
+      description: "Optional voice ID (built-in or previously cloned via botvis_voice_clone).",
+    },
+    speed: { type: "number", description: "Speaking rate multiplier (0.5 to 2.0, default 1.0)." },
+    vol: { type: "number", description: "Volume multiplier (0.1 to 10.0, default 1.0)." },
+    pitch: { type: "integer", description: "Pitch adjustment (-12 to 12, default 0)." },
+    format: { type: "string", enum: ["mp3", "wav", "flac"], description: "Audio output format." },
+    parentAssetId: { type: "string", description: "Optional source Asset Hub ID." },
+    idempotencyKey: { type: "string", description: "Optional idempotency key." },
+  },
+  required: ["text"],
+  additionalProperties: false,
+};
+
+const VOICE_CLONE_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  properties: {
+    voiceId: {
+      type: "string",
+      description: "Custom voice ID to assign to the newly cloned voice.",
+    },
+    audioUrl: {
+      type: "string",
+      description: "Public URL of a clean 10s-5min vocal sample to clone.",
+    },
+    fileId: {
+      type: "string",
+      description: "Optional pre-uploaded MiniMax file_id if already uploaded.",
+    },
+    previewText: {
+      type: "string",
+      description: "Optional short line to synthesize immediately as a clone preview.",
+    },
+    needNoiseReduction: {
+      type: "boolean",
+      description: "Enable background noise reduction on the sample (default true).",
+    },
+    model: { type: "string", description: "Optional voice clone model code." },
+    idempotencyKey: { type: "string", description: "Optional idempotency key." },
+  },
+  required: ["voiceId"],
+  additionalProperties: false,
+};
+
+const SPEECH_TO_TEXT_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  properties: {
+    audioUrl: { type: "string", description: "Public URL of the audio file to transcribe." },
+    language: { type: "string", description: "Optional language hint (e.g. zh, en)." },
+    model: { type: "string", description: "Optional speech recognition model code." },
+    idempotencyKey: { type: "string", description: "Optional idempotency key." },
+  },
+  required: ["audioUrl"],
+  additionalProperties: false,
+};
+
 const REGISTER_ASSET_SCHEMA: JsonSchema.JsonSchema = {
   type: "object",
   properties: {
@@ -4438,7 +4533,14 @@ function enabledForCallerBotTool(toolName: string): () => boolean {
 function buildLazyBindingGuidanceIfNeeded(
   cp: BotvisControlPlane,
   botId: string | null,
-  capability: "image.generate" | "video.generate" | "video.parse" | "audio.vocal_separate",
+  capability:
+    | "image.generate"
+    | "video.generate"
+    | "video.parse"
+    | "audio.vocal_separate"
+    | "audio.tts"
+    | "audio.voice_clone"
+    | "audio.asr",
 ): McpSchema.CallToolResult | null {
   if (!botId) return null;
   const pack = findInstalledPackForBot(cp, botId);
@@ -4474,9 +4576,20 @@ function buildLazyBindingGuidanceIfNeeded(
   });
 }
 
+const BotvisListCapabilityModelsTool = Tool.dynamic("botvis_list_capability_models", {
+  description:
+    "Fetch live admin-configured models, supported resolutions/durations, and credit prices from Botvis Official Gateway, plus a ready-to-emit interactive `botvis-choice` card so the user can choose a model in chat before generating images, videos, or voiceovers.",
+  parameters: LIST_CAPABILITY_MODELS_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, true)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
 const BotvisGenerateImageTool = Tool.dynamic("botvis_generate_image", {
   description:
-    "Generate images via Botvis Official Credits Gateway or the user's configured BYOK image endpoint. Automatically handles default model/resolution, idempotency, credit error hints, and archives outputs into Asset Hub.",
+    "Generate images via Botvis Official Credits Gateway (e.g. APIMart / GetToken) or configured BYOK image endpoint. If the user has not chosen a specific model yet, call botvis_list_capability_models(capability='image.generate') first and present its interactive choiceCardMarkdown so the user can pick a model and see the credit cost before generating.",
   parameters: GENERATE_IMAGE_SCHEMA,
   success: McpSchema.CallToolResult,
   failure: OrchestratorMcpFailure,
@@ -4488,13 +4601,49 @@ const BotvisGenerateImageTool = Tool.dynamic("botvis_generate_image", {
 
 const BotvisGenerateVideoTool = Tool.dynamic("botvis_generate_video", {
   description:
-    "Generate short videos via Botvis Official Credits Gateway or configured BYOK video endpoint. Supports text-to-video or image-to-video (e.g. product showcase) and auto-archives outputs into Asset Hub.",
+    "Generate short videos via Botvis Official Credits Gateway (e.g. APIMart / Seedance) or configured BYOK video endpoint. If the user has not chosen a specific model yet, call botvis_list_capability_models(capability='video.generate') first and present its interactive choiceCardMarkdown so the user can pick a model and see the credit cost before generating.",
   parameters: GENERATE_VIDEO_SCHEMA,
   success: McpSchema.CallToolResult,
   failure: OrchestratorMcpFailure,
 })
   .annotate(Tool.Readonly, false)
   .annotate(McpSchema.EnabledWhen, enabledForCallerBotTool("botvis_generate_video"))
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisTextToSpeechTool = Tool.dynamic("botvis_text_to_speech", {
+  description:
+    "Synthesize natural voiceovers or audio via Botvis Official Gateway (MiniMax Speech-02 HD/Turbo or APIMart audio models). Call botvis_list_capability_models(capability='audio.tts') if the user wants to pick a voice/model first.",
+  parameters: TEXT_TO_SPEECH_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(McpSchema.EnabledWhen, enabledForCallerBotTool("botvis_text_to_speech"))
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisVoiceCloneTool = Tool.dynamic("botvis_voice_clone", {
+  description:
+    "Clone a custom brand/anchor voice from a 10s-5min clean audio sample via Botvis Official Gateway (MiniMax Voice Clone) and return the reusable voice_id + preview audio.",
+  parameters: VOICE_CLONE_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(McpSchema.EnabledWhen, enabledForCallerBotTool("botvis_voice_clone"))
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisSpeechToTextTool = Tool.dynamic("botvis_speech_to_text", {
+  description:
+    "Transcribe spoken audio into editable text via Botvis Official Gateway (MiniMax / official ASR) and auto-archive the transcript into Asset Hub.",
+  parameters: SPEECH_TO_TEXT_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, enabledForCallerBotTool("botvis_speech_to_text"))
   .addDependency(McpInvocationContext)
   .addDependency(BotvisControlPlaneService);
 
@@ -4567,10 +4716,14 @@ export const BotvisMcpToolkit = Toolkit.make(
   BotvisAssetHubSavePackageTool,
   BotvisAssetHubListPackagesTool,
   BotvisAssetHubRecordPublishTool,
+  BotvisListCapabilityModelsTool,
   BotvisGenerateImageTool,
   BotvisGenerateVideoTool,
   BotvisParseVideoTool,
   BotvisVocalSeparateTool,
+  BotvisTextToSpeechTool,
+  BotvisVoiceCloneTool,
+  BotvisSpeechToTextTool,
   BotvisRegisterAssetTool,
 );
 
@@ -5833,6 +5986,103 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
           });
         }),
       ),
+      botvis_list_capability_models: McpToolAccess.reads((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const requestedCap = typeof raw.capability === "string" ? raw.capability.trim() : "";
+          const customQuestion = typeof raw.question === "string" ? raw.question.trim() : "";
+
+          return yield* Effect.tryPromise({
+            try: async () => {
+              const catalog = await cp.gateway.fetchCapabilitiesCatalog();
+              const matchedCaps = requestedCap
+                ? catalog.capabilities.filter((c) => c.code === requestedCap)
+                : catalog.capabilities;
+
+              const capTitleMap: Record<string, string> = {
+                "image.generate": "图片生成",
+                "video.generate": "短视频生成",
+                "audio.tts": "文本转语音配音",
+                "audio.voice_clone": "声音克隆",
+                "audio.asr": "语音转文字",
+                "audio.vocal_separate": "人声分离",
+                "video.parse": "视频解析",
+                "ecommerce.white_background": "电商白底图",
+                "ecommerce.pose_change": "模特换姿",
+                "llm.inference": "智能文字对话",
+              };
+
+              let choiceCardMarkdown: string | null = null;
+              if (requestedCap && matchedCaps[0] && matchedCaps[0].models.length >= 2) {
+                const capItem = matchedCaps[0];
+                const capLabel = capTitleMap[requestedCap] ?? capItem.name;
+                const options = capItem.models.slice(0, 8).map((mdl) => {
+                  const specs: string[] = [];
+                  if (mdl.estimatedCredits > 0) {
+                    specs.push(`约 ${mdl.estimatedCredits} 积分`);
+                  }
+                  if (mdl.defaultResolution) {
+                    specs.push(`默认 ${mdl.defaultResolution}`);
+                  }
+                  if (mdl.defaultDuration) {
+                    specs.push(`${mdl.defaultDuration}秒`);
+                  }
+                  if (mdl.isDefault) {
+                    specs.push("默认推荐");
+                  }
+                  return {
+                    id: mdl.code,
+                    label: mdl.displayName,
+                    description: specs.join(" · ") || mdl.code,
+                  };
+                });
+                const cardPayload = {
+                  question: customQuestion || `请选择用于「${capLabel}」的模型：`,
+                  selectionMode: "single",
+                  allowCustomInput: true,
+                  customInputPlaceholder: "也可直接补充清晰度、时长或画面风格要求",
+                  submitLabel: "确认使用该模型",
+                  options,
+                };
+                choiceCardMarkdown = `\`\`\`botvis-choice\n${JSON.stringify(cardPayload, null, 2)}\n\`\`\``;
+              }
+
+              return {
+                gatewayUrl: catalog.gatewayUrl,
+                baseCreditsPerCny: catalog.baseCreditsPerCny,
+                capabilities: matchedCaps,
+                ...(choiceCardMarkdown
+                  ? {
+                      choiceCardMarkdown,
+                      usageHint:
+                        "Include choiceCardMarkdown verbatim in your reply so Botvis renders an interactive model picker card for the user. Once the user picks a model, pass its `id` as the `model` argument to the corresponding generation tool.",
+                    }
+                  : {}),
+              };
+            },
+            catch: (err) => ({
+              _tag: "BotvisCapabilityToolError" as const,
+              message: err instanceof Error ? err.message : String(err),
+            }),
+          }).pipe(
+            Effect.match({
+              onSuccess: (result) =>
+                new McpSchema.CallToolResult({
+                  isError: false,
+                  content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+                }),
+              onFailure: (err) =>
+                new McpSchema.CallToolResult({
+                  isError: true,
+                  content: [{ type: "text", text: err.message }],
+                }),
+            }),
+          );
+        }),
+      ),
       botvis_generate_image: McpToolAccess.writes((rawArgs: unknown) =>
         Effect.gen(function* () {
           const invocation = yield* McpInvocationContext;
@@ -6034,6 +6284,178 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
                   ...(audioUrl ? { url: audioUrl, audio_url: audioUrl } : {}),
                   ...(filePath ? { filePath } : {}),
                   ...(Array.isArray(raw.stems) ? { stems: raw.stems.map(String) } : {}),
+                },
+              }),
+            catch: (err) => ({
+              _tag: "BotvisCapabilityToolError" as const,
+              message: err instanceof Error ? err.message : String(err),
+            }),
+          }).pipe(
+            Effect.match({
+              onSuccess: (result) =>
+                new McpSchema.CallToolResult({
+                  isError: false,
+                  content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+                }),
+              onFailure: (err) =>
+                new McpSchema.CallToolResult({
+                  isError: true,
+                  content: [{ type: "text", text: err.message }],
+                }),
+            }),
+          );
+        }),
+      ),
+      botvis_text_to_speech: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const invocation = yield* McpInvocationContext;
+          const caller = yield* resolveCallerContext(cp, invocation.thread?.threadId);
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const text = typeof raw.text === "string" ? raw.text.trim() : "";
+          if (!text) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [{ type: "text", text: "Field 'text' is required." }],
+            });
+          }
+          const lazyGuide = buildLazyBindingGuidanceIfNeeded(cp, caller.botId, "audio.tts");
+          if (lazyGuide) return lazyGuide;
+          return yield* Effect.tryPromise({
+            try: () =>
+              cp.gateway.invokeCapability({
+                capability: "audio.tts",
+                model: typeof raw.model === "string" ? raw.model : undefined,
+                idempotencyKey:
+                  typeof raw.idempotencyKey === "string" ? raw.idempotencyKey : undefined,
+                botId: caller.botId,
+                conversationId: caller.conversationId,
+                parentAssetId:
+                  typeof raw.parentAssetId === "string" ? raw.parentAssetId : undefined,
+                params: {
+                  text,
+                  ...(typeof raw.voiceId === "string" ? { voice_id: raw.voiceId } : {}),
+                  ...(typeof raw.speed === "number" ? { speed: raw.speed } : {}),
+                  ...(typeof raw.vol === "number" ? { vol: raw.vol } : {}),
+                  ...(typeof raw.pitch === "number" ? { pitch: raw.pitch } : {}),
+                  ...(typeof raw.format === "string" ? { format: raw.format } : {}),
+                },
+              }),
+            catch: (err) => ({
+              _tag: "BotvisCapabilityToolError" as const,
+              message: err instanceof Error ? err.message : String(err),
+            }),
+          }).pipe(
+            Effect.match({
+              onSuccess: (result) =>
+                new McpSchema.CallToolResult({
+                  isError: false,
+                  content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+                }),
+              onFailure: (err) =>
+                new McpSchema.CallToolResult({
+                  isError: true,
+                  content: [{ type: "text", text: err.message }],
+                }),
+            }),
+          );
+        }),
+      ),
+      botvis_voice_clone: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const invocation = yield* McpInvocationContext;
+          const caller = yield* resolveCallerContext(cp, invocation.thread?.threadId);
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const voiceId = typeof raw.voiceId === "string" ? raw.voiceId.trim() : "";
+          const audioUrl = typeof raw.audioUrl === "string" ? raw.audioUrl.trim() : "";
+          const fileId = typeof raw.fileId === "string" ? raw.fileId.trim() : "";
+          if (!voiceId) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [{ type: "text", text: "Field 'voiceId' is required." }],
+            });
+          }
+          if (!audioUrl && !fileId) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [{ type: "text", text: "Provide either 'audioUrl' or 'fileId'." }],
+            });
+          }
+          const lazyGuide = buildLazyBindingGuidanceIfNeeded(cp, caller.botId, "audio.voice_clone");
+          if (lazyGuide) return lazyGuide;
+          return yield* Effect.tryPromise({
+            try: () =>
+              cp.gateway.invokeCapability({
+                capability: "audio.voice_clone",
+                model: typeof raw.model === "string" ? raw.model : undefined,
+                idempotencyKey:
+                  typeof raw.idempotencyKey === "string" ? raw.idempotencyKey : undefined,
+                botId: caller.botId,
+                conversationId: caller.conversationId,
+                params: {
+                  voice_id: voiceId,
+                  ...(audioUrl ? { audio_url: audioUrl } : {}),
+                  ...(fileId ? { file_id: fileId } : {}),
+                  ...(typeof raw.previewText === "string" ? { preview_text: raw.previewText } : {}),
+                  ...(typeof raw.needNoiseReduction === "boolean"
+                    ? { need_noise_reduction: raw.needNoiseReduction }
+                    : {}),
+                },
+              }),
+            catch: (err) => ({
+              _tag: "BotvisCapabilityToolError" as const,
+              message: err instanceof Error ? err.message : String(err),
+            }),
+          }).pipe(
+            Effect.match({
+              onSuccess: (result) =>
+                new McpSchema.CallToolResult({
+                  isError: false,
+                  content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+                }),
+              onFailure: (err) =>
+                new McpSchema.CallToolResult({
+                  isError: true,
+                  content: [{ type: "text", text: err.message }],
+                }),
+            }),
+          );
+        }),
+      ),
+      botvis_speech_to_text: McpToolAccess.reads((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const invocation = yield* McpInvocationContext;
+          const caller = yield* resolveCallerContext(cp, invocation.thread?.threadId);
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const audioUrl = typeof raw.audioUrl === "string" ? raw.audioUrl.trim() : "";
+          if (!audioUrl) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [{ type: "text", text: "Field 'audioUrl' is required." }],
+            });
+          }
+          const lazyGuide = buildLazyBindingGuidanceIfNeeded(cp, caller.botId, "audio.asr");
+          if (lazyGuide) return lazyGuide;
+          return yield* Effect.tryPromise({
+            try: () =>
+              cp.gateway.invokeCapability({
+                capability: "audio.asr",
+                model: typeof raw.model === "string" ? raw.model : undefined,
+                idempotencyKey:
+                  typeof raw.idempotencyKey === "string" ? raw.idempotencyKey : undefined,
+                botId: caller.botId,
+                conversationId: caller.conversationId,
+                params: {
+                  audio_url: audioUrl,
+                  ...(typeof raw.language === "string" ? { language: raw.language } : {}),
                 },
               }),
             catch: (err) => ({
