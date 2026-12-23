@@ -11,6 +11,8 @@ import { defineProject, type TestProjectInlineConfiguration } from "vite-plus/te
 import "vite-plus/test/config";
 import { defineConfig, type Connect, type Plugin } from "vite-plus";
 import * as Hash from "effect/Hash";
+import { bootTips } from "./src/lib/bootTips";
+import gtConfig from "./gt.config.json" with { type: "json" };
 import pkg from "./package.json" with { type: "json" };
 import pdfjsPkg from "pdfjs-dist/package.json" with { type: "json" };
 
@@ -406,7 +408,39 @@ const configuredAllowedHosts = (process.env.T3CODE_DEV_ALLOWED_HOSTS ?? "")
   .filter((entry) => entry.length > 0);
 const allowedHosts = [".ts.net", ...configuredAllowedHosts];
 
-export default defineConfig(({ command }) => {
+// The splash appears before GT loads. Ship only its strings in the bootstrap chunk.
+async function localizedBootTips() {
+  const read = async (locale: string): Promise<Record<string, unknown>> =>
+    JSON.parse(
+      await NodeFSP.readFile(
+        new URL(`./src/i18n/translations/${locale}.json`, import.meta.url),
+        "utf8",
+      ),
+    );
+  const source = await read(gtConfig.defaultLocale);
+  const keys = new Map(Object.entries(source).map(([key, value]) => [value, key]));
+  const entries = await Promise.all(
+    gtConfig.locales.map(async (locale) => {
+      const catalog = await read(locale);
+      const translate = (message: string) => {
+        const value = catalog[keys.get(message) ?? ""];
+        return typeof value === "string" ? value : message;
+      };
+      return [
+        locale,
+        {
+          status: translate(bootTips.status),
+          label: translate(bootTips.label),
+          next: translate(bootTips.next),
+          examples: bootTips.examples.map(translate),
+        },
+      ] as const;
+    }),
+  );
+  return { [gtConfig.defaultLocale]: bootTips, ...Object.fromEntries(entries) };
+}
+
+export default defineConfig(async ({ command }) => {
   // `vp dev` and `--built` dev pair this client with a server run from source, which reports the
   // manifest version. Only a production build is paired with a packed server.
   const configuredAppVersion =
@@ -459,6 +493,7 @@ export default defineConfig(({ command }) => {
       ],
     },
     define: {
+      __BOOT_TIPS__: JSON.stringify(await localizedBootTips()),
       "import.meta.env.VITE_WS_URL": JSON.stringify(configuredWsUrl ?? ""),
       // Override .env URLs with empty values in single-origin dev so clients use window.location.origin.
       "import.meta.env.VITE_HTTP_URL": JSON.stringify(configuredHttpUrl ?? ""),
@@ -544,6 +579,12 @@ export default defineConfig(({ command }) => {
           // Group static dependencies at the two startup boundaries. Keep lazy routes separate.
           codeSplitting: {
             groups: [
+              // Show guidance and recovery controls without waiting for the workspace bundle.
+              {
+                name: "bootstrap",
+                test: /[\\/]apps[\\/]web[\\/]src[\\/]bootstrap\.ts$/,
+                priority: 5,
+              },
               // The project picker and saved icons use the full Lucide catalog. Keep icons
               // used by only those two entries out of the workspace's recursive group.
               {

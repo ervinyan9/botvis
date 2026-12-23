@@ -263,7 +263,7 @@ function readSavedLanguagePreference(): string | null {
   return null;
 }
 
-function detectBootErrorLocale(bridge: DesktopBridge | undefined): BootErrorLocale {
+export function readBootLanguages(bridge: DesktopBridge | undefined) {
   const preferredLanguages: Array<string> = [];
   try {
     const desktopLanguages = bridge?.getPreferredSystemLanguages?.();
@@ -284,10 +284,7 @@ function detectBootErrorLocale(bridge: DesktopBridge | undefined): BootErrorLoca
       preferredLanguages.push(systemLocale);
     }
   } catch {}
-  return resolveBootErrorLocale({
-    preferredLanguages,
-    savedLanguage: readSavedLanguagePreference(),
-  });
+  return { preferredLanguages, savedLanguage: readSavedLanguagePreference() };
 }
 
 export function describeBootFailure(
@@ -495,7 +492,7 @@ export function showBootError(error: unknown) {
   const bridge = window.desktopBridge;
   const environment = readEnvironment(bridge);
   const offline = !bridge && navigator.onLine === false;
-  const locale = detectBootErrorLocale(bridge);
+  const locale = resolveBootErrorLocale(readBootLanguages(bridge));
   const copy = BOOT_ERROR_COPY[locale];
   document.documentElement.lang = locale === "zh" ? "zh-CN" : "en";
 
