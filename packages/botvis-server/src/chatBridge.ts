@@ -7,6 +7,7 @@ import { collectAssetsFromAssistantText } from "./assetAutoCollect.ts";
 import type {
   AssembledBotContext,
   BotProfile,
+  BotSystemReleaseCard,
   ConversationMessage,
   DynamicExecutorSpec,
   PermissionMode,
@@ -68,6 +69,7 @@ import {
   type BotChatProfile,
 } from "./botChatProfile.ts";
 import { extractBotChoiceCard, stripIncompleteChoiceBlock } from "./botOnboarding.ts";
+import { extractBotFormCard, stripIncompleteFormBlock } from "./botFormCard.ts";
 import {
   buildProtectedBlueprintPromptGuardrail,
   isStoreProtectedBot,
@@ -1223,7 +1225,9 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
             lastStreamedText = msg.text;
             lastProcessBroadcastAt = Date.now();
             const visibleText = stripIncompleteQuickCommandBlock(
-              stripIncompleteProjectActionBlock(stripIncompleteChoiceBlock(msg.text)),
+              stripIncompleteFormBlock(
+                stripIncompleteProjectActionBlock(stripIncompleteChoiceBlock(msg.text)),
+              ),
             );
             updateAndBroadcast(input.cp, input.conversationId, input.replyMessageId, {
               content: visibleText,
@@ -1643,6 +1647,7 @@ function applyCompletedRunToConversationMessage(
     availableProjects: managedProjects,
   });
   const parsedChoice = extractBotChoiceCard(parsedQuickCommand.text);
+  const parsedForm = extractBotFormCard(parsedChoice.text);
 
   const rawProcess =
     msg.metadata?.process && typeof msg.metadata.process === "object"
@@ -1698,7 +1703,7 @@ function applyCompletedRunToConversationMessage(
   const proposedPlanMarkdown = extractProposedPlanMarkdown(runTurnItems);
   updateAndBroadcast(cp, msg.conversationId, msg.id, {
     runId: String(latestRun.id),
-    content: parsedChoice.text || fallbackProposalText || finalText,
+    content: parsedForm.text || fallbackProposalText || finalText,
     metadata: {
       status: "completed",
       error: null,
@@ -1706,6 +1711,7 @@ function applyCompletedRunToConversationMessage(
       process: finalProcess,
       ...(proposedPlanMarkdown ? { proposedPlanMarkdown } : {}),
       ...(parsedChoice.choiceCard ? { choiceCard: parsedChoice.choiceCard } : {}),
+      ...(parsedForm.formCard ? { formCard: parsedForm.formCard } : {}),
       ...(resolvedProjectAction
         ? { projectAction: resolvedProjectAction, hostMessageId: chainMessages.at(-1)?.id }
         : {}),
@@ -1812,7 +1818,9 @@ const attachToContinuedBotChatRun = Effect.fn("BotvisChatBridge.attachContinuedR
                   lastStreamedText = updated.text;
                   lastProcessBroadcastAt = Date.now();
                   const visibleText = stripIncompleteQuickCommandBlock(
-                    stripIncompleteProjectActionBlock(stripIncompleteChoiceBlock(updated.text)),
+                    stripIncompleteFormBlock(
+                      stripIncompleteProjectActionBlock(stripIncompleteChoiceBlock(updated.text)),
+                    ),
                   );
                   updateAndBroadcast(cp, msg.conversationId, msg.id, {
                     content: visibleText,
@@ -5434,6 +5442,53 @@ function suggestTaskMemory(
   });
 }
 
+/**
+ * Deterministic turn-end Git dirty check for a Bot's associated Managed Systems.
+ * Whenever any owned system's `repo/` has uncommitted edits or unreleased commits relative to
+ * `releases/current/`, returns a `BotSystemReleaseCard` so the UI renders `[Test & Release] / [View Diff] / [Revert]`
+ * without relying on the AI remembering to call a release tool.
+ */
+export function detectBotDirtySystemsReleaseCard(
+  cp: BotvisControlPlane,
+  botId: string | null | undefined,
+): BotSystemReleaseCard | null {
+  if (!botId) return null;
+  let ownedSystems;
+  try {
+    ownedSystems = cp.managedSystems.listSystems({ botId });
+  } catch {
+    return null;
+  }
+  if (ownedSystems.length === 0) return null;
+
+  const dirtyItems: BotSystemReleaseCard["systems"] = [];
+  for (const sys of ownedSystems) {
+    try {
+      const status = cp.managedSystems.getRepoDirtyStatus(sys.id);
+      if (status.dirty) {
+        dirtyItems.push({
+          systemId: sys.id,
+          slug: sys.slug,
+          name: sys.name,
+          changedFiles: status.changedFiles,
+          hasUncommittedChanges: status.hasUncommittedChanges,
+          hasUnreleasedCommits: status.hasUnreleasedCommits,
+          activeReleaseId: status.activeReleaseId,
+          summary: status.summary,
+        });
+      }
+    } catch {
+      // Ignore individual system git inspection errors so turn completion is never blocked.
+    }
+  }
+  if (dirtyItems.length === 0) return null;
+  return {
+    id: `relcard_${NodeCrypto.randomUUID().replace(/-/g, "").slice(0, 12)}`,
+    systems: dirtyItems,
+    detectedAt: cp.nowDate().toISOString(),
+  };
+}
+
 function finalizeBotAssistantCompletion(input: {
   readonly memoryText: string | undefined;
   readonly cp: BotvisControlPlane;
@@ -5461,6 +5516,7 @@ function finalizeBotAssistantCompletion(input: {
     availableProjects: input.managedProjects,
   });
   const parsedChoice = extractBotChoiceCard(parsedQuickCommand.text);
+  const parsedForm = extractBotFormCard(parsedChoice.text);
   const resolvedProjectAction =
     input.existingMetadata?.projectAction &&
     typeof input.existingMetadata.projectAction === "object"
@@ -5509,11 +5565,23 @@ function finalizeBotAssistantCompletion(input: {
         >)
       : null);
 
+  const formCard =
+    parsedForm.formCard ??
+    (input.existingMetadata?.formCard && typeof input.existingMetadata.formCard === "object"
+      ? (input.existingMetadata.formCard as NonNullable<
+          ReturnType<typeof extractBotFormCard>["formCard"]
+        >)
+      : null);
+
+  const systemReleaseCard = detectBotDirtySystemsReleaseCard(input.cp, input.bot?.id ?? null);
+
   const completionMetadata: Record<string, unknown> = {
     status: "completed",
     process: input.finalProcess,
     ...(proposedPlanMarkdown ? { proposedPlanMarkdown } : {}),
     ...(choiceCard ? { choiceCard } : {}),
+    ...(formCard ? { formCard } : {}),
+    ...(systemReleaseCard ? { systemReleaseCard } : {}),
     ...(resolvedProjectAction
       ? { projectAction: resolvedProjectAction, hostMessageId: input.enrichmentMessageId }
       : {}),
@@ -5546,7 +5614,14 @@ function finalizeBotAssistantCompletion(input: {
           text: input.memoryText,
         })
       : null;
-  if (proposal || proposedPlanMarkdown || choiceCard || resolvedQuickCommandProposal) {
+  if (
+    proposal ||
+    proposedPlanMarkdown ||
+    choiceCard ||
+    formCard ||
+    systemReleaseCard ||
+    resolvedQuickCommandProposal
+  ) {
     input.cp.store.inbox.upsertThreadTurnContext({
       threadId: input.threadId,
       messageId: input.enrichmentMessageId,
@@ -5556,6 +5631,8 @@ function finalizeBotAssistantCompletion(input: {
         ...(proposal ? { memoryProposalIds: [proposal.id] } : {}),
         ...(proposedPlanMarkdown ? { proposedPlanMarkdown } : {}),
         ...(choiceCard ? { choiceCard } : {}),
+        ...(formCard ? { formCard } : {}),
+        ...(systemReleaseCard ? { systemReleaseCard } : {}),
         ...(resolvedQuickCommandProposal
           ? {
               quickCommandProposal: resolvedQuickCommandProposal,
@@ -5576,7 +5653,7 @@ function finalizeBotAssistantCompletion(input: {
       ? parsedQuickCommand.proposal.reason || "Proposed quick commands"
       : "";
   const finalContent =
-    parsedChoice.text || fallbackProposalText || input.rawText || "(Empty response)";
+    parsedForm.text || fallbackProposalText || input.rawText || "(Empty response)";
 
   return {
     finalContent,
@@ -6370,7 +6447,9 @@ const processWatchedHostThreadEvent = Effect.fn("BotvisChatBridge.processWatched
         runState.lastText = msg.text;
         runState.lastBroadcastAt = Date.now();
         const visibleText = stripIncompleteQuickCommandBlock(
-          stripIncompleteProjectActionBlock(stripIncompleteChoiceBlock(msg.text)),
+          stripIncompleteFormBlock(
+            stripIncompleteProjectActionBlock(stripIncompleteChoiceBlock(msg.text)),
+          ),
         );
         updateAndBroadcast(cp, convId, runState.replyMessageId, {
           content: visibleText,

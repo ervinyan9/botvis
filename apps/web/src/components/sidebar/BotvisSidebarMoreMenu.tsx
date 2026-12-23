@@ -8,7 +8,6 @@ import {
   GiftIcon,
   ImagesIcon,
   KeyRoundIcon,
-  LogInIcon,
   MessageSquareHeartIcon,
   NetworkIcon,
   PlugIcon,

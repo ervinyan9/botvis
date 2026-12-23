@@ -18,7 +18,6 @@ import {
   FolderIcon,
   FolderOpenIcon,
   GiftIcon,
-  Loader2Icon,
   PanelLeftOpenIcon,
   PinIcon,
   PinOffIcon,

@@ -28,6 +28,7 @@ import type {
   BotAssetRelayResult,
   BotAssetUpdatePatch,
   BotChoiceSelectionMode,
+  BotFormCard,
   BotPackCapabilitySlotProbe,
   BotPackCapabilitySlotSpec,
   BotPackFileBundle,
@@ -36,6 +37,7 @@ import type {
   BotPackLockRecord,
   BotPackManifestV2,
   BotPackPreflightReport,
+  BotPackPreviewResult,
   BotPackSanitizePreviewInput,
   BotPackSanitizePreviewResult,
   BotPackSmokeTestResult,
@@ -45,6 +47,27 @@ import type {
   BotPackUpdateApplyInput,
   BotPackUpdateApplyResult,
   BotPackUpdatePlan,
+  BotvisBridgeAction,
+  BotvisBridgeResponseMessage,
+  BusinessDatabaseBackupRecord,
+  BusinessDatabaseStatus,
+  ManagedSystem,
+  ManagedSystemLogEntry,
+  ManagedSystemMcpAccessPolicy,
+  ManagedSystemMcpTool,
+  ManagedSystemReleaseMetadata,
+  ManagedSystemReleaseResult,
+  ManagedSystemRepoDiff,
+  ManagedSystemRepoDirtyStatus,
+  ManagedSystemStack,
+  ManagedSystemStandaloneExportResult,
+  ManagedSystemSyncUpstreamResult,
+  ManagedSystemUpgradeDecisionChoice,
+  ManagedSystemUpgradeSession,
+  OsBotPackInstallResult,
+  RunStreamEvent,
+  RunStreamResumeSnapshot,
+  UiBundleState,
   CloudBotStoreListResult,
   CloudBotStoreListing,
   CloudBotStorePublishInput,
@@ -259,6 +282,7 @@ export interface BotUpsertInput {
   readonly toolWhitelist?: string[] | undefined;
   readonly tags?: string[] | undefined;
   readonly capabilities?: string[] | undefined;
+  readonly tapFirstInteractive?: boolean | undefined;
   readonly autoOnboard?: boolean | undefined;
   readonly locale?: "zh" | "en" | undefined;
 }
@@ -4542,6 +4566,625 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         { method: "POST", body: input ?? {} },
       );
       return raw.asset;
+    },
+
+    // Botvis OS Phase 1 & Phase 2: Forms, UI Bundles, Resumable Run Streams, Business DB & Managed Systems
+    async submitThreadForm(
+      threadId: string,
+      input: {
+        readonly messageId?: string | undefined;
+        readonly formId?: string | undefined;
+        readonly values: Record<string, unknown>;
+        readonly card?: BotFormCard | undefined;
+      },
+    ): Promise<{
+      readonly ok: boolean;
+      readonly formCard: BotFormCard;
+      readonly mcpResult?: unknown;
+      readonly summary?: string | undefined;
+    }> {
+      return request<{
+        ok: boolean;
+        formCard: BotFormCard;
+        mcpResult?: unknown;
+        summary?: string;
+      }>(fillRoute(BOTVIS_HTTP_ROUTES.threadFormSubmit, { threadId }), {
+        method: "POST",
+        body: input,
+      });
+    },
+
+    async getUiBundlesState(): Promise<UiBundleState> {
+      const raw = await request<{ state: UiBundleState }>(BOTVIS_HTTP_ROUTES.uiBundles);
+      return raw.state;
+    },
+
+    async installUiBundle(input: {
+      readonly version: string;
+      readonly sourceDir?: string | undefined;
+      readonly files?: Record<string, string> | undefined;
+      readonly activate?: boolean | undefined;
+      readonly metadata?: Record<string, unknown> | undefined;
+    }): Promise<UiBundleState> {
+      const raw = await request<{ state: UiBundleState }>(BOTVIS_HTTP_ROUTES.uiBundleInstall, {
+        method: "POST",
+        body: input,
+      });
+      return raw.state;
+    },
+
+    async activateUiBundle(version: string): Promise<UiBundleState> {
+      const raw = await request<{ state: UiBundleState }>(BOTVIS_HTTP_ROUTES.uiBundleActivate, {
+        method: "POST",
+        body: { version },
+      });
+      return raw.state;
+    },
+
+    async reloadUiBundles(): Promise<UiBundleState> {
+      const raw = await request<{ state: UiBundleState }>(BOTVIS_HTTP_ROUTES.uiBundleReload, {
+        method: "POST",
+      });
+      return raw.state;
+    },
+
+    async getRunEvents(runId: string, afterSeq = 0): Promise<RunStreamResumeSnapshot> {
+      const qs = toQueryString({ afterSeq });
+      return request<RunStreamResumeSnapshot>(
+        `${fillRoute(BOTVIS_HTTP_ROUTES.runEvents, { runId })}${qs}`,
+      );
+    },
+
+    subscribeRunEvents(
+      runId: string,
+      afterSeq: number,
+      handlers: {
+        readonly onEvent: (event: RunStreamEvent) => void;
+        readonly onStatus?: (status: BotvisSseStatus) => void;
+      },
+    ): BotvisSseSubscription {
+      const qs = toQueryString({ afterSeq: Math.max(0, Math.floor(afterSeq)) });
+      const streamUrl = `${baseUrl}${fillRoute(BOTVIS_HTTP_ROUTES.runEventsStream, { runId })}${qs}`;
+      const useFetchStream = options.fetchImpl !== undefined || options.headers !== undefined;
+
+      if (useFetchStream) {
+        let closed = false;
+        let activeController: AbortController | null = null;
+        let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+        let latestSeq = Math.max(0, Math.floor(afterSeq));
+        let attempt = 0;
+
+        const scheduleReconnect = () => {
+          if (closed) return;
+          handlers.onStatus?.("offline");
+          const delayMs = Math.min(10_000, 1_000 * Math.pow(1.6, attempt));
+          attempt += 1;
+          reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
+            void connectFetch();
+          }, delayMs);
+        };
+
+        const dispatchFrame = (frame: string) => {
+          if (!frame.trim() || closed) return;
+          const dataLines: string[] = [];
+          for (const rawLine of frame.split(/\r?\n/)) {
+            if (rawLine.startsWith(":")) continue;
+            if (rawLine.startsWith("data:")) {
+              dataLines.push(rawLine.slice(5).replace(/^ /, ""));
+            }
+          }
+          if (dataLines.length === 0) return;
+          const payload = dataLines.join("\n").trim();
+          if (!payload) return;
+          try {
+            const parsed = JSON.parse(payload) as RunStreamEvent;
+            if (typeof parsed.eventSeq === "number") {
+              latestSeq = Math.max(latestSeq, parsed.eventSeq);
+            }
+            handlers.onEvent(parsed);
+          } catch {
+            // Ignore non-JSON heartbeat frames.
+          }
+        };
+
+        const connectFetch = async () => {
+          if (closed) return;
+          handlers.onStatus?.("connecting");
+          const controller = new AbortController();
+          activeController = controller;
+          const headers: Record<string, string> = {
+            Accept: "text/event-stream",
+            ...(options.headers ? options.headers() : {}),
+          };
+          const url = `${baseUrl}${fillRoute(BOTVIS_HTTP_ROUTES.runEventsStream, { runId })}${toQueryString({ afterSeq: latestSeq })}`;
+          try {
+            const response = await fetchImpl(url, {
+              method: "GET",
+              headers,
+              signal: controller.signal,
+            });
+            if (closed || controller.signal.aborted) return;
+            if (!response.ok) {
+              scheduleReconnect();
+              return;
+            }
+            attempt = 0;
+            handlers.onStatus?.("connected");
+
+            if (!response.body) {
+              const fullText = await response.text();
+              for (const frame of fullText.split(/\r?\n\r?\n/)) {
+                if (closed) return;
+                dispatchFrame(frame);
+              }
+              scheduleReconnect();
+              return;
+            }
+
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = "";
+            for (;;) {
+              if (closed) break;
+              const { value, done } = await reader.read();
+              if (done || closed) break;
+              buffer += decoder.decode(value, { stream: true });
+              const frames = buffer.split(/\r?\n\r?\n/);
+              buffer = frames.pop() ?? "";
+              for (const frame of frames) {
+                if (closed) break;
+                dispatchFrame(frame);
+              }
+            }
+            buffer += decoder.decode();
+            if (!closed && buffer.trim()) {
+              for (const frame of buffer.split(/\r?\n\r?\n/)) {
+                if (closed) break;
+                dispatchFrame(frame);
+              }
+            }
+            if (!closed) {
+              scheduleReconnect();
+            }
+          } catch {
+            if (closed || controller.signal.aborted) return;
+            scheduleReconnect();
+          }
+        };
+
+        void connectFetch();
+        return {
+          close: () => {
+            closed = true;
+            if (reconnectTimer !== null) {
+              clearTimeout(reconnectTimer);
+              reconnectTimer = null;
+            }
+            activeController?.abort();
+            activeController = null;
+          },
+        };
+      }
+
+      if (typeof EventSource === "undefined") {
+        handlers.onStatus?.("offline");
+        return { close: () => {} };
+      }
+
+      let closed = false;
+      let source: EventSource | null = null;
+      let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+      let latestSeq = Math.max(0, Math.floor(afterSeq));
+      let attempt = 0;
+
+      const handleRawData = (raw: string) => {
+        if (!raw || closed) return;
+        try {
+          const parsed = JSON.parse(raw) as RunStreamEvent;
+          if (typeof parsed.eventSeq === "number") {
+            latestSeq = Math.max(latestSeq, parsed.eventSeq);
+          }
+          handlers.onEvent(parsed);
+        } catch {
+          // Ignore malformed frame.
+        }
+      };
+
+      const connect = () => {
+        if (closed) return;
+        handlers.onStatus?.("connecting");
+        const url =
+          latestSeq === Math.max(0, Math.floor(afterSeq))
+            ? streamUrl
+            : `${baseUrl}${fillRoute(BOTVIS_HTTP_ROUTES.runEventsStream, { runId })}${toQueryString({ afterSeq: latestSeq })}`;
+        try {
+          source = new EventSource(url);
+        } catch {
+          handlers.onStatus?.("offline");
+          return;
+        }
+        source.onopen = () => {
+          attempt = 0;
+          handlers.onStatus?.("connected");
+        };
+        source.onmessage = (message) => handleRawData(String(message.data ?? ""));
+        for (const eventName of [
+          "run.started",
+          "run.progress",
+          "run.updated",
+          "run.completed",
+          "run.failed",
+          "run.cancelled",
+        ]) {
+          source.addEventListener(eventName, (ev) => {
+            handleRawData(String((ev as MessageEvent).data ?? ""));
+          });
+        }
+        source.onerror = () => {
+          source?.close();
+          source = null;
+          if (closed) return;
+          handlers.onStatus?.("offline");
+          const delayMs = Math.min(10_000, 1_000 * Math.pow(1.6, attempt));
+          attempt += 1;
+          reconnectTimer = setTimeout(connect, delayMs);
+        };
+      };
+
+      connect();
+      return {
+        close: () => {
+          closed = true;
+          if (reconnectTimer !== null) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+          }
+          source?.close();
+          source = null;
+        },
+      };
+    },
+
+    async getBusinessDbStatus(): Promise<BusinessDatabaseStatus> {
+      const raw = await request<{ status: BusinessDatabaseStatus }>(
+        BOTVIS_HTTP_ROUTES.businessDbStatus,
+      );
+      return raw.status;
+    },
+
+    async createBusinessDbBackup(input: {
+      readonly scope?: "schema" | "full" | undefined;
+      readonly slug?: string | undefined;
+    }): Promise<BusinessDatabaseBackupRecord> {
+      const raw = await request<{ backup: BusinessDatabaseBackupRecord }>(
+        BOTVIS_HTTP_ROUTES.businessDbBackup,
+        { method: "POST", body: input },
+      );
+      return raw.backup;
+    },
+
+    async restoreBusinessDbBackup(
+      backupId: string,
+      targetSlug?: string,
+    ): Promise<{
+      readonly backup: BusinessDatabaseBackupRecord;
+      readonly restoredSchema: string | null;
+      readonly restoredRows: number;
+    }> {
+      return request(fillRoute(BOTVIS_HTTP_ROUTES.businessDbRestore, { backupId }), {
+        method: "POST",
+        body: targetSlug ? { targetSlug } : {},
+      });
+    },
+
+    async listManagedSystems(botId?: string): Promise<ManagedSystem[]> {
+      const qs = toQueryString(botId ? { botId } : undefined);
+      const raw = await request<{ systems: ManagedSystem[] }>(
+        `${BOTVIS_HTTP_ROUTES.managedSystems}${qs}`,
+      );
+      return unwrapArray<ManagedSystem>(raw, "systems");
+    },
+
+    async createManagedSystem(input: {
+      readonly botId: string;
+      readonly slug: string;
+      readonly name: string;
+      readonly description?: string | null | undefined;
+      readonly stack?: ManagedSystemStack | undefined;
+      readonly confirmCustomStack?: boolean | undefined;
+      readonly rootDir?: string | undefined;
+      readonly buildCommand?: string | undefined;
+      readonly startCommand?: string | undefined;
+      readonly healthPath?: string | undefined;
+      readonly mcpPath?: string | undefined;
+      readonly embeddable?: boolean | undefined;
+      readonly autoStart?: boolean | undefined;
+      readonly lanExposed?: boolean | undefined;
+      readonly lanPasscode?: string | null | undefined;
+      readonly mcpAccessPolicy?: ManagedSystemMcpAccessPolicy | undefined;
+      readonly mcpAllowedBotIds?: ReadonlyArray<string> | undefined;
+      readonly scaffold?: boolean | undefined;
+      readonly autoStartNow?: boolean | undefined;
+    }): Promise<{ readonly system: ManagedSystem }> {
+      return request<{ system: ManagedSystem }>(BOTVIS_HTTP_ROUTES.managedSystems, {
+        method: "POST",
+        body: input,
+      });
+    },
+
+    async updateManagedSystem(
+      systemId: string,
+      patch: Partial<{
+        readonly name: string;
+        readonly description: string | null;
+        readonly autoStart: boolean;
+        readonly lanExposed: boolean;
+        readonly lanPasscode: string | null;
+        readonly embeddable: boolean;
+        readonly mcpAccessPolicy: ManagedSystemMcpAccessPolicy;
+        readonly mcpAllowedBotIds: ReadonlyArray<string>;
+      }>,
+    ): Promise<ManagedSystem> {
+      const raw = await request<{ system: ManagedSystem }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.managedSystemById, { systemId }),
+        { method: "PATCH", body: patch },
+      );
+      return raw.system;
+    },
+
+    async deleteManagedSystem(systemId: string, removeFiles = false): Promise<boolean> {
+      const qs = removeFiles ? "?removeFiles=true" : "";
+      const raw = await request<{ ok: boolean }>(
+        `${fillRoute(BOTVIS_HTTP_ROUTES.managedSystemById, { systemId })}${qs}`,
+        { method: "DELETE" },
+      );
+      return Boolean(raw.ok);
+    },
+
+    async startManagedSystem(systemId: string): Promise<ManagedSystem> {
+      const raw = await request<{ system: ManagedSystem }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.managedSystemStart, { systemId }),
+        { method: "POST" },
+      );
+      return raw.system;
+    },
+
+    async stopManagedSystem(systemId: string): Promise<ManagedSystem> {
+      const raw = await request<{ system: ManagedSystem }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.managedSystemStop, { systemId }),
+        { method: "POST" },
+      );
+      return raw.system;
+    },
+
+    async restartManagedSystem(systemId: string): Promise<ManagedSystem> {
+      const raw = await request<{ system: ManagedSystem }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.managedSystemRestart, { systemId }),
+        { method: "POST" },
+      );
+      return raw.system;
+    },
+
+    async getManagedSystemLogs(systemId: string, tail = 200): Promise<ManagedSystemLogEntry[]> {
+      const qs = toQueryString({ tail });
+      const raw = await request<{ logs: ManagedSystemLogEntry[] }>(
+        `${fillRoute(BOTVIS_HTTP_ROUTES.managedSystemLogs, { systemId })}${qs}`,
+      );
+      return unwrapArray<ManagedSystemLogEntry>(raw, "logs");
+    },
+
+    async listManagedSystemTools(
+      systemId: string,
+      refresh = false,
+    ): Promise<ManagedSystemMcpTool[]> {
+      const qs = refresh ? "?refresh=true" : "";
+      const raw = await request<{ tools: ManagedSystemMcpTool[] }>(
+        `${fillRoute(BOTVIS_HTTP_ROUTES.managedSystemTools, { systemId })}${qs}`,
+      );
+      return unwrapArray<ManagedSystemMcpTool>(raw, "tools");
+    },
+
+    async invokeManagedSystemTool(
+      systemId: string,
+      toolName: string,
+      args: Record<string, unknown>,
+      callerBotId?: string,
+    ): Promise<unknown> {
+      const raw = await request<{ result: unknown }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.managedSystemInvokeTool, { systemId, toolName }),
+        {
+          method: "POST",
+          body: { arguments: args, ...(callerBotId ? { callerBotId } : {}) },
+        },
+      );
+      return raw.result;
+    },
+
+    async releaseManagedSystem(
+      systemId: string,
+      input?: { readonly commitMessage?: string | undefined; readonly skipBuild?: boolean },
+    ): Promise<ManagedSystemReleaseResult> {
+      return request<ManagedSystemReleaseResult>(
+        fillRoute(BOTVIS_HTTP_ROUTES.managedSystemRelease, { systemId }),
+        {
+          method: "POST",
+          body: input ?? {},
+        },
+      );
+    },
+
+    async getManagedSystemDiff(systemId: string): Promise<ManagedSystemRepoDiff> {
+      const raw = await request<{ diff: ManagedSystemRepoDiff }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.managedSystemDiff, { systemId }),
+      );
+      return raw.diff;
+    },
+
+    async revertManagedSystemRepo(systemId: string): Promise<ManagedSystemRepoDirtyStatus> {
+      const raw = await request<{ status: ManagedSystemRepoDirtyStatus }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.managedSystemRevert, { systemId }),
+        { method: "POST", body: {} },
+      );
+      return raw.status;
+    },
+
+    async rollbackManagedSystemRelease(
+      systemId: string,
+      targetReleaseId?: string,
+      opts?: { readonly restoreSchema?: boolean; readonly revertGit?: boolean },
+    ): Promise<ManagedSystemReleaseResult> {
+      return request<ManagedSystemReleaseResult>(
+        fillRoute(BOTVIS_HTTP_ROUTES.managedSystemRollback, { systemId }),
+        {
+          method: "POST",
+          body: {
+            ...(targetReleaseId ? { targetReleaseId } : {}),
+            ...(opts?.restoreSchema !== undefined ? { restoreSchema: opts.restoreSchema } : {}),
+            ...(opts?.revertGit !== undefined ? { revertGit: opts.revertGit } : {}),
+          },
+        },
+      );
+    },
+
+    async listManagedSystemReleases(systemId: string): Promise<ManagedSystemReleaseMetadata[]> {
+      const raw = await request<{ releases: ManagedSystemReleaseMetadata[] }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.managedSystemReleases, { systemId }),
+      );
+      return unwrapArray<ManagedSystemReleaseMetadata>(raw, "releases");
+    },
+
+    async callManagedSystemBridge(
+      systemId: string,
+      input: {
+        readonly requestId: string;
+        readonly appSlug: string;
+        readonly action: BotvisBridgeAction;
+        readonly payload?: Record<string, unknown> | undefined;
+      },
+    ): Promise<BotvisBridgeResponseMessage> {
+      return request<BotvisBridgeResponseMessage>(
+        fillRoute(BOTVIS_HTTP_ROUTES.managedSystemBridge, { systemId }),
+        {
+          method: "POST",
+          body: {
+            type: "botvis:bridge-request",
+            ...input,
+          },
+        },
+      );
+    },
+
+    async syncManagedSystemUpstream(
+      systemId: string,
+      input: {
+        readonly targetVersion: string;
+        readonly distFiles?: Record<string, string> | undefined;
+        readonly repoFiles?: Record<string, string> | undefined;
+        readonly migrations?: Record<string, string> | undefined;
+        readonly packArchiveBase64?: string | undefined;
+        readonly allowDestructiveDdl?: boolean | undefined;
+      },
+    ): Promise<ManagedSystemSyncUpstreamResult> {
+      return request<ManagedSystemSyncUpstreamResult>(
+        fillRoute(BOTVIS_HTTP_ROUTES.managedSystemSyncUpstream, { systemId }),
+        { method: "POST", body: input },
+      );
+    },
+
+    async listManagedSystemUpgradeSessions(
+      systemId: string,
+    ): Promise<ManagedSystemUpgradeSession[]> {
+      const raw = await request<{ sessions: ManagedSystemUpgradeSession[] }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.managedSystemUpgradeSessions, { systemId }),
+      );
+      return unwrapArray<ManagedSystemUpgradeSession>(raw, "sessions");
+    },
+
+    async resolveManagedSystemUpgradeSession(
+      systemId: string,
+      sessionId: string,
+      input: {
+        readonly choice: ManagedSystemUpgradeDecisionChoice;
+        readonly resolutions?: Record<string, string> | undefined;
+        readonly detach?: boolean | undefined;
+        readonly allowDestructiveDdl?: boolean | undefined;
+      },
+    ): Promise<ManagedSystemSyncUpstreamResult> {
+      return request<ManagedSystemSyncUpstreamResult>(
+        fillRoute(BOTVIS_HTTP_ROUTES.managedSystemUpgradeResolve, { systemId, sessionId }),
+        { method: "POST", body: input },
+      );
+    },
+
+    async exportManagedSystemStandalone(
+      systemId: string,
+      input?: {
+        readonly format?: "zip" | "directory" | undefined;
+        readonly download?: boolean | undefined;
+      },
+    ): Promise<ManagedSystemStandaloneExportResult | Blob> {
+      if (input?.download) {
+        const headers: Record<string, string> = {
+          "Content-Type": "application/json",
+          ...(options.headers ? options.headers() : {}),
+        };
+        const res = await fetchImpl(
+          `${baseUrl}${fillRoute(BOTVIS_HTTP_ROUTES.managedSystemExportStandalone, { systemId })}?download=1`,
+          {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ format: "zip" }),
+          },
+        );
+        if (!res.ok) {
+          const text = await res.text().catch(() => "");
+          throw new Error(text || `Standalone export failed (HTTP ${res.status})`);
+        }
+        return res.blob();
+      }
+      const raw = await request<{ export: ManagedSystemStandaloneExportResult }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.managedSystemExportStandalone, { systemId }),
+        { method: "POST", body: input ?? { format: "zip" } },
+      );
+      return raw.export;
+    },
+
+    async exportBotPack(input: {
+      readonly botId: string;
+      readonly version?: string | undefined;
+      readonly includeSource?: boolean | undefined;
+      readonly systemSlugs?: ReadonlyArray<string> | undefined;
+    }): Promise<{
+      readonly archiveBase64: string;
+      readonly fileName: string;
+      readonly byteSize: number;
+      readonly manifest: BotPackPreviewResult["manifest"];
+    }> {
+      return request<{
+        readonly archiveBase64: string;
+        readonly fileName: string;
+        readonly byteSize: number;
+        readonly manifest: BotPackPreviewResult["manifest"];
+      }>(BOTVIS_HTTP_ROUTES.osBotPackExport, { method: "POST", body: input });
+    },
+
+    async previewBotPack(archiveBase64: string): Promise<BotPackPreviewResult> {
+      return request<BotPackPreviewResult>(BOTVIS_HTTP_ROUTES.osBotPackPreview, {
+        method: "POST",
+        body: { archiveBase64 },
+      });
+    },
+
+    async installOsBotPack(input: {
+      readonly archiveBase64: string;
+      readonly confirmedPermissions: boolean;
+      readonly autoStartNow?: boolean | undefined;
+    }): Promise<OsBotPackInstallResult> {
+      return request<OsBotPackInstallResult>(BOTVIS_HTTP_ROUTES.osBotPackInstall, {
+        method: "POST",
+        body: input,
+      });
     },
 
     subscribeEvents(handlers: {

@@ -15,10 +15,12 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  ClipboardListIcon,
   FolderGit2Icon,
   NetworkIcon,
   RotateCcwIcon,
   SendIcon,
+  ServerIcon,
   SparklesIcon,
   XIcon,
 } from "lucide-react";
@@ -126,6 +128,13 @@ import {
 } from "../scheduledTasksAdapter.ts";
 import { abandonTask, dismissTasksAttention } from "../taskActions.ts";
 import { BotChoiceCardView, extractMessageChoiceCard } from "./BotChoiceCard.tsx";
+import { BotFormCardView } from "./BotFormCard.tsx";
+import { extractMessageFormCard } from "./BotFormCard.logic.ts";
+import { BotSystemOnboardingCard } from "./BotSystemOnboardingCard.tsx";
+import {
+  BotSystemReleaseCardView,
+  extractMessageSystemReleaseCard,
+} from "./BotSystemReleaseCard.tsx";
 import { resolveActiveConversationForBot } from "./botLiveStatus.logic.ts";
 import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
 import { BotvisProjectIcon, type BotvisProjectIconTarget } from "./BotvisProjectIdentity.tsx";
@@ -851,6 +860,7 @@ export function BotModeSidebarStatusPanel(props: {
   readonly cancellingProjectActionId?: string | null | undefined;
   readonly pendingApprovalCount: number;
   readonly onInsertPrompt: (text: string) => void;
+  readonly onSendPrompt?: ((text: string) => void) | undefined;
   readonly onOpenChangedFiles?: (() => void) | undefined;
   readonly onRefreshContext: () => Promise<void>;
 }) {
@@ -1413,6 +1423,8 @@ export function BotModeSidebarStatusPanel(props: {
       onStopSessionBackgroundTask: handleStopBackgroundTaskCb,
       onRestartSessionBackgroundTask: handleRestartBackgroundTaskCb,
       onOpenSessionBackgroundLogs,
+      onSendPrompt: props.onSendPrompt,
+      onInsertPrompt,
     }),
     [
       abandoningTaskId,
@@ -1443,7 +1455,9 @@ export function BotModeSidebarStatusPanel(props: {
       onOpenSession,
       onOpenSessionBackgroundLogs,
       onOpenTaskDetail,
+      onInsertPrompt,
       props.botId,
+      props.onSendPrompt,
       props.cancellingProjectActionId,
       props.conversationId,
       props.onCancelPendingProjectAction,
@@ -1603,6 +1617,7 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
   );
   const [busyMemoryId, setBusyMemoryId] = useState<string | null>(null);
   const [busyQuickCommandId, setBusyQuickCommandId] = useState<string | null>(null);
+  const [systemOnboardingOpen, setSystemOnboardingOpen] = useState(false);
   const projectsById = useMemo(
     () => new Map(snapshot.projects.map((project) => [project.id, project] as const)),
     [snapshot.projects],
@@ -1720,16 +1735,67 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
     (effectiveBotId ? botsById.get(effectiveBotId)?.name : undefined) ??
     t("Bot", "Bot");
 
-  if (
-    props.isBotMode
-      ? summary.pendingMemoryProposals.length === 0
-      : !hasProjectThreadOverlayContent(context)
-  ) {
+  if (!props.isBotMode && !hasProjectThreadOverlayContent(context)) {
     return null;
   }
 
   return (
     <div className="mb-2 space-y-2" data-botvis-thread-composer-overlay="">
+      {props.isBotMode ? (
+        <div className="space-y-2" data-botvis-bot-composer-quick-actions="">
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => setSystemOnboardingOpen((open) => !open)}
+              data-botvis-quick-entry="build-managed-system"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-border/70 bg-card/70 px-2.5 py-1 font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
+            >
+              <ServerIcon className="size-3 text-primary" />
+              <span>{t("Build Managed System", "搭建托管业务系统")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                props.onInsertPrompt(
+                  t(
+                    "Please render an interactive form (botvis_ask_form) so I can enter or import structured data with minimal typing.",
+                    "请弹出一个交互式表单卡片（botvis_ask_form），方便我少打字完成数据录入或 CSV 导入：",
+                  ),
+                )
+              }
+              data-botvis-quick-entry="interactive-form"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-border/70 bg-card/70 px-2.5 py-1 font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
+            >
+              <ClipboardListIcon className="size-3 text-primary" />
+              <span>{t("Interactive Form Entry", "交互表单录入")}</span>
+            </button>
+          </div>
+          {systemOnboardingOpen ? (
+            <BotSystemOnboardingCard
+              onClose={() => setSystemOnboardingOpen(false)}
+              onSelectManagedSystem={() => {
+                setSystemOnboardingOpen(false);
+                props.onInsertPrompt(
+                  t(
+                    "I choose a Botvis Managed System (Golden Stack, botvis_app_create). Please use botvis_ask_form to confirm the system name, slug, and core modules I need:",
+                    "我选择「Botvis 托管业务系统（黄金栈，botvis_app_create）」。请用交互表单（botvis_ask_form）帮我确认系统名称、英文标识和核心业务模块：",
+                  ),
+                );
+              }}
+              onSelectOneOffScript={() => {
+                setSystemOnboardingOpen(false);
+                props.onInsertPrompt(
+                  t(
+                    "I choose a one-off script / lightweight prototype (no managed hosting needed). Here is what I need:",
+                    "我选择「一次性脚本 / 轻量原型」（无需后台托管与跨 Bot MCP）。我想实现：",
+                  ),
+                );
+              }}
+            />
+          ) : null}
+        </div>
+      ) : null}
+
       {!props.isBotMode ? (
         <div
           className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-card/70 px-2.5 py-1.5 text-xs"
@@ -1863,6 +1929,8 @@ function useFooterDetails(props: ThreadFooterProps) {
     return {
       messageId: legacy.id,
       choiceCard: extractMessageChoiceCard(meta),
+      formCard: extractMessageFormCard(meta),
+      systemReleaseCard: extractMessageSystemReleaseCard(meta),
       projectAction: extractMessageProjectAction(meta),
       quickCommandProposal: extractMessageQuickCommandProposal(meta),
     };
@@ -1883,6 +1951,9 @@ function useFooterDetails(props: ThreadFooterProps) {
   const citations = enrichment?.citations ?? [];
   const ontologyHighlights = enrichment?.ontologyHighlights ?? [];
   const choiceCard = enrichment?.choiceCard ?? legacyFallback?.choiceCard ?? null;
+  const formCard = enrichment?.formCard ?? legacyFallback?.formCard ?? null;
+  const systemReleaseCard =
+    enrichment?.systemReleaseCard ?? legacyFallback?.systemReleaseCard ?? null;
   const useBotAction =
     legacyFallback?.projectAction &&
     (!enrichment?.projectAction || enrichment.projectAction.status === "pending");
@@ -1912,6 +1983,8 @@ function useFooterDetails(props: ThreadFooterProps) {
     citations.length > 0 ||
     ontologyHighlights.length > 0 ||
     choiceCard !== null ||
+    formCard !== null ||
+    systemReleaseCard !== null ||
     quickCommandProposal !== null ||
     projectAction !== null;
   if (!hasDetails && !enrichment?.dispatchedTaskIds?.length) return null;
@@ -1920,6 +1993,8 @@ function useFooterDetails(props: ThreadFooterProps) {
     citations,
     ontologyHighlights,
     choiceCard,
+    formCard,
+    systemReleaseCard,
     quickCommandProposal,
     projectAction,
     targetActionMessageId,
@@ -1942,6 +2017,8 @@ function ThreadMessageFooterView(
     citations,
     ontologyHighlights,
     choiceCard,
+    formCard,
+    systemReleaseCard,
     quickCommandProposal,
     projectAction,
     targetActionMessageId,
@@ -2234,6 +2311,45 @@ function ThreadMessageFooterView(
 
       {choiceCard ? (
         <BotChoiceCardView card={choiceCard} onSubmit={(reply) => props.onSendPrompt(reply)} />
+      ) : null}
+
+      {formCard ? (
+        <BotFormCardView
+          card={formCard}
+          onSubmitChat={async (reply, submittedValues) => {
+            try {
+              await api.submitThreadForm(rawThreadId, {
+                messageId: targetActionMessageId,
+                formId: formCard.id,
+                values: submittedValues,
+                card: formCard,
+              });
+              bumpBotvisEventVersion();
+              await refresh();
+            } catch {
+              // Still deliver reply to chat even if context persistence fails transiently.
+            }
+            props.onSendPrompt(reply);
+          }}
+          onSubmitMcpTool={async ({ card, values }) => {
+            const res = await api.submitThreadForm(rawThreadId, {
+              messageId: targetActionMessageId,
+              formId: card.id,
+              values,
+              card,
+            });
+            bumpBotvisEventVersion();
+            await refresh();
+            return {
+              summary: res.summary,
+              notifyChatText: `已通过表单「${card.title}」调用 ${res.summary ?? "MCP Tool"}：\n\`\`\`json\n${JSON.stringify(res.mcpResult ?? values, null, 2)}\n\`\`\``,
+            };
+          }}
+        />
+      ) : null}
+
+      {systemReleaseCard ? (
+        <BotSystemReleaseCardView card={systemReleaseCard} onChanged={() => void refresh()} />
       ) : null}
 
       {quickCommandProposal ? (

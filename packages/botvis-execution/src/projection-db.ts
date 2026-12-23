@@ -18,7 +18,7 @@ export interface BotvisDatabaseOptions {
   backupsDir?: string | undefined;
 }
 
-export const PROJECTION_SCHEMA_VERSION = 9;
+export const PROJECTION_SCHEMA_VERSION = 10;
 
 const RECALL_MODE_COLUMN =
   "TEXT NOT NULL DEFAULT 'auto' CHECK (recall_mode IN ('auto', 'always', 'on_demand'))";
@@ -623,6 +623,107 @@ CREATE INDEX IF NOT EXISTS idx_bot_assets_bot_created ON bot_assets(bot_id, crea
 CREATE INDEX IF NOT EXISTS idx_bot_assets_conv_created ON bot_assets(conversation_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_bot_assets_kind_status ON bot_assets(kind, status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_bot_assets_parent ON bot_assets(parent_asset_id);
+
+CREATE TABLE IF NOT EXISTS managed_systems (
+  id TEXT PRIMARY KEY,
+  bot_id TEXT NOT NULL,
+  slug TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  description TEXT,
+  stack TEXT NOT NULL DEFAULT 'botvis-golden-v1',
+  root_dir TEXT NOT NULL,
+  schema_name TEXT NOT NULL,
+  database_secret_key TEXT,
+  mcp_token_secret_key TEXT,
+  build_command TEXT NOT NULL DEFAULT 'npm run build',
+  start_command TEXT NOT NULL DEFAULT 'npm start',
+  health_path TEXT NOT NULL DEFAULT '/health',
+  mcp_path TEXT NOT NULL DEFAULT '/mcp',
+  port INTEGER,
+  pid INTEGER,
+  status TEXT NOT NULL DEFAULT 'stopped',
+  reattached INTEGER NOT NULL DEFAULT 0,
+  embeddable INTEGER NOT NULL DEFAULT 1,
+  auto_start INTEGER NOT NULL DEFAULT 0,
+  lan_exposed INTEGER NOT NULL DEFAULT 0,
+  lan_passcode_hash TEXT,
+  mcp_access_policy TEXT NOT NULL DEFAULT 'workspace',
+  mcp_allowed_bot_ids TEXT NOT NULL DEFAULT '[]',
+  discovered_tools_json TEXT NOT NULL DEFAULT '[]',
+  proxy_base_path TEXT NOT NULL,
+  last_error TEXT,
+  last_health_at TEXT,
+  started_at TEXT,
+  distribution_mode TEXT NOT NULL DEFAULT 'forkable_source',
+  upstream_version TEXT,
+  detached_from_upstream INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_managed_systems_bot ON managed_systems(bot_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS managed_system_upgrade_sessions (
+  id TEXT PRIMARY KEY,
+  system_id TEXT NOT NULL,
+  slug TEXT NOT NULL,
+  distribution_mode TEXT NOT NULL DEFAULT 'forkable_source',
+  from_version TEXT,
+  target_version TEXT NOT NULL,
+  status TEXT NOT NULL,
+  pre_upgrade_backup_id TEXT,
+  ddl_audit_json TEXT NOT NULL DEFAULT '{}',
+  conflicts_json TEXT NOT NULL DEFAULT '[]',
+  gates_json TEXT NOT NULL DEFAULT '[]',
+  decision_options_json TEXT NOT NULL DEFAULT '[]',
+  shadow_staging_dir TEXT,
+  release_id TEXT,
+  error TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_managed_system_upgrade_sessions_sys
+  ON managed_system_upgrade_sessions(system_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS business_db_schemas (
+  slug TEXT PRIMARY KEY,
+  schema_name TEXT NOT NULL UNIQUE,
+  role_name TEXT NOT NULL UNIQUE,
+  app_id TEXT,
+  bot_id TEXT,
+  driver TEXT NOT NULL DEFAULT 'local_isolated',
+  secret_key TEXT NOT NULL,
+  database_url_preview TEXT NOT NULL,
+  search_path TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS business_db_backups (
+  id TEXT PRIMARY KEY,
+  scope TEXT NOT NULL CHECK (scope IN ('schema', 'full')),
+  schema_name TEXT,
+  slug TEXT,
+  driver TEXT NOT NULL DEFAULT 'local_isolated',
+  file_path TEXT NOT NULL,
+  file_name TEXT NOT NULL,
+  byte_size INTEGER NOT NULL DEFAULT 0,
+  compressed INTEGER NOT NULL DEFAULT 1,
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_business_db_backups_slug_created ON business_db_backups(slug, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS run_stream_events (
+  run_id TEXT NOT NULL,
+  event_seq INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  status TEXT,
+  message TEXT,
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  occurred_at TEXT NOT NULL,
+  PRIMARY KEY (run_id, event_seq)
+);
+CREATE INDEX IF NOT EXISTS idx_run_stream_events_run_seq ON run_stream_events(run_id, event_seq ASC);
 `;
 
 export function parseJson<T>(raw: unknown, fallback: T): T {
@@ -874,6 +975,15 @@ export class BotvisDatabase {
     }
     this.ensureColumn("bot_memory_proposals", "source_ref", "TEXT");
     this.ensureColumn("bot_memory_proposals", "linked_entity_ids", "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn("bots", "tap_first_interactive", "INTEGER NOT NULL DEFAULT 1");
+    this.ensureColumn("bots", "ui_surface_json", "TEXT");
+    this.ensureColumn(
+      "managed_systems",
+      "distribution_mode",
+      "TEXT NOT NULL DEFAULT 'forkable_source'",
+    );
+    this.ensureColumn("managed_systems", "upstream_version", "TEXT");
+    this.ensureColumn("managed_systems", "detached_from_upstream", "INTEGER NOT NULL DEFAULT 0");
     if (priorVersion < 7) this.transaction(() => this.memoryHistory.migrate());
     const nowIso = new Date().toISOString();
     if (priorVersion > 0 && priorVersion < 8) {

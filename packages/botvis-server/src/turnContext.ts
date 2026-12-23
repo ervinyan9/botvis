@@ -37,6 +37,11 @@ import {
   buildProtectedBlueprintPromptGuardrail,
   resolveRuntimeBotBlueprint,
 } from "./botPackProtection.ts";
+import { buildTapFirstGuidance } from "./botFormCard.ts";
+import {
+  buildGoldenStackAndSystemsGuidance,
+  isVagueSystemBuildIntent,
+} from "./goldenAppScaffold.ts";
 import { captureUserMemory, inheritedSchedulePolicy } from "./memoryCapture.ts";
 import { extractInlineMentionTokens, extractProjectHintsFromText } from "./projectMentions.ts";
 import { BotvisControlPlaneService, type BotvisControlPlane } from "./runtime.ts";
@@ -930,6 +935,10 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
       fleetGuidance,
       buildBotMemoryGuidance(),
     ];
+    const tapFirstGuidance = buildTapFirstGuidance(target.bot);
+    if (tapFirstGuidance) {
+      stableSections.push(tapFirstGuidance);
+    }
     const runtimeBlueprint = resolveRuntimeBotBlueprint(cp, target.bot);
     const instructions = runtimeBlueprint.instructions.trim();
     if (instructions) {
@@ -987,6 +996,28 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
     const assetHubGuidance = buildLocalAssetHubGuidance(cp);
     if (assetHubGuidance) {
       stableSections.push(assetHubGuidance);
+    }
+    const accessibleSystems = cp.managedSystems
+      .listSystems()
+      .filter((sys) => cp.managedSystems.canBotAccessSystem(sys, target.bot?.id ?? null))
+      .map((sys) => ({
+        slug: sys.slug,
+        name: sys.name,
+        status: sys.status,
+        ownerBotId: sys.botId,
+        toolCount: sys.discoveredTools.length,
+      }));
+    const systemsGuidance = buildGoldenStackAndSystemsGuidance({
+      botId: target.bot?.id ?? null,
+      accessibleSystems,
+    });
+    if (systemsGuidance) {
+      stableSections.push(systemsGuidance);
+    }
+    if (input.createdBy === "user" && isVagueSystemBuildIntent(input.text)) {
+      dynamicSections.push(
+        "[建系统引导] 请先用 botvis_ask_form 或 botvis-choice 给出 2 选 1：Botvis 托管业务系统（推荐，botvis_app_create）vs 一次性脚本。",
+      );
     }
 
     if (rendered.stableText) stableSections.push(rendered.stableText);

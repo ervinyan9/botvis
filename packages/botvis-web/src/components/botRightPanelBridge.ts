@@ -70,6 +70,8 @@ export interface BotRightPanelBridgeState {
     task: SessionBackgroundTaskItem,
   ) => void | Promise<void>;
   readonly onOpenSessionBackgroundLogs: (task: SessionBackgroundTaskItem) => void;
+  readonly onSendPrompt?: ((text: string) => void) | undefined;
+  readonly onInsertPrompt?: ((text: string) => void) | undefined;
 }
 
 interface BridgeEntry {

@@ -129,6 +129,10 @@ import {
   executeTaskHandoff,
 } from "./runtime-routing.ts";
 import { LocalAssetHubManager } from "./assetHubServer.ts";
+import { BusinessDatabaseService } from "./businessDatabase.ts";
+import { ManagedSystemService } from "./managedSystems.ts";
+import { checkManagedSystemCommandGuard } from "./managedSystemGuard.ts";
+import { UiBundleManager } from "./uiBundleManager.ts";
 import { BOT_TEMPLATES, DEFAULT_BOT_ID, seedControlPlaneDefaults } from "./seed.ts";
 import { checkTemplateDependencies, installTemplateDependency } from "./templateDependencies.ts";
 
@@ -165,6 +169,8 @@ export interface BotvisControlPlaneOptions {
   readonly gatewayWebUrl?: string | undefined;
   readonly gatewayUrl?: string | undefined;
   readonly gatewayFetch?: typeof fetch | undefined;
+  readonly managedSystemsPortPoolMin?: number | undefined;
+  readonly managedSystemsPortPoolMax?: number | undefined;
 }
 
 export class BotvisControlPlane {
@@ -180,6 +186,9 @@ export class BotvisControlPlane {
   readonly vault: SecretVaultService;
   readonly gateway: BotvisGatewayService;
   readonly feedback: BotvisFeedbackService;
+  readonly uiBundles: UiBundleManager;
+  readonly businessDb: BusinessDatabaseService;
+  readonly managedSystems: ManagedSystemService;
   readonly contextAssembler: BotContextAssembler;
   readonly artifacts: ArtifactStore;
   readonly healthMonitor: ProjectHealthMonitor;
@@ -258,6 +267,38 @@ export class BotvisControlPlane {
       now: options.now,
     });
     this.feedback = new BotvisFeedbackService(this);
+    this.uiBundles = new UiBundleManager({
+      bundlesDir: this.dataDirLayout.uiBundlesDir,
+      now: options.now,
+      registerWithCoreHttp: !process.env.VITEST,
+      onChanged: (state) => {
+        this.publishDomainEvent("system", "ui-bundles", "ui.bundle_updated", {
+          activeVersion: state.activeVersion,
+          updatedAt: state.updatedAt,
+        });
+      },
+    });
+    this.businessDb = new BusinessDatabaseService({
+      store: this.store,
+      vault: this.vault,
+      dataDir: this.dataDirLayout.dataDir,
+      backupsDir: this.dataDirLayout.businessDbBackupsDir,
+      autoBackupEnabled: !process.env.VITEST,
+      now: options.now,
+    });
+    this.managedSystems = new ManagedSystemService({
+      store: this.store,
+      vault: this.vault,
+      businessDb: this.businessDb,
+      dataDir: this.dataDirLayout.dataDir,
+      stateDir: this.dataDirLayout.managedSystemsStateDir,
+      portPoolMin: options.managedSystemsPortPoolMin,
+      portPoolMax: options.managedSystemsPortPoolMax,
+      now: options.now,
+      onEvent: (eventType, systemId, payload) => {
+        this.publishDomainEvent("managed_system", systemId, eventType, payload);
+      },
+    });
     this.contextAssembler = new BotContextAssembler(this.store.governance, this.store.ontology);
     this.artifacts = new ArtifactStore({ baseDir: artifactsDir, db: this.store.database });
     this.healthMonitor = new ProjectHealthMonitor([new GitHealthAdapter()]);
@@ -332,6 +373,25 @@ export class BotvisControlPlane {
     payload: Record<string, unknown>,
   ): DomainEvent {
     const event = this.store.events.append(aggregateType, aggregateId, type, payload);
+    const runId =
+      aggregateType === "run"
+        ? aggregateId
+        : typeof payload.runId === "string" && payload.runId.trim()
+          ? payload.runId.trim()
+          : null;
+    if (runId) {
+      try {
+        this.store.osPlatform.appendRunStreamEvent({
+          runId,
+          kind: type,
+          status: typeof payload.status === "string" ? payload.status : undefined,
+          message: typeof payload.message === "string" ? payload.message : undefined,
+          payload,
+        });
+      } catch {
+        // Best-effort run stream mirror.
+      }
+    }
     this.broadcastEvent(event);
     return event;
   }
@@ -688,6 +748,7 @@ export class BotvisControlPlane {
         instructions,
         chatIntro: source.chatIntro ?? null,
         starterPrompts: source.starterPrompts,
+        uiSurface: source.uiSurface ?? null,
         projectScope: source.projectScope,
         defaultProvider: source.defaultProvider,
         defaultModel: source.defaultModel,
@@ -760,6 +821,7 @@ export class BotvisControlPlane {
     guardrails?: BotProfile["guardrails"] | undefined;
     chatIntro?: string | null | undefined;
     starterPrompts?: BotProfile["starterPrompts"] | undefined;
+    uiSurface?: BotProfile["uiSurface"] | undefined;
     customRoleLabel?: string | null | undefined;
     role?: BotProfile["role"] | undefined;
     projectScope?: BotProjectScope | undefined;
@@ -812,6 +874,7 @@ export class BotvisControlPlane {
       ...(input.guardrails !== undefined ? { guardrails: input.guardrails } : {}),
       chatIntro: input.chatIntro?.trim() ? input.chatIntro.trim() : null,
       starterPrompts: input.starterPrompts ?? [],
+      uiSurface: input.uiSurface ?? null,
       customRoleLabel: input.customRoleLabel ?? null,
       role: input.role,
       projectScope: input.projectScope ?? { mode: "all" },
@@ -2079,6 +2142,16 @@ export class BotvisControlPlane {
       throw new ValidationError((err as Error).message);
     }
 
+    const guard = checkManagedSystemCommandGuard({
+      command: command.command,
+      cwd,
+      appsBaseDir: this.managedSystems.appsBaseDir,
+      systemRootDirs: this.managedSystems.listSystems().map((s) => s.rootDir),
+    });
+    if (!guard.allowed) {
+      throw new ValidationError(guard.message ?? "Blocked by Managed System guardrail");
+    }
+
     const run = this.quickCommandRunner.startRun({
       command,
       cwd,
@@ -2258,6 +2331,16 @@ export class BotvisControlPlane {
       }
     }
 
+    const bgGuard = checkManagedSystemCommandGuard({
+      command,
+      cwd,
+      appsBaseDir: this.managedSystems.appsBaseDir,
+      systemRootDirs: this.managedSystems.listSystems().map((s) => s.rootDir),
+    });
+    if (!bgGuard.allowed) {
+      throw new ValidationError(bgGuard.message ?? "Blocked by Managed System guardrail");
+    }
+
     const run = this.quickCommandRunner.startBackgroundRun({
       label: input.label?.trim() || command,
       scope: input.scope,
@@ -2323,6 +2406,9 @@ export class BotvisControlPlane {
   }
 
   close(): void {
+    this.managedSystems.dispose();
+    this.businessDb.stopAutoBackupScheduler();
+    this.uiBundles.dispose();
     this.assetHub.close();
     this.gateway.dispose();
     this.quickCommandRunner.close();
@@ -2393,6 +2479,8 @@ function resolveBotvisControlPlaneDataDir(serverConfig?: {
   return serverConfig?.stateDir;
 }
 
+const IS_VITEST_RUNTIME = Boolean(process.env.VITEST);
+
 export class BotvisControlPlaneService extends Context.Service<
   BotvisControlPlaneService,
   BotvisControlPlane
@@ -2412,6 +2500,14 @@ export const BotvisControlPlaneLive = Layer.effect(
       });
       yield* Effect.forkDetach(reconcileStaleBotvisChatMessages(cp).pipe(Effect.ignore));
       yield* Effect.forkDetach(watchBotvisRestartContinuations(cp).pipe(Effect.ignore));
+      yield* Effect.forkDetach(
+        Effect.tryPromise({
+          try: () =>
+            cp.managedSystems.reattachSurvivingProcesses({ startAutoStart: !IS_VITEST_RUNTIME }),
+          catch: () => undefined,
+        }).pipe(Effect.ignore),
+      );
+      cp.businessDb.startAutoBackupScheduler();
       yield* Effect.forkScoped(startBotvisScheduleRunner(cp).pipe(Effect.ignore));
       return cp;
     }),

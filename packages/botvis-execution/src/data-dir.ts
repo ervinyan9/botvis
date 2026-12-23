@@ -24,6 +24,9 @@ export interface ExternalDataDirLayout {
   readonly backupsDir: string;
   readonly packsDir: string;
   readonly runtimesDir: string;
+  readonly uiBundlesDir: string;
+  readonly businessDbBackupsDir: string;
+  readonly managedSystemsStateDir: string;
 }
 
 export interface ResolveExternalDataDirOptions {
@@ -103,6 +106,9 @@ export function resolveExternalDataDir(
     backupsDir: NodePath.join(dataDir, "backups"),
     packsDir: NodePath.join(dataDir, "packs"),
     runtimesDir: NodePath.join(dataDir, "runtimes"),
+    uiBundlesDir: NodePath.join(dataDir, "ui-bundles"),
+    businessDbBackupsDir: NodePath.join(dataDir, "backups", "business-db"),
+    managedSystemsStateDir: NodePath.join(stateDir, "managed-systems"),
   };
 }
 
@@ -118,6 +124,9 @@ export function ensureExternalDataDirLayout(layout: ExternalDataDirLayout): Exte
     layout.backupsDir,
     layout.packsDir,
     layout.runtimesDir,
+    layout.uiBundlesDir,
+    layout.businessDbBackupsDir,
+    layout.managedSystemsStateDir,
   ];
   for (const dir of standardDirs) {
     NodeFS.mkdirSync(dir, { recursive: true });

@@ -61,6 +61,7 @@ import {
   MCP_HTTP_PATH,
 } from "./httpCors.ts";
 import { requestUrl } from "./requestUrl.ts";
+import { resolveDynamicStaticUiBundle } from "./uiBundleRegistry.ts";
 
 const OTLP_TRACES_PROXY_PATH = "/api/observability/v1/traces";
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "::1", "localhost"]);
@@ -682,10 +683,9 @@ const decodeBuildManifest = Schema.decodeUnknownEffect(
   ),
 );
 
-const loadImmutableBuildAssets = Effect.gen(function* () {
-  const config = yield* ServerConfig.ServerConfig;
-  const staticDir =
-    config.staticDir ?? (config.devUrl ? yield* ServerConfig.resolveStaticDir() : undefined);
+const readImmutableBuildAssetsForDir = Effect.fn("readImmutableBuildAssetsForDir")(function* (
+  staticDir: string | undefined,
+) {
   if (!staticDir) return new Set<string>();
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -703,6 +703,16 @@ const loadImmutableBuildAssets = Effect.gen(function* () {
     ),
     Effect.orElseSucceed(() => new Set<string>()),
   );
+});
+
+const loadImmutableBuildAssets = Effect.gen(function* () {
+  const config = yield* ServerConfig.ServerConfig;
+  const dynamicBundle = resolveDynamicStaticUiBundle();
+  const staticDir =
+    dynamicBundle.staticDir ??
+    config.staticDir ??
+    (config.devUrl ? yield* ServerConfig.resolveStaticDir() : undefined);
+  return yield* readImmutableBuildAssetsForDir(staticDir);
 });
 
 const openStaticFile = Effect.fn("openStaticFile")(function* (filePath: string) {
@@ -739,8 +749,14 @@ const SPA_FRAME_HEADERS = {
   "X-Frame-Options": "DENY",
 };
 
+interface CachedBundleAssets {
+  staticDir: string | null;
+  generation: number;
+  assets: ReadonlySet<string>;
+}
+
 const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
-  function* (immutableBuildAssets: ReadonlySet<string>) {
+  function* (initialImmutableBuildAssets: ReadonlySet<string>, cache?: CachedBundleAssets) {
     const request = yield* HttpServerRequest.HttpServerRequest;
     const url = requestUrl(request);
 
@@ -759,8 +775,11 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
       });
     }
 
+    const dynamicBundle = resolveDynamicStaticUiBundle();
     const staticDir =
-      config.staticDir ?? (config.devUrl ? yield* ServerConfig.resolveStaticDir() : undefined);
+      dynamicBundle.staticDir ??
+      config.staticDir ??
+      (config.devUrl ? yield* ServerConfig.resolveStaticDir() : undefined);
     if (!staticDir && config.devUrl) {
       // `vp run dev --share --built` prints the pairing URL before its first
       // web build lands in apps/web/dist. Reload until it does.
@@ -773,6 +792,18 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
       return HttpServerResponse.text("No static directory configured and no dev URL set.", {
         status: 503,
       });
+    }
+
+    let immutableBuildAssets = initialImmutableBuildAssets;
+    if (cache) {
+      if (cache.staticDir !== staticDir || cache.generation !== dynamicBundle.generation) {
+        immutableBuildAssets = yield* readImmutableBuildAssetsForDir(staticDir);
+        cache.staticDir = staticDir;
+        cache.generation = dynamicBundle.generation;
+        cache.assets = immutableBuildAssets;
+      } else {
+        immutableBuildAssets = cache.assets;
+      }
     }
 
     const path = yield* Path.Path;
@@ -840,6 +871,7 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
     const headers: Record<string, string> = {
       "Cache-Control": cacheControl,
       ...(isHtml ? SPA_FRAME_HEADERS : {}),
+      ...(dynamicBundle.version ? { "X-Botvis-Ui-Bundle-Version": dynamicBundle.version } : {}),
       ...validators(fileInfo),
     };
     const etag = headers.ETag;
@@ -901,6 +933,14 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
 
 export const layerStaticAndDevRoute = Layer.unwrap(
   loadImmutableBuildAssets.pipe(
-    Effect.map((assets) => HttpRouter.add("GET", "*", handleStaticAndDevRequest(assets))),
+    Effect.map((assets) => {
+      const initialDynamic = resolveDynamicStaticUiBundle();
+      const cache: CachedBundleAssets = {
+        staticDir: initialDynamic.staticDir,
+        generation: initialDynamic.generation,
+        assets,
+      };
+      return HttpRouter.add("GET", "*", handleStaticAndDevRequest(assets, cache));
+    }),
   ),
 );

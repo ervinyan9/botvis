@@ -87,6 +87,7 @@ describe("BOTVIS_WEB_FEATURE registration shape & invariants", () => {
       { id: "botvis.quick-commands", shortcut: "Q" },
       { id: "botvis.bot-tasks", shortcut: "J" },
       { id: "botvis.bot-schedules", shortcut: "C" },
+      { id: "botvis.bot-systems", shortcut: "S" },
     ]);
 
     expect(BOTVIS_EVENTS_STREAM_PATH).toBe(`${BOTVIS_HTTP_BASE_PATH}/events/stream`);

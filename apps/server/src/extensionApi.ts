@@ -1,11 +1,6 @@
 /**
  * Build-time server extension API for UpComputer product features.
- *
- * Features define contributions with these helpers and use the core services
- * re-exported below. An entry point composes its features with
- * `composeExperimentalServerFeatures` and passes the result to `runCli` in
- * `binCli.ts`. Keep this module light: feature packages import it, so it must
- * not pull in `server.ts` or the CLI.
+ * Keep this module light: feature packages import it, so it must not pull in `server.ts` or the CLI.
  */
 export * from "./product/BotSyncBridge.ts";
 export * from "./product/FeatureMigrations.ts";
@@ -57,3 +52,9 @@ export {
 } from "@t3tools/shared/productFlags";
 export * as HostProcess from "@t3tools/shared/HostProcess";
 export { BackgroundNotices } from "./background/BackgroundNotices.ts";
+export {
+  registerStaticUiBundleProvider,
+  resolveDynamicStaticUiBundle,
+  bumpStaticUiBundleGeneration,
+  type ActiveStaticUiBundle,
+} from "./uiBundleRegistry.ts";

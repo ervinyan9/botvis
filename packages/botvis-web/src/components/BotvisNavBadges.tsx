@@ -64,6 +64,7 @@ import { QuickCommandLogDrawer } from "./QuickCommandLogDrawer.tsx";
 import { ScheduleDetailDrawer } from "./ScheduleDetailDrawer.tsx";
 import { TaskStatusBadge } from "./StatusBadges.tsx";
 import { TaskDetailDrawer } from "./TaskDetailDrawer.tsx";
+import { UiBundleUpdateBanner } from "./UiBundleUpdateBanner.tsx";
 import {
   resolveTaskNavigationTarget,
   resolveTaskTargetDisplay,
@@ -131,6 +132,7 @@ export function BotvisCoordinator() {
       <BotAllSessionsDialogHost />
       <WelcomeOnboardingModal />
       <CreditTopupModal />
+      <UiBundleUpdateBanner />
     </>
   );
 }

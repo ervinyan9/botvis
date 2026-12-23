@@ -71,5 +71,11 @@ export const BOTVIS_WEB_FEATURE_META = {
       description: "Scheduled tasks linked to this Bot and their recent execution history.",
       shortcut: "C" as const,
     },
+    {
+      id: "botvis.bot-systems",
+      label: "Systems",
+      description: "Managed business systems, built-in MCP tools, and embedded management UIs.",
+      shortcut: "S" as const,
+    },
   ],
 } as const;
