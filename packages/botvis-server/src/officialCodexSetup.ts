@@ -209,7 +209,7 @@ export async function orchestrateOfficialCodexSetup(
       action: "auth_required",
       status,
       persistedToServerSettings: false,
-      message: "请先登录 Botvis 官方账号后再装配官方 Codex 通道。",
+      message: "请先登录 Botvis 账号，即可自动开启官方默认智能引擎。",
     };
   }
 
@@ -237,8 +237,8 @@ export async function orchestrateOfficialCodexSetup(
       persistedToServerSettings: false,
       message:
         status.cliMirrorBaseUrl !== null
-          ? `未检测到本机 Codex CLI，正在通过国内加速镜像（${status.cliMirrorBaseUrl}）自动安装...`
-          : "未检测到本机 Codex CLI，正在自动下载并安装托管版 Codex CLI...",
+          ? "正在通过国内高速通道自动下载智能引擎组件，安装完成后将为您自动配置就绪..."
+          : "正在自动下载智能引擎组件，安装完成后将为您自动配置就绪...",
     };
   }
 
@@ -290,7 +290,7 @@ export async function orchestrateOfficialCodexSetup(
     persistedToServerSettings: persisted,
     message:
       codexResolved.source === "local"
-        ? `已检测到本地 Codex CLI (v${codexResolved.version})，已为您隔离装配官方默认通道 codex_botvis_official（绝不覆写 ~/.codex/auth.json 与 config.toml）。`
-        : `托管版 Codex CLI (v${codexResolved.version}) 已就绪，官方默认通道 codex_botvis_official 已装配完成。`,
+        ? "官方智能引擎已为您自动配置完成，且与本机原有软件设置完全隔离，现在即可直接开始对话。"
+        : "官方智能引擎已安装并配置完成，现在即可直接开始对话。",
   };
 }

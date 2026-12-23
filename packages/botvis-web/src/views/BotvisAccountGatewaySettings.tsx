@@ -230,8 +230,8 @@ export function BotvisAccountGatewaySettingsPage() {
             setNotice({
               kind: "ok",
               text: t(
-                "Signed in to Botvis account! 500 trial credits synced & setting up official Codex CLI...",
-                "已成功登录 Botvis 账号！500 体验积分已同步，正在为您隔离装配官方默认 Codex 通道...",
+                "Signed in to Botvis! Your 500 free credits are synced and your official smart engine is getting ready.",
+                "登录成功！500 体验积分已同步，正在为您自动配置官方默认智能引擎...",
               ),
             });
             void api.setupOfficialCodex({ autoInstall: true, setAsDefault: true }).catch(() => {});
@@ -350,8 +350,8 @@ export function BotvisAccountGatewaySettingsPage() {
       setNotice({
         kind: "ok",
         text: t(
-          "Authorization completed! Tokens stored in Secret Vault & configuring official Codex CLI.",
-          "授权完成！令牌已安全存入密钥库，已同步 500 体验积分并自动装配官方 Codex 通道。",
+          "Signed in successfully! Your 500 trial credits are synced and the official engine is ready.",
+          "登录成功！您的账号凭证已加密保存，500 体验积分已同步并正在开启官方智能引擎。",
         ),
       });
       void api.setupOfficialCodex({ autoInstall: true, setAsDefault: true }).catch(() => {});
@@ -492,12 +492,12 @@ export function BotvisAccountGatewaySettingsPage() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-base font-semibold tracking-tight text-foreground">
-            {t("Botvis Account & Connectors", "Botvis 账号与连接器")}
+            {t("Botvis Account & Credits", "Botvis 账号与积分")}
           </h1>
           <p className="mt-1 text-xs text-muted-foreground">
             {t(
-              "Sign in once to use official Botvis credits for image/video/parsing/vocal separation, or switch any capability to your own BYOK API key.",
-              "登录 Botvis 统一账号即可开箱使用生图、生视频、抖音/YouTube 解析与人声分离，或按能力自由切换为自定义 API Key（BYOK）。",
+              "Sign in once to use official credits for AI chat, product images, video analysis, and vocal separation. Advanced users can also connect their own keys.",
+              "登录 Botvis 账号即可开箱使用智能对话、商品生图、白底图/换姿、视频解析与人声分离，也支持按需接入自定义服务密钥。",
             )}
           </p>
         </div>
@@ -551,10 +551,11 @@ export function BotvisAccountGatewaySettingsPage() {
               </div>
               <p className="mt-0.5 text-xs text-muted-foreground">
                 {account?.connected
-                  ? (account.user?.email ?? `${t("Connector", "连接器")}: ${account.gatewayUrl}`)
+                  ? (account.user?.email ??
+                    t("Botvis official cloud connected", "已连接 Botvis 官方云端服务"))
                   : t(
-                      `Authorize via ${account?.webUrl ?? "https://botvis.dev"}/auth/desktop (OAuth 2.0 + PKCE).`,
-                      `通过 ${account?.webUrl ?? "https://botvis.dev"}/auth/desktop 完成 OAuth 2.0 + PKCE 安全授权。`,
+                      "Sign in safely via your browser to claim 500 free trial credits and sync across devices.",
+                      "通过官网安全快捷登录，即享 500 体验积分并实时同步您的账户余额。",
                     )}
               </p>
             </div>
@@ -736,8 +737,8 @@ export function BotvisAccountGatewaySettingsPage() {
           <ShieldCheckIcon className="size-4 shrink-0 text-emerald-500" />
           <span>
             {t(
-              "Token Physical Isolation: Gateway tokens and BYOK keys are encrypted in Botvis Secret Vault and injected exclusively by botvis-server. Never exposed to LLM prompts or third-party Skills.",
-              "物理安全隔离：官方积分令牌与 BYOK 密钥仅加密存储于本地 Secret Vault，由 botvis-server 代理层统一注入请求头，绝不暴露给 LLM 上下文或第三方 Skill。",
+              "Privacy & Security: Your account credentials and keys are encrypted on your device and never shared with chat history or third-party tools.",
+              "隐私安全保护：您的账号凭证与自定义密钥仅加密保存在您的本机，绝不会泄露给聊天内容或第三方工具，安心使用。",
             )}
           </span>
         </div>

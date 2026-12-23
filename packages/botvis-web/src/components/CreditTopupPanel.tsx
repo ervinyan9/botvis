@@ -162,16 +162,16 @@ export function CreditTopupPanel({
           <div className="flex items-center gap-2">
             <CoinsIcon className="size-4 text-amber-500" />
             <h3 className="text-sm font-semibold text-foreground">
-              {t("In-App Credit Store & Expiry Ledger", "客户端内积分充值与有效期明细")}
+              {t("Credits & Validity Details", "积分充值与有效期明细")}
             </h3>
             <Badge variant="outline" size="sm" className="font-mono text-[10.5px]">
-              1 CNY = {catalog?.fixedCreditsPerCny ?? 100} {t("credits", "积分")}
+              1 {t("CNY", "元")} = {catalog?.fixedCreditsPerCny ?? 100} {t("credits", "积分")}
             </Badge>
           </div>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {t(
-              "Shared real-time wallet with botvis.dev/credits. Paid credits valid 365 days, free trial valid 30 days (FEFO: earliest-expiring deducted first).",
-              "与官网 /credits 同一账号实时互通。付费积分 365 天有效，体验积分 30 天有效，消费遵循 FEFO（先到期先扣）。",
+              "Shared real-time balance across desktop and web. Purchased credits last 365 days, free trial credits last 30 days, and soonest-expiring credits are always used first.",
+              "电脑客户端与官网同一账号实时通用。充值积分 365 天有效，体验积分 30 天有效，消费时自动优先扣减快过期的积分，不浪费您的每一分。",
             )}
           </p>
         </div>
@@ -230,7 +230,7 @@ export function CreditTopupPanel({
             <div className="col-span-2 rounded-lg border border-border/60 bg-background/80 p-3 sm:col-span-1">
               <div className="flex items-center gap-1 text-[11px] text-muted-foreground">
                 <ClockIcon className="size-3" />
-                <span>{t("Next Expiring (FEFO)", "最近即将到期")}</span>
+                <span>{t("Next Expiring", "最近即将到期")}</span>
               </div>
               <div className="mt-1 text-xs font-semibold text-foreground">
                 {nextExpiring ? (
@@ -268,8 +268,8 @@ export function CreditTopupPanel({
               )}
               <span>
                 {t(
-                  `Next expiring lot: ${nextExpiring.credits.toLocaleString()} credits expire on ${formatExpiryDate(nextExpiring.expiresAt)}. Botvis automatically deducts earliest-expiring credits first (FEFO).`,
-                  `到期提醒：${nextExpiring.credits.toLocaleString()} 积分将于 ${formatExpiryDate(nextExpiring.expiresAt)} 到期（剩余 ${nextExpiringDays ?? 0} 天），系统将按 FEFO 规则优先扣减最先到期的批次。`,
+                  `Expiry reminder: ${nextExpiring.credits.toLocaleString()} credits expire on ${formatExpiryDate(nextExpiring.expiresAt)}. Earliest-expiring credits are always used first automatically.`,
+                  `到期提醒：${nextExpiring.credits.toLocaleString()} 积分将于 ${formatExpiryDate(nextExpiring.expiresAt)} 到期（剩余 ${nextExpiringDays ?? 0} 天），消费时系统会自动优先扣减快过期的积分，放心使用不浪费。`,
                 )}
               </span>
             </div>
@@ -280,10 +280,13 @@ export function CreditTopupPanel({
             <div className="space-y-1.5 pt-1">
               <div className="flex items-center justify-between text-[11px] font-medium text-muted-foreground">
                 <span>
-                  {t("Active Credit Lots (FEFO Order)", "有效积分批次明细（按先到期先扣排序）")}
+                  {t(
+                    "Active Credit Batches (Earliest-Expiring Used First)",
+                    "有效积分批次明细（快过期的优先使用）",
+                  )}
                 </span>
                 <span>
-                  {t(`${sortedLots.length} active lots`, `共 ${sortedLots.length} 个有效批次`)}
+                  {t(`${sortedLots.length} active batches`, `共 ${sortedLots.length} 个有效批次`)}
                 </span>
               </div>
               <div className="divide-y divide-border/60 rounded-lg border border-border/60 bg-background/70">

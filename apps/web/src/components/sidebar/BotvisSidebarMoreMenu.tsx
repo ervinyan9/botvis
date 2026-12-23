@@ -152,7 +152,7 @@ export function BotvisSidebarMoreMenu({
           <p className="mt-0.5 truncate text-2xs text-muted-foreground">
             {account?.connected
               ? (account.user?.email ?? gt("Credits & connectors ready"))
-              : gt("Free 500 credits (¥5) · Zero-config Codex")}
+              : gt("Free 500 credits (¥5) · Ready out of the box")}
           </p>
         </div>
         {account?.connected ? (

@@ -148,7 +148,7 @@ describe("Official Codex CLI Auto-Detection, Mirror Install & Isolated Registrat
     expect(persistOfficialInstance).not.toHaveBeenCalled();
     expect(phase1.status.installPhase).toBe("downloading");
     expect(phase1.status.cliMirrorBaseUrl).toBe("https://downloads.botvis.dev/cli");
-    expect(phase1.message).toContain("https://downloads.botvis.dev/cli");
+    expect(phase1.message).toContain("国内高速通道");
 
     // Phase 2: Managed Codex installed -> auto-assembles codex_botvis_official
     const phase2 = await orchestrateOfficialCodexSetup({

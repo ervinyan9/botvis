@@ -111,35 +111,32 @@ export function OfficialCodexStatusCard({ account }: OfficialCodexStatusCardProp
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-sm font-semibold text-foreground">
-                {t("Official Default Codex CLI (Isolated)", "Codex CLI 自动装配与官方默认通道")}
+                {t("Official Built-in Smart Engine", "官方默认智能引擎")}
               </h2>
               {status?.officialInstanceConfigured ? (
                 <Badge variant="success" size="sm">
                   <CheckCircle2Icon className="mr-1 size-3" />
                   {status.officialInstanceIsDefault
-                    ? t("Configured · Default", "已装配 · 默认推荐")
-                    : t("Configured", "已装配")}
+                    ? t("Ready · Default", "已就绪 · 默认使用")
+                    : t("Ready", "已就绪")}
                 </Badge>
               ) : installing ? (
                 <Badge variant="secondary" size="sm">
                   <DownloadCloudIcon className="mr-1 size-3" />
-                  {t("Installing...", "镜像安装中")}
+                  {t("Installing...", "高速下载中")}
                 </Badge>
               ) : (
                 <Badge variant="outline" size="sm">
                   {status?.codexCliInstalled
-                    ? t(
-                        `CLI v${status.codexCliVersion ?? ""} detected`,
-                        `检测到本地 CLI v${status.codexCliVersion ?? ""}`,
-                      )
-                    : t("CLI Not Installed", "未安装 CLI")}
+                    ? t("Engine Ready", "运行组件已就绪")
+                    : t("Not Installed Yet", "待自动安装")}
                 </Badge>
               )}
             </div>
             <p className="mt-0.5 text-xs text-muted-foreground">
               {t(
-                "Registers isolated instance codex_botvis_official pointing to https://gateway.botvis.dev/v1/llm. Tokens are injected securely without modifying ~/.codex/auth.json or config.toml.",
-                "自动注册隔离实例 codex_botvis_official 指向 https://gateway.botvis.dev/v1/llm，令牌由本地密钥库安全注入，绝不覆写您原有的 ~/.codex/auth.json 或 config.toml。",
+                "Automatically prepares the built-in official chat engine after sign-in, with zero manual setup and full isolation from your existing settings.",
+                "登录后自动为您备好官方默认对话引擎，无需手动填密钥或折腾环境，且与您电脑上原有的软件设置完全隔离、互不干扰。",
               )}
             </p>
           </div>
@@ -159,10 +156,10 @@ export function OfficialCodexStatusCard({ account }: OfficialCodexStatusCardProp
           )}
           <span>
             {status?.officialInstanceConfigured
-              ? t("Re-sync Official Codex", "重新同步官方通道")
+              ? t("Re-sync Engine", "重新同步官方通道")
               : status?.codexCliInstalled
-                ? t("Configure Official Codex", "一键隔离装配")
-                : t("Install & Configure Codex", "镜像自动安装并装配")}
+                ? t("Enable Official Channel", "一键自动配置")
+                : t("Auto-Install & Enable", "一键安装并开启")}
           </span>
         </Button>
       </div>
@@ -184,12 +181,12 @@ export function OfficialCodexStatusCard({ account }: OfficialCodexStatusCardProp
           <div className="flex items-center justify-between text-[11px] text-muted-foreground">
             <span>
               {status.installPhase === "extracting"
-                ? t("Extracting Codex CLI...", "正在解压 Codex CLI...")
+                ? t("Installing components...", "正在安装运行组件...")
                 : status.installPhase === "verifying"
-                  ? t("Verifying Codex CLI...", "正在校验 Codex CLI...")
+                  ? t("Verifying environment...", "正在完成最后检查...")
                   : t(
-                      `Downloading from ${status.cliMirrorBaseUrl ?? "upstream"}...`,
-                      `正通过国内加速镜像（${status.cliMirrorBaseUrl ?? "官方源"}）下载...`,
+                      "Downloading via fast acceleration channel...",
+                      "正在通过国内高速通道自动下载...",
                     )}
             </span>
             <span className="font-mono tabular-nums">
@@ -208,22 +205,25 @@ export function OfficialCodexStatusCard({ account }: OfficialCodexStatusCardProp
 
       <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 border-t border-border/60 pt-2.5 text-[11px] text-muted-foreground">
         <span>
-          {t("CLI Status:", "CLI 检测：")}
+          {t("Engine Status:", "运行组件：")}
           <strong className="ml-1 font-medium text-foreground">
             {status?.codexCliInstalled
-              ? `${status.codexCliSource === "managed" ? t("Managed", "托管版") : t("Local", "本机")} v${status.codexCliVersion ?? "unknown"}`
-              : t("Not detected (auto-install available)", "未安装（支持一键镜像自动安装）")}
+              ? t(
+                  `Installed (v${status.codexCliVersion ?? "latest"})`,
+                  `已就绪（v${status.codexCliVersion ?? "最新"}）`,
+                )
+              : t("Not installed yet (one-click auto-install)", "待安装（支持一键自动下载）")}
           </strong>
         </span>
         <span>
-          {t("Endpoint:", "官方端点：")}
-          <code className="ml-1 rounded bg-muted px-1 py-0.5 font-mono text-[10.5px]">
-            {status?.officialGatewayUrl ?? "https://gateway.botvis.dev/v1/llm"}
-          </code>
+          {t("Channel:", "服务通道：")}
+          <strong className="ml-1 font-medium text-foreground">
+            {t("Botvis Official Cloud", "Botvis 官方默认通道")}
+          </strong>
         </span>
         <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
           <ShieldCheckIcon className="size-3.5" />
-          {t("~/.codex/auth.json & config.toml protected", "本地 ~/.codex 隔离保护")}
+          {t("Existing local settings protected", "本机原有配置独立保护")}
         </span>
       </div>
     </section>

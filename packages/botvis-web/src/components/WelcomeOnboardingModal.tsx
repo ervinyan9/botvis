@@ -6,9 +6,7 @@ import {
   CoinsIcon,
   DownloadCloudIcon,
   GiftIcon,
-  GlobeIcon,
   Loader2Icon,
-  MessageSquareIcon,
   RefreshCwIcon,
   ShieldCheckIcon,
   SmartphoneIcon,
@@ -45,6 +43,38 @@ import {
   writeLocalOnboardingSkipped,
   type ZeroSdkLoginMethodId,
 } from "./WelcomeOnboardingModal.logic.ts";
+
+function WeChatGlyph({ className = "size-4" }: { readonly className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+      <path d="M9.5 4C5.36 4 2 6.82 2 10.3c0 1.97 1.07 3.73 2.75 4.88l-.69 2.34 2.48-1.29c.93.26 1.93.4 2.96.4.27 0 .54-.01.8-.04a5.5 5.5 0 0 1-.3-1.79c0-3.32 3.13-6 7-6 .33 0 .66.02.98.06C17.27 6.08 13.73 4 9.5 4Zm-2.65 4.7a1.05 1.05 0 1 1 0 2.1 1.05 1.05 0 0 1 0-2.1Zm5.2 0a1.05 1.05 0 1 1 0 2.1 1.05 1.05 0 0 1 0-2.1Z" />
+      <path d="M16.5 9.8c-3.31 0-6 2.24-6 5s2.69 5 6 5c.85 0 1.66-.15 2.4-.41l2.03 1.05-.56-1.91C21.67 17.6 22.5 16.29 22.5 14.8c0-2.76-2.69-5-6-5Zm-2.1 3.75a.85.85 0 1 1 0 1.7.85.85 0 0 1 0-1.7Zm4.2 0a.85.85 0 1 1 0 1.7.85.85 0 0 1 0-1.7Z" />
+    </svg>
+  );
+}
+
+function GoogleGlyph({ className = "size-4" }: { readonly className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" className={className}>
+      <path
+        fill="#4285F4"
+        d="M21.805 12.23c0-.7-.063-1.37-.18-2.015H12v3.815h5.5a4.7 4.7 0 0 1-2.04 3.085v2.56h3.305c1.93-1.78 3.04-4.4 3.04-7.445Z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 22c2.76 0 5.075-.915 6.765-2.475l-3.305-2.56c-.915.615-2.085.98-3.46.98-2.66 0-4.915-1.795-5.72-4.21H2.865v2.64A10.22 10.22 0 0 0 12 22Z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M6.28 13.735a6.13 6.13 0 0 1 0-3.47v-2.64H2.865a10.22 10.22 0 0 0 0 8.75l3.415-2.64Z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 6.055c1.5 0 2.85.515 3.91 1.53l2.935-2.935C17.07 2.995 14.755 2 12 2a10.22 10.22 0 0 0-9.135 5.625l3.415 2.64c.805-2.415 3.06-4.21 5.72-4.21Z"
+      />
+    </svg>
+  );
+}
 
 export function WelcomeOnboardingModal() {
   const api = useBotvisApi();
@@ -236,8 +266,8 @@ export function WelcomeOnboardingModal() {
   });
 
   const loginMethods = resolveZeroSdkLoginMethods(locale);
-  const primaryMethods = loginMethods.filter((m) => m.primary);
-  const secondaryMethods = loginMethods.filter((m) => !m.primary);
+  const featuredMethod = loginMethods[0]!;
+  const otherMethods = loginMethods.slice(1);
   const trialCredits = onboardingState?.trialBonusCredits ?? 500;
   const trialDays = onboardingState?.trialBonusValidityDays ?? 30;
   const currentBalance = accountSummary?.wallet?.balanceCredits ?? trialCredits;
@@ -249,14 +279,16 @@ export function WelcomeOnboardingModal() {
     : null;
   const isInstalling = isCodexInstallInProgress(codexStatus);
 
-  const renderMethodIcon = (id: ZeroSdkLoginMethodId) => {
+  const renderMethodIcon = (id: ZeroSdkLoginMethodId, featured = false) => {
     switch (id) {
       case "wechat":
-        return <MessageSquareIcon className="size-4" />;
+        return (
+          <WeChatGlyph className={featured ? "size-4.5 text-white" : "size-4 text-[#07C160]"} />
+        );
       case "phone":
-        return <SmartphoneIcon className="size-4" />;
+        return <SmartphoneIcon className="size-4 text-muted-foreground" />;
       case "google":
-        return <GlobeIcon className="size-4" />;
+        return <GoogleGlyph className="size-4" />;
     }
   };
 
@@ -279,13 +311,13 @@ export function WelcomeOnboardingModal() {
         data-testid="botvis-welcome-onboarding-modal"
       >
         {/* Top Hero Banner */}
-        <div className="relative overflow-hidden border-b border-border/70 bg-gradient-to-br from-amber-500/12 via-primary/8 to-emerald-500/10 px-6 pt-6 pb-5 pr-12">
+        <div className="relative overflow-hidden border-b border-border/70 bg-gradient-to-b from-muted/55 via-muted/25 to-background px-6 pt-6 pb-5 pr-12">
           <div className="flex items-center gap-2.5">
             <BotvisBrandMark size="sm" />
             <Badge
               variant="outline"
               size="sm"
-              className="border-amber-500/40 bg-amber-500/15 font-medium text-amber-700 dark:text-amber-300"
+              className="border-amber-500/35 bg-amber-500/10 font-medium text-amber-700 dark:text-amber-300"
             >
               <GiftIcon className="mr-1 size-3" />
               {t(
@@ -302,24 +334,24 @@ export function WelcomeOnboardingModal() {
                   `欢迎回来，${accountSummary?.user?.name ?? "创造者"}！已到账 ${currentBalance.toLocaleString()} 积分`,
                 )
               : t(
-                  "Start with 500 Free Credits & Zero-Config Codex",
-                  "登录 Botvis，免费领取 500 体验积分直接开聊",
+                  "Sign in to Claim 500 Free Credits & Start Instantly",
+                  "登录 Botvis，免费领 500 体验积分直接开始",
                 )}
           </h2>
-          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+          <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
             {step === "success_setup"
               ? t(
-                  `Your account synced with botvis.dev (${trialCredits} trial credits valid for ${trialDays} days). We are finishing your isolated official Codex environment.`,
-                  `已与官网账号实时同步（体验积分 ${trialDays} 天有效，遵循先到期先扣）。正在为你确认隔离版官方默认 Codex 环境。`,
+                  `Your account is synced (${trialCredits} trial credits valid for ${trialDays} days, earliest-expiring used first). Finishing your ready-to-use workspace.`,
+                  `账号积分已实时同步（体验积分 ${trialDays} 天有效，快过期的优先扣减）。正在为您准备开箱即用的智能体环境。`,
                 )
               : t(
-                  "Sign in is optional: enjoy zero-config official models & media tools right away, or continue locally with your own BYOK keys and CLIs.",
-                  "无需折腾终端与 API Key，登录即享官方默认模型与多模态工具；也完全支持暂不登录，仅使用本地 BYOK 与自有 CLI。",
+                  "Write copy, generate product visuals & model poses, and analyze videos out of the box. You can also explore without signing in.",
+                  "打开就能用：写爆款文案、AI 做商品图与模特换姿、分析视频一站搞定；暂不登录也可以先体验基础功能。",
                 )}
           </p>
         </div>
 
-        <div className="space-y-4 px-6 py-5">
+        <div className="space-y-5 px-6 py-5">
           {errorText ? (
             <div className="rounded-lg border border-destructive/35 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive-foreground">
               {errorText}
@@ -328,139 +360,140 @@ export function WelcomeOnboardingModal() {
 
           {step === "welcome" ? (
             <>
-              {/* 3 Core Benefit Cards */}
+              {/* 3 Core Benefit Cards - unified, calm, editorial styling */}
               <div className="grid gap-2.5 sm:grid-cols-3">
-                <div className="rounded-xl border border-amber-500/25 bg-amber-500/[0.05] p-3">
-                  <div className="flex size-7 items-center justify-center rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400">
-                    <CoinsIcon className="size-4" />
+                <div className="rounded-xl border border-border/75 bg-muted/25 p-3.5">
+                  <div className="flex size-7 items-center justify-center rounded-lg bg-amber-500/12 text-amber-600 dark:text-amber-400">
+                    <CoinsIcon className="size-3.5" />
                   </div>
-                  <div className="mt-2 text-xs font-semibold text-foreground">
-                    {t("500 Free Trial Credits", "免费赠 500 体验积分")}
+                  <div className="mt-2.5 text-xs font-semibold text-foreground">
+                    {t("500 Free Trial Credits", "赠 500 体验积分")}
                   </div>
                   <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
                     {t(
-                      "Worth ¥5, valid 30 days. Use for default LLM chat, image/white-bg/pose tools & video parsing.",
-                      "价值 ¥5（30 天有效），开箱畅用官方默认对话、AI 生图/白底图/换姿与音视频解析。",
+                      "Worth ¥5 (30 days). Use for AI chat, product photos, model pose swaps & video analysis.",
+                      "价值 ¥5（30 天有效），直接畅用智能对话、商品主图/白底图、模特换姿与视频解析。",
                     )}
                   </p>
                 </div>
 
-                <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/[0.05] p-3">
-                  <div className="flex size-7 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
-                    <TerminalIcon className="size-4" />
+                <div className="rounded-xl border border-border/75 bg-muted/25 p-3.5">
+                  <div className="flex size-7 items-center justify-center rounded-lg bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
+                    <TerminalIcon className="size-3.5" />
                   </div>
-                  <div className="mt-2 text-xs font-semibold text-foreground">
-                    {t("Auto-Ready Official Codex", "免配 Key · 自动备好 Codex")}
+                  <div className="mt-2.5 text-xs font-semibold text-foreground">
+                    {t("Zero Setup, Ready Now", "零配置 · 打开即用")}
                   </div>
                   <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
                     {t(
-                      "Installs via fast mirror if missing, isolates codex_botvis_official & never overwrites ~/.codex.",
-                      "缺失时走国内镜像自动装好；已有 CLI 则创建隔离实例，绝不覆写 ~/.codex 配置。",
+                      "No manual keys or setup needed. Automatically prepares the official engine for you.",
+                      "无需填写复杂密钥或折腾环境，登录后自动为您备好官方智能引擎，秒进对话。",
                     )}
                   </p>
                 </div>
 
-                <div className="rounded-xl border border-sky-500/25 bg-sky-500/[0.05] p-3">
-                  <div className="flex size-7 items-center justify-center rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-400">
-                    <SparklesIcon className="size-4" />
+                <div className="rounded-xl border border-border/75 bg-muted/25 p-3.5">
+                  <div className="flex size-7 items-center justify-center rounded-lg bg-sky-500/12 text-sky-600 dark:text-sky-400">
+                    <SparklesIcon className="size-3.5" />
                   </div>
-                  <div className="mt-2 text-xs font-semibold text-foreground">
-                    {t("Desktop & Web Synced", "客户端与网页同一账号")}
+                  <div className="mt-2.5 text-xs font-semibold text-foreground">
+                    {t("App & Web Synced", "电脑与网页通用")}
                   </div>
                   <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
                     {t(
-                      "Unified credit wallet, FEFO expiry ledger, and instant in-app top-up synced with botvis.dev.",
-                      "与 botvis.dev 网页 /credits 实时共享积分余额、到期批次，支持客户端内直接充值。",
+                      "One account syncs your balance across desktop and web, with instant in-app top-up.",
+                      "一个账号实时同步积分余额与有效期，软件内就能直接充值，随用随充。",
                     )}
                   </p>
                 </div>
               </div>
 
-              {/* Zero-SDK Login CTAs */}
-              <div className="space-y-2.5 pt-1">
-                <div
-                  className={`grid gap-2 ${primaryMethods.length > 1 ? "sm:grid-cols-2" : "grid-cols-1"}`}
+              {/* Zero-SDK Login CTAs - crisp single-line hero CTA + balanced 2-col secondary row */}
+              <div className="space-y-3">
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  data-testid={`onboarding-login-${featuredMethod.id}`}
+                  onClick={() => void handleStartLogin(featuredMethod.id)}
+                  className={
+                    featuredMethod.id === "wechat"
+                      ? "group flex h-11 w-full cursor-pointer items-center justify-between rounded-xl bg-[#07C160] px-4 text-white shadow-sm transition-all hover:bg-[#06AD56] active:scale-[0.99] disabled:pointer-events-none disabled:opacity-60"
+                      : "group flex h-11 w-full cursor-pointer items-center justify-between rounded-xl border border-border bg-foreground px-4 text-background shadow-sm transition-all hover:opacity-92 active:scale-[0.99] disabled:pointer-events-none disabled:opacity-60"
+                  }
                 >
-                  {primaryMethods.map((method, index) => (
-                    <Button
+                  <span className="flex items-center gap-2.5">
+                    {busyAction === `login-${featuredMethod.id}` ? (
+                      <Loader2Icon className="size-4 animate-spin" />
+                    ) : (
+                      renderMethodIcon(featuredMethod.id, true)
+                    )}
+                    <span className="text-[13px] font-semibold tracking-tight">
+                      {t(featuredMethod.labelEn, featuredMethod.labelZh)}
+                    </span>
+                    <span
+                      className={
+                        featuredMethod.id === "wechat"
+                          ? "rounded-full bg-white/18 px-2 py-0.5 text-[10.5px] font-medium text-white"
+                          : "rounded-full bg-background/15 px-2 py-0.5 text-[10.5px] font-medium text-background"
+                      }
+                    >
+                      {t("Recommended · +500 pts", "推荐 · 领 500 积分")}
+                    </span>
+                  </span>
+                  <ArrowRightIcon className="size-4 shrink-0 opacity-85 transition-transform group-hover:translate-x-0.5" />
+                </button>
+
+                <div className="relative flex items-center py-0.5">
+                  <div className="h-px flex-1 bg-border/75" />
+                  <span className="px-3 text-[11px] text-muted-foreground">
+                    {t("Or continue with", "或使用其他方式登录")}
+                  </span>
+                  <div className="h-px flex-1 bg-border/75" />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  {otherMethods.map((method) => (
+                    <button
                       key={method.id}
                       type="button"
-                      size="default"
-                      variant={index === 0 ? "default" : "outline"}
                       disabled={busyAction !== null}
                       data-testid={`onboarding-login-${method.id}`}
                       onClick={() => void handleStartLogin(method.id)}
-                      className="h-11 justify-between px-3.5 text-left"
+                      className="flex h-10 cursor-pointer items-center justify-center gap-2 rounded-xl border border-border/85 bg-background px-3 text-xs font-medium text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-all hover:border-border hover:bg-muted/55 active:scale-[0.99] disabled:pointer-events-none disabled:opacity-60"
                     >
-                      <span className="flex items-center gap-2.5">
-                        {busyAction === `login-${method.id}` ? (
-                          <Loader2Icon className="size-4 animate-spin" />
-                        ) : (
-                          renderMethodIcon(method.id)
-                        )}
-                        <span className="flex flex-col leading-tight">
-                          <span className="text-xs font-semibold">
-                            {t(method.labelEn, method.labelZh)}
-                          </span>
-                          <span
-                            className={`text-[10.5px] ${
-                              index === 0 ? "text-primary-foreground/80" : "text-muted-foreground"
-                            }`}
-                          >
-                            {t(method.sublabelEn, method.sublabelZh)}
-                          </span>
-                        </span>
+                      {busyAction === `login-${method.id}` ? (
+                        <Loader2Icon className="size-3.5 animate-spin text-muted-foreground" />
+                      ) : (
+                        renderMethodIcon(method.id, false)
+                      )}
+                      <span>
+                        {method.id === "phone"
+                          ? t("Phone SMS", "手机号验证码")
+                          : method.id === "google"
+                            ? t("Google Account", "Google 账号")
+                            : t("WeChat QR", "微信扫码")}
                       </span>
-                      <ArrowRightIcon className="size-3.5 shrink-0 opacity-75" />
-                    </Button>
+                    </button>
                   ))}
                 </div>
-
-                {secondaryMethods.length > 0 ? (
-                  <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">
-                    <span className="text-[11px] text-muted-foreground">
-                      {t("Or sign in with:", "其他登录方式：")}
-                    </span>
-                    {secondaryMethods.map((method) => (
-                      <Button
-                        key={method.id}
-                        type="button"
-                        size="xs"
-                        variant="ghost"
-                        disabled={busyAction !== null}
-                        data-testid={`onboarding-login-${method.id}`}
-                        onClick={() => void handleStartLogin(method.id)}
-                        className="gap-1.5 text-xs text-muted-foreground hover:text-foreground"
-                      >
-                        {renderMethodIcon(method.id)}
-                        <span>{t(method.labelEn, method.labelZh)}</span>
-                      </Button>
-                    ))}
-                  </div>
-                ) : null}
               </div>
 
               {/* Non-blocking dignified skip button */}
               <div className="flex flex-col items-center gap-2 border-t border-border/70 pt-3.5">
-                <Button
+                <button
                   type="button"
-                  size="sm"
-                  variant="ghost"
                   data-testid="onboarding-skip-local-byok"
                   onClick={() => void handleSkipForNow()}
-                  className="w-full text-xs text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                  className="cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
                 >
-                  {t(
-                    "Skip for now, continue with local BYOK / own CLI",
-                    "暂不登录，仅用本地 BYOK / 自有 CLI 继续",
-                  )}
-                </Button>
-                <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                  <ShieldCheckIcon className="size-3.5 text-emerald-500" />
+                  {t("Skip for now, explore basic features first", "暂不登录，先体验基础功能")}
+                </button>
+                <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground/85">
+                  <ShieldCheckIcon className="size-3.5 shrink-0 text-emerald-500" />
                   <span>
                     {t(
-                      "OAuth 2.0 + PKCE loopback · Tokens stay encrypted in local Secret Vault.",
-                      "Zero-SDK 本机回环授权 · 令牌仅加密存入本地密钥库，绝不暴露给第三方 Skill。",
+                      "Encrypted sign-in · Your account credentials stay safely stored on your device.",
+                      "官方加密安全登录 · 账号与登录凭证仅加密保存在您的本机，安全放心。",
                     )}
                   </span>
                 </div>
@@ -480,17 +513,17 @@ export function WelcomeOnboardingModal() {
                         authorizingMethod === "wechat"
                           ? "微信扫码"
                           : authorizingMethod === "phone"
-                            ? "手机号短信"
+                            ? "手机号验证"
                             : authorizingMethod === "google"
                               ? " Google "
                               : ""
-                      }授权登录...`,
+                      }登录...`,
                     )}
                   </div>
                   <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
                     {t(
-                      "Finish signing in on botvis.dev. Your 500 trial credits and isolated Codex official channel will sync automatically via loopback callback.",
-                      "请在弹出的官网页面完成登录，完成后本机回环 / botvis:// 回调将自动同步 500 体验积分并配置官方默认 Codex 通道。",
+                      "Finish signing in on the opened page. Your 500 trial credits and workspace will sync automatically.",
+                      "请在打开的网页完成登录，完成后 500 体验积分与官方默认引擎将自动为您同步就绪。",
                     )}
                   </p>
                 </div>
@@ -499,8 +532,8 @@ export function WelcomeOnboardingModal() {
               <div className="space-y-1.5">
                 <label className="text-[11px] font-medium text-muted-foreground">
                   {t(
-                    "If the browser did not redirect automatically, paste the botvis:// callback link:",
-                    "若浏览器未自动回跳，可粘贴 botvis:// 回调链接手动完成：",
+                    "If the browser did not return automatically, paste the login callback link here:",
+                    "若浏览器未自动跳回客户端，可复制页面上的登录回调链接粘贴到此处：",
                   )}
                 </label>
                 <div className="flex gap-2">
@@ -572,31 +605,31 @@ export function WelcomeOnboardingModal() {
                 </Badge>
               </div>
 
-              {/* Automatic Official Codex CLI Detection & Isolated Assembly */}
+              {/* Automatic Official Engine Detection & Isolated Assembly */}
               <div className="space-y-2.5 rounded-xl border border-border bg-card p-4">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <TerminalIcon className="size-4 text-primary" />
                     <span className="text-xs font-semibold text-foreground">
-                      {t("Official Default Codex Environment", "官方默认 Codex CLI 隔离装配")}
+                      {t("Official Smart Engine Setup", "官方智能引擎自动准备")}
                     </span>
                   </div>
                   {codexStatus?.officialInstanceConfigured ? (
                     <Badge variant="success" size="sm">
-                      {t("Ready · Default", "已就绪 · 默认推荐")}
+                      {t("Ready to Use", "已就绪 · 可直接对话")}
                     </Badge>
                   ) : isInstalling ? (
                     <Badge variant="secondary" size="sm">
                       <DownloadCloudIcon className="mr-1 size-3" />
-                      {t("Installing via Mirror", "镜像自动安装中")}
+                      {t("Downloading...", "高速下载安装中")}
                     </Badge>
                   ) : codexStatus?.installPhase === "failed" ? (
                     <Badge variant="destructive" size="sm">
-                      {t("Install Failed", "安装失败")}
+                      {t("Setup Failed", "准备失败")}
                     </Badge>
                   ) : (
                     <Badge variant="outline" size="sm">
-                      {t("Checking CLI...", "检测中...")}
+                      {t("Checking...", "正在检测环境...")}
                     </Badge>
                   )}
                 </div>
@@ -604,8 +637,8 @@ export function WelcomeOnboardingModal() {
                 <p className="text-[11.5px] leading-relaxed text-muted-foreground">
                   {codexSetupMessage ??
                     t(
-                      "Checking your local Codex CLI and registering isolated instance codex_botvis_official → https://gateway.botvis.dev/v1/llm.",
-                      "正在自动检测本机 Codex CLI，并注册隔离实例 codex_botvis_official 指向 https://gateway.botvis.dev/v1/llm（绝不覆写 ~/.codex/auth.json 与 config.toml）。",
+                      "Preparing your built-in official AI engine automatically. Your existing local settings remain completely untouched.",
+                      "正在自动为您准备官方内置智能引擎，配置完成后即可直接开始对话，绝不影响您电脑上原有的软件设置。",
                     )}
                 </p>
 
@@ -614,12 +647,12 @@ export function WelcomeOnboardingModal() {
                     <div className="flex items-center justify-between text-[11px] text-muted-foreground">
                       <span>
                         {codexStatus.installPhase === "extracting"
-                          ? t("Extracting Codex CLI...", "正在解压 Codex CLI...")
+                          ? t("Installing components...", "正在安装运行组件...")
                           : codexStatus.installPhase === "verifying"
-                            ? t("Verifying binary...", "正在校验可执行文件...")
+                            ? t("Verifying environment...", "正在完成最后检查...")
                             : t(
-                                `Downloading via ${codexStatus.cliMirrorBaseUrl ?? "official release"}`,
-                                `正通过国内加速镜像（${codexStatus.cliMirrorBaseUrl ?? "官方源"}）下载`,
+                                "Downloading via fast acceleration channel...",
+                                "正在通过国内高速通道自动下载...",
                               )}
                       </span>
                       <span className="font-mono tabular-nums">
@@ -641,7 +674,10 @@ export function WelcomeOnboardingModal() {
 
                 {codexStatus?.installPhase === "failed" ? (
                   <div className="flex items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-[11px] text-destructive-foreground">
-                    <span>{codexStatus.installMessage ?? t("Download failed.", "安装失败。")}</span>
+                    <span>
+                      {codexStatus.installMessage ??
+                        t("Download failed.", "下载失败，请点击重试。")}
+                    </span>
                     <Button
                       type="button"
                       size="xs"
@@ -650,27 +686,19 @@ export function WelcomeOnboardingModal() {
                       onClick={() => void runCodexAutoSetup({ autoInstall: true })}
                     >
                       <RefreshCwIcon className="size-3" />
-                      {t("Retry Install", "重试安装")}
+                      {t("Retry", "重试")}
                     </Button>
                   </div>
                 ) : null}
 
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
-                  <span>
-                    {t("Instance:", "隔离实例：")}
-                    <code className="ml-1 rounded bg-muted px-1 py-0.5 font-mono text-[10.5px]">
-                      codex_botvis_official
-                    </code>
-                  </span>
-                  <span>
-                    {t("Gateway:", "官方网关：")}
-                    <code className="ml-1 rounded bg-muted px-1 py-0.5 font-mono text-[10.5px]">
-                      {codexStatus?.officialGatewayUrl ?? "https://gateway.botvis.dev/v1/llm"}
-                    </code>
+                  <span className="inline-flex items-center gap-1">
+                    <SparklesIcon className="size-3 text-primary" />
+                    {t("Official Default Channel", "Botvis 官方默认通道")}
                   </span>
                   <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
                     <ShieldCheckIcon className="size-3" />
-                    {t("~/.codex untouched", "本地 ~/.codex 零覆写保护")}
+                    {t("Existing local settings untouched", "独立隔离 · 不影响本机原有配置")}
                   </span>
                 </div>
               </div>
