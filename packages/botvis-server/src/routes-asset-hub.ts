@@ -17,6 +17,7 @@ import { inferMimeType } from "@botvis/execution";
 import { HttpServerResponse } from "effect/http";
 import type { HttpRouteContribution } from "../../../apps/server/src/extensionApi.ts";
 import { NotFoundError, ValidationError } from "./errors.ts";
+import { assertBotFileAccessAllowed } from "./botPackProtection.ts";
 import { defineBotvisRoute, getHeader, jsonResponse, requireParam } from "./httpHelpers.ts";
 
 function getMediaKeyFromPath(rawUrl: string): string {
@@ -255,6 +256,7 @@ export const BOTVIS_ASSET_HUB_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       if (!body.source_file_path?.trim()) {
         throw new ValidationError("Field 'source_file_path' is required");
       }
+      assertBotFileAccessAllowed(ctx.cp, null, body.source_file_path.trim());
       const asset = store.saveAsset({
         source_file_path: body.source_file_path.trim(),
         project_id: body.project_id ?? null,

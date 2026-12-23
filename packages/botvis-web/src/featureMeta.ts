@@ -23,9 +23,9 @@ export const BOTVIS_WEB_FEATURE_META = {
   settings: [
     {
       id: "botvis.account",
-      label: "Account & Connectors",
+      label: "Account",
       path: "/settings/botvis-account" as const,
-      order: 12,
+      order: 1,
     },
     {
       id: "botvis",

@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type {
   ApprovalRequest,
+  BotvisAccountState,
   BotvisFeedbackItem,
   BotvisFeedbackListResult,
+  BotvisOnboardingState,
   Conversation,
   DomainEvent,
   InboxTask,
@@ -203,6 +205,10 @@ interface BotvisUiStoreState {
   readonly attentionDrawerOpen: boolean;
   readonly createBotDialogOpen: boolean;
   readonly allSessionsDialogOpen: boolean;
+  readonly welcomeOnboardingOpen: boolean;
+  readonly creditTopupModalOpen: boolean;
+  readonly accountSummary: BotvisAccountState | null;
+  readonly onboardingState: BotvisOnboardingState | null;
   readonly badges: BotvisBadgeCounts;
   readonly activeTaskId: string | null;
   readonly activeScheduleTarget: BotvisScheduleDrawerTarget | null;
@@ -239,6 +245,10 @@ let storeState: BotvisUiStoreState = {
   attentionDrawerOpen: false,
   createBotDialogOpen: false,
   allSessionsDialogOpen: false,
+  welcomeOnboardingOpen: false,
+  creditTopupModalOpen: false,
+  accountSummary: null,
+  onboardingState: null,
   badges: {
     unreadTasks: 0,
     needsActionTasks: 0,
@@ -895,6 +905,38 @@ export function closeBotvisAllSessionsDialog() {
   setStoreState((prev) =>
     prev.allSessionsDialogOpen ? { ...prev, allSessionsDialogOpen: false } : prev,
   );
+}
+
+export function openBotvisWelcomeOnboarding() {
+  setStoreState((prev) =>
+    prev.welcomeOnboardingOpen ? prev : { ...prev, welcomeOnboardingOpen: true },
+  );
+}
+
+export function closeBotvisWelcomeOnboarding() {
+  setStoreState((prev) =>
+    prev.welcomeOnboardingOpen ? { ...prev, welcomeOnboardingOpen: false } : prev,
+  );
+}
+
+export function openBotvisCreditTopupModal() {
+  setStoreState((prev) =>
+    prev.creditTopupModalOpen ? prev : { ...prev, creditTopupModalOpen: true },
+  );
+}
+
+export function closeBotvisCreditTopupModal() {
+  setStoreState((prev) =>
+    prev.creditTopupModalOpen ? { ...prev, creditTopupModalOpen: false } : prev,
+  );
+}
+
+export function syncBotvisAccountSummary(account: BotvisAccountState | null) {
+  setStoreState((prev) => ({ ...prev, accountSummary: account }));
+}
+
+export function syncBotvisOnboardingState(onboarding: BotvisOnboardingState | null) {
+  setStoreState((prev) => ({ ...prev, onboardingState: onboarding }));
 }
 
 export function syncBotvisBots(bots: ReadonlyArray<BotRosterItem>) {

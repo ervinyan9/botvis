@@ -1,0 +1,77 @@
+import type { BotProfile } from "@botvis/contracts";
+
+/**
+ * Maps connector/capability MCP tools to their logical Capability Slot keys so that
+ * per-Bot dynamic tool schema pruning (B5) only exposes tools relevant to the active Bot.
+ */
+export const CONNECTOR_TOOL_TO_SLOT_KEY: Readonly<Record<string, string>> = {
+  botvis_generate_image: "image.generate",
+  botvis_generate_video: "video.generate",
+  botvis_parse_video: "video.parse",
+  botvis_vocal_separate: "audio.vocal_separate",
+  botvis_text_to_speech: "audio.tts",
+  botvis_voice_clone: "audio.voice_clone",
+  botvis_speech_to_text: "audio.asr",
+  botvis_asset_hub_list_projects: "local.asset_hub",
+  botvis_asset_hub_upsert_project: "local.asset_hub",
+  botvis_asset_hub_save_asset: "local.asset_hub",
+  botvis_asset_hub_search_assets: "local.asset_hub",
+  botvis_asset_hub_save_package: "local.asset_hub",
+  botvis_asset_hub_list_packages: "local.asset_hub",
+  botvis_asset_hub_record_publish: "local.asset_hub",
+  botvis_list_ssh_hosts: "ops.ssh",
+  botvis_ssh_exec: "ops.ssh",
+  botvis_ssh_read_file: "ops.ssh",
+  botvis_ssh_write_file: "ops.ssh",
+};
+
+/**
+ * Determines whether a given MCP tool schema should be exposed to a specific Bot.
+ * - Core memory, task, project, and schedule tools remain available unless excluded by toolWhitelist.
+ * - Connector/capability tools are dynamically pruned when the Bot declares `enabledConnectorSlots`,
+ *   preventing irrelevant tool schemas from bloating context.
+ */
+export function shouldExposeToolForBot(
+  bot: Pick<BotProfile, "enabledConnectorSlots" | "toolWhitelist"> | null | undefined,
+  toolName: string,
+): boolean {
+  if (!bot) return true;
+
+  const slotKey = CONNECTOR_TOOL_TO_SLOT_KEY[toolName];
+  if (slotKey && Array.isArray(bot.enabledConnectorSlots)) {
+    const normalized = new Set(bot.enabledConnectorSlots.map((s) => s.trim().toLowerCase()));
+    if (!normalized.has(slotKey.toLowerCase()) && !normalized.has("*")) {
+      return false;
+    }
+  }
+
+  // If toolWhitelist explicitly lists botvis_* tools, honor it for connector tools too.
+  if (
+    slotKey &&
+    Array.isArray(bot.toolWhitelist) &&
+    bot.toolWhitelist.some((entry) => entry.startsWith("botvis_"))
+  ) {
+    return bot.toolWhitelist.includes(toolName);
+  }
+
+  return true;
+}
+
+/**
+ * Filters a list of tool names for the active Bot and returns both exposed and pruned tool sets.
+ */
+export function pruneToolNamesForBot(
+  bot: Pick<BotProfile, "enabledConnectorSlots" | "toolWhitelist"> | null | undefined,
+  toolNames: ReadonlyArray<string>,
+): {
+  readonly exposed: ReadonlyArray<string>;
+  readonly pruned: ReadonlyArray<string>;
+} {
+  const exposed: string[] = [];
+  const pruned: string[] = [];
+  for (const name of toolNames) {
+    if (shouldExposeToolForBot(bot, name)) exposed.push(name);
+    else pruned.push(name);
+  }
+  return { exposed, pruned };
+}

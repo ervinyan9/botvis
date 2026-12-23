@@ -627,6 +627,22 @@ export class SecretVaultService {
     this.masterKey = this.resolveMasterKey(options.masterKey);
   }
 
+  /**
+   * Derives a domain-separated 256-bit subkey via HKDF-SHA256 from the local Vault
+   * persistent master key without ever exposing raw masterKey material.
+   */
+  deriveSubkey(info: string, salt: Buffer | string): Buffer {
+    const saltBuf = Buffer.isBuffer(salt) ? salt : Buffer.from(salt, "utf8");
+    const derived = NodeCrypto.hkdfSync(
+      "sha256",
+      this.masterKey,
+      saltBuf,
+      Buffer.from(info, "utf8"),
+      32,
+    );
+    return Buffer.from(derived);
+  }
+
   private resolveMasterKey(explicit?: Buffer | string): Buffer {
     if (Buffer.isBuffer(explicit)) {
       return explicit.length === 32

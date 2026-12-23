@@ -41,6 +41,17 @@ export class ConflictError extends Error {
   }
 }
 
+export class ForbiddenError extends Error {
+  readonly code: string;
+  readonly status = 403;
+
+  constructor(message: string, code = "FORBIDDEN") {
+    super(message);
+    this.name = "ForbiddenError";
+    this.code = code;
+  }
+}
+
 import { BotvisGatewayError } from "./gatewayAccount.ts";
 
 export interface MappedHttpError {
@@ -78,6 +89,9 @@ export function mapErrorToHttp(err: unknown): MappedHttpError {
   }
   if (err instanceof PlaintextSecretError) {
     return { status: 400, code: err.code, error: message };
+  }
+  if (err instanceof ForbiddenError) {
+    return { status: 403, code: err.code, error: message };
   }
   if (err instanceof NotFoundError) {
     return { status: 404, code: err.code, error: message };

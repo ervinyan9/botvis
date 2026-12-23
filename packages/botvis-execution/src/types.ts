@@ -546,6 +546,21 @@ export interface BotProfile {
   avatar?: string | null | undefined;
   description?: string | undefined;
   instructions?: string | undefined;
+  localOverride?: string | undefined;
+  packInstanceId?: string | null | undefined;
+  packLogicalKey?: string | null | undefined;
+  packUpstreamRemoved?: boolean | undefined;
+  protectionMode?: "local_share" | "store_protected" | undefined;
+  publisherType?: "official" | "developer" | null | undefined;
+  licenseType?: string | null | undefined;
+  enabledConnectorSlots?: string[] | undefined;
+  guardrails?:
+    | {
+        maxTurnsPerRun?: number | undefined;
+        maxSubtasksPerRun?: number | undefined;
+        scheduleConsecutiveFailureLimit?: number | undefined;
+      }
+    | undefined;
   chatIntro?: string | null | undefined;
   starterPrompts?: BotStarterPrompt[] | undefined;
   customRoleLabel?: string | null | undefined;
@@ -908,6 +923,7 @@ export interface BotSkill {
   parameters?: Record<string, string> | undefined;
   secretRefs?: string[] | undefined;
   enabled: boolean;
+  protected?: boolean | undefined;
   createdAt: string;
   updatedAt: string;
 }

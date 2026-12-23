@@ -1,0 +1,552 @@
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off
+import * as NodeCrypto from "node:crypto";
+import {
+  DEFAULT_BOT_PACK_GUARDRAILS,
+  type BotPackCapabilitySlotSpec,
+  type BotPackFileBundle,
+  type BotPackManifestV2,
+  type BotPackMemberSpec,
+  type BotPackModelTier,
+  type BotPackOsTarget,
+  type BotPackSanitizeFinding,
+  type BotPackSanitizePreviewInput,
+  type BotPackSanitizePreviewResult,
+  type BotPackSecretRequirement,
+  type BotProfile,
+} from "@botvis/contracts";
+import type { BotvisControlPlane } from "./runtime.ts";
+import { assertBotsExportable } from "./botPackProtection.ts";
+
+function slugify(raw: string): string {
+  const clean = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/gu, "-")
+    .replace(/^-+|-+$/gu, "");
+  return clean.length >= 2 ? clean.slice(0, 60) : `bot-pack-${Date.now().toString(36).slice(-4)}`;
+}
+
+export function inferModelTier(provider?: string | null, model?: string | null): BotPackModelTier {
+  const hay = `${provider ?? ""} ${model ?? ""}`.toLowerCase();
+  if (/(?:opus|o1|o3|o4|pro|reasoning|r1|gpt-5\.4|gpt-5-pro)/u.test(hay)) {
+    return "reasoning";
+  }
+  if (/(?:haiku|mini|flash|lite|nano|fast)/u.test(hay)) {
+    return "fast";
+  }
+  return "coding";
+}
+
+export function modelTierRank(tier: BotPackModelTier): number {
+  switch (tier) {
+    case "fast":
+      return 1;
+    case "coding":
+      return 2;
+    case "reasoning":
+      return 3;
+  }
+}
+
+interface SanitizeRuleContext {
+  readonly memberLogicalKey: string;
+  readonly field: string;
+  readonly privateProjects: ReadonlyArray<{ readonly name: string; readonly realPath: string }>;
+  readonly findings: BotPackSanitizeFinding[];
+  readonly secrets: Map<string, BotPackSecretRequirement>;
+  readonly outboundDomains: Set<string>;
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+function recordFinding(
+  ctx: SanitizeRuleContext,
+  category: BotPackSanitizeFinding["category"],
+  original: string,
+  replacement: string,
+  reason: string,
+): void {
+  const id = `san_${ctx.findings.length + 1}_${NodeCrypto.createHash("sha256")
+    .update(`${ctx.memberLogicalKey}:${ctx.field}:${original}`)
+    .digest("hex")
+    .slice(0, 8)}`;
+  ctx.findings.push({
+    id,
+    category,
+    memberLogicalKey: ctx.memberLogicalKey,
+    field: ctx.field,
+    original,
+    replacement,
+    reason,
+  });
+}
+
+export function sanitizeTextForPack(text: string, ctx: SanitizeRuleContext): string {
+  if (!text) return text;
+  let out = text;
+
+  // 1. Replace managed local project absolute paths first (most specific)
+  for (const proj of ctx.privateProjects) {
+    if (proj.realPath && proj.realPath.length >= 6 && out.includes(proj.realPath)) {
+      const replacement = "{{WORKSPACE_DIR}}";
+      out = out.split(proj.realPath).join(replacement);
+      recordFinding(
+        ctx,
+        "personal_path",
+        proj.realPath,
+        replacement,
+        `脱敏本地项目绝对路径（${proj.name}）为通用占位变量`,
+      );
+    }
+  }
+
+  // 2. Replace macOS / Linux / Windows home directory paths
+  const personalPathPatterns: ReadonlyArray<{ readonly re: RegExp; readonly replacement: string }> =
+    [
+      { re: /\/Users\/[A-Za-z0-9._-]+\/[^\s"'`),;]+/gu, replacement: "{{HOME_DIR}}/..." },
+      { re: /\/home\/[A-Za-z0-9._-]+\/[^\s"'`),;]+/gu, replacement: "{{HOME_DIR}}/..." },
+      { re: /[A-Za-z]:\\Users\\[A-Za-z0-9._-]+\\[^\s"'`),;]+/gu, replacement: "{{HOME_DIR}}\\..." },
+    ];
+  for (const rule of personalPathPatterns) {
+    out = out.replace(rule.re, (match) => {
+      // Preserve tail folder/file hint when safe
+      const parts = match.split(/[\\/]/u);
+      const tail = parts.length > 3 ? parts.slice(-1)[0] : "";
+      const replacement =
+        tail && tail.length <= 32 ? `{{WORKSPACE_DIR}}/${tail}` : rule.replacement;
+      recordFinding(ctx, "personal_path", match, replacement, "脱敏本机个人绝对路径");
+      return replacement;
+    });
+  }
+
+  // 3. Replace secret:// references and raw API keys/tokens
+  out = out.replace(/secret:\/\/([A-Za-z0-9._/-]+)/gu, (match, keyName: string) => {
+    const slotKey = keyName.replace(/[^A-Za-z0-9_]+/gu, "_").toUpperCase();
+    const replacement = `secret://{{SECRET_${slotKey}}}`;
+    ctx.secrets.set(keyName, {
+      key: keyName,
+      label: `Secret: ${keyName}`,
+      required: true,
+    });
+    recordFinding(ctx, "secret_token", match, replacement, "将个人密钥引用抽象为可配置密钥槽位");
+    return replacement;
+  });
+
+  const tokenPatterns: ReadonlyArray<{ readonly re: RegExp; readonly slotKey: string }> = [
+    { re: /\bsk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{16,}\b/gu, slotKey: "openai_api_key" },
+    { re: /\bgh[pousr]_[A-Za-z0-9]{20,}\b/gu, slotKey: "github_token" },
+    { re: /\bxox[baprs]-[A-Za-z0-9-]{16,}\b/gu, slotKey: "slack_token" },
+    { re: /\bcli_[a-f0-9]{12,}\b/gu, slotKey: "feishu_app_id" },
+    { re: /Bearer\s+[A-Za-z0-9._-]{24,}/gu, slotKey: "api_bearer_token" },
+  ];
+  for (const rule of tokenPatterns) {
+    out = out.replace(rule.re, (match) => {
+      const replacement = `secret://{{${rule.slotKey.toUpperCase()}}}`;
+      ctx.secrets.set(rule.slotKey, {
+        key: rule.slotKey,
+        label: `Required credential (${rule.slotKey})`,
+        required: true,
+      });
+      recordFinding(
+        ctx,
+        "secret_token",
+        `${match.slice(0, 8)}***`,
+        replacement,
+        "检出疑似明文 Token/API Key 并自动脱敏为密钥槽位",
+      );
+      return replacement;
+    });
+  }
+
+  // 4. Replace private/internal URLs & collect public outbound domains
+  out = out.replace(/https?:\/\/[^\s"'`),<>]+/gu, (rawUrl) => {
+    try {
+      const parsed = new URL(rawUrl);
+      const host = parsed.hostname.toLowerCase();
+      const isPrivate =
+        host === "localhost" ||
+        host === "127.0.0.1" ||
+        host === "0.0.0.0" ||
+        host.startsWith("192.168.") ||
+        host.startsWith("10.") ||
+        /^172\.(?:1[6-9]|2\d|3[01])\./u.test(host) ||
+        host.endsWith(".local") ||
+        host.endsWith(".internal") ||
+        host.endsWith(".lan");
+      if (isPrivate) {
+        const replacement = "{{INTERNAL_API_URL}}";
+        recordFinding(ctx, "internal_url", rawUrl, replacement, "脱敏局域网/本机内部服务地址");
+        return replacement;
+      }
+      ctx.outboundDomains.add(host);
+    } catch {
+      // Ignore malformed URL-like text
+    }
+    return rawUrl;
+  });
+
+  // 5. Replace email addresses
+  out = out.replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/gu, (match) => {
+    const replacement = "{{USER_EMAIL}}";
+    recordFinding(ctx, "email", match, replacement, "脱敏个人邮箱地址");
+    return replacement;
+  });
+
+  // 6. Replace private local project names when referenced with @project
+  for (const proj of ctx.privateProjects) {
+    if (!proj.name || proj.name.length < 3) continue;
+    const mentionRe = new RegExp(`@${escapeRegExp(proj.name)}(?![A-Za-z0-9_-])`, "gu");
+    if (mentionRe.test(out)) {
+      const replacement = "@{{TARGET_PROJECT}}";
+      out = out.replace(mentionRe, replacement);
+      recordFinding(
+        ctx,
+        "private_project",
+        `@${proj.name}`,
+        replacement,
+        `脱敏私有项目引用 @${proj.name}`,
+      );
+    }
+  }
+
+  return out;
+}
+
+const CAPABILITY_TOOL_TO_SLOT: ReadonlyArray<{
+  readonly pattern: RegExp;
+  readonly slot: BotPackCapabilitySlotSpec;
+}> = [
+  {
+    pattern: /\bbotvis_generate_image\b|image\.generate/iu,
+    slot: {
+      slotKey: "image.generate",
+      label: "Image Generation",
+      category: "image",
+      required: true,
+      description: "商品主图、场景图或海报生成能力",
+      preferredCapabilityCode: "image.generate",
+      toolNames: ["botvis_generate_image"],
+    },
+  },
+  {
+    pattern: /\bbotvis_generate_video\b|video\.generate/iu,
+    slot: {
+      slotKey: "video.generate",
+      label: "Video Generation",
+      category: "video",
+      required: true,
+      description: "短视频/商品视频生成能力",
+      preferredCapabilityCode: "video.generate",
+      toolNames: ["botvis_generate_video"],
+    },
+  },
+  {
+    pattern: /\bbotvis_parse_video\b|video\.parse/iu,
+    slot: {
+      slotKey: "video.parse",
+      label: "Video Parse",
+      category: "media_tool",
+      required: false,
+      description: "抖音/YouTube 视频解析与字幕提取",
+      preferredCapabilityCode: "video.parse",
+      toolNames: ["botvis_parse_video"],
+    },
+  },
+  {
+    pattern: /\bbotvis_vocal_separate\b|audio\.vocal_separate/iu,
+    slot: {
+      slotKey: "audio.vocal_separate",
+      label: "Vocal Separate",
+      category: "audio",
+      required: false,
+      description: "口播干声与伴奏分离",
+      preferredCapabilityCode: "audio.vocal_separate",
+      toolNames: ["botvis_vocal_separate"],
+    },
+  },
+  {
+    pattern: /飞书|feishu|bitable/iu,
+    slot: {
+      slotKey: "docs.feishu",
+      label: "Feishu Docs / Bitable",
+      category: "connector",
+      required: false,
+      description: "飞书多维表格或云文档同步能力",
+    },
+  },
+];
+
+export function buildSanitizedBotPack(
+  cp: BotvisControlPlane,
+  input: BotPackSanitizePreviewInput,
+): BotPackSanitizePreviewResult {
+  // C2: Hard-block any store_protected Bot (including detached store packs) from sanitization/export.
+  assertBotsExportable(cp, input.botIds);
+  const bots = input.botIds
+    .map((id) => cp.store.getBot(id))
+    .filter((b): b is BotProfile => Boolean(b));
+  if (bots.length === 0) {
+    throw new Error("At least one valid local Bot is required to build a Bot Pack");
+  }
+
+  const privateProjects = cp.store.listProjects().map((p) => ({
+    name: p.name,
+    realPath: p.realPath,
+  }));
+
+  const findings: BotPackSanitizeFinding[] = [];
+  const secretsMap = new Map<string, BotPackSecretRequirement>();
+  const outboundDomains = new Set<string>();
+  const slotsMap = new Map<string, BotPackCapabilitySlotSpec>();
+
+  // Assign logical keys for intra-pack references
+  const logicalKeyByBotId = new Map<string, string>();
+  const usedKeys = new Set<string>();
+  for (const [idx, bot] of bots.entries()) {
+    let key = slugify(bot.packLogicalKey || bot.name || `member-${idx + 1}`).replace(/-/gu, "_");
+    if (usedKeys.has(key)) key = `${key}_${idx + 1}`;
+    usedKeys.add(key);
+    logicalKeyByBotId.set(bot.id, key);
+  }
+
+  const rewritePeerBotRefs = (text: string): string => {
+    let next = text;
+    for (const peer of bots) {
+      const peerKey = logicalKeyByBotId.get(peer.id);
+      if (!peerKey) continue;
+      if (next.includes(peer.id)) {
+        next = next.split(peer.id).join(`pack:${peerKey}`);
+      }
+    }
+    return next;
+  };
+
+  let highestTier: BotPackModelTier = "fast";
+  const members: BotPackMemberSpec[] = [];
+
+  for (const [idx, bot] of bots.entries()) {
+    const logicalKey = logicalKeyByBotId.get(bot.id)!;
+    const tier = inferModelTier(bot.defaultProvider ?? bot.provider, bot.defaultModel ?? bot.model);
+    if (modelTierRank(tier) > modelTierRank(highestTier)) {
+      highestTier = tier;
+    }
+
+    if (bot.defaultProvider || bot.defaultModel) {
+      findings.push({
+        id: `san_model_${idx + 1}`,
+        category: "model_abstraction",
+        memberLogicalKey: logicalKey,
+        field: "defaultModel",
+        original: `${bot.defaultProvider ?? "default"}/${bot.defaultModel ?? "auto"}`,
+        replacement: `recommendedModelTier: "${tier}"`,
+        reason: "将作者本机特定 Provider/模型抽象为跨环境通用模型档位",
+      });
+    }
+
+    const mkCtx = (field: string): SanitizeRuleContext => ({
+      memberLogicalKey: logicalKey,
+      field,
+      privateProjects,
+      findings,
+      secrets: secretsMap,
+      outboundDomains,
+    });
+
+    const sanitizedInstructions = rewritePeerBotRefs(
+      sanitizeTextForPack(bot.instructions ?? "", mkCtx("instructions")),
+    );
+    const sanitizedChatIntro = bot.chatIntro
+      ? rewritePeerBotRefs(sanitizeTextForPack(bot.chatIntro, mkCtx("chatIntro")))
+      : null;
+    const sanitizedStarterPrompts = (bot.starterPrompts ?? []).map((sp, spIdx) => ({
+      label: sp.label,
+      prompt: rewritePeerBotRefs(sanitizeTextForPack(sp.prompt, mkCtx(`starterPrompts[${spIdx}]`))),
+    }));
+
+    const skills =
+      input.includeSkills === false
+        ? []
+        : cp.store.governance
+            .listBotSkills(bot.id)
+            .filter((s) => s.enabled)
+            .map((s) => {
+              const skillSlug = slugify(s.name);
+              return {
+                slug: skillSlug,
+                name: s.name,
+                description: s.description,
+                content: rewritePeerBotRefs(
+                  sanitizeTextForPack(s.content, mkCtx(`skill:${skillSlug}`)),
+                ),
+              };
+            });
+
+    const schedules =
+      input.includeSchedules === false
+        ? []
+        : cp.store.schedules.listSchedules(bot.id).map((sched, sIdx) => ({
+            logicalKey: slugify(sched.name || `schedule-${sIdx + 1}`),
+            name: sched.name,
+            cron: sched.cron,
+            timezone: sched.timezone,
+            promptTemplate: rewritePeerBotRefs(
+              sanitizeTextForPack(sched.promptTemplate, mkCtx(`schedule:${sched.name}`)),
+            ),
+            notifyPolicy: sched.notifyPolicy,
+          }));
+
+    const quickCommands =
+      input.includeQuickCommands === false
+        ? []
+        : cp.store.quickCommands.listCommands({ scope: "bot", botId: bot.id }).map((qc, qIdx) => ({
+            logicalKey: slugify(qc.name || `cmd-${qIdx + 1}`),
+            name: qc.name,
+            description: qc.description ?? undefined,
+            command: sanitizeTextForPack(qc.command, mkCtx(`quickCommand:${qc.name}`)),
+            category: qc.category,
+            confirmBeforeRun: qc.confirmBeforeRun,
+          }));
+
+    // Detect capability slots referenced by instructions / skills / enabledConnectorSlots
+    const combinedText = [
+      sanitizedInstructions,
+      ...skills.map((s) => s.content),
+      ...(bot.enabledConnectorSlots ?? []),
+    ].join("\n");
+    const memberSlotKeys = new Set<string>(bot.enabledConnectorSlots ?? []);
+    for (const detector of CAPABILITY_TOOL_TO_SLOT) {
+      if (detector.pattern.test(combinedText)) {
+        slotsMap.set(detector.slot.slotKey, detector.slot);
+        memberSlotKeys.add(detector.slot.slotKey);
+      }
+    }
+
+    members.push({
+      logicalKey,
+      name: bot.name,
+      customRoleLabel: bot.customRoleLabel ?? undefined,
+      avatar: bot.avatar ?? "sparkles",
+      description: sanitizeTextForPack(bot.description ?? "", mkCtx("description")),
+      role: bot.role,
+      order: idx + 1,
+      instructions: sanitizedInstructions,
+      chatIntro: sanitizedChatIntro,
+      starterPrompts: sanitizedStarterPrompts,
+      skills,
+      schedules,
+      quickCommands,
+      capabilitySlotKeys: [...memberSlotKeys],
+      linkedCapabilities: [...memberSlotKeys],
+      toolWhitelist: bot.toolWhitelist ?? [],
+      suggestedTags: (bot.tags ?? []).filter((tag) => !tag.startsWith("host-thread:")),
+      permissionMode: "approval_required",
+      guardrails: {
+        maxTurnsPerRun:
+          bot.guardrails?.maxTurnsPerRun ?? DEFAULT_BOT_PACK_GUARDRAILS.maxTurnsPerRun,
+        maxSubtasksPerRun:
+          bot.guardrails?.maxSubtasksPerRun ?? DEFAULT_BOT_PACK_GUARDRAILS.maxSubtasksPerRun,
+        scheduleConsecutiveFailureLimit:
+          bot.guardrails?.scheduleConsecutiveFailureLimit ??
+          DEFAULT_BOT_PACK_GUARDRAILS.scheduleConsecutiveFailureLimit,
+      },
+    });
+  }
+
+  const primary = bots[0]!;
+  const kind: "single" | "cluster" = members.length > 1 ? "cluster" : "single";
+  const packName =
+    input.name?.trim() || (kind === "cluster" ? `${primary.name} Cluster` : primary.name);
+  const slug = slugify(input.slug?.trim() || packName);
+  const os: BotPackOsTarget[] =
+    input.os && input.os.length > 0 ? [...input.os] : ["darwin", "win32", "linux"];
+
+  const capabilitySlots = [...slotsMap.values()];
+  const detectedSecrets = [...secretsMap.values()];
+  const connectors = capabilitySlots.map((s) => s.slotKey);
+
+  const topology =
+    members.length > 1
+      ? members.slice(0, -1).map((m, idx) => ({
+          from: m.logicalKey,
+          to: members[idx + 1]!.logicalKey,
+          label: "handoff",
+        }))
+      : undefined;
+
+  const manifest: BotPackManifestV2 = {
+    schemaVersion: 2,
+    slug,
+    name: packName,
+    version: input.version?.trim() || "1.0.0",
+    description:
+      input.description?.trim() ||
+      primary.description?.trim() ||
+      `${packName} Bot Pack exported from Botvis`,
+    overview: input.overview?.trim() || undefined,
+    category: input.category?.trim() || "general",
+    kind,
+    avatar: primary.avatar ?? "sparkles",
+    customRoleLabel: primary.customRoleLabel ?? (kind === "cluster" ? "Bot Cluster" : "Bot"),
+    changelog: input.changelog?.trim() || "Initial release",
+    os,
+    recommendedModelTier: highestTier,
+    permissions: {
+      directories: ["~/.botvis/packs/<packInstanceId>/data"],
+      outboundDomains: [...outboundDomains],
+      secrets: detectedSecrets,
+      connectors,
+      defaultPermissionMode: "approval_required",
+    },
+    capabilitySlots,
+    dependencies: [],
+    bots: members,
+    topology,
+  };
+
+  return {
+    manifest,
+    findings,
+    abstractedModelTier: highestTier,
+    detectedCapabilities: connectors,
+    detectedSecrets,
+  };
+}
+
+export function serializeBotPackBundle(manifest: BotPackManifestV2): BotPackFileBundle {
+  const canonicalJson = JSON.stringify(manifest);
+  const checksumSha256 = NodeCrypto.createHash("sha256")
+    .update(canonicalJson, "utf8")
+    .digest("hex");
+  return {
+    format: "botvis-botpack-v2",
+    exportedAt: new Date().toISOString(),
+    checksumSha256,
+    manifest,
+  };
+}
+
+export function parseBotPackBundle(raw: unknown): BotPackManifestV2 {
+  const obj = typeof raw === "string" ? (JSON.parse(raw) as unknown) : raw;
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+    throw new Error("Invalid .botpack file: expected JSON object");
+  }
+  const rec = obj as Record<string, unknown>;
+  if (rec.format === "botvis-botpack-v2" && rec.manifest && typeof rec.manifest === "object") {
+    const manifest = rec.manifest as BotPackManifestV2;
+    if (typeof rec.checksumSha256 === "string" && rec.checksumSha256.trim()) {
+      const actual = NodeCrypto.createHash("sha256")
+        .update(JSON.stringify(manifest), "utf8")
+        .digest("hex");
+      if (actual !== rec.checksumSha256.trim()) {
+        throw new Error("Invalid .botpack file: SHA-256 checksum mismatch");
+      }
+    }
+    return manifest;
+  }
+  if (rec.schemaVersion === 2 && Array.isArray(rec.bots)) {
+    return rec as unknown as BotPackManifestV2;
+  }
+  throw new Error("Unsupported .botpack format: expected botvis-botpack-v2 bundle or manifest");
+}

@@ -32,6 +32,11 @@ import type {
   TurnContextInput,
 } from "../../../apps/server/src/orchestration-v2/TurnContext.ts";
 import { buildBotProjectActionGuidance } from "./botProjectAction.ts";
+import { findInstalledPackForBot } from "./botPackEngine.ts";
+import {
+  buildProtectedBlueprintPromptGuardrail,
+  resolveRuntimeBotBlueprint,
+} from "./botPackProtection.ts";
 import { captureUserMemory, inheritedSchedulePolicy } from "./memoryCapture.ts";
 import { extractInlineMentionTokens, extractProjectHintsFromText } from "./projectMentions.ts";
 import { BotvisControlPlaneService, type BotvisControlPlane } from "./runtime.ts";
@@ -925,9 +930,53 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
       fleetGuidance,
       buildBotMemoryGuidance(),
     ];
-    const instructions = target.bot?.instructions?.trim();
+    const runtimeBlueprint = resolveRuntimeBotBlueprint(cp, target.bot);
+    const instructions = runtimeBlueprint.instructions.trim();
     if (instructions) {
       stableSections.push(`[Role: ${target.bot?.name ?? "Bot"}]\n${instructions}`);
+    }
+    if (runtimeBlueprint.protected) {
+      const protectedSkills = runtimeBlueprint.skills.filter((sk) => sk.protected && sk.enabled);
+      if (protectedSkills.length > 0) {
+        const skillBlocks = protectedSkills.map(
+          (sk) => `### [Protected Skill: ${sk.name}]\n${sk.content.trim()}`,
+        );
+        stableSections.push(`[Protected Pack Skills]\n${skillBlocks.join("\n\n")}`);
+      }
+    }
+    const localOverride = target.bot?.localOverride?.trim();
+    if (localOverride) {
+      stableSections.push(
+        `[Local Override Rules (User-Customized, Takes Precedence Over Upstream Defaults)]\n${localOverride}`,
+      );
+    }
+    if (target.bot) {
+      const installedPack = findInstalledPackForBot(cp, target.bot.id);
+      if (installedPack) {
+        const deferredSlots = Object.values(installedPack.slotBindings)
+          .filter((b) => b.mode === "deferred_lazy")
+          .map((b) => b.slotKey);
+        const packLines = [
+          `[Bot Pack Isolated Workspace]`,
+          `Pack: ${installedPack.name} (${installedPack.slug}@${installedPack.version}, instance: ${installedPack.packInstanceId})`,
+          `Isolated Data Directory: ${installedPack.dataDir}`,
+          `Store durable pack-specific working data inside the isolated directory above so upgrades and rollbacks remain clean.`,
+        ];
+        if (deferredSlots.length > 0) {
+          packLines.push(
+            `Optional Lazy-Binding Capability Slots (not yet configured): ${deferredSlots.join(", ")}. If the user asks to use one of these capabilities, present a clear setup prompt directing them to Settings -> Account & Connectors.`,
+          );
+        }
+        stableSections.push(packLines.join("\n"));
+      }
+    }
+    if (runtimeBlueprint.protected) {
+      stableSections.push(
+        buildProtectedBlueprintPromptGuardrail({
+          packName: runtimeBlueprint.packName,
+          publisherType: runtimeBlueprint.publisherType,
+        }),
+      );
     }
     const baseGuidance = buildBotProjectActionGuidance(managedProjects);
     if (baseGuidance) {

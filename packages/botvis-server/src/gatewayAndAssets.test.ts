@@ -14,6 +14,7 @@ import {
 } from "./gatewayAccount.ts";
 import { listBotvisSecrets, resolveBotvisSecret, saveBotvisSecret } from "./mcpTools.ts";
 import { BotvisControlPlane } from "./runtime.ts";
+import { resolveRuntimeBotBlueprint } from "./botPackProtection.ts";
 
 const tempDirs: string[] = [];
 
@@ -597,7 +598,11 @@ describe("Asset Hub Auto-Collection, Filtering, ZIP Bundle & E-Commerce Template
       const pulled1 = await cpNewUser.gateway.pullCloudBotStoreListing("crossborder-radar");
       expect(pulled1.action).toBe("installed");
       expect(pulled1.installedVersion).toBe("1.0.0");
-      expect(pulled1.bot.instructions).toContain("v1");
+      expect(pulled1.bot.protectionMode).toBe("store_protected");
+      expect(pulled1.bot.instructions).toBe("");
+      expect(
+        resolveRuntimeBotBlueprint(cpNewUser, cpNewUser.store.getBot(pulled1.bot.id)!).instructions,
+      ).toContain("v1");
 
       // 3. Author updates local Bot and publishes v1.1.0 to store
       cpAuthor.updateBot(localBot.id, {
@@ -616,7 +621,10 @@ describe("Asset Hub Auto-Collection, Filtering, ZIP Bundle & E-Commerce Template
       expect(pulled2.action).toBe("updated");
       expect(pulled2.bot.id).toBe(pulled1.bot.id);
       expect(pulled2.installedVersion).toBe("1.1.0");
-      expect(pulled2.bot.instructions).toContain("v1.1");
+      expect(pulled2.bot.instructions).toBe("");
+      expect(
+        resolveRuntimeBotBlueprint(cpNewUser, cpNewUser.store.getBot(pulled2.bot.id)!).instructions,
+      ).toContain("v1.1");
       expect(pulled2.listing.installCount).toBe(2);
     } finally {
       cpAuthor.close();
@@ -706,6 +714,633 @@ describe("Asset Hub Auto-Collection, Filtering, ZIP Bundle & E-Commerce Template
       // Logout removes the cached CLI key from Vault
       cp.gateway.logout();
       expect(cp.vault.getSecretMetadata(VAULT_GATEWAY_CLI_KEY)).toBeNull();
+    } finally {
+      cp.close();
+    }
+  });
+});
+
+describe("Botvis Non-Blocking Onboarding, In-App Billing Proxy & FEFO Wallet Sync", () => {
+  it("tracks onboarding state, passes locale/method hints to Zero-SDK OAuth, and syncs /api/v1/account/wallet lots + nextExpiring", async () => {
+    const nowMs = Date.parse("2026-12-23T08:00:00.000Z");
+    const mockFetch = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+
+      if (url === "https://botvis.dev/api/v1/auth/desktop/exchange") {
+        return new Response(
+          JSON.stringify({
+            access_token: "bva_onboarding_token",
+            refresh_token: "bvr_onboarding_refresh",
+            expires_in: 1800,
+            session_id: "sess_onboarding_1",
+            user: { id: "usr_new", name: "新用户小杨", email: "new@botvis.dev", avatarUrl: null },
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url === "https://botvis.dev/api/v1/account/wallet") {
+        expect(headers.get("authorization")).toBe("Bearer bva_onboarding_token");
+        return new Response(
+          JSON.stringify({
+            balanceCredits: 500,
+            frozenCredits: 0,
+            nextExpiring: {
+              credits: 500,
+              expiresAt: "2027-01-22T08:00:00.000Z",
+            },
+            lots: [
+              {
+                id: "lot_trial_1",
+                sourceType: "free_trial",
+                remainingCredits: 500,
+                expiresAt: "2027-01-22T08:00:00.000Z",
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const cp = createTempControlPlane({ gatewayFetch: mockFetch, now: () => new Date(nowMs) });
+    try {
+      // 1. Fresh user starts in "unseen" onboarding state
+      expect(cp.gateway.getOnboardingState().status).toBe("unseen");
+
+      // 2. Skipping persists "skipped" cleanly without blocking local usage
+      const skipped = cp.gateway.updateOnboardingState({ status: "skipped" });
+      expect(skipped.status).toBe("skipped");
+      expect(skipped.skippedAt).toBeTruthy();
+
+      // 3. User later clicks "登录领 500 积分" -> locale & Zero-SDK method encoded in authorizeUrl
+      const started = await cp.gateway.startDesktopOAuth({
+        useLoopbackServer: false,
+        locale: "zh-CN",
+        preferredMethod: "wechat",
+      });
+      const authUrl = new URL(started.authorizeUrl);
+      expect(authUrl.searchParams.get("lang")).toBe("zh-CN");
+      expect(authUrl.searchParams.get("method")).toBe("wechat");
+
+      // 4. Completing OAuth marks onboarding completed and syncs wallet lots & nextExpiring
+      const acct = await cp.gateway.completeDesktopOAuth({
+        callbackUrl: `botvis://auth/callback?code=new_user_code&state=${started.state}`,
+      });
+      expect(acct.connected).toBe(true);
+      expect(acct.wallet?.balanceCredits).toBe(500);
+      expect(acct.wallet?.nextExpiring?.credits).toBe(500);
+      expect(acct.wallet?.lots).toHaveLength(1);
+      expect(acct.wallet?.lots?.[0]?.sourceType).toBe("free_trial");
+      expect(cp.gateway.getOnboardingState().status).toBe("completed");
+      expect(cp.gateway.getOnboardingState().trialBonusClaimed).toBe(true);
+    } finally {
+      cp.close();
+    }
+  });
+
+  it("proxies billing catalog, checkout, and order polling (pending -> paid) with automatic wallet balance refresh", async () => {
+    let orderPolls = 0;
+    let walletBalance = 500;
+    const mockFetch = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+
+      if (url === "https://botvis.dev/api/v1/account/wallet") {
+        expect(headers.get("authorization")).toBe("Bearer bvk_billing_user");
+        return new Response(
+          JSON.stringify({
+            balanceCredits: walletBalance,
+            frozenCredits: 20,
+            nextExpiring: { credits: 500, expiresAt: "2027-01-22T00:00:00.000Z" },
+            lots:
+              walletBalance > 500
+                ? [
+                    {
+                      id: "lot_paid_1",
+                      sourceType: "paid",
+                      remainingCredits: 52500,
+                      expiresAt: "2027-12-23T00:00:00.000Z",
+                    },
+                    {
+                      id: "lot_trial_1",
+                      sourceType: "free_trial",
+                      remainingCredits: 500,
+                      expiresAt: "2027-01-22T00:00:00.000Z",
+                    },
+                  ]
+                : [
+                    {
+                      id: "lot_trial_1",
+                      sourceType: "free_trial",
+                      remainingCredits: 500,
+                      expiresAt: "2027-01-22T00:00:00.000Z",
+                    },
+                  ],
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url === "https://botvis.dev/api/v1/billing/catalog") {
+        return new Response(
+          JSON.stringify({
+            fixedCreditsPerCny: 100,
+            freeTrial: { credits: 500, validityDays: 30, valueCny: 5 },
+            packages: [
+              {
+                productCode: "botvis_credits_10",
+                credits: 1000,
+                bonusPercent: 0,
+                priceCny: 10,
+                priceUsd: 1.5,
+                validityDays: 365,
+              },
+              {
+                productCode: "botvis_credits_500",
+                credits: 52500,
+                bonusPercent: 5,
+                priceCny: 500,
+                priceUsd: 70,
+                validityDays: 365,
+                popular: true,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url === "https://botvis.dev/api/v1/billing/checkout") {
+        expect(headers.get("authorization")).toBe("Bearer bvk_billing_user");
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          productCode: string;
+          currency: string;
+          locale: string;
+        };
+        expect(body).toEqual({
+          productCode: "botvis_credits_500",
+          currency: "CNY",
+          locale: "zh-CN",
+        });
+        return new Response(
+          JSON.stringify({
+            orderId: "ord_botvis_500_01",
+            checkoutUrl: "https://botvis.dev/checkout/ord_botvis_500_01",
+            creditsGranted: 52500,
+            amountMinor: 50000,
+            currency: "CNY",
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url === "https://botvis.dev/api/v1/billing/orders/ord_botvis_500_01") {
+        expect(headers.get("authorization")).toBe("Bearer bvk_billing_user");
+        orderPolls += 1;
+        if (orderPolls === 1) {
+          return new Response(
+            JSON.stringify({
+              orderId: "ord_botvis_500_01",
+              status: "pending",
+              creditsGranted: 52500,
+            }),
+            { status: 200 },
+          );
+        }
+        walletBalance = 53000;
+        return new Response(
+          JSON.stringify({
+            orderId: "ord_botvis_500_01",
+            status: "paid",
+            creditsGranted: 52500,
+            balanceCredits: 53000,
+            paidAt: "2026-12-23T08:05:00.000Z",
+          }),
+          { status: 200 },
+        );
+      }
+
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const cp = createTempControlPlane({ gatewayFetch: mockFetch });
+    try {
+      await cp.gateway.connectPersonalApiKey("bvk_billing_user");
+
+      const catalog = await cp.gateway.fetchBillingCatalog();
+      expect(catalog.source).toBe("remote");
+      expect(catalog.fixedCreditsPerCny).toBe(100);
+      expect(catalog.freeTrial).toEqual({ credits: 500, validityDays: 30, valueCny: 5 });
+      expect(catalog.packages.map((p) => p.productCode)).toContain("botvis_credits_500");
+
+      const checkout = await cp.gateway.createBillingCheckout({
+        productCode: "botvis_credits_500",
+        currency: "CNY",
+        locale: "zh-CN",
+      });
+      expect(checkout.orderId).toBe("ord_botvis_500_01");
+      expect(checkout.creditsGranted).toBe(52500);
+      expect(checkout.amountMinor).toBe(50000);
+
+      // First poll: pending
+      const poll1 = await cp.gateway.getBillingOrderStatus("ord_botvis_500_01");
+      expect(poll1.status).toBe("pending");
+      expect(cp.gateway.getAccountState().wallet?.balanceCredits).toBe(500);
+
+      // Second poll: paid -> triggers automatic wallet refresh & FEFO sorting!
+      const poll2 = await cp.gateway.getBillingOrderStatus("ord_botvis_500_01");
+      expect(poll2.status).toBe("paid");
+      expect(poll2.balanceCredits).toBe(53000);
+
+      const refreshedAccount = cp.gateway.getAccountState();
+      expect(refreshedAccount.wallet?.balanceCredits).toBe(53000);
+      // FEFO: free_trial (expiring 2027-01-22) must be sorted before paid (2027-12-23)
+      expect(refreshedAccount.wallet?.lots?.[0]?.id).toBe("lot_trial_1");
+      expect(refreshedAccount.wallet?.lots?.[1]?.id).toBe("lot_paid_1");
+    } finally {
+      cp.close();
+    }
+  });
+
+  it("falls back to canonical 5-tier billing catalog when remote botvis.dev is unreachable", async () => {
+    const failingFetch = vi.fn<typeof fetch>().mockRejectedValue(new Error("network offline"));
+    const cp = createTempControlPlane({ gatewayFetch: failingFetch });
+    try {
+      const catalog = await cp.gateway.fetchBillingCatalog();
+      expect(catalog.source).toBe("fallback");
+      expect(catalog.fixedCreditsPerCny).toBe(100);
+      expect(catalog.freeTrial).toEqual({ credits: 500, validityDays: 30, valueCny: 5 });
+      expect(catalog.packages).toHaveLength(5);
+      expect(catalog.packages.map((p) => p.productCode)).toEqual([
+        "botvis_credits_10",
+        "botvis_credits_100",
+        "botvis_credits_200",
+        "botvis_credits_500",
+        "botvis_credits_1000",
+      ]);
+      expect(catalog.packages[4]?.credits).toBe(110000);
+      expect(catalog.packages[4]?.bonusPercent).toBe(10);
+    } finally {
+      cp.close();
+    }
+  });
+
+  it("supports inline WeChat QR start and poll -> auto desktop OAuth login with 500 trial credits", async () => {
+    let pollStep = 0;
+    const mockFetch = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+
+      if (url === "https://botvis.dev/api/v1/auth/config") {
+        return new Response(
+          JSON.stringify({
+            enabled: true,
+            appId: "app_botvis_prod",
+            loginUrl: "https://login.youidian.com",
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url === "https://login.youidian.com/api/v1/login/attempts") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          appId: string;
+          channel: string;
+        };
+        expect(body.appId).toBe("app_botvis_prod");
+        expect(body.channel).toBe("WECHAT_OPEN_SCAN");
+        return new Response(
+          JSON.stringify({
+            data: {
+              attemptId: "att_wx_qr_001",
+              widgetOptions: {
+                appid: "wx_open_12345",
+                scope: "snsapi_login",
+                redirectUri: "https://login.youidian.com/api/v1/login/wechat/callback",
+                state: "wx_state_xyz",
+                stylelite: 1,
+                fastLogin: 1,
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url === "https://login.youidian.com/api/v1/login/attempts/att_wx_qr_001") {
+        pollStep += 1;
+        if (pollStep === 1) {
+          return new Response(JSON.stringify({ data: { status: "PENDING" } }), { status: 200 });
+        }
+        return new Response(
+          JSON.stringify({
+            data: {
+              status: "SUCCESS",
+              result: { loginToken: "yd_login_token_wx_ok" },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url === "https://botvis.dev/api/v1/auth/login") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { loginToken: string };
+        expect(body.loginToken).toBe("yd_login_token_wx_ok");
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "Set-Cookie": "botvis_session=sess_cookie_abc; Path=/; HttpOnly" },
+        });
+      }
+
+      if (url === "https://botvis.dev/api/v1/auth/desktop/authorize") {
+        expect(headers.get("cookie")).toContain("botvis_session=sess_cookie_abc");
+        const body = JSON.parse(String(init?.body ?? "{}")) as { state: string };
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            redirectUrl: `botvis://auth/callback?code=wx_desktop_code_99&state=${body.state}`,
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url === "https://botvis.dev/api/v1/auth/desktop/exchange") {
+        return new Response(
+          JSON.stringify({
+            access_token: "bva_wx_token",
+            refresh_token: "bvr_wx_refresh",
+            expires_in: 1800,
+            session_id: "sess_wx_1",
+            user: { id: "usr_wx_1", name: "微信商家小李", email: null, avatarUrl: null },
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url === "https://botvis.dev/api/v1/account/wallet") {
+        return new Response(
+          JSON.stringify({
+            balanceCredits: 500,
+            frozenCredits: 0,
+            nextExpiring: { credits: 500, expiresAt: "2027-01-22T00:00:00.000Z" },
+            lots: [
+              {
+                id: "lot_wx_trial",
+                sourceType: "free_trial",
+                remainingCredits: 500,
+                expiresAt: "2027-01-22T00:00:00.000Z",
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const cp = createTempControlPlane({ gatewayFetch: mockFetch });
+    try {
+      const started = await cp.gateway.startWechatQrLogin({
+        locale: "zh-CN",
+        colorScheme: "light",
+      });
+      expect(started.attemptId).toBe("att_wx_qr_001");
+      const qrUrl = new URL(started.qrIframeUrl);
+      expect(qrUrl.origin).toBe("https://open.weixin.qq.com");
+      expect(qrUrl.pathname).toBe("/connect/qrconnect");
+      expect(qrUrl.searchParams.get("appid")).toBe("wx_open_12345");
+      expect(qrUrl.searchParams.get("stylelite")).toBe("1");
+
+      const poll1 = await cp.gateway.pollWechatQrLogin("att_wx_qr_001");
+      expect(poll1.status).toBe("pending");
+
+      const poll2 = await cp.gateway.pollWechatQrLogin("att_wx_qr_001");
+      expect(poll2.status).toBe("success");
+      expect(poll2.account?.connected).toBe(true);
+      expect(poll2.account?.user?.name).toBe("微信商家小李");
+      expect(poll2.account?.wallet?.balanceCredits).toBe(500);
+      expect(cp.gateway.getOnboardingState().status).toBe("completed");
+    } finally {
+      cp.close();
+    }
+  });
+
+  it("enforces 5-account per-device cap with opaque busy error and sends desktop attestation headers", async () => {
+    const seenHeaders: Array<{ url: string; headers: Headers }> = [];
+    let currentUserId = "usr_1";
+
+    const mockFetch = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      seenHeaders.push({ url, headers });
+
+      if (url === "https://botvis.dev/api/v1/auth/desktop/exchange") {
+        if (currentUserId === "usr_backend_rate_limited") {
+          return new Response(
+            JSON.stringify({
+              code: "DEVICE_TRIAL_LIMIT_EXCEEDED",
+              error: "Device exceeded 5 distinct accounts",
+            }),
+            { status: 429 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            access_token: `bva_${currentUserId}`,
+            refresh_token: `bvr_${currentUserId}`,
+            expires_in: 1800,
+            session_id: `sess_${currentUserId}`,
+            user: { id: currentUserId, name: `User ${currentUserId}`, email: null },
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url === "https://botvis.dev/api/v1/account/wallet") {
+        // Real botvis.dev nested `{ wallet: {...}, nextExpiring, lots }` payload shape
+        return new Response(
+          JSON.stringify({
+            wallet: {
+              balanceCredits: 500,
+              frozenCredits: 10,
+              spentTodayCredits: 20,
+              updatedAt: "2026-12-23T09:00:00.000Z",
+            },
+            nextExpiring: { credits: 500, expiresAt: "2027-01-22T00:00:00.000Z" },
+            lots: [
+              {
+                id: `lot_${currentUserId}`,
+                sourceType: "free_trial",
+                remainingCredits: 500,
+                expiresAt: "2027-01-22T00:00:00.000Z",
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const cp = createTempControlPlane({ gatewayFetch: mockFetch });
+    try {
+      const loginAs = async (uid: string) => {
+        currentUserId = uid;
+        const started = await cp.gateway.startDesktopOAuth({
+          redirectUri: "botvis://auth/callback",
+          useLoopbackServer: false,
+        });
+        return cp.gateway.completeDesktopOAuth({
+          callbackUrl: `botvis://auth/callback?code=code_${uid}&state=${started.state}`,
+        });
+      };
+
+      // Accounts 1..5 on same device all succeed and parse nested wallet shape properly
+      for (let i = 1; i <= 5; i += 1) {
+        const acct = await loginAs(`usr_${i}`);
+        expect(acct.connected).toBe(true);
+        expect(acct.wallet?.balanceCredits).toBe(500);
+        expect(acct.wallet?.frozenCredits).toBe(10);
+        cp.gateway.logout();
+      }
+
+      // Re-login of an already-seen account (#1) is still allowed
+      const relogin = await loginAs("usr_1");
+      expect(relogin.connected).toBe(true);
+      cp.gateway.logout();
+
+      // 6th distinct account on same device MUST be blocked with opaque "系统繁忙，请稍后再试"
+      await expect(loginAs("usr_6")).rejects.toMatchObject({
+        code: "SYSTEM_BUSY",
+        message: "系统繁忙，请稍后再试",
+        status: 503,
+      });
+      // Tokens must NOT be saved when blocked
+      expect(cp.gateway.getAccountState().connected).toBe(false);
+
+      // Backend 429 / DEVICE_TRIAL_LIMIT_EXCEEDED MUST also be masked as opaque "系统繁忙，请稍后再试"
+      await expect(loginAs("usr_backend_rate_limited")).rejects.toMatchObject({
+        code: "SYSTEM_BUSY",
+        message: "系统繁忙，请稍后再试",
+        status: 503,
+      });
+
+      // Verify attestation headers were attached to /api/v1/auth/desktop/exchange
+      const exchangeCalls = seenHeaders.filter(
+        (entry) => entry.url === "https://botvis.dev/api/v1/auth/desktop/exchange",
+      );
+      expect(exchangeCalls.length).toBeGreaterThanOrEqual(6);
+      const firstHeaders = exchangeCalls[0]!.headers;
+      expect(firstHeaders.get("x-botvis-client")).toBe("botvis-desktop");
+      expect(firstHeaders.get("x-botvis-device-id")).toMatch(/^[a-f0-9]{32}$/);
+      expect(firstHeaders.get("x-botvis-timestamp")).toMatch(/^\d+$/);
+      expect(firstHeaders.get("x-botvis-nonce")).toMatch(/^[a-f0-9]{32}$/);
+      expect(firstHeaders.get("x-botvis-signature")).toMatch(/^[a-f0-9]{64}$/);
+    } finally {
+      cp.close();
+    }
+  });
+
+  it("supports long-lived Sub2API sk-* OAuth tokens, unified non-expiring balance, domestic gateway URL, and web-first Bot Store routing", async () => {
+    const seenUrls: string[] = [];
+    const mockFetch = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      seenUrls.push(url);
+
+      if (url === "https://botvis.dev/api/v1/auth/desktop/exchange") {
+        return new Response(
+          JSON.stringify({
+            token_type: "Bearer",
+            access_token: "sk-botvis-sub2api-longlived-001",
+            api_key: "sk-botvis-sub2api-longlived-001",
+            refresh_token: "bvr_sub2api_refresh_001",
+            expires_in: 365 * 24 * 60 * 60,
+            session_id: "sess_sub2api_001",
+            user: { id: "usr_sub2api", name: "Sub2API User", email: "sub2api@botvis.dev" },
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url === "https://botvis.dev/api/v1/account/wallet") {
+        return new Response(
+          JSON.stringify({
+            unifiedBalance: true,
+            wallet: {
+              balanceCredits: 53000,
+              frozenCredits: 0,
+              spentTodayCredits: 120,
+              updatedAt: "2026-12-23T11:00:00.000Z",
+            },
+            nextExpiring: null,
+            lots: [],
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url === "https://botvis.dev/v1/bot-store/bots") {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: "bs_web_1",
+                slug: "web-hosted-bot",
+                name: "Web Hosted Bot",
+                category: "general",
+                kind: "single",
+                description: "Served from botvis.dev",
+                latestVersion: "1.0.0",
+                status: "published",
+              },
+            ],
+            total: 1,
+          }),
+          { status: 200 },
+        );
+      }
+
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const cp = createTempControlPlane({
+      gatewayFetch: mockFetch,
+      gatewayUrl: "https://cn-gateway.botvis.dev",
+    });
+    try {
+      const started = await cp.gateway.startDesktopOAuth({
+        redirectUri: "botvis://auth/callback",
+        useLoopbackServer: false,
+      });
+      const acct = await cp.gateway.completeDesktopOAuth({
+        callbackUrl: `botvis://auth/callback?code=code_sub2api&state=${started.state}`,
+      });
+
+      expect(acct.connected).toBe(true);
+      expect(acct.gatewayUrl).toBe("https://cn-gateway.botvis.dev");
+      expect(acct.wallet?.balanceCredits).toBe(53000);
+      expect(acct.wallet?.lots).toEqual([]);
+      expect(acct.wallet?.nextExpiring).toBeNull();
+
+      // Long-lived sk-* key is returned directly to official Codex setup without triggering refresh
+      const llmToken = await cp.gateway.resolveOfficialLlmToken();
+      expect(llmToken).toBe("sk-botvis-sub2api-longlived-001");
+      expect(seenUrls.some((u) => u.includes("/api/v1/auth/desktop/refresh"))).toBe(false);
+
+      // Bot Store list hits botvis.dev (webUrl) directly instead of the Sub2API gateway
+      const storeList = await cp.gateway.listCloudBotStoreListings();
+      expect(storeList.remoteError).toBeNull();
+      expect(storeList.items.map((i) => i.slug)).toEqual(["web-hosted-bot"]);
+      expect(seenUrls).toContain("https://botvis.dev/v1/bot-store/bots");
+      expect(seenUrls.some((u) => u.startsWith("https://cn-gateway.botvis.dev/v1/bot-store"))).toBe(
+        false,
+      );
     } finally {
       cp.close();
     }

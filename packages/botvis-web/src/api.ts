@@ -28,13 +28,37 @@ import type {
   BotAssetRelayResult,
   BotAssetUpdatePatch,
   BotChoiceSelectionMode,
+  BotPackCapabilitySlotProbe,
+  BotPackCapabilitySlotSpec,
+  BotPackFileBundle,
+  BotPackInstallInput,
+  BotPackInstallResult,
+  BotPackLockRecord,
+  BotPackManifestV2,
+  BotPackPreflightReport,
+  BotPackSanitizePreviewInput,
+  BotPackSanitizePreviewResult,
+  BotPackSmokeTestResult,
+  BotPackUninstallInput,
+  BotPackUninstallPlan,
+  BotPackUninstallResult,
+  BotPackUpdateApplyInput,
+  BotPackUpdateApplyResult,
+  BotPackUpdatePlan,
   CloudBotStoreListResult,
   CloudBotStoreListing,
   CloudBotStorePublishInput,
   CloudBotStorePullResult,
   CloudBotStoreUpdateInput,
   CloudBotStoreVersion,
+  FeishuConnectorConfig,
+  FeishuConnectorConfigPatch,
+  FeishuSyncAssetResult,
   BotvisAccountState,
+  BotvisBillingCatalog,
+  BotvisBillingCheckoutInput,
+  BotvisBillingCheckoutResult,
+  BotvisBillingOrderStatus,
   BotvisByokSlotConfig,
   BotvisCapabilityCatalog,
   BotvisCapabilityChannelMode,
@@ -48,6 +72,11 @@ import type {
   BotvisFeedbackListResult,
   BotvisFeedbackReply,
   BotvisOAuthStartResponse,
+  BotvisOfficialCodexSetupResult,
+  BotvisOfficialCodexStatus,
+  BotvisOnboardingState,
+  BotvisWechatQrPollResponse,
+  BotvisWechatQrStartResponse,
   GetTokenConfigureInput,
   GetTokenConfigureResult,
   GetTokenIntegrationStatus,
@@ -209,6 +238,8 @@ export interface BotUpsertInput {
   readonly name: string;
   readonly description?: string | undefined;
   readonly instructions?: string | undefined;
+  readonly localOverride?: string | undefined;
+  readonly enabledConnectorSlots?: string[] | undefined;
   readonly chatIntro?: string | null | undefined;
   readonly starterPrompts?: BotStarterPrompt[] | undefined;
   readonly customRoleLabel?: string | null | undefined;
@@ -829,6 +860,16 @@ function normalizeBotRosterItem(raw: Record<string, unknown>, idx = 0): BotRoste
     avatar: typeof raw.avatar === "string" ? raw.avatar : null,
     description: typeof raw.description === "string" ? raw.description : undefined,
     instructions: typeof raw.instructions === "string" ? raw.instructions : undefined,
+    localOverride: typeof raw.localOverride === "string" ? raw.localOverride : undefined,
+    packInstanceId: typeof raw.packInstanceId === "string" ? raw.packInstanceId : null,
+    packLogicalKey: typeof raw.packLogicalKey === "string" ? raw.packLogicalKey : null,
+    packUpstreamRemoved: Boolean(raw.packUpstreamRemoved),
+    protectionMode: raw.protectionMode === "store_protected" ? "store_protected" : "local_share",
+    publisherType:
+      raw.publisherType === "official" || raw.publisherType === "developer"
+        ? raw.publisherType
+        : null,
+    licenseType: typeof raw.licenseType === "string" ? raw.licenseType : null,
     chatIntro:
       typeof raw.chatIntro === "string" && raw.chatIntro.trim() ? raw.chatIntro.trim() : null,
     starterPrompts: normalizeBotStarterPrompts(raw.starterPrompts),
@@ -1430,6 +1471,186 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         method: "POST",
         body: input ?? {},
       });
+    },
+
+    // Bot Pack v2 Engine (B1-B5)
+    async listInstalledBotPacks(): Promise<BotPackLockRecord[]> {
+      const raw = await request<{ packs?: BotPackLockRecord[] }>(BOTVIS_HTTP_ROUTES.botPacks);
+      return Array.isArray(raw.packs) ? raw.packs : [];
+    },
+
+    async preflightBotPack(input: {
+      readonly manifest?: BotPackManifestV2 | undefined;
+      readonly templateId?: string | undefined;
+      readonly cloudSlug?: string | undefined;
+    }): Promise<BotPackPreflightReport> {
+      const raw = await request<{ report: BotPackPreflightReport }>(
+        BOTVIS_HTTP_ROUTES.botPackPreflight,
+        { method: "POST", body: input },
+      );
+      return raw.report;
+    },
+
+    async installBotPack(input: BotPackInstallInput): Promise<BotPackInstallResult> {
+      return request<BotPackInstallResult>(BOTVIS_HTTP_ROUTES.botPackInstall, {
+        method: "POST",
+        body: input,
+      });
+    },
+
+    async planBotPackUpdate(
+      packInstanceId: string,
+      input?: { readonly targetManifest?: BotPackManifestV2; readonly cloudSlug?: string },
+    ): Promise<BotPackUpdatePlan> {
+      const raw = await request<{ plan: BotPackUpdatePlan }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.botPackUpdatePlan, { packInstanceId }),
+        { method: "POST", body: input ?? {} },
+      );
+      return raw.plan;
+    },
+
+    async applyBotPackUpdate(
+      packInstanceId: string,
+      input?: BotPackUpdateApplyInput,
+    ): Promise<BotPackUpdateApplyResult> {
+      return request<BotPackUpdateApplyResult>(
+        fillRoute(BOTVIS_HTTP_ROUTES.botPackUpdateApply, { packInstanceId }),
+        { method: "POST", body: input ?? {} },
+      );
+    },
+
+    async rollbackBotPackUpdate(
+      packInstanceId: string,
+      snapshotId?: string,
+    ): Promise<{ readonly pack: BotPackLockRecord; readonly restoredBotIds: string[] }> {
+      return request(fillRoute(BOTVIS_HTTP_ROUTES.botPackRollback, { packInstanceId }), {
+        method: "POST",
+        body: snapshotId ? { snapshotId } : {},
+      });
+    },
+
+    async detachBotPack(packInstanceId: string): Promise<BotPackLockRecord> {
+      const raw = await request<{ pack: BotPackLockRecord }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.botPackDetach, { packInstanceId }),
+        { method: "POST", body: {} },
+      );
+      return raw.pack;
+    },
+
+    async runBotPackSmokeTest(packInstanceId: string): Promise<BotPackSmokeTestResult> {
+      const raw = await request<{ result: BotPackSmokeTestResult }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.botPackSmokeTest, { packInstanceId }),
+        { method: "POST", body: {} },
+      );
+      return raw.result;
+    },
+
+    async planBotPackUninstall(packInstanceId: string): Promise<BotPackUninstallPlan> {
+      const raw = await request<{ plan: BotPackUninstallPlan }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.botPackUninstallPlan, { packInstanceId }),
+      );
+      return raw.plan;
+    },
+
+    async uninstallBotPack(
+      packInstanceId: string,
+      input: BotPackUninstallInput,
+    ): Promise<BotPackUninstallResult> {
+      const raw = await request<{ result: BotPackUninstallResult }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.botPackUninstall, { packInstanceId }),
+        { method: "POST", body: input },
+      );
+      return raw.result;
+    },
+
+    async previewSanitizedBotPack(
+      input: BotPackSanitizePreviewInput,
+    ): Promise<BotPackSanitizePreviewResult> {
+      return request<BotPackSanitizePreviewResult>(BOTVIS_HTTP_ROUTES.botPackSanitizePreview, {
+        method: "POST",
+        body: input,
+      });
+    },
+
+    async exportBotPackBundle(
+      input: Partial<BotPackSanitizePreviewInput> & { readonly manifest?: BotPackManifestV2 },
+    ): Promise<{ readonly bundle: BotPackFileBundle; readonly filename: string }> {
+      return request(BOTVIS_HTTP_ROUTES.botPackExport, {
+        method: "POST",
+        body: input,
+      });
+    },
+
+    async previewImportBotPack(input: {
+      readonly bundle?: unknown;
+      readonly rawJson?: string;
+    }): Promise<{ readonly manifest: BotPackManifestV2; readonly report: BotPackPreflightReport }> {
+      return request(BOTVIS_HTTP_ROUTES.botPackImportPreview, {
+        method: "POST",
+        body: input,
+      });
+    },
+
+    async publishBotPackToCloudStore(
+      input: Partial<BotPackSanitizePreviewInput> & { readonly manifest?: BotPackManifestV2 },
+    ): Promise<{
+      readonly listing: CloudBotStoreListing;
+      readonly version: CloudBotStoreVersion;
+    }> {
+      return request(BOTVIS_HTTP_ROUTES.botPackPublish, {
+        method: "POST",
+        body: input,
+      });
+    },
+
+    async probeConnectorSlots(
+      slots: ReadonlyArray<BotPackCapabilitySlotSpec>,
+    ): Promise<BotPackCapabilitySlotProbe[]> {
+      const raw = await request<{ slots?: BotPackCapabilitySlotProbe[] }>(
+        BOTVIS_HTTP_ROUTES.connectorSlotProbe,
+        { method: "POST", body: { slots } },
+      );
+      return Array.isArray(raw.slots) ? raw.slots : [];
+    },
+
+    // B6: Feishu Connector
+    async getFeishuConnectorConfig(): Promise<FeishuConnectorConfig> {
+      const raw = await request<{ config: FeishuConnectorConfig }>(
+        BOTVIS_HTTP_ROUTES.feishuConnectorConfig,
+      );
+      return raw.config;
+    },
+
+    async updateFeishuConnectorConfig(
+      patch: FeishuConnectorConfigPatch,
+    ): Promise<FeishuConnectorConfig> {
+      const raw = await request<{ config: FeishuConnectorConfig }>(
+        BOTVIS_HTTP_ROUTES.feishuConnectorConfig,
+        { method: "PUT", body: patch },
+      );
+      return raw.config;
+    },
+
+    async startFeishuOAuth(redirectUri?: string): Promise<{
+      readonly authorizeUrl: string;
+      readonly state: string;
+      readonly redirectUri: string;
+    }> {
+      return request(BOTVIS_HTTP_ROUTES.feishuConnectorOAuthStart, {
+        method: "POST",
+        body: redirectUri ? { redirectUri } : {},
+      });
+    },
+
+    async completeFeishuOAuth(input: {
+      readonly accessToken?: string;
+      readonly callbackUrl?: string;
+    }): Promise<FeishuConnectorConfig> {
+      const raw = await request<{ config: FeishuConnectorConfig }>(
+        BOTVIS_HTTP_ROUTES.feishuConnectorOAuthComplete,
+        { method: "POST", body: input },
+      );
+      return raw.config;
     },
 
     async createBot(input: BotUpsertInput, idempotencyKey?: string): Promise<BotRosterItem> {
@@ -3991,9 +4212,28 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
       return raw.account;
     },
 
+    async getOnboardingState(): Promise<BotvisOnboardingState> {
+      const raw = await request<{ onboarding: BotvisOnboardingState }>(
+        BOTVIS_HTTP_ROUTES.accountOnboarding,
+      );
+      return raw.onboarding;
+    },
+
+    async updateOnboardingState(
+      patch: Partial<BotvisOnboardingState>,
+    ): Promise<BotvisOnboardingState> {
+      const raw = await request<{ onboarding: BotvisOnboardingState }>(
+        BOTVIS_HTTP_ROUTES.accountOnboarding,
+        { method: "PUT", body: patch },
+      );
+      return raw.onboarding;
+    },
+
     async startDesktopOAuth(input?: {
       readonly redirectUri?: string | undefined;
       readonly useLoopbackServer?: boolean | undefined;
+      readonly locale?: string | undefined;
+      readonly preferredMethod?: "wechat" | "phone" | "google" | "auto" | undefined;
     }): Promise<BotvisOAuthStartResponse> {
       return request<BotvisOAuthStartResponse>(BOTVIS_HTTP_ROUTES.accountOAuthStart, {
         method: "POST",
@@ -4012,6 +4252,22 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         { method: "POST", body: input },
       );
       return raw.account;
+    },
+
+    async startWechatQrLogin(input?: {
+      readonly locale?: string | undefined;
+      readonly colorScheme?: "light" | "dark" | undefined;
+    }): Promise<BotvisWechatQrStartResponse> {
+      return request<BotvisWechatQrStartResponse>(BOTVIS_HTTP_ROUTES.accountWechatQrStart, {
+        method: "POST",
+        body: input ?? {},
+      });
+    },
+
+    async pollWechatQrLogin(attemptId: string): Promise<BotvisWechatQrPollResponse> {
+      return request<BotvisWechatQrPollResponse>(
+        fillRoute(BOTVIS_HTTP_ROUTES.accountWechatQrPoll, { attemptId }),
+      );
     },
 
     async connectAccountApiKey(apiKey: string): Promise<BotvisAccountState> {
@@ -4047,6 +4303,60 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         body: {},
       });
       return raw.account;
+    },
+
+    async getBillingCatalog(): Promise<BotvisBillingCatalog> {
+      const raw = await request<{ catalog: BotvisBillingCatalog }>(
+        BOTVIS_HTTP_ROUTES.billingCatalog,
+      );
+      return raw.catalog;
+    },
+
+    async createBillingCheckout(
+      input: BotvisBillingCheckoutInput,
+    ): Promise<BotvisBillingCheckoutResult> {
+      const raw = await request<{ order: BotvisBillingCheckoutResult }>(
+        BOTVIS_HTTP_ROUTES.billingCheckout,
+        { method: "POST", body: input },
+      );
+      return raw.order;
+    },
+
+    async getBillingOrderStatus(orderId: string): Promise<{
+      readonly order: BotvisBillingOrderStatus;
+      readonly account: BotvisAccountState;
+    }> {
+      return request<{
+        readonly order: BotvisBillingOrderStatus;
+        readonly account: BotvisAccountState;
+      }>(fillRoute(BOTVIS_HTTP_ROUTES.billingOrderStatus, { orderId }));
+    },
+
+    async getOfficialCodexStatus(): Promise<BotvisOfficialCodexStatus> {
+      const raw = await request<{ status: BotvisOfficialCodexStatus }>(
+        BOTVIS_HTTP_ROUTES.officialCodexStatus,
+      );
+      return raw.status;
+    },
+
+    async setupOfficialCodex(input?: {
+      readonly autoInstall?: boolean | undefined;
+      readonly setAsDefault?: boolean | undefined;
+      readonly displayName?: string | undefined;
+      readonly defaultModel?: string | undefined;
+    }): Promise<BotvisOfficialCodexSetupResult> {
+      return request<BotvisOfficialCodexSetupResult>(BOTVIS_HTTP_ROUTES.officialCodexSetup, {
+        method: "POST",
+        body: input ?? {},
+      });
+    },
+
+    async startOfficialCodexInstall(): Promise<BotvisOfficialCodexStatus> {
+      const raw = await request<{ status: BotvisOfficialCodexStatus }>(
+        BOTVIS_HTTP_ROUTES.officialCodexInstallStart,
+        { method: "POST", body: {} },
+      );
+      return raw.status;
     },
 
     async getCapabilitiesCatalog(): Promise<{
@@ -4218,9 +4528,16 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
 
     async requestAssetFeishuSync(
       assetId: string,
-      input?: { readonly targetUrl?: string | undefined; readonly note?: string | undefined },
+      input?: {
+        readonly appToken?: string | undefined;
+        readonly tableId?: string | undefined;
+        readonly docToken?: string | undefined;
+        readonly targetType?: "bitable" | "docx" | undefined;
+        readonly targetUrl?: string | undefined;
+        readonly note?: string | undefined;
+      },
     ): Promise<BotAssetRecord> {
-      const raw = await request<{ asset: BotAssetRecord }>(
+      const raw = await request<{ asset: BotAssetRecord; syncResult?: FeishuSyncAssetResult }>(
         fillRoute(BOTVIS_HTTP_ROUTES.assetFeishuSync, { assetId }),
         { method: "POST", body: input ?? {} },
       );

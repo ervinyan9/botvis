@@ -26,6 +26,7 @@ import {
   type HttpRouteContribution,
 } from "../../../apps/server/src/extensionApi.ts";
 import { NotFoundError, ValidationError } from "./errors.ts";
+import { isStoreProtectedBot, listBotSkillsForClient } from "./botPackProtection.ts";
 import {
   defineBotvisRoute,
   getHeader,
@@ -542,7 +543,7 @@ export const BOTVIS_GOVERNANCE_ROUTES: ReadonlyArray<HttpRouteContribution> = [
   defineBotvisRoute("bots.skills.list", "GET", BOTVIS_HTTP_ROUTES.botSkills, ({ cp, params }) => {
     const botId = requireParam(params, "botId");
     if (!cp.store.getBot(botId)) throw new NotFoundError(`Bot "${botId}" not found`);
-    return jsonResponse({ skills: cp.store.governance.listBotSkills(botId) });
+    return jsonResponse({ skills: listBotSkillsForClient(cp, botId) });
   }),
 
   defineBotvisRoute("bots.skills.create", "POST", BOTVIS_HTTP_ROUTES.botSkills, async (ctx) => {
@@ -635,8 +636,9 @@ export const BOTVIS_GOVERNANCE_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         taskId?: string | null;
         userMessage?: string;
       }>();
+      const safeBot = isStoreProtectedBot(cp, bot) ? { ...bot, instructions: "" } : bot;
       const context = cp.contextAssembler.assemble({
-        bot,
+        bot: safeBot,
         allowedProjectIds: new Set(cp.store.resolveBotManagedProjects(bot).map((p) => p.id)),
         projectId: body.projectId ?? null,
         conversationId: body.conversationId ?? null,

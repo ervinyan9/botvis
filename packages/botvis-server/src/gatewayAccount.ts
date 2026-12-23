@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off extendsNativeError:off
+import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
@@ -7,13 +8,23 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import {
   BOTVIS_CAPABILITY_CODES,
+  BOTVIS_STORE_PROPRIETARY_LICENSE,
   BOT_TOOL_NAMES,
+  DEVELOPER_ROLE_REQUIRED_CODE,
   type BotAssetKind,
   type BotAssetRecord,
+  type BotPackManifestV2,
+  type BotPackProtectionMode,
+  type BotPackPublisherType,
   type BotProfile,
-  type BotStarterPrompt,
   type BotvisAccountState,
   type BotvisAccountUser,
+  type BotvisBillingCatalog,
+  type BotvisBillingCheckoutInput,
+  type BotvisBillingCheckoutResult,
+  type BotvisBillingFreeTrial,
+  type BotvisBillingOrderStatus,
+  type BotvisBillingPackage,
   type BotvisByokAuthType,
   type BotvisByokSlotConfig,
   type BotvisCapabilityCatalog,
@@ -23,28 +34,132 @@ import {
   type BotvisCapabilityConfigMap,
   type BotvisCapabilityInvokeRequest,
   type BotvisCapabilityInvokeResponse,
+  type BotvisCapabilityPricingTier,
   type BotvisCapabilitySlotConfig,
   type BotvisCliCredentialsModelOption,
   type BotvisCliCredentialsResult,
+  type BotvisCreditLot,
+  type BotvisDeveloperApplicationStatus,
+  type BotvisDeveloperApplicationSummary,
   type BotvisOAuthStartResponse,
+  type BotvisOnboardingState,
+  type BotvisUserRole,
+  type BotvisWalletNextExpiring,
   type BotvisWalletSnapshot,
+  type BotvisWechatQrPollResponse,
+  type BotvisWechatQrStartResponse,
   type CloudBotStoreListResult,
   type CloudBotStoreListing,
   type CloudBotStorePublishInput,
   type CloudBotStorePullResult,
+  type CloudBotStoreReviewStatus,
   type CloudBotStoreUpdateInput,
   type CloudBotStoreVersion,
   type LocalBotStoreLink,
   type PermissionMode,
 } from "@botvis/contracts";
+import {
+  adoptExistingBotIntoBotPack,
+  applyBotPackUpdate,
+  cloudListingToManifestV2,
+  installBotPack,
+  listInstalledBotPacks,
+} from "./botPackEngine.ts";
+import {
+  assertBotsExportable,
+  assertManifestExportable,
+  findPackLockForBotFast,
+  sanitizeBotForClient,
+  sanitizeCloudListingForClient,
+} from "./botPackProtection.ts";
 import type { BotvisControlPlane } from "./runtime.ts";
 
 export const DEFAULT_BOTVIS_WEB_URL = "https://botvis.dev";
 export const DEFAULT_BOTVIS_GATEWAY_URL = "https://gateway.botvis.dev";
+export const DEFAULT_BOTVIS_OFFICIAL_LLM_URL = "https://gateway.botvis.dev/v1/llm";
+
+export const DEFAULT_BILLING_FREE_TRIAL: BotvisBillingFreeTrial = {
+  credits: 500,
+  validityDays: 30,
+  valueCny: 5,
+};
+
+export const DEFAULT_BILLING_PACKAGES: ReadonlyArray<BotvisBillingPackage> = [
+  {
+    productCode: "botvis_credits_10",
+    label: "入门体验包",
+    credits: 1000,
+    baseCredits: 1000,
+    bonusPercent: 0,
+    priceCny: 10,
+    priceUsd: 1.5,
+    amountMinorCny: 1000,
+    amountMinorUsd: 150,
+    validityDays: 365,
+  },
+  {
+    productCode: "botvis_credits_100",
+    label: "标准开发包",
+    credits: 10000,
+    baseCredits: 10000,
+    bonusPercent: 0,
+    priceCny: 100,
+    priceUsd: 14,
+    amountMinorCny: 10000,
+    amountMinorUsd: 1400,
+    validityDays: 365,
+  },
+  {
+    productCode: "botvis_credits_200",
+    label: "进阶效率包",
+    credits: 20400,
+    baseCredits: 20000,
+    bonusPercent: 2,
+    priceCny: 200,
+    priceUsd: 28,
+    amountMinorCny: 20000,
+    amountMinorUsd: 2800,
+    validityDays: 365,
+    badge: "+2%",
+  },
+  {
+    productCode: "botvis_credits_500",
+    label: "团队高频包",
+    credits: 52500,
+    baseCredits: 50000,
+    bonusPercent: 5,
+    priceCny: 500,
+    priceUsd: 70,
+    amountMinorCny: 50000,
+    amountMinorUsd: 7000,
+    validityDays: 365,
+    popular: true,
+    badge: "+5%",
+  },
+  {
+    productCode: "botvis_credits_1000",
+    label: "尊享超值包",
+    credits: 110000,
+    baseCredits: 100000,
+    bonusPercent: 10,
+    priceCny: 1000,
+    priceUsd: 140,
+    amountMinorCny: 100000,
+    amountMinorUsd: 14000,
+    validityDays: 365,
+    badge: "+10%",
+  },
+];
 
 const META_SESSION_KEY = "botvis.gateway.session.v1";
 const META_CAPABILITIES_KEY = "botvis.gateway.capabilities.v1";
 const META_BOT_STORE_LINKS_KEY = "botvis.bot_store.links.v1";
+const META_ONBOARDING_KEY = "botvis.onboarding.v1";
+const META_DEVICE_ACCOUNTS_KEY = "botvis.gateway.device_accounts.v1";
+
+export const MAX_DISTINCT_ACCOUNTS_PER_DEVICE = 5;
+export const OPAQUE_SYSTEM_BUSY_MESSAGE = "系统繁忙，请稍后再试";
+const DEFAULT_DESKTOP_ATTESTATION_KEY = "botvis-desktop-attestation-v1";
 
 export const VAULT_GATEWAY_ACCESS_TOKEN_KEY = "botvis/gateway/access_token";
 export const VAULT_GATEWAY_REFRESH_TOKEN_KEY = "botvis/gateway/refresh_token";
@@ -80,9 +195,201 @@ interface StoredGatewaySession {
   sessionId: string | null;
   expiresAt: string | null;
   user: BotvisAccountUser | null;
+  role: BotvisUserRole;
+  developerApplication: BotvisDeveloperApplicationSummary | null;
   wallet: BotvisWalletSnapshot | null;
   lastSyncedAt: string | null;
   lastError: string | null;
+}
+
+function normalizeUserRole(rawRole: unknown, isAdminRaw?: unknown): BotvisUserRole {
+  if (rawRole === "admin" || isAdminRaw === true) return "admin";
+  if (rawRole === "developer") return "developer";
+  return "user";
+}
+
+function normalizeDeveloperApplication(raw: unknown): BotvisDeveloperApplicationSummary | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const rawStatus = typeof rec.status === "string" ? rec.status.trim().toLowerCase() : "";
+  const status: BotvisDeveloperApplicationStatus =
+    rawStatus === "pending" || rawStatus === "approved" || rawStatus === "rejected"
+      ? rawStatus
+      : "none";
+  if (status === "none" && !rec.id) return null;
+  return {
+    ...(typeof rec.id === "string" ? { id: rec.id } : {}),
+    status,
+    displayName:
+      typeof rec.displayName === "string"
+        ? rec.displayName
+        : typeof rec.display_name === "string"
+          ? rec.display_name
+          : null,
+    reviewNote:
+      typeof rec.reviewNote === "string"
+        ? rec.reviewNote
+        : typeof rec.review_note === "string"
+          ? rec.review_note
+          : null,
+    reviewedAt:
+      typeof rec.reviewedAt === "string"
+        ? rec.reviewedAt
+        : typeof rec.reviewed_at === "string"
+          ? rec.reviewed_at
+          : null,
+    createdAt:
+      typeof rec.createdAt === "string"
+        ? rec.createdAt
+        : typeof rec.created_at === "string"
+          ? rec.created_at
+          : null,
+  };
+}
+
+function normalizeReviewStatus(raw: unknown): CloudBotStoreReviewStatus | undefined {
+  if (raw === "pending_review" || raw === "approved" || raw === "rejected") {
+    return raw;
+  }
+  return undefined;
+}
+
+function normalizeCloudListing(raw: unknown): CloudBotStoreListing {
+  const rec = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const rawPublisher = rec.publisherType ?? rec.publisher_type;
+  const publisherType: BotPackPublisherType =
+    rawPublisher === "official" || rec.authorName === "Botvis Official" ? "official" : "developer";
+  const rawProtection = rec.protectionMode ?? rec.protection_mode;
+  const protectionMode: BotPackProtectionMode =
+    rawProtection === "local_share" ? "local_share" : "store_protected";
+  const rawStatus = typeof rec.status === "string" ? rec.status : "published";
+  const status: CloudBotStoreListing["status"] =
+    rawStatus === "pending_review" ||
+    rawStatus === "rejected" ||
+    rawStatus === "unlisted" ||
+    rawStatus === "archived"
+      ? rawStatus
+      : "published";
+  const reviewStatus =
+    normalizeReviewStatus(rec.reviewStatus ?? rec.review_status) ??
+    (status === "pending_review"
+      ? "pending_review"
+      : status === "rejected"
+        ? "rejected"
+        : status === "published"
+          ? "approved"
+          : undefined);
+  const reviewNote =
+    typeof rec.reviewNote === "string"
+      ? rec.reviewNote
+      : typeof rec.review_note === "string"
+        ? rec.review_note
+        : null;
+  const pendingVersion =
+    typeof rec.pendingVersion === "string"
+      ? rec.pendingVersion
+      : typeof rec.pending_version === "string"
+        ? rec.pending_version
+        : null;
+  const latestVersionReviewStatus = normalizeReviewStatus(
+    rec.latestVersionReviewStatus ?? rec.latest_version_review_status,
+  );
+  const rawTemplatePayload =
+    rec.templatePayload &&
+    typeof rec.templatePayload === "object" &&
+    !Array.isArray(rec.templatePayload)
+      ? (rec.templatePayload as Record<string, unknown>)
+      : rec.template_payload &&
+          typeof rec.template_payload === "object" &&
+          !Array.isArray(rec.template_payload)
+        ? (rec.template_payload as Record<string, unknown>)
+        : undefined;
+  const { template_payload: _droppedListingTemplatePayload, ...restRec } = rec;
+  return {
+    ...(restRec as unknown as CloudBotStoreListing),
+    ...(typeof rec.customRoleLabel === "string"
+      ? {}
+      : typeof rec.custom_role_label === "string"
+        ? { customRoleLabel: rec.custom_role_label }
+        : {}),
+    ...(typeof rec.authorName === "string"
+      ? {}
+      : typeof rec.author_name === "string"
+        ? { authorName: rec.author_name }
+        : {}),
+    ...(typeof rec.latestVersion === "string"
+      ? {}
+      : typeof rec.latest_version === "string"
+        ? { latestVersion: rec.latest_version }
+        : {}),
+    ...(rawTemplatePayload ? { templatePayload: rawTemplatePayload } : {}),
+    status,
+    publisherType,
+    protectionMode,
+    distributionMode:
+      typeof rec.distributionMode === "string"
+        ? rec.distributionMode
+        : typeof rec.distribution_mode === "string"
+          ? rec.distribution_mode
+          : "managed_store",
+    licenseType:
+      typeof rec.licenseType === "string"
+        ? rec.licenseType
+        : typeof rec.license_type === "string"
+          ? rec.license_type
+          : BOTVIS_STORE_PROPRIETARY_LICENSE,
+    ...(reviewStatus ? { reviewStatus } : {}),
+    reviewNote,
+    reviewedBy:
+      typeof rec.reviewedBy === "string"
+        ? rec.reviewedBy
+        : typeof rec.reviewed_by === "string"
+          ? rec.reviewed_by
+          : null,
+    reviewedAt:
+      typeof rec.reviewedAt === "string"
+        ? rec.reviewedAt
+        : typeof rec.reviewed_at === "string"
+          ? rec.reviewed_at
+          : null,
+    pendingVersion,
+    ...(latestVersionReviewStatus ? { latestVersionReviewStatus } : {}),
+  };
+}
+
+function normalizeCloudVersion(raw: unknown): CloudBotStoreVersion {
+  const rec = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const reviewStatus = normalizeReviewStatus(rec.reviewStatus ?? rec.review_status);
+  const reviewNote =
+    typeof rec.reviewNote === "string"
+      ? rec.reviewNote
+      : typeof rec.review_note === "string"
+        ? rec.review_note
+        : null;
+  const reviewedAt =
+    typeof rec.reviewedAt === "string"
+      ? rec.reviewedAt
+      : typeof rec.reviewed_at === "string"
+        ? rec.reviewed_at
+        : null;
+  const rawTemplatePayload =
+    rec.templatePayload &&
+    typeof rec.templatePayload === "object" &&
+    !Array.isArray(rec.templatePayload)
+      ? (rec.templatePayload as Record<string, unknown>)
+      : rec.template_payload &&
+          typeof rec.template_payload === "object" &&
+          !Array.isArray(rec.template_payload)
+        ? (rec.template_payload as Record<string, unknown>)
+        : undefined;
+  const { template_payload: _droppedVersionTemplatePayload, ...restRec } = rec;
+  return {
+    ...(restRec as unknown as CloudBotStoreVersion),
+    ...(rawTemplatePayload ? { templatePayload: rawTemplatePayload } : {}),
+    ...(reviewStatus ? { reviewStatus } : {}),
+    reviewNote,
+    reviewedAt,
+  };
 }
 
 interface PendingPkceSession {
@@ -95,11 +402,125 @@ interface PendingPkceSession {
   readonly timeoutHandle?: ReturnType<typeof setTimeout> | undefined;
 }
 
+interface PendingWechatQrSession {
+  readonly attemptId: string;
+  readonly loginBaseUrl: string;
+  readonly appId: string;
+  readonly createdAtMs: number;
+  readonly expiresAtMs: number;
+}
+
 export interface BotvisGatewayServiceOptions {
   readonly webUrl?: string | undefined;
   readonly gatewayUrl?: string | undefined;
   readonly fetchImpl?: typeof fetch | undefined;
   readonly now?: (() => Date) | undefined;
+  readonly deviceFingerprint?: string | undefined;
+  readonly attestationKey?: string | undefined;
+}
+
+let cachedStableDeviceFingerprint: string | null = null;
+
+export function computeStableDeviceFingerprint(): string {
+  if (cachedStableDeviceFingerprint) {
+    return cachedStableDeviceFingerprint;
+  }
+
+  let hardwareSeed = "";
+  const osType = NodeOS.type().toLowerCase();
+  try {
+    if (osType === "darwin") {
+      const output = NodeChildProcess.execFileSync(
+        "ioreg",
+        ["-rd1", "-c", "IOPlatformExpertDevice"],
+        { encoding: "utf8", timeout: 1500 },
+      );
+      const match = /"IOPlatformUUID"\s*=\s*"([^"]+)"/.exec(output);
+      if (match?.[1]) {
+        hardwareSeed = `darwin:${match[1].trim()}`;
+      }
+    } else if (osType === "linux") {
+      for (const idPath of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) {
+        if (NodeFS.existsSync(idPath)) {
+          const val = NodeFS.readFileSync(idPath, "utf8").trim();
+          if (val) {
+            hardwareSeed = `linux:${val}`;
+            break;
+          }
+        }
+      }
+    }
+  } catch {
+    // Fall back to deterministic OS/NIC fingerprint below.
+  }
+
+  if (!hardwareSeed) {
+    const macs: string[] = [];
+    const ifaces = NodeOS.networkInterfaces();
+    for (const entries of Object.values(ifaces)) {
+      for (const entry of entries ?? []) {
+        if (!entry.internal && entry.mac && entry.mac !== "00:00:00:00:00:00") {
+          macs.push(entry.mac.toLowerCase());
+        }
+      }
+    }
+    const sortedMacs = [...new Set(macs)].toSorted().join(",");
+    let username = "unknown";
+    try {
+      username = NodeOS.userInfo().username;
+    } catch {
+      // Ignore userInfo failure in restricted containers.
+    }
+    hardwareSeed = `fallback:${osType}:${NodeOS.machine()}:${NodeOS.hostname()}:${sortedMacs || username}`;
+  }
+
+  cachedStableDeviceFingerprint = NodeCrypto.createHash("sha256")
+    .update(`botvis-device-v1:${hardwareSeed}`, "utf8")
+    .digest("hex")
+    .slice(0, 32);
+  return cachedStableDeviceFingerprint;
+}
+
+export function buildDesktopAttestationHeaders(input: {
+  readonly method: string;
+  readonly path: string;
+  readonly bodyText: string;
+  readonly deviceFingerprint: string;
+  readonly nowMs: number;
+  readonly attestationKey?: string | undefined;
+}): Record<string, string> {
+  const timestamp = String(Math.floor(input.nowMs / 1000));
+  const nonce = NodeCrypto.randomBytes(16).toString("hex");
+  const bodyHash = NodeCrypto.createHash("sha256").update(input.bodyText, "utf8").digest("hex");
+  const signingInput = [
+    input.method.toUpperCase(),
+    input.path,
+    timestamp,
+    nonce,
+    input.deviceFingerprint,
+    bodyHash,
+  ].join("\n");
+  const secretKey =
+    input.attestationKey?.trim() ||
+    process.env.BOTVIS_DESKTOP_ATTESTATION_KEY?.trim() ||
+    DEFAULT_DESKTOP_ATTESTATION_KEY;
+  const signature = NodeCrypto.createHmac("sha256", secretKey)
+    .update(signingInput, "utf8")
+    .digest("hex");
+  return {
+    "X-Botvis-Client": "botvis-desktop",
+    "X-Botvis-Device-Id": input.deviceFingerprint,
+    "X-Botvis-Timestamp": timestamp,
+    "X-Botvis-Nonce": nonce,
+    "X-Botvis-Signature": signature,
+  };
+}
+
+function isOpaqueRiskError(status: number, code: string): boolean {
+  if (status === 429) return true;
+  return /(DEVICE_.*LIMIT|TRIAL_.*LIMIT|RISK_BLOCKED|ANTIFRAUD|TOO_MANY_ACCOUNTS|ACCOUNT_LIMIT|SYSTEM_BUSY|ATTESTATION_INVALID|CLIENT_REQUIRED)/i.test(
+    code,
+  );
 }
 
 function normalizeOrigin(raw: string | undefined, fallback: string): string {
@@ -189,6 +610,9 @@ function buildFriendlyGatewayErrorMessage(input: {
         : "";
     return `Botvis 官方积分余额不足${suffix}。请前往 ${rechargeUrl} 充值积分，或在「设置 → 账号与连接器」将该能力切换为自定义 API Key（BYOK）。`;
   }
+  if (input.status === 403 && input.code === DEVELOPER_ROLE_REQUIRED_CODE) {
+    return `仅认证开发者可上架 Bot 到官方商城。你仍可导出本地 .botpack 离线分享，或前往 ${input.webUrl}/account 申请成为认证开发者。`;
+  }
   if (input.status === 401 || input.code === "AUTH_EXPIRED" || input.code === "UNAUTHORIZED") {
     return `Botvis 账号授权已失效或已在官网吊销，请前往「设置 → 账号与连接器」重新登录，或切换该能力为 BYOK 模式。`;
   }
@@ -211,8 +635,18 @@ function defaultByokEndpointPath(capability: BotvisCapabilityCode): string {
       return "/v1/video/parse";
     case "audio.vocal_separate":
       return "/v1/audio/vocal-separate";
+    case "audio.tts":
+      return "/v1/audio/speech";
+    case "audio.voice_clone":
+      return "/v1/voice_clone";
+    case "audio.asr":
+      return "/v1/audio/transcriptions";
     case "model.standard":
       return "/v1/chat/completions";
+    case "ecommerce.white_background":
+      return "/v1/ecommerce/white-background";
+    case "ecommerce.pose_change":
+      return "/v1/ecommerce/pose-change";
   }
 }
 
@@ -266,9 +700,11 @@ function extractMediaOutputsFromPayload(
     const b64 =
       typeof item.b64_json === "string" && item.b64_json.trim()
         ? item.b64_json.trim()
-        : typeof item.base64 === "string" && item.base64.trim()
-          ? item.base64.trim()
-          : undefined;
+        : typeof item.audio_base64 === "string" && item.audio_base64.trim()
+          ? item.audio_base64.trim()
+          : typeof item.base64 === "string" && item.base64.trim()
+            ? item.base64.trim()
+            : undefined;
     if (!url && !b64) return;
     results.push({
       kind,
@@ -280,7 +716,11 @@ function extractMediaOutputsFromPayload(
     });
   };
 
-  if (capability === "image.generate") {
+  if (
+    capability === "image.generate" ||
+    capability === "ecommerce.white_background" ||
+    capability === "ecommerce.pose_change"
+  ) {
     const list = Array.isArray(data.data)
       ? data.data
       : Array.isArray(data.images)
@@ -371,6 +811,37 @@ function extractMediaOutputsFromPayload(
     return results;
   }
 
+  if (capability === "audio.tts" || capability === "audio.voice_clone") {
+    const mime =
+      typeof data.mime_type === "string" && data.mime_type.trim()
+        ? data.mime_type.trim()
+        : "audio/mpeg";
+    if (typeof data.demo_audio === "string" && data.demo_audio.trim()) {
+      pushUrlOrBase64({ url: data.demo_audio.trim(), mimeType: mime }, "audio", mime, " (试听)");
+    }
+    pushUrlOrBase64({ ...data, mimeType: mime }, "audio", mime, "");
+    return results;
+  }
+
+  if (capability === "audio.asr") {
+    const transcript =
+      typeof data.text === "string"
+        ? data.text
+        : typeof data.transcript === "string"
+          ? data.transcript
+          : null;
+    if (transcript) {
+      results.push({
+        kind: "markdown",
+        title: `语音转写 (${model})`,
+        mimeType: "text/markdown; charset=utf-8",
+        contentText: transcript,
+        metadata: { capability, model, audioUrl: params.audio_url ?? params.url ?? null },
+      });
+    }
+    return results;
+  }
+
   if (capability === "video.parse") {
     const sourceVideoUrl =
       typeof data.videoUrl === "string"
@@ -421,7 +892,10 @@ export class BotvisGatewayService {
   private readonly gatewayUrlOverride?: string | undefined;
   private readonly fetchImpl: typeof fetch;
   private readonly now: () => Date;
+  private readonly deviceFingerprintOverride?: string | undefined;
+  private readonly attestationKeyOverride?: string | undefined;
   private readonly pendingOAuth = new Map<string, PendingPkceSession>();
+  private readonly pendingWechatQr = new Map<string, PendingWechatQrSession>();
   private cachedCatalog: BotvisCapabilityCatalog | null = null;
 
   constructor(cp: BotvisControlPlane, options: BotvisGatewayServiceOptions = {}) {
@@ -430,6 +904,52 @@ export class BotvisGatewayService {
     this.gatewayUrlOverride = options.gatewayUrl;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.now = options.now ?? (() => new Date());
+    this.deviceFingerprintOverride = options.deviceFingerprint;
+    this.attestationKeyOverride = options.attestationKey;
+  }
+
+  getDeviceFingerprint(): string {
+    return this.deviceFingerprintOverride?.trim() || computeStableDeviceFingerprint();
+  }
+
+  private getDesktopAttestationHeaders(
+    method: string,
+    path: string,
+    bodyText: string,
+  ): Record<string, string> {
+    return buildDesktopAttestationHeaders({
+      method,
+      path,
+      bodyText,
+      deviceFingerprint: this.getDeviceFingerprint(),
+      nowMs: this.now().getTime(),
+      attestationKey: this.attestationKeyOverride,
+    });
+  }
+
+  private readDeviceAccountHistory(): string[] {
+    const raw = this.cp.store.getMeta(META_DEVICE_ACCOUNTS_KEY);
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter((item): item is string => typeof item === "string" && item.length > 0);
+    } catch {
+      return [];
+    }
+  }
+
+  private assertAndRecordDeviceAccount(accountKey: string): void {
+    const normalized = accountKey.trim().toLowerCase();
+    if (!normalized) return;
+    const history = this.readDeviceAccountHistory();
+    if (history.includes(normalized)) {
+      return;
+    }
+    if (history.length >= MAX_DISTINCT_ACCOUNTS_PER_DEVICE) {
+      throw new BotvisGatewayError("SYSTEM_BUSY", OPAQUE_SYSTEM_BUSY_MESSAGE, 503);
+    }
+    this.cp.store.setMeta(META_DEVICE_ACCOUNTS_KEY, JSON.stringify([...history, normalized]));
   }
 
   getWebUrl(): string {
@@ -441,9 +961,15 @@ export class BotvisGatewayService {
 
   getGatewayUrl(): string {
     return normalizeOrigin(
-      this.gatewayUrlOverride ?? process.env.BOTVIS_GATEWAY_URL,
+      this.gatewayUrlOverride ??
+        process.env.BOTVIS_GATEWAY_URL ??
+        process.env.BOTVIS_DOMESTIC_GATEWAY_URL,
       DEFAULT_BOTVIS_GATEWAY_URL,
     );
+  }
+
+  getBotStoreUrl(): string {
+    return normalizeOrigin(process.env.BOTVIS_BOT_STORE_URL, this.getWebUrl());
   }
 
   getFetchImpl(): typeof fetch {
@@ -459,13 +985,13 @@ export class BotvisGatewayService {
       return null;
     }
   }
-
   dispose(): void {
     for (const pending of this.pendingOAuth.values()) {
       if (pending.timeoutHandle) clearTimeout(pending.timeoutHandle);
       pending.server?.close();
     }
     this.pendingOAuth.clear();
+    this.pendingWechatQr.clear();
   }
 
   private readStoredSession(): StoredGatewaySession {
@@ -477,6 +1003,8 @@ export class BotvisGatewayService {
         sessionId: null,
         expiresAt: null,
         user: null,
+        role: "user",
+        developerApplication: null,
         wallet: null,
         lastSyncedAt: null,
         lastError: null,
@@ -484,6 +1012,8 @@ export class BotvisGatewayService {
     }
     try {
       const parsed = JSON.parse(raw) as Partial<StoredGatewaySession>;
+      const user = parsed.user ?? null;
+      const role = normalizeUserRole(parsed.role ?? user?.role, user?.isAdmin);
       return {
         connected: Boolean(parsed.connected),
         authType:
@@ -492,7 +1022,9 @@ export class BotvisGatewayService {
             : null,
         sessionId: typeof parsed.sessionId === "string" ? parsed.sessionId : null,
         expiresAt: typeof parsed.expiresAt === "string" ? parsed.expiresAt : null,
-        user: parsed.user ?? null,
+        user: user ? { ...user, role, isAdmin: role === "admin" } : null,
+        role,
+        developerApplication: normalizeDeveloperApplication(parsed.developerApplication),
         wallet: parsed.wallet ?? null,
         lastSyncedAt: typeof parsed.lastSyncedAt === "string" ? parsed.lastSyncedAt : null,
         lastError: typeof parsed.lastError === "string" ? parsed.lastError : null,
@@ -504,6 +1036,8 @@ export class BotvisGatewayService {
         sessionId: null,
         expiresAt: null,
         user: null,
+        role: "user",
+        developerApplication: null,
         wallet: null,
         lastSyncedAt: null,
         lastError: null,
@@ -549,6 +1083,101 @@ export class BotvisGatewayService {
     }
   }
 
+  private readOnboardingState(): BotvisOnboardingState {
+    const raw = this.cp.store.getMeta(META_ONBOARDING_KEY);
+    const defaults: BotvisOnboardingState = {
+      status: "unseen",
+      skippedAt: null,
+      completedAt: null,
+      trialBonusClaimed: false,
+      trialBonusCredits: DEFAULT_BILLING_FREE_TRIAL.credits,
+      trialBonusValidityDays: DEFAULT_BILLING_FREE_TRIAL.validityDays,
+      codexAutoSetupDone: false,
+    };
+    if (!raw) return defaults;
+    try {
+      const parsed = JSON.parse(raw) as Partial<BotvisOnboardingState>;
+      const status =
+        parsed.status === "skipped" || parsed.status === "completed" ? parsed.status : "unseen";
+      return {
+        status,
+        skippedAt: typeof parsed.skippedAt === "string" ? parsed.skippedAt : null,
+        completedAt: typeof parsed.completedAt === "string" ? parsed.completedAt : null,
+        trialBonusClaimed: Boolean(parsed.trialBonusClaimed),
+        trialBonusCredits:
+          typeof parsed.trialBonusCredits === "number" && Number.isFinite(parsed.trialBonusCredits)
+            ? parsed.trialBonusCredits
+            : DEFAULT_BILLING_FREE_TRIAL.credits,
+        trialBonusValidityDays:
+          typeof parsed.trialBonusValidityDays === "number" &&
+          Number.isFinite(parsed.trialBonusValidityDays)
+            ? parsed.trialBonusValidityDays
+            : DEFAULT_BILLING_FREE_TRIAL.validityDays,
+        codexAutoSetupDone: Boolean(parsed.codexAutoSetupDone),
+      };
+    } catch {
+      return defaults;
+    }
+  }
+
+  getOnboardingState(): BotvisOnboardingState {
+    return this.readOnboardingState();
+  }
+
+  updateOnboardingState(
+    patch: Partial<{
+      readonly status: BotvisOnboardingState["status"];
+      readonly trialBonusClaimed: boolean;
+      readonly trialBonusCredits: number;
+      readonly trialBonusValidityDays: number;
+      readonly codexAutoSetupDone: boolean;
+    }>,
+  ): BotvisOnboardingState {
+    const current = this.readOnboardingState();
+    const nowIso = this.now().toISOString();
+    const nextStatus = patch.status ?? current.status;
+    const next: BotvisOnboardingState = {
+      status: nextStatus,
+      skippedAt:
+        nextStatus === "skipped"
+          ? (current.skippedAt ?? nowIso)
+          : nextStatus === "unseen"
+            ? null
+            : current.skippedAt,
+      completedAt:
+        nextStatus === "completed"
+          ? (current.completedAt ?? nowIso)
+          : nextStatus === "unseen"
+            ? null
+            : current.completedAt,
+      trialBonusClaimed:
+        patch.trialBonusClaimed !== undefined ? patch.trialBonusClaimed : current.trialBonusClaimed,
+      trialBonusCredits:
+        typeof patch.trialBonusCredits === "number" && Number.isFinite(patch.trialBonusCredits)
+          ? patch.trialBonusCredits
+          : current.trialBonusCredits,
+      trialBonusValidityDays:
+        typeof patch.trialBonusValidityDays === "number" &&
+        Number.isFinite(patch.trialBonusValidityDays)
+          ? patch.trialBonusValidityDays
+          : current.trialBonusValidityDays,
+      codexAutoSetupDone:
+        patch.codexAutoSetupDone !== undefined
+          ? patch.codexAutoSetupDone
+          : current.codexAutoSetupDone,
+    };
+    this.cp.store.setMeta(META_ONBOARDING_KEY, JSON.stringify(next));
+    return next;
+  }
+
+  async resolveOfficialLlmToken(): Promise<string | null> {
+    try {
+      return await this.resolveGatewayBearerToken(false);
+    } catch {
+      return null;
+    }
+  }
+
   getAccountState(): BotvisAccountState {
     const stored = this.readStoredSession();
     const webUrl = this.getWebUrl();
@@ -571,6 +1200,9 @@ export class BotvisGatewayService {
       sessionId: hasCredential ? stored.sessionId : null,
       expiresAt: hasCredential ? stored.expiresAt : null,
       user: hasCredential ? stored.user : null,
+      role: hasCredential ? stored.role : "user",
+      developerApplication: hasCredential ? stored.developerApplication : null,
+      developerApplyUrl: `${webUrl}/account`,
       wallet: hasCredential ? stored.wallet : null,
       lastSyncedAt: stored.lastSyncedAt,
       lastError: stored.lastError,
@@ -582,6 +1214,8 @@ export class BotvisGatewayService {
   async startDesktopOAuth(options?: {
     readonly redirectUri?: string | undefined;
     readonly useLoopbackServer?: boolean | undefined;
+    readonly locale?: string | undefined;
+    readonly preferredMethod?: "wechat" | "phone" | "google" | "auto" | undefined;
   }): Promise<BotvisOAuthStartResponse> {
     const { codeVerifier, codeChallenge } = createPkcePair();
     const state = NodeCrypto.randomBytes(24).toString("hex");
@@ -613,8 +1247,12 @@ export class BotvisGatewayService {
         void this.completeDesktopOAuth({ code: cbCode, state: cbState })
           .then((account) => {
             res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+            const trialBanner =
+              (account.wallet?.balanceCredits ?? 0) >= 500
+                ? `<p style="color:#34d399;font-weight:600">🎁 已同步体验福利：当前可用积分 ${account.wallet?.balanceCredits ?? 500}（新用户赠 500 积分 · 30 天有效）</p>`
+                : "";
             res.end(
-              `<!doctype html><meta charset="utf-8"><title>Botvis 登录成功</title><body style="font-family:system-ui;padding:32px;background:#09090b;color:#faf9f7"><h2>✅ 已成功登录 Botvis 账号</h2><p>欢迎回来，${account.user?.name ?? "用户"}。当前可用积分：<b>${account.wallet?.balanceCredits ?? 0}</b>。你可以关闭此页面并返回 Botvis。</p></body>`,
+              `<!doctype html><meta charset="utf-8"><title>Botvis 登录成功</title><body style="font-family:system-ui;padding:32px;background:#09090b;color:#faf9f7"><h2>✅ 已成功登录 Botvis 账号</h2><p>欢迎回来，${account.user?.name ?? "用户"}。当前可用积分：<b>${account.wallet?.balanceCredits ?? 0}</b>。你可以关闭此页面并返回 Botvis。</p>${trialBanner}</body>`,
             );
           })
           .catch((err) => {
@@ -664,6 +1302,12 @@ export class BotvisGatewayService {
     authorizeUrl.searchParams.set("state", state);
     authorizeUrl.searchParams.set("code_challenge", codeChallenge);
     authorizeUrl.searchParams.set("code_challenge_method", "S256");
+    if (options?.locale?.trim()) {
+      authorizeUrl.searchParams.set("lang", options.locale.trim());
+    }
+    if (options?.preferredMethod && options.preferredMethod !== "auto") {
+      authorizeUrl.searchParams.set("method", options.preferredMethod);
+    }
 
     return {
       authorizeUrl: authorizeUrl.toString(),
@@ -715,39 +1359,52 @@ export class BotvisGatewayService {
 
     const webUrl = this.getWebUrl();
     const deviceName = input.deviceName?.trim() || `Botvis (${NodeOS.hostname()})`;
-    const deviceFingerprint = NodeCrypto.createHash("sha256")
-      .update(`${NodeOS.hostname()}:${NodeOS.type()}:${NodeOS.userInfo().username}`)
-      .digest("hex")
-      .slice(0, 32);
+    const deviceFingerprint = this.getDeviceFingerprint();
+    const exchangeBody = JSON.stringify({
+      code,
+      codeVerifier: pending.codeVerifier,
+      redirectUri: pending.redirectUri,
+      deviceName,
+      deviceFingerprint,
+    });
+    const exchangeHeaders = {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      ...this.getDesktopAttestationHeaders("POST", "/api/v1/auth/desktop/exchange", exchangeBody),
+    };
 
     const exchangeRes = await this.fetchImpl(`${webUrl}/api/v1/auth/desktop/exchange`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({
-        code,
-        codeVerifier: pending.codeVerifier,
-        redirectUri: pending.redirectUri,
-        deviceName,
-        deviceFingerprint,
-      }),
+      headers: exchangeHeaders,
+      body: exchangeBody,
     });
     const exchangePayload = parseJsonObject(await exchangeRes.text());
     if (!exchangeRes.ok) {
+      const errCode = String(exchangePayload.code ?? "EXCHANGE_FAILED");
+      if (isOpaqueRiskError(exchangeRes.status, errCode)) {
+        throw new BotvisGatewayError("SYSTEM_BUSY", OPAQUE_SYSTEM_BUSY_MESSAGE, 503);
+      }
       throw new BotvisGatewayError(
-        String(exchangePayload.code ?? "EXCHANGE_FAILED"),
+        errCode,
         String(exchangePayload.error ?? "换取登录令牌失败"),
         exchangeRes.status,
       );
     }
 
-    const accessToken =
+    const rawAccessToken =
       typeof exchangePayload.access_token === "string" ? exchangePayload.access_token.trim() : "";
+    const rawApiKey =
+      typeof exchangePayload.api_key === "string" ? exchangePayload.api_key.trim() : "";
+    const accessToken = rawAccessToken || rawApiKey;
     const refreshToken =
       typeof exchangePayload.refresh_token === "string" ? exchangePayload.refresh_token.trim() : "";
+    const isLongLivedSub2ApiKey = accessToken.startsWith("sk-");
     const expiresInSec =
       typeof exchangePayload.expires_in === "number" && Number.isFinite(exchangePayload.expires_in)
         ? exchangePayload.expires_in
-        : 1800;
+        : isLongLivedSub2ApiKey
+          ? 365 * 24 * 60 * 60
+          : 1800;
     const sessionId =
       typeof exchangePayload.session_id === "string" ? exchangePayload.session_id : null;
     const rawUser =
@@ -755,10 +1412,12 @@ export class BotvisGatewayService {
         ? (exchangePayload.user as Record<string, unknown>)
         : null;
 
-    if (!accessToken || !refreshToken) {
+    if (!accessToken || (!refreshToken && !isLongLivedSub2ApiKey)) {
       throw new BotvisGatewayError("EXCHANGE_INCOMPLETE", "登录接口未返回完整令牌", 502);
     }
 
+    const accountIdentity = String(rawUser?.id ?? rawUser?.email ?? sessionId ?? "").trim();
+    this.assertAndRecordDeviceAccount(accountIdentity);
     const exchangeApiKey =
       typeof exchangePayload.api_key === "string" ? exchangePayload.api_key.trim() : "";
 
@@ -777,19 +1436,35 @@ export class BotvisGatewayService {
       "Botvis Account Access Token (Isolated)",
       accessToken,
     );
-    this.upsertInternalVaultSecret(
-      VAULT_GATEWAY_REFRESH_TOKEN_KEY,
-      "Botvis Account Refresh Token (Isolated)",
-      refreshToken,
-    );
+    if (refreshToken) {
+      this.upsertInternalVaultSecret(
+        VAULT_GATEWAY_REFRESH_TOKEN_KEY,
+        "Botvis Account Refresh Token (Isolated)",
+        refreshToken,
+      );
+    } else {
+      this.deleteInternalVaultSecret(VAULT_GATEWAY_REFRESH_TOKEN_KEY);
+    }
 
     const nowMs = this.now().getTime();
+    const role = normalizeUserRole(
+      rawUser?.role ?? exchangePayload.role,
+      rawUser?.isAdmin ?? rawUser?.is_admin ?? exchangePayload.isAdmin ?? exchangePayload.is_admin,
+    );
+    const developerApplication = normalizeDeveloperApplication(
+      exchangePayload.developerApplication ??
+        exchangePayload.developer_application ??
+        rawUser?.developerApplication ??
+        rawUser?.developer_application,
+    );
     const user: BotvisAccountUser | null = rawUser
       ? {
           id: String(rawUser.id ?? ""),
           name: String(rawUser.name ?? rawUser.email ?? "Botvis User"),
           email: typeof rawUser.email === "string" ? rawUser.email : null,
           avatarUrl: typeof rawUser.avatarUrl === "string" ? rawUser.avatarUrl : null,
+          role,
+          isAdmin: role === "admin",
         }
       : null;
 
@@ -799,15 +1474,313 @@ export class BotvisGatewayService {
       sessionId,
       expiresAt: new Date(nowMs + expiresInSec * 1000).toISOString(),
       user,
+      role,
+      developerApplication,
       wallet: null,
       lastSyncedAt: new Date(nowMs).toISOString(),
       lastError: null,
+    });
+
+    this.updateOnboardingState({
+      status: "completed",
+      trialBonusClaimed: true,
     });
 
     try {
       return await this.refreshWallet();
     } catch {
       return this.getAccountState();
+    }
+  }
+
+  async startWechatQrLogin(options?: {
+    readonly locale?: string | undefined;
+    readonly colorScheme?: "light" | "dark" | undefined;
+  }): Promise<BotvisWechatQrStartResponse> {
+    const webUrl = this.getWebUrl();
+    const colorScheme: "light" | "dark" = options?.colorScheme === "dark" ? "dark" : "light";
+    const locale = options?.locale?.trim() || "zh-CN";
+
+    const cfgRes = await this.fetchImpl(`${webUrl}/api/v1/auth/config`, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+    });
+    const cfgPayload = parseJsonObject(await cfgRes.text());
+    if (!cfgRes.ok || cfgPayload.enabled === false || typeof cfgPayload.appId !== "string") {
+      throw new BotvisGatewayError(
+        "WECHAT_QR_UNAVAILABLE",
+        String(cfgPayload.error ?? "暂时无法加载微信登录二维码，请稍后重试"),
+        cfgRes.status || 503,
+      );
+    }
+
+    const appId = cfgPayload.appId.trim();
+    const loginBaseUrl = normalizeOrigin(
+      typeof cfgPayload.loginUrl === "string" ? cfgPayload.loginUrl : undefined,
+      "https://login.youidian.com",
+    );
+
+    const attemptRes = await this.fetchImpl(`${loginBaseUrl}/api/v1/login/attempts`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({
+        appId,
+        origin: webUrl,
+        channel: "WECHAT_OPEN_SCAN",
+        preferredChannel: "WECHAT_OPEN_SCAN",
+        locale,
+      }),
+    });
+    const rawAttemptPayload = parseJsonObject(await attemptRes.text());
+    const attemptData =
+      rawAttemptPayload.data &&
+      typeof rawAttemptPayload.data === "object" &&
+      !Array.isArray(rawAttemptPayload.data)
+        ? (rawAttemptPayload.data as Record<string, unknown>)
+        : rawAttemptPayload;
+
+    if (
+      !attemptRes.ok ||
+      typeof attemptData.attemptId !== "string" ||
+      !attemptData.attemptId.trim()
+    ) {
+      throw new BotvisGatewayError(
+        "WECHAT_QR_CREATE_FAILED",
+        String(attemptData.message ?? attemptData.error ?? "创建微信二维码会话失败，请重试"),
+        attemptRes.status || 502,
+      );
+    }
+
+    const attemptId = attemptData.attemptId.trim();
+    const rawWidget =
+      attemptData.widgetOptions && typeof attemptData.widgetOptions === "object"
+        ? (attemptData.widgetOptions as Record<string, unknown>)
+        : null;
+
+    let wxAppId = typeof rawWidget?.appid === "string" ? rawWidget.appid.trim() : "";
+    let wxScope = typeof rawWidget?.scope === "string" ? rawWidget.scope.trim() : "snsapi_login";
+    let wxRedirectUri =
+      typeof rawWidget?.redirectUri === "string"
+        ? rawWidget.redirectUri.trim()
+        : typeof rawWidget?.redirect_uri === "string"
+          ? rawWidget.redirect_uri.trim()
+          : "";
+    let wxState = typeof rawWidget?.state === "string" ? rawWidget.state.trim() : "";
+    const stylelite =
+      typeof rawWidget?.stylelite === "number" && Number.isFinite(rawWidget.stylelite)
+        ? rawWidget.stylelite
+        : 1;
+    const fastLogin =
+      typeof rawWidget?.fastLogin === "number" && Number.isFinite(rawWidget.fastLogin)
+        ? rawWidget.fastLogin
+        : 1;
+
+    if ((!wxAppId || !wxRedirectUri || !wxState) && typeof attemptData.authUrl === "string") {
+      try {
+        const parsedAuth = new URL(attemptData.authUrl);
+        wxAppId = wxAppId || parsedAuth.searchParams.get("appid") || "";
+        wxScope = parsedAuth.searchParams.get("scope") || wxScope;
+        wxRedirectUri = wxRedirectUri || parsedAuth.searchParams.get("redirect_uri") || "";
+        wxState = wxState || parsedAuth.searchParams.get("state") || "";
+      } catch {
+        // Ignore malformed authUrl fallback.
+      }
+    }
+
+    if (!wxAppId || !wxRedirectUri || !wxState) {
+      throw new BotvisGatewayError(
+        "WECHAT_QR_WIDGET_INVALID",
+        "微信扫码参数不完整，请稍后重试",
+        502,
+      );
+    }
+
+    const qrUrl = new URL("https://open.weixin.qq.com/connect/qrconnect");
+    qrUrl.searchParams.set("appid", wxAppId);
+    qrUrl.searchParams.set("scope", wxScope || "snsapi_login");
+    qrUrl.searchParams.set("redirect_uri", wxRedirectUri);
+    qrUrl.searchParams.set("state", wxState);
+    qrUrl.searchParams.set("login_type", "jssdk");
+    qrUrl.searchParams.set("self_redirect", "true");
+    qrUrl.searchParams.set("stylelite", String(stylelite));
+    qrUrl.searchParams.set("fast_login", String(fastLogin));
+    qrUrl.searchParams.set("color_scheme", colorScheme);
+    qrUrl.searchParams.set("lang", locale.toLowerCase().startsWith("zh") ? "zh_CN" : "en");
+
+    const nowMs = this.now().getTime();
+    const expiresAtMs = nowMs + 5 * 60 * 1000;
+    this.pendingWechatQr.set(attemptId, {
+      attemptId,
+      loginBaseUrl,
+      appId,
+      createdAtMs: nowMs,
+      expiresAtMs,
+    });
+
+    return {
+      attemptId,
+      qrIframeUrl: qrUrl.toString(),
+      expiresAt: new Date(expiresAtMs).toISOString(),
+      colorScheme,
+    };
+  }
+
+  async pollWechatQrLogin(attemptId: string): Promise<BotvisWechatQrPollResponse> {
+    const cleanId = attemptId.trim();
+    const pending = this.pendingWechatQr.get(cleanId);
+    if (!pending) {
+      return { status: "expired", account: null, error: "二维码已失效，请刷新二维码" };
+    }
+    if (this.now().getTime() > pending.expiresAtMs) {
+      this.pendingWechatQr.delete(cleanId);
+      return { status: "expired", account: null, error: "二维码已过期，请刷新二维码" };
+    }
+
+    const pollRes = await this.fetchImpl(
+      `${pending.loginBaseUrl}/api/v1/login/attempts/${encodeURIComponent(cleanId)}`,
+      { method: "GET", headers: { Accept: "application/json" } },
+    );
+    const rawPoll = parseJsonObject(await pollRes.text());
+    const pollData =
+      rawPoll.data && typeof rawPoll.data === "object" && !Array.isArray(rawPoll.data)
+        ? (rawPoll.data as Record<string, unknown>)
+        : rawPoll;
+
+    if (!pollRes.ok) {
+      if (pollRes.status >= 400 && pollRes.status < 500) {
+        this.pendingWechatQr.delete(cleanId);
+        return {
+          status: "failed",
+          account: null,
+          error: String(pollData.message ?? pollData.error ?? "微信登录状态查询失败"),
+        };
+      }
+      return { status: "pending", account: null, error: null };
+    }
+
+    const rawStatus = String(pollData.status ?? "PENDING").toUpperCase();
+    if (rawStatus === "EXPIRED") {
+      this.pendingWechatQr.delete(cleanId);
+      return { status: "expired", account: null, error: "二维码已过期，请点击刷新" };
+    }
+    if (rawStatus === "CANCELLED" || rawStatus === "ERROR" || rawStatus === "FAILED") {
+      this.pendingWechatQr.delete(cleanId);
+      return {
+        status: "failed",
+        account: null,
+        error: String(pollData.errorMessage ?? pollData.message ?? "微信扫码登录未完成，请重试"),
+      };
+    }
+    if (rawStatus !== "SUCCESS") {
+      return { status: "pending", account: null, error: null };
+    }
+
+    const resultObj =
+      pollData.result && typeof pollData.result === "object" && !Array.isArray(pollData.result)
+        ? (pollData.result as Record<string, unknown>)
+        : pollData;
+    const loginToken =
+      typeof resultObj.loginToken === "string"
+        ? resultObj.loginToken.trim()
+        : typeof resultObj.token === "string"
+          ? resultObj.token.trim()
+          : "";
+
+    this.pendingWechatQr.delete(cleanId);
+    if (!loginToken) {
+      return {
+        status: "failed",
+        account: null,
+        error: "微信登录凭证不完整，请重新扫码",
+      };
+    }
+
+    // Complete Zero-SDK web login -> issue PKCE desktop auth code -> exchange desktop tokens
+    const webUrl = this.getWebUrl();
+    const deviceFingerprint = this.getDeviceFingerprint();
+    const loginBody = JSON.stringify({ loginToken, deviceFingerprint });
+    const loginRes = await this.fetchImpl(`${webUrl}/api/v1/auth/login`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        ...this.getDesktopAttestationHeaders("POST", "/api/v1/auth/login", loginBody),
+      },
+      body: loginBody,
+    });
+    const loginPayload = parseJsonObject(await loginRes.text());
+    if (!loginRes.ok) {
+      const errCode = String(loginPayload.code ?? "LOGIN_FAILED");
+      return {
+        status: "failed",
+        account: null,
+        error: isOpaqueRiskError(loginRes.status, errCode)
+          ? OPAQUE_SYSTEM_BUSY_MESSAGE
+          : String(loginPayload.error ?? "登录验证失败，请重试"),
+      };
+    }
+
+    const rawSetCookies =
+      typeof loginRes.headers.getSetCookie === "function"
+        ? loginRes.headers.getSetCookie()
+        : loginRes.headers.get("set-cookie")
+          ? [loginRes.headers.get("set-cookie")!]
+          : [];
+    const cookieHeader = rawSetCookies
+      .map((entry) => entry.split(";")[0]?.trim() ?? "")
+      .filter(Boolean)
+      .join("; ");
+
+    const pkceStart = await this.startDesktopOAuth({
+      redirectUri: "botvis://auth/callback",
+      useLoopbackServer: false,
+    });
+    const startUrl = new URL(pkceStart.authorizeUrl);
+    const codeChallenge = startUrl.searchParams.get("code_challenge") || "";
+
+    const authzBody = JSON.stringify({
+      clientId: "botvis-desktop",
+      redirectUri: pkceStart.redirectUri,
+      state: pkceStart.state,
+      codeChallenge,
+      codeChallengeMethod: "S256",
+      deviceFingerprint,
+    });
+    const authzRes = await this.fetchImpl(`${webUrl}/api/v1/auth/desktop/authorize`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        ...this.getDesktopAttestationHeaders("POST", "/api/v1/auth/desktop/authorize", authzBody),
+        ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+      },
+      body: authzBody,
+    });
+    const authzPayload = parseJsonObject(await authzRes.text());
+    const redirectUrl =
+      typeof authzPayload.redirectUrl === "string" ? authzPayload.redirectUrl.trim() : "";
+    if (!authzRes.ok || !redirectUrl) {
+      const errCode = String(authzPayload.code ?? "AUTHORIZE_FAILED");
+      return {
+        status: "failed",
+        account: null,
+        error: isOpaqueRiskError(authzRes.status, errCode)
+          ? OPAQUE_SYSTEM_BUSY_MESSAGE
+          : String(authzPayload.error ?? "签发客户端授权码失败，请重试"),
+      };
+    }
+
+    try {
+      const account = await this.completeDesktopOAuth({ callbackUrl: redirectUrl });
+      return { status: "success", account, error: null };
+    } catch (err) {
+      const message =
+        err instanceof BotvisGatewayError && isOpaqueRiskError(err.status, err.code)
+          ? OPAQUE_SYSTEM_BUSY_MESSAGE
+          : err instanceof Error
+            ? err.message
+            : OPAQUE_SYSTEM_BUSY_MESSAGE;
+      return { status: "failed", account: null, error: message };
     }
   }
 
@@ -829,6 +1802,8 @@ export class BotvisGatewayService {
       sessionId: null,
       expiresAt: null,
       user: null,
+      role: "user",
+      developerApplication: null,
       wallet: null,
       lastSyncedAt: null,
       lastError: null,
@@ -853,6 +1828,8 @@ export class BotvisGatewayService {
       sessionId: null,
       expiresAt: null,
       user: null,
+      role: "user",
+      developerApplication: null,
       wallet: null,
       lastSyncedAt: this.now().toISOString(),
       lastError: null,
@@ -866,10 +1843,15 @@ export class BotvisGatewayService {
       throw new BotvisGatewayError("AUTH_EXPIRED", "未找到刷新令牌，请重新登录 Botvis 账号。", 401);
     }
     const webUrl = this.getWebUrl();
+    const refreshBody = JSON.stringify({ refreshToken });
     const res = await this.fetchImpl(`${webUrl}/api/v1/auth/desktop/refresh`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ refreshToken }),
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        ...this.getDesktopAttestationHeaders("POST", "/api/v1/auth/desktop/refresh", refreshBody),
+      },
+      body: refreshBody,
     });
     const payload = parseJsonObject(await res.text());
     if (!res.ok) {
@@ -930,7 +1912,7 @@ export class BotvisGatewayService {
     if (!stored.connected || !stored.authType) {
       throw new BotvisGatewayError(
         "NOT_AUTHENTICATED",
-        `尚未登录 Botvis 账号。请前往「设置 → 账号与连接器」登录，或将该能力切换为自定义 API Key（BYOK）。`,
+        `尚未登录 Botvis 账号，请前往「设置 → 账号」登录后继续使用。`,
         401,
       );
     }
@@ -945,6 +1927,14 @@ export class BotvisGatewayService {
 
     const accessToken = this.resolveInternalVaultSecret(VAULT_GATEWAY_ACCESS_TOKEN_KEY);
     const expiresMs = stored.expiresAt ? Date.parse(stored.expiresAt) : Number.NaN;
+    if (
+      !forceRefresh &&
+      accessToken &&
+      accessToken.startsWith("sk-") &&
+      (!Number.isFinite(expiresMs) || expiresMs > this.now().getTime())
+    ) {
+      return accessToken;
+    }
     const isNearExpiry = !Number.isFinite(expiresMs) || expiresMs - this.now().getTime() <= 120_000;
 
     if (forceRefresh || !accessToken || isNearExpiry) {
@@ -1144,11 +2134,182 @@ export class BotvisGatewayService {
     };
   }
 
+  private async fetchWebAuthenticated(
+    path: string,
+    init: RequestInit,
+  ): Promise<{ readonly response: Response; readonly payload: Record<string, unknown> }> {
+    const webUrl = this.getWebUrl();
+    const stored = this.readStoredSession();
+    let token = await this.resolveGatewayBearerToken(false);
+
+    const run = async (bearer: string) => {
+      const headers = new Headers(init.headers);
+      headers.set("Authorization", `Bearer ${bearer}`);
+      if (!headers.has("Accept")) headers.set("Accept", "application/json");
+      const response = await this.fetchImpl(`${webUrl}${path}`, { ...init, headers });
+      const payload = parseJsonObject(await response.text());
+      return { response, payload };
+    };
+
+    let attempt = await run(token);
+    if (attempt.response.status === 401 && stored.authType === "desktop_oauth") {
+      token = await this.resolveGatewayBearerToken(true);
+      attempt = await run(token);
+    }
+    return attempt;
+  }
+
+  /**
+   * Calls Bot Store endpoints on `botvis.dev` (`getBotStoreUrl()`) first so Bot Store
+   * stays cleanly decoupled from the Sub2API AI gateway, falling back to `getGatewayUrl()`
+   * only when the primary origin returns 404/501 (legacy deployments).
+   */
+  private async fetchBotStoreAuthenticated(
+    path: string,
+    init: RequestInit,
+  ): Promise<{ readonly response: Response; readonly payload: Record<string, unknown> }> {
+    const primaryUrl = this.getBotStoreUrl();
+    const fallbackUrl = this.getGatewayUrl();
+    const stored = this.readStoredSession();
+    let token = await this.resolveGatewayBearerToken(false);
+
+    const runAt = async (baseUrl: string, bearer: string) => {
+      const headers = new Headers(init.headers);
+      headers.set("Authorization", `Bearer ${bearer}`);
+      if (!headers.has("Accept")) headers.set("Accept", "application/json");
+      const response = await this.fetchImpl(`${baseUrl}${path}`, { ...init, headers });
+      const payload = parseJsonObject(await response.text());
+      return { response, payload };
+    };
+
+    const runWithRefresh = async (baseUrl: string) => {
+      let attempt = await runAt(baseUrl, token);
+      if (attempt.response.status === 401 && stored.authType === "desktop_oauth") {
+        token = await this.resolveGatewayBearerToken(true);
+        attempt = await runAt(baseUrl, token);
+      }
+      return attempt;
+    };
+
+    const primary = await runWithRefresh(primaryUrl);
+    if (
+      primaryUrl !== fallbackUrl &&
+      (primary.response.status === 404 || primary.response.status === 501)
+    ) {
+      return await runWithRefresh(fallbackUrl);
+    }
+    return primary;
+  }
+
+  private async fetchBotStoreOptionalAuth(
+    path: string,
+    init: RequestInit,
+  ): Promise<{ readonly response: Response; readonly payload: Record<string, unknown> }> {
+    const primaryUrl = this.getBotStoreUrl();
+    const fallbackUrl = this.getGatewayUrl();
+    const headers = new Headers(init.headers);
+    if (!headers.has("Accept")) headers.set("Accept", "application/json");
+    if (this.getAccountState().connected) {
+      try {
+        const token = await this.resolveGatewayBearerToken(false);
+        headers.set("Authorization", `Bearer ${token}`);
+      } catch {
+        // Proceed anonymously if token refresh fails; public store browsing still works.
+      }
+    }
+
+    const runAt = async (baseUrl: string) => {
+      const response = await this.fetchImpl(`${baseUrl}${path}`, { ...init, headers });
+      const payload = parseJsonObject(await response.text());
+      return { response, payload };
+    };
+
+    const primary = await runAt(primaryUrl);
+    if (
+      primaryUrl !== fallbackUrl &&
+      (primary.response.status === 404 || primary.response.status === 501)
+    ) {
+      return await runAt(fallbackUrl);
+    }
+    return primary;
+  }
+
+  private parseWalletLots(rawLots: unknown): BotvisCreditLot[] {
+    if (!Array.isArray(rawLots)) return [];
+    const lots: BotvisCreditLot[] = [];
+    for (const item of rawLots) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const rec = item as Record<string, unknown>;
+      const id = typeof rec.id === "string" ? rec.id : "";
+      const expiresAt = typeof rec.expiresAt === "string" ? rec.expiresAt : "";
+      const remainingCredits = Number(rec.remainingCredits ?? 0);
+      if (!id || !expiresAt || !Number.isFinite(remainingCredits)) continue;
+      lots.push({
+        id,
+        sourceType: typeof rec.sourceType === "string" ? rec.sourceType : "paid",
+        remainingCredits,
+        expiresAt,
+        grantedCredits:
+          typeof rec.grantedCredits === "number" && Number.isFinite(rec.grantedCredits)
+            ? rec.grantedCredits
+            : null,
+      });
+    }
+    return lots.toSorted((a, b) => Date.parse(a.expiresAt) - Date.parse(b.expiresAt));
+  }
+
+  private parseNextExpiring(
+    raw: unknown,
+    lots: ReadonlyArray<BotvisCreditLot>,
+  ): BotvisWalletNextExpiring | null {
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      const rec = raw as Record<string, unknown>;
+      const credits = Number(rec.credits ?? 0);
+      const expiresAt = typeof rec.expiresAt === "string" ? rec.expiresAt : "";
+      if (expiresAt && Number.isFinite(credits) && credits > 0) {
+        return { credits, expiresAt };
+      }
+    }
+    const firstActiveLot = lots.find((lot) => lot.remainingCredits > 0);
+    if (firstActiveLot) {
+      return {
+        credits: firstActiveLot.remainingCredits,
+        expiresAt: firstActiveLot.expiresAt,
+      };
+    }
+    return null;
+  }
+
   async refreshWallet(): Promise<BotvisAccountState> {
     const webUrl = this.getWebUrl();
-    const { response, payload } = await this.fetchGatewayAuthenticated("/v1/me/wallet", {
-      method: "GET",
-    });
+    let response: Response;
+    let payload: Record<string, unknown>;
+
+    // Primary contract: GET /api/v1/account/wallet on botvis.dev (includes nextExpiring & lots).
+    // Falls back seamlessly to legacy gateway /v1/me/wallet when /api/v1/account/wallet returns 404/501.
+    let usedAccountWallet = false;
+    try {
+      const webAttempt = await this.fetchWebAuthenticated("/api/v1/account/wallet", {
+        method: "GET",
+      });
+      if (
+        webAttempt.response.ok ||
+        (webAttempt.response.status !== 404 && webAttempt.response.status !== 501)
+      ) {
+        response = webAttempt.response;
+        payload = webAttempt.payload;
+        usedAccountWallet = true;
+      } else {
+        const gwAttempt = await this.fetchGatewayAuthenticated("/v1/me/wallet", { method: "GET" });
+        response = gwAttempt.response;
+        payload = gwAttempt.payload;
+      }
+    } catch (err) {
+      if (err instanceof BotvisGatewayError) throw err;
+      const gwAttempt = await this.fetchGatewayAuthenticated("/v1/me/wallet", { method: "GET" });
+      response = gwAttempt.response;
+      payload = gwAttempt.payload;
+    }
 
     if (!response.ok) {
       const code = String(payload.code ?? "WALLET_FETCH_FAILED");
@@ -1166,20 +2327,134 @@ export class BotvisGatewayService {
 
     const stored = this.readStoredSession();
     const nowIso = this.now().toISOString();
+    const walletSource =
+      payload.wallet && typeof payload.wallet === "object" && !Array.isArray(payload.wallet)
+        ? (payload.wallet as Record<string, unknown>)
+        : payload;
+    const lots = this.parseWalletLots(payload.lots ?? walletSource.lots);
+    const nextExpiring = this.parseNextExpiring(
+      payload.nextExpiring ?? walletSource.nextExpiring,
+      lots,
+    );
+    const isUnifiedNonExpiring =
+      payload.unifiedBalance === true ||
+      walletSource.unifiedBalance === true ||
+      (Array.isArray(payload.lots) && payload.lots.length === 0 && payload.nextExpiring === null);
     const wallet: BotvisWalletSnapshot = {
-      balanceCredits: Number(payload.balanceCredits ?? 0),
-      frozenCredits: Number(payload.frozenCredits ?? 0),
-      lifetimeRecharged: Number(payload.lifetimeRecharged ?? 0),
-      lifetimeSpent: Number(payload.lifetimeSpent ?? 0),
-      dailyLimitCredits: Number(payload.dailyLimitCredits ?? 0),
+      balanceCredits: Number(walletSource.balanceCredits ?? payload.balanceCredits ?? 0),
+      frozenCredits: Number(walletSource.frozenCredits ?? payload.frozenCredits ?? 0),
+      lifetimeRecharged: Number(
+        walletSource.lifetimeRecharged ??
+          payload.lifetimeRecharged ??
+          stored.wallet?.lifetimeRecharged ??
+          0,
+      ),
+      lifetimeSpent: Number(
+        walletSource.lifetimeSpent ?? payload.lifetimeSpent ?? stored.wallet?.lifetimeSpent ?? 0,
+      ),
+      dailyLimitCredits: Number(
+        walletSource.dailyLimitCredits ??
+          payload.dailyLimitCredits ??
+          stored.wallet?.dailyLimitCredits ??
+          0,
+      ),
       sessionDailyCreditLimit:
-        typeof payload.sessionDailyCreditLimit === "number"
-          ? payload.sessionDailyCreditLimit
-          : null,
-      spentTodayCredits: Number(payload.spentTodayCredits ?? 0),
-      sessionSpentTodayCredits: Number(payload.sessionSpentTodayCredits ?? 0),
-      updatedAt: typeof payload.updatedAt === "string" ? payload.updatedAt : nowIso,
+        typeof walletSource.sessionDailyCreditLimit === "number"
+          ? walletSource.sessionDailyCreditLimit
+          : typeof payload.sessionDailyCreditLimit === "number"
+            ? payload.sessionDailyCreditLimit
+            : (stored.wallet?.sessionDailyCreditLimit ?? null),
+      spentTodayCredits: Number(
+        walletSource.spentTodayCredits ??
+          payload.spentTodayCredits ??
+          stored.wallet?.spentTodayCredits ??
+          0,
+      ),
+      sessionSpentTodayCredits: Number(
+        walletSource.sessionSpentTodayCredits ??
+          payload.sessionSpentTodayCredits ??
+          stored.wallet?.sessionSpentTodayCredits ??
+          0,
+      ),
+      updatedAt:
+        typeof walletSource.updatedAt === "string"
+          ? walletSource.updatedAt
+          : typeof payload.updatedAt === "string"
+            ? payload.updatedAt
+            : nowIso,
+      nextExpiring: isUnifiedNonExpiring
+        ? null
+        : usedAccountWallet || nextExpiring !== null
+          ? nextExpiring
+          : (stored.wallet?.nextExpiring ?? null),
+      lots: isUnifiedNonExpiring
+        ? []
+        : usedAccountWallet || lots.length > 0
+          ? lots
+          : (stored.wallet?.lots ?? []),
     };
+
+    // C3: Sync user role (user | developer | admin) and developerApplication status
+    // from wallet payload or best-effort GET /api/v1/auth/me (or fallback /v1/me/profile).
+    let syncedRole: BotvisUserRole | null =
+      payload.role !== undefined || payload.isAdmin !== undefined || payload.is_admin !== undefined
+        ? normalizeUserRole(payload.role, payload.isAdmin ?? payload.is_admin)
+        : null;
+    let syncedDevApp: BotvisDeveloperApplicationSummary | null | undefined =
+      payload.developerApplication !== undefined || payload.developer_application !== undefined
+        ? normalizeDeveloperApplication(
+            payload.developerApplication ?? payload.developer_application,
+          )
+        : undefined;
+
+    if (syncedRole === null || syncedDevApp === undefined) {
+      const tryProfileSync = async () => {
+        try {
+          const meRes = await this.fetchWebAuthenticated("/api/v1/auth/me", { method: "GET" });
+          if (meRes.response.ok) return meRes.payload;
+        } catch {
+          // ignore
+        }
+        try {
+          const gwRes = await this.fetchGatewayAuthenticated("/v1/me/profile", { method: "GET" });
+          if (gwRes.response.ok) return gwRes.payload;
+        } catch {
+          // ignore
+        }
+        return null;
+      };
+      const profilePayload = await tryProfileSync();
+      if (profilePayload) {
+        const profileUser =
+          profilePayload.user && typeof profilePayload.user === "object"
+            ? (profilePayload.user as Record<string, unknown>)
+            : profilePayload;
+        if (
+          syncedRole === null &&
+          (profileUser.role !== undefined ||
+            profileUser.isAdmin !== undefined ||
+            profileUser.is_admin !== undefined)
+        ) {
+          syncedRole = normalizeUserRole(
+            profileUser.role,
+            profileUser.isAdmin ?? profileUser.is_admin,
+          );
+        }
+        if (syncedDevApp === undefined) {
+          const rawDevApp =
+            profilePayload.developerApplication ??
+            profilePayload.developer_application ??
+            profileUser.developerApplication ??
+            profileUser.developer_application;
+          if (rawDevApp !== undefined) {
+            syncedDevApp = normalizeDeveloperApplication(rawDevApp);
+          }
+        }
+      }
+    }
+
+    const effectiveRole: BotvisUserRole = syncedRole ?? stored.role ?? "user";
+    const effectiveDevApp = syncedDevApp !== undefined ? syncedDevApp : stored.developerApplication;
 
     const user: BotvisAccountUser = {
       id: typeof payload.userId === "string" ? payload.userId : (stored.user?.id ?? ""),
@@ -1189,6 +2464,8 @@ export class BotvisGatewayService {
           : (stored.user?.name ?? "Botvis User"),
       email: stored.user?.email ?? null,
       avatarUrl: stored.user?.avatarUrl ?? null,
+      role: effectiveRole,
+      isAdmin: effectiveRole === "admin",
     };
 
     this.writeStoredSession({
@@ -1196,11 +2473,276 @@ export class BotvisGatewayService {
       connected: true,
       sessionId: typeof payload.sessionId === "string" ? payload.sessionId : stored.sessionId,
       user,
+      role: effectiveRole,
+      developerApplication: effectiveDevApp,
       wallet,
       lastSyncedAt: nowIso,
       lastError: null,
     });
     return this.getAccountState();
+  }
+
+  async fetchBillingCatalog(): Promise<BotvisBillingCatalog> {
+    const webUrl = this.getWebUrl();
+    const nowIso = this.now().toISOString();
+    const fallbackCatalog = (error: string | null): BotvisBillingCatalog => ({
+      fixedCreditsPerCny: 100,
+      freeTrial: { ...DEFAULT_BILLING_FREE_TRIAL },
+      packages: DEFAULT_BILLING_PACKAGES.map((pkg) => ({ ...pkg })),
+      fetchedAt: nowIso,
+      source: "fallback",
+      error,
+    });
+
+    try {
+      const headers = new Headers({ Accept: "application/json" });
+      if (this.getAccountState().connected) {
+        try {
+          const token = await this.resolveGatewayBearerToken(false);
+          headers.set("Authorization", `Bearer ${token}`);
+        } catch {
+          // Catalog can still be fetched publicly if token refresh fails.
+        }
+      }
+      const res = await this.fetchImpl(`${webUrl}/api/v1/billing/catalog`, {
+        method: "GET",
+        headers,
+      });
+      const payload = parseJsonObject(await res.text());
+      if (!res.ok) {
+        return fallbackCatalog(String(payload.error ?? `HTTP ${res.status}`));
+      }
+
+      const fixedCreditsPerCny = Number(payload.fixedCreditsPerCny ?? 100);
+      const rawTrial =
+        payload.freeTrial && typeof payload.freeTrial === "object"
+          ? (payload.freeTrial as Record<string, unknown>)
+          : null;
+      const freeTrial: BotvisBillingFreeTrial = {
+        credits: Number(rawTrial?.credits ?? DEFAULT_BILLING_FREE_TRIAL.credits),
+        validityDays: Number(rawTrial?.validityDays ?? DEFAULT_BILLING_FREE_TRIAL.validityDays),
+        valueCny: Number(rawTrial?.valueCny ?? DEFAULT_BILLING_FREE_TRIAL.valueCny),
+      };
+
+      const rawList = Array.isArray(payload.packages)
+        ? payload.packages
+        : Array.isArray(payload.items)
+          ? payload.items
+          : Array.isArray(payload.plans)
+            ? payload.plans
+            : [];
+
+      const packages: BotvisBillingPackage[] = rawList
+        .filter((item): item is Record<string, unknown> =>
+          Boolean(item && typeof item === "object" && !Array.isArray(item)),
+        )
+        .map((item) => {
+          const productCode = String(item.productCode ?? item.code ?? "").trim();
+          const fallbackMatch = DEFAULT_BILLING_PACKAGES.find(
+            (pkg) => pkg.productCode === productCode,
+          );
+          const amountMinorCny =
+            typeof item.amountMinorCny === "number"
+              ? item.amountMinorCny
+              : typeof item.priceCny === "number"
+                ? Math.round(item.priceCny * 100)
+                : (fallbackMatch?.amountMinorCny ?? 0);
+          const amountMinorUsd =
+            typeof item.amountMinorUsd === "number"
+              ? item.amountMinorUsd
+              : typeof item.priceUsd === "number"
+                ? Math.round(item.priceUsd * 100)
+                : (fallbackMatch?.amountMinorUsd ?? 0);
+          const priceCny =
+            typeof item.priceCny === "number"
+              ? item.priceCny
+              : amountMinorCny > 0
+                ? amountMinorCny / 100
+                : (fallbackMatch?.priceCny ?? 0);
+          const priceUsd =
+            typeof item.priceUsd === "number"
+              ? item.priceUsd
+              : amountMinorUsd > 0
+                ? amountMinorUsd / 100
+                : (fallbackMatch?.priceUsd ?? 0);
+          const bonusPercent = Number(item.bonusPercent ?? fallbackMatch?.bonusPercent ?? 0);
+          const credits = Number(
+            item.credits ?? item.creditsGranted ?? fallbackMatch?.credits ?? 0,
+          );
+          const baseCredits =
+            typeof item.baseCredits === "number"
+              ? item.baseCredits
+              : (fallbackMatch?.baseCredits ?? Math.round(priceCny * fixedCreditsPerCny));
+          return {
+            productCode,
+            label:
+              typeof item.label === "string"
+                ? item.label
+                : typeof item.name === "string"
+                  ? item.name
+                  : (fallbackMatch?.label ?? null),
+            credits,
+            baseCredits,
+            bonusPercent,
+            priceCny,
+            priceUsd,
+            amountMinorCny,
+            amountMinorUsd,
+            validityDays: Number(item.validityDays ?? fallbackMatch?.validityDays ?? 365),
+            popular: typeof item.popular === "boolean" ? item.popular : fallbackMatch?.popular,
+            badge:
+              typeof item.badge === "string"
+                ? item.badge
+                : bonusPercent > 0
+                  ? `+${bonusPercent}%`
+                  : (fallbackMatch?.badge ?? null),
+          };
+        })
+        .filter((pkg) => pkg.productCode.length > 0 && pkg.credits > 0);
+
+      if (packages.length === 0) {
+        return fallbackCatalog("Catalog returned empty packages list");
+      }
+
+      return {
+        fixedCreditsPerCny: Number.isFinite(fixedCreditsPerCny) ? fixedCreditsPerCny : 100,
+        freeTrial,
+        packages,
+        fetchedAt: nowIso,
+        source: "remote",
+        error: null,
+      };
+    } catch (err) {
+      return fallbackCatalog(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async createBillingCheckout(
+    input: BotvisBillingCheckoutInput,
+  ): Promise<BotvisBillingCheckoutResult> {
+    const productCode = input.productCode?.trim();
+    if (!productCode) {
+      throw new BotvisGatewayError("INVALID_PRODUCT_CODE", "请选择要购买的积分套餐", 400);
+    }
+    const currency: "CNY" | "USD" = input.currency === "USD" ? "USD" : "CNY";
+    const locale = input.locale?.trim() || (currency === "CNY" ? "zh-CN" : "en-US");
+    const webUrl = this.getWebUrl();
+
+    const { response, payload } = await this.fetchWebAuthenticated("/api/v1/billing/checkout", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ productCode, currency, locale }),
+    });
+
+    if (!response.ok) {
+      const code = String(payload.code ?? "BILLING_CHECKOUT_FAILED");
+      throw new BotvisGatewayError(
+        code,
+        buildFriendlyGatewayErrorMessage({
+          status: response.status,
+          code,
+          rawMessage: String(payload.error ?? "创建充值订单失败，请稍后重试"),
+          webUrl,
+          details: payload,
+        }),
+        response.status,
+        payload,
+      );
+    }
+
+    const orderId = typeof payload.orderId === "string" ? payload.orderId.trim() : "";
+    const checkoutUrl = typeof payload.checkoutUrl === "string" ? payload.checkoutUrl.trim() : "";
+    if (!orderId || !checkoutUrl) {
+      throw new BotvisGatewayError(
+        "BILLING_CHECKOUT_INVALID",
+        "收银台返回数据不完整（缺少 orderId 或 checkoutUrl）",
+        502,
+      );
+    }
+
+    return {
+      orderId,
+      checkoutUrl,
+      creditsGranted: Number(payload.creditsGranted ?? 0),
+      amountMinor: Number(payload.amountMinor ?? 0),
+      currency: payload.currency === "USD" ? "USD" : "CNY",
+    };
+  }
+
+  async getBillingOrderStatus(orderId: string): Promise<BotvisBillingOrderStatus> {
+    const cleanOrderId = orderId.trim();
+    if (!cleanOrderId) {
+      throw new BotvisGatewayError("INVALID_ORDER_ID", "订单号不能为空", 400);
+    }
+    const webUrl = this.getWebUrl();
+    const { response, payload } = await this.fetchWebAuthenticated(
+      `/api/v1/billing/orders/${encodeURIComponent(cleanOrderId)}`,
+      { method: "GET" },
+    );
+
+    if (!response.ok) {
+      const code = String(payload.code ?? "BILLING_ORDER_FETCH_FAILED");
+      throw new BotvisGatewayError(
+        code,
+        buildFriendlyGatewayErrorMessage({
+          status: response.status,
+          code,
+          rawMessage: String(payload.error ?? "查询订单状态失败"),
+          webUrl,
+          details: payload,
+        }),
+        response.status,
+        payload,
+      );
+    }
+
+    const rawStatus = String(payload.status ?? "pending").toLowerCase();
+    const status: BotvisBillingOrderStatus["status"] =
+      rawStatus === "paid" ||
+      rawStatus === "failed" ||
+      rawStatus === "expired" ||
+      rawStatus === "cancelled"
+        ? rawStatus
+        : "pending";
+    const creditsGranted = Number(payload.creditsGranted ?? 0);
+    let balanceCredits =
+      typeof payload.balanceCredits === "number" && Number.isFinite(payload.balanceCredits)
+        ? payload.balanceCredits
+        : null;
+
+    if (status === "paid") {
+      // Immediately sync local wallet state & lots so UI reflects the top-up within seconds.
+      try {
+        const refreshed = await this.refreshWallet();
+        if (refreshed.wallet) {
+          balanceCredits = refreshed.wallet.balanceCredits;
+        }
+      } catch {
+        if (balanceCredits !== null) {
+          const stored = this.readStoredSession();
+          if (stored.wallet) {
+            this.writeStoredSession({
+              ...stored,
+              wallet: {
+                ...stored.wallet,
+                balanceCredits,
+                updatedAt: this.now().toISOString(),
+              },
+              lastSyncedAt: this.now().toISOString(),
+            });
+          }
+        }
+      }
+    }
+
+    return {
+      orderId: typeof payload.orderId === "string" ? payload.orderId : cleanOrderId,
+      status,
+      creditsGranted,
+      balanceCredits,
+      paidAt: typeof payload.paidAt === "string" ? payload.paidAt : null,
+      expiresAt: typeof payload.expiresAt === "string" ? payload.expiresAt : null,
+    };
   }
 
   async fetchCapabilitiesCatalog(): Promise<BotvisCapabilityCatalog> {
@@ -1255,6 +2797,33 @@ export class BotvisGatewayService {
                       : null,
                   estimatedCredits: Number(m.estimatedCredits ?? 0),
                   availableChannels: Number(m.availableChannels ?? 0),
+                  billingUnit: typeof m.billingUnit === "string" ? m.billingUnit : null,
+                  inputCreditsPer1M:
+                    typeof m.inputCreditsPer1M === "number" && Number.isFinite(m.inputCreditsPer1M)
+                      ? m.inputCreditsPer1M
+                      : null,
+                  outputCreditsPer1M:
+                    typeof m.outputCreditsPer1M === "number" &&
+                    Number.isFinite(m.outputCreditsPer1M)
+                      ? m.outputCreditsPer1M
+                      : null,
+                  pricingTiers: Array.isArray(m.pricingTiers)
+                    ? m.pricingTiers
+                        .filter((tier): tier is Record<string, unknown> =>
+                          Boolean(tier && typeof tier === "object"),
+                        )
+                        .map((tier): BotvisCapabilityPricingTier => ({
+                          resolution: typeof tier.resolution === "string" ? tier.resolution : null,
+                          durationSec:
+                            typeof tier.durationSec === "number" &&
+                            Number.isFinite(tier.durationSec)
+                              ? tier.durationSec
+                              : null,
+                          credits: Number(tier.credits ?? 0),
+                          label: typeof tier.label === "string" ? tier.label : null,
+                        }))
+                        .filter((tier) => Number.isFinite(tier.credits) && tier.credits > 0)
+                    : undefined,
                 }))
             : [],
         }));
@@ -1799,6 +3368,22 @@ export class BotvisGatewayService {
     }
   }
 
+  recordInstalledCloudStoreLink(input: {
+    readonly botId: string;
+    readonly listingId: string;
+    readonly slug: string;
+    readonly version: string;
+  }): void {
+    this.upsertLocalBotStoreLink({
+      botId: input.botId,
+      role: "installed",
+      listingId: input.listingId,
+      slug: input.slug,
+      version: input.version,
+      syncedAt: this.now().toISOString(),
+    });
+  }
+
   private upsertLocalBotStoreLink(link: LocalBotStoreLink): void {
     const existing = this.getLocalBotStoreLinks().filter(
       (item) => !(item.botId === link.botId && item.slug === link.slug && item.role === link.role),
@@ -1829,7 +3414,7 @@ export class BotvisGatewayService {
       linkedCapabilities: overrides?.linkedCapabilities ?? [],
       defaultProvider: bot.defaultProvider ?? "codex",
       defaultModel: bot.defaultModel ?? "",
-      permissionMode: bot.permissionMode ?? "workspace_write",
+      permissionMode: "approval_required" as PermissionMode,
       memoryPolicy: bot.memoryPolicy ?? {
         autoRecordRoutineFacts: true,
         confirmOnConflictUpdate: true,
@@ -1844,13 +3429,61 @@ export class BotvisGatewayService {
     };
   }
 
+  async publishBotPackToCloudStore(manifest: BotPackManifestV2): Promise<{
+    readonly listing: CloudBotStoreListing;
+    readonly version: CloudBotStoreVersion;
+  }> {
+    assertManifestExportable(manifest);
+    const body = {
+      slug: manifest.slug,
+      name: manifest.name,
+      customRoleLabel:
+        manifest.customRoleLabel || (manifest.kind === "cluster" ? "Cluster" : "Bot"),
+      avatar: manifest.avatar || "sparkles",
+      category: manifest.category || "general",
+      kind: manifest.kind,
+      description: manifest.description,
+      overview: manifest.overview || manifest.description,
+      version: manifest.version || "1.0.0",
+      changelog: manifest.changelog || "Initial release",
+      templatePayload: {
+        ...manifest,
+        manifest,
+      },
+    };
+    const { response, payload } = await this.fetchBotStoreAuthenticated("/v1/bot-store/bots", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok || !payload.listing) {
+      const code = String(payload.code ?? "BOT_STORE_PUBLISH_FAILED");
+      throw new BotvisGatewayError(
+        code,
+        buildFriendlyGatewayErrorMessage({
+          status: response.status,
+          code,
+          rawMessage: String(
+            payload.error ?? `Failed to publish Bot Pack (HTTP ${response.status})`,
+          ),
+          webUrl: this.getWebUrl(),
+          details: payload,
+        }),
+        response.status,
+        payload,
+      );
+    }
+    const listing = normalizeCloudListing(payload.listing);
+    const version = normalizeCloudVersion(payload.version);
+    return { listing, version };
+  }
+
   async listCloudBotStoreListings(opts?: {
     readonly query?: string | undefined;
     readonly category?: string | undefined;
     readonly limit?: number | undefined;
   }): Promise<CloudBotStoreListResult> {
     const localLinks = this.getLocalBotStoreLinks();
-    const gatewayUrl = this.getGatewayUrl();
     const params = new URLSearchParams();
     if (opts?.query?.trim()) params.set("query", opts.query.trim());
     if (opts?.category?.trim() && opts.category !== "all") {
@@ -1861,20 +3494,9 @@ export class BotvisGatewayService {
     const path = `/v1/bot-store/bots${qs ? `?${qs}` : ""}`;
 
     try {
-      const headers = new Headers({ Accept: "application/json" });
-      if (this.getAccountState().connected) {
-        try {
-          const token = await this.resolveGatewayBearerToken(false);
-          headers.set("Authorization", `Bearer ${token}`);
-        } catch {
-          // Proceed anonymously if token refresh fails; public store browsing still works.
-        }
-      }
-      const response = await this.fetchImpl(`${gatewayUrl}${path}`, {
+      const { response, payload } = await this.fetchBotStoreOptionalAuth(path, {
         method: "GET",
-        headers,
       });
-      const payload = parseJsonObject(await response.text());
       if (!response.ok) {
         return {
           items: [],
@@ -1883,7 +3505,7 @@ export class BotvisGatewayService {
           remoteError: String(payload.error ?? `HTTP ${response.status}`),
         };
       }
-      const items = Array.isArray(payload.items) ? (payload.items as CloudBotStoreListing[]) : [];
+      const items = Array.isArray(payload.items) ? payload.items.map(normalizeCloudListing) : [];
       return {
         items,
         total: Number(payload.total ?? items.length),
@@ -1904,21 +3526,10 @@ export class BotvisGatewayService {
     readonly listing: CloudBotStoreListing;
     readonly versions: CloudBotStoreVersion[];
   }> {
-    const gatewayUrl = this.getGatewayUrl();
-    const headers = new Headers({ Accept: "application/json" });
-    if (this.getAccountState().connected) {
-      try {
-        const token = await this.resolveGatewayBearerToken(false);
-        headers.set("Authorization", `Bearer ${token}`);
-      } catch {
-        // Fallback to public fetch
-      }
-    }
-    const response = await this.fetchImpl(
-      `${gatewayUrl}/v1/bot-store/bots/${encodeURIComponent(slugOrId)}`,
-      { method: "GET", headers },
+    const { response, payload } = await this.fetchBotStoreOptionalAuth(
+      `/v1/bot-store/bots/${encodeURIComponent(slugOrId)}`,
+      { method: "GET" },
     );
-    const payload = parseJsonObject(await response.text());
     if (!response.ok || !payload.listing) {
       throw new BotvisGatewayError(
         String(payload.code ?? "BOT_STORE_FETCH_FAILED"),
@@ -1928,15 +3539,72 @@ export class BotvisGatewayService {
       );
     }
     return {
-      listing: payload.listing as CloudBotStoreListing,
-      versions: Array.isArray(payload.versions) ? (payload.versions as CloudBotStoreVersion[]) : [],
+      listing: normalizeCloudListing(payload.listing),
+      versions: Array.isArray(payload.versions) ? payload.versions.map(normalizeCloudVersion) : [],
     };
+  }
+
+  /**
+   * Fetches full pull payload (including protectionMode, publisherType, licenseType, and blueprint)
+   * from Bot Store `/v1/bot-store/bots/:slugOrId/pull` for local encrypted installation or in-memory merge.
+   * Falls back to `GET /v1/bot-store/bots/:slugOrId` if `/pull` is unavailable.
+   */
+  async fetchCloudBotStorePullPayload(slugOrId: string): Promise<{
+    readonly listing: CloudBotStoreListing;
+  }> {
+    const { response, payload } = await this.fetchBotStoreOptionalAuth(
+      `/v1/bot-store/bots/${encodeURIComponent(slugOrId)}/pull`,
+      { method: "POST" },
+    );
+    if (response.ok && payload.listing) {
+      const baseListing = normalizeCloudListing(payload.listing);
+      const protectionMode: BotPackProtectionMode =
+        payload.protectionMode === "local_share" || payload.protection_mode === "local_share"
+          ? "local_share"
+          : (baseListing.protectionMode ?? "store_protected");
+      const rawPub = payload.publisherType ?? payload.publisher_type;
+      const publisherType: BotPackPublisherType =
+        rawPub === "official" || rawPub === "developer"
+          ? rawPub
+          : (baseListing.publisherType ?? "developer");
+      const licenseType =
+        typeof payload.licenseType === "string"
+          ? payload.licenseType
+          : typeof payload.license_type === "string"
+            ? payload.license_type
+            : (baseListing.licenseType ?? BOTVIS_STORE_PROPRIETARY_LICENSE);
+      const mergedListing: CloudBotStoreListing = {
+        ...baseListing,
+        protectionMode,
+        publisherType,
+        licenseType,
+        ...(payload.templatePayload &&
+        typeof payload.templatePayload === "object" &&
+        !Array.isArray(payload.templatePayload)
+          ? { templatePayload: payload.templatePayload as Record<string, unknown> }
+          : {}),
+      };
+      return { listing: mergedListing };
+    }
+
+    if (response.status === 403 || response.status === 401) {
+      throw new BotvisGatewayError(
+        String(payload.code ?? "BOT_STORE_PULL_FORBIDDEN"),
+        String(payload.error ?? `Failed to pull Bot from store (HTTP ${response.status})`),
+        response.status,
+        payload,
+      );
+    }
+
+    const detail = await this.getCloudBotStoreListing(slugOrId);
+    return { listing: detail.listing };
   }
 
   async publishBotToCloudStore(input: CloudBotStorePublishInput): Promise<{
     readonly listing: CloudBotStoreListing;
     readonly version: CloudBotStoreVersion;
   }> {
+    assertBotsExportable(this.cp, [input.botId]);
     const bot = this.cp.store.getBot(input.botId);
     if (!bot) {
       throw new BotvisGatewayError("BOT_NOT_FOUND", `Local Bot "${input.botId}" not found`, 404);
@@ -1963,21 +3631,28 @@ export class BotvisGatewayService {
       templatePayload,
     };
 
-    const { response, payload } = await this.fetchGatewayAuthenticated("/v1/bot-store/bots", {
+    const { response, payload } = await this.fetchBotStoreAuthenticated("/v1/bot-store/bots", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
     if (!response.ok || !payload.listing) {
+      const code = String(payload.code ?? "BOT_STORE_PUBLISH_FAILED");
       throw new BotvisGatewayError(
-        String(payload.code ?? "BOT_STORE_PUBLISH_FAILED"),
-        String(payload.error ?? `Failed to publish Bot (HTTP ${response.status})`),
+        code,
+        buildFriendlyGatewayErrorMessage({
+          status: response.status,
+          code,
+          rawMessage: String(payload.error ?? `Failed to publish Bot (HTTP ${response.status})`),
+          webUrl: this.getWebUrl(),
+          details: payload,
+        }),
         response.status,
         payload,
       );
     }
-    const listing = payload.listing as CloudBotStoreListing;
-    const version = payload.version as CloudBotStoreVersion;
+    const listing = normalizeCloudListing(payload.listing);
+    const version = normalizeCloudVersion(payload.version);
     this.upsertLocalBotStoreLink({
       botId: bot.id,
       role: "published",
@@ -1996,6 +3671,9 @@ export class BotvisGatewayService {
     readonly listing: CloudBotStoreListing;
     readonly version: CloudBotStoreVersion;
   }> {
+    if (input.botId?.trim()) {
+      assertBotsExportable(this.cp, [input.botId.trim()]);
+    }
     const bot = input.botId ? this.cp.store.getBot(input.botId) : null;
     const templatePayload = bot
       ? this.buildTemplatePayloadFromBot(bot, {
@@ -2017,7 +3695,7 @@ export class BotvisGatewayService {
     if (input.changelog?.trim()) body.changelog = input.changelog.trim();
     if (templatePayload) body.templatePayload = templatePayload;
 
-    const { response, payload } = await this.fetchGatewayAuthenticated(
+    const { response, payload } = await this.fetchBotStoreAuthenticated(
       `/v1/bot-store/bots/${encodeURIComponent(slugOrId)}`,
       {
         method: "PUT",
@@ -2026,15 +3704,24 @@ export class BotvisGatewayService {
       },
     );
     if (!response.ok || !payload.listing) {
+      const code = String(payload.code ?? "BOT_STORE_UPDATE_FAILED");
       throw new BotvisGatewayError(
-        String(payload.code ?? "BOT_STORE_UPDATE_FAILED"),
-        String(payload.error ?? `Failed to update Bot Store listing (HTTP ${response.status})`),
+        code,
+        buildFriendlyGatewayErrorMessage({
+          status: response.status,
+          code,
+          rawMessage: String(
+            payload.error ?? `Failed to update Bot Store listing (HTTP ${response.status})`,
+          ),
+          webUrl: this.getWebUrl(),
+          details: payload,
+        }),
         response.status,
         payload,
       );
     }
-    const listing = payload.listing as CloudBotStoreListing;
-    const version = payload.version as CloudBotStoreVersion;
+    const listing = normalizeCloudListing(payload.listing);
+    const version = normalizeCloudVersion(payload.version);
     if (bot) {
       this.upsertLocalBotStoreLink({
         botId: bot.id,
@@ -2049,7 +3736,7 @@ export class BotvisGatewayService {
   }
 
   async deleteCloudBotStoreListing(slugOrId: string): Promise<{ ok: true }> {
-    const { response, payload } = await this.fetchGatewayAuthenticated(
+    const { response, payload } = await this.fetchBotStoreAuthenticated(
       `/v1/bot-store/bots/${encodeURIComponent(slugOrId)}`,
       { method: "DELETE" },
     );
@@ -2069,111 +3756,101 @@ export class BotvisGatewayService {
     slugOrId: string,
     opts?: { readonly updateExistingBotId?: string | undefined },
   ): Promise<CloudBotStorePullResult> {
-    const gatewayUrl = this.getGatewayUrl();
-    const response = await this.fetchImpl(
-      `${gatewayUrl}/v1/bot-store/bots/${encodeURIComponent(slugOrId)}/pull`,
-      {
-        method: "POST",
-        headers: { Accept: "application/json" },
-      },
+    const { listing: mergedListing } = await this.fetchCloudBotStorePullPayload(slugOrId);
+    const manifest = cloudListingToManifestV2(mergedListing);
+    const effectiveProtectionMode: BotPackProtectionMode =
+      mergedListing.protectionMode ?? manifest.protectionMode ?? "store_protected";
+    const effectivePublisherType: BotPackPublisherType =
+      mergedListing.publisherType ?? manifest.publisherType ?? "developer";
+    const effectiveLicenseType =
+      mergedListing.licenseType ??
+      manifest.licenseType ??
+      (effectiveProtectionMode === "store_protected" ? BOTVIS_STORE_PROPRIETARY_LICENSE : null);
+
+    // B1/B2/B3 + C1/C2/C4: Use unified Pack v2 engine with AES-256-GCM encrypted storage for store_protected packs!
+    const installedPacks = listInstalledBotPacks(this.cp);
+    const matchingPack = installedPacks.find(
+      (pack) =>
+        (pack.slug === mergedListing.slug || pack.listingId === mergedListing.id) &&
+        (!opts?.updateExistingBotId ||
+          Object.values(pack.memberMap).some((m) => m.botId === opts.updateExistingBotId)),
     );
-    const payload = parseJsonObject(await response.text());
-    if (!response.ok || !payload.listing) {
-      throw new BotvisGatewayError(
-        String(payload.code ?? "BOT_STORE_PULL_FAILED"),
-        String(payload.error ?? `Failed to pull Bot from store (HTTP ${response.status})`),
-        response.status,
-        payload,
-      );
-    }
-
-    const listing = payload.listing as CloudBotStoreListing;
-    const tpl =
-      payload.templatePayload &&
-      typeof payload.templatePayload === "object" &&
-      !Array.isArray(payload.templatePayload)
-        ? (payload.templatePayload as Record<string, unknown>)
-        : listing.templatePayload;
-
-    const instructions =
-      typeof tpl.instructions === "string" && tpl.instructions.trim()
-        ? tpl.instructions
-        : listing.description;
-    const chatIntro = typeof tpl.chatIntro === "string" ? tpl.chatIntro : null;
-    const starterPrompts = Array.isArray(tpl.starterPrompts)
-      ? (tpl.starterPrompts as BotStarterPrompt[])
-      : undefined;
-    const suggestedTags = Array.isArray(tpl.suggestedTags)
-      ? tpl.suggestedTags.filter((item): item is string => typeof item === "string")
-      : [];
-    const toolWhitelist = Array.isArray(tpl.toolWhitelist)
-      ? tpl.toolWhitelist.filter((item): item is string => typeof item === "string")
-      : [...BOT_TOOL_NAMES];
-    const permissionMode = (
-      typeof tpl.permissionMode === "string" ? tpl.permissionMode : "workspace_write"
-    ) as PermissionMode;
-
-    // If caller wants to update an already-installed Bot (or an existing link matches this slug)
-    const existingLink = this.getLocalBotStoreLinks().find(
-      (l) =>
-        l.role === "installed" &&
-        (l.slug === listing.slug || l.listingId === listing.id) &&
-        (!opts?.updateExistingBotId || l.botId === opts.updateExistingBotId),
-    );
-    const targetBotId = opts?.updateExistingBotId ?? existingLink?.botId;
-    const existingBot = targetBotId ? this.cp.store.getBot(targetBotId) : null;
+    const existingTargetBot = opts?.updateExistingBotId
+      ? this.cp.store.getBot(opts.updateExistingBotId)
+      : null;
+    const existingTargetPack = existingTargetBot
+      ? (matchingPack ??
+        findPackLockForBotFast(this.cp, existingTargetBot.id, existingTargetBot.packInstanceId))
+      : null;
 
     let bot: BotProfile;
     let action: "installed" | "updated";
-    if (existingBot) {
-      bot = this.cp.updateBot(existingBot.id, {
-        name: listing.name,
-        customRoleLabel: listing.customRoleLabel || existingBot.customRoleLabel,
-        avatar: listing.avatar || existingBot.avatar,
-        description: listing.description,
-        instructions,
-        chatIntro,
-        starterPrompts,
-        permissionMode,
-        toolWhitelist,
-        tags: [...new Set([...suggestedTags, `store:${listing.slug}`])],
+
+    if (matchingPack && !matchingPack.detached) {
+      const updated = await applyBotPackUpdate(this.cp, matchingPack.packInstanceId, manifest, {
+        confirmStructuralChanges: true,
       });
+      const primaryId =
+        opts?.updateExistingBotId ?? Object.values(updated.pack.memberMap)[0]?.botId;
+      bot = (primaryId ? this.cp.store.getBot(primaryId) : null) ?? updated.updatedBots[0]!;
+      action = "updated";
+    } else if (existingTargetBot && existingTargetPack && !existingTargetPack.detached) {
+      const updated = await applyBotPackUpdate(
+        this.cp,
+        existingTargetPack.packInstanceId,
+        manifest,
+        {
+          confirmStructuralChanges: true,
+        },
+      );
+      bot = this.cp.store.getBot(existingTargetBot.id) ?? updated.updatedBots[0]!;
+      action = "updated";
+    } else if (existingTargetBot && existingTargetPack?.detached) {
+      throw new BotvisGatewayError(
+        "PACK_DETACHED",
+        `Bot Pack "${existingTargetPack.name}" is detached from upstream and cannot be overwritten in-place.`,
+        409,
+      );
+    } else if (existingTargetBot) {
+      // C1 + C2: Legacy installed bot without a Pack v2 lock — adopt into Pack v2 so store_protected
+      // blueprints are encrypted in AES-256-GCM protected.bvpack and NEVER written in plaintext.
+      const adopted = adoptExistingBotIntoBotPack(this.cp, existingTargetBot.id, manifest, {
+        source: "cloud",
+        listingId: mergedListing.id,
+        protectionMode: effectiveProtectionMode,
+        publisherType: effectivePublisherType,
+        licenseType: effectiveLicenseType,
+      });
+      bot = adopted.bot;
       action = "updated";
     } else {
-      bot = this.cp.createBot({
-        name: listing.name,
-        customRoleLabel: listing.customRoleLabel || "Bot",
-        avatar: listing.avatar || "sparkles",
-        description: listing.description,
-        instructions,
-        chatIntro,
-        starterPrompts,
-        projectScope: { mode: "all" },
-        defaultProvider: typeof tpl.defaultProvider === "string" ? tpl.defaultProvider : undefined,
-        defaultModel:
-          typeof tpl.defaultModel === "string" && tpl.defaultModel ? tpl.defaultModel : undefined,
-        permissionMode,
-        toolWhitelist,
-        tags: [...new Set([...suggestedTags, `store:${listing.slug}`])],
-        enabled: true,
+      const installed = installBotPack(this.cp, manifest, {
+        source: "cloud",
+        listingId: mergedListing.id,
+        acceptPermissions: true,
+        allowIncompatibleOs: true,
+        protectionMode: effectiveProtectionMode,
+        publisherType: effectivePublisherType,
+        licenseType: effectiveLicenseType ?? undefined,
       });
+      bot = installed.bots[0]!;
       action = "installed";
     }
 
     this.upsertLocalBotStoreLink({
       botId: bot.id,
       role: "installed",
-      listingId: listing.id,
-      slug: listing.slug,
-      version: listing.latestVersion,
+      listingId: mergedListing.id,
+      slug: mergedListing.slug,
+      version: mergedListing.latestVersion,
       syncedAt: this.now().toISOString(),
     });
 
     return {
-      listing,
-      bot,
+      listing: sanitizeCloudListingForClient(mergedListing),
+      bot: sanitizeBotForClient(this.cp, bot),
       action,
-      installedVersion: listing.latestVersion,
+      installedVersion: mergedListing.latestVersion,
     };
   }
 }

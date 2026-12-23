@@ -1,6 +1,6 @@
 import { BotSettingsList } from "./BotSettingsList.tsx";
 import { useCallback, useRef, useState } from "react";
-import { Edit3Icon, KeyRoundIcon, PlusIcon, Trash2Icon, WrenchIcon } from "lucide-react";
+import { Edit3Icon, KeyRoundIcon, LockIcon, PlusIcon, Trash2Icon, WrenchIcon } from "lucide-react";
 import type { BotSkill } from "@botvis/contracts";
 
 import { Badge } from "~/components/ui/badge";
@@ -310,6 +310,12 @@ export function BotSkillsTab({ botId }: BotSkillsTabProps) {
                     <Badge size="sm" variant={skill.enabled ? "success" : "secondary"}>
                       {skill.enabled ? t("Enabled", "已启用") : t("Disabled", "已停用")}
                     </Badge>
+                    {skill.protected ? (
+                      <Badge size="sm" variant="warning">
+                        <LockIcon className="mr-1 size-2.5" />
+                        {t("Protected Store Skill", "受保护内置技能")}
+                      </Badge>
+                    ) : null}
                   </div>
                   {skill.description ? (
                     <div className="text-muted-foreground">
@@ -318,27 +324,29 @@ export function BotSkillsTab({ botId }: BotSkillsTabProps) {
                   ) : null}
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <Switch
-                    size="sm"
-                    checked={skill.enabled}
-                    disabled={busyKey !== null}
-                    onCheckedChange={() => void handleToggleEnabled(skill)}
-                  />
-                  <Button size="xs" variant="ghost" onClick={() => openEdit(skill)}>
-                    <Edit3Icon className="size-3" />
-                    {t("Edit", "编辑")}
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="ghost-destructive"
-                    disabled={busyKey !== null}
-                    onClick={() => void handleDeleteSkill(skill.id)}
-                  >
-                    <Trash2Icon className="size-3" />
-                    {t("Delete", "删除")}
-                  </Button>
-                </div>
+                {!skill.protected ? (
+                  <div className="flex items-center gap-2">
+                    <Switch
+                      size="sm"
+                      checked={skill.enabled}
+                      disabled={busyKey !== null}
+                      onCheckedChange={() => void handleToggleEnabled(skill)}
+                    />
+                    <Button size="xs" variant="ghost" onClick={() => openEdit(skill)}>
+                      <Edit3Icon className="size-3" />
+                      {t("Edit", "编辑")}
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="ghost-destructive"
+                      disabled={busyKey !== null}
+                      onClick={() => void handleDeleteSkill(skill.id)}
+                    >
+                      <Trash2Icon className="size-3" />
+                      {t("Delete", "删除")}
+                    </Button>
+                  </div>
+                ) : null}
               </div>
 
               {skill.triggers.length > 0 || (skill.secretRefs && skill.secretRefs.length > 0) ? (
@@ -357,9 +365,18 @@ export function BotSkillsTab({ botId }: BotSkillsTabProps) {
                 </div>
               ) : null}
 
-              <div className="rounded-lg bg-muted/60 p-3 font-mono text-xs leading-relaxed text-foreground">
-                <BotSettingsPreview title={skill.name} text={skill.content} />
-              </div>
+              {skill.protected ? (
+                <div className="rounded-md border border-amber-500/25 bg-amber-500/5 px-2.5 py-2 text-[11px] text-muted-foreground">
+                  {t(
+                    "Encrypted store blueprint skill (source hidden; decrypted in memory at runtime). You may create your own custom skills above.",
+                    "商城受保护内置技能（原文已加密不可见，仅运行态内存加载）。你可以在上方自由新增个人自定义 Skill。",
+                  )}
+                </div>
+              ) : (
+                <div className="rounded-lg bg-muted/60 p-3 font-mono text-xs leading-relaxed text-foreground">
+                  <BotSettingsPreview title={skill.name} text={skill.content} />
+                </div>
+              )}
 
               <div className="text-[11px] text-muted-foreground">
                 {t("Updated", "更新于")} {formatShortTimestamp(skill.updatedAt)}

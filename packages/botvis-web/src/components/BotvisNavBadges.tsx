@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import {
   ArrowLeftRightIcon,
@@ -41,10 +41,13 @@ import {
   useBotvisRefreshEffect,
 } from "../context/BotvisContext.tsx";
 import { BOTVIS_V02_LABELS, useBotvisText } from "../i18n.ts";
+import { parseBotStoreInstallDeepLink } from "../botStoreDeepLink.ts";
 import { BotAllSessionsDialogHost } from "./BotAllSessionsDialog.tsx";
 import { BotvisBrandMark } from "./BotvisBrandMark.tsx";
 import { BotvisTrayUnreadCoordinator } from "./BotvisTrayUnreadCoordinator.tsx";
+import { CreditTopupModal } from "./CreditTopupModal.tsx";
 import { InterruptedTasksCoordinator } from "./InterruptedTasksCoordinator.tsx";
+import { WelcomeOnboardingModal } from "./WelcomeOnboardingModal.tsx";
 import {
   ensureBotvisSnapshotSynced,
   useBotvisSharedSnapshot,
@@ -81,6 +84,8 @@ function getProposalScopeLabel(
 export function BotvisCoordinator() {
   useBotvisLiveSync();
   const api = useBotvisApi();
+  const navigate = useNavigate();
+  const handledDeepLinkRef = useRef<string | null>(null);
   const syncAssetHubStatus = useCallback(async () => {
     try {
       const status = await api.getAssetHubStatus();
@@ -90,6 +95,31 @@ export function BotvisCoordinator() {
     }
   }, [api]);
   useBotvisRefreshEffect(syncAssetHubStatus);
+
+  // B7: Handle Web query fallback (?botvisInstall=<slug> / ?install=<slug>) from any route
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs external URL deep-link query params with TanStack Router on mount
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const parsed = parseBotStoreInstallDeepLink({
+      href: window.location.href,
+      search: window.location.search,
+      hash: window.location.hash,
+    });
+    if (!parsed) return;
+    const key = `${parsed.slug}:${parsed.version ?? ""}`;
+    if (handledDeepLinkRef.current === key) return;
+    handledDeepLinkRef.current = key;
+    if (
+      !window.location.pathname.includes("/bot-store") &&
+      !window.location.hash.includes("/bot-store")
+    ) {
+      void navigate({
+        to: "/$",
+        params: { _splat: "bot-store" },
+        search: { install: parsed.slug } as never,
+      });
+    }
+  }, [navigate]);
   return (
     <>
       <BotvisTrayUnreadCoordinator />
@@ -99,6 +129,8 @@ export function BotvisCoordinator() {
       <ScheduleDetailDrawer />
       <QuickCommandLogDrawer />
       <BotAllSessionsDialogHost />
+      <WelcomeOnboardingModal />
+      <CreditTopupModal />
     </>
   );
 }

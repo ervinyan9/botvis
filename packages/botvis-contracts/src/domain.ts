@@ -187,6 +187,26 @@ export interface BotProfile {
   avatar?: string | null | undefined;
   description?: string | undefined;
   instructions?: string | undefined;
+  /** B2: Independent local override rules kept separate from upstream pack instructions. */
+  localOverride?: string | undefined;
+  /** B1/B2: Installed Bot Pack linkage metadata. */
+  packInstanceId?: string | null | undefined;
+  packLogicalKey?: string | null | undefined;
+  packUpstreamRemoved?: boolean | undefined;
+  /** C1/C2: Protection mode for closed-source store packages ("store_protected" vs "local_share"). */
+  protectionMode?: "local_share" | "store_protected" | undefined;
+  publisherType?: "official" | "developer" | null | undefined;
+  licenseType?: string | null | undefined;
+  /** B5: Explicit connector/capability slots checked for this Bot (used for dynamic tool schema pruning). */
+  enabledConnectorSlots?: string[] | undefined;
+  /** B3: Safety guardrails (turn limits, subtask caps, schedule consecutive failure limit). */
+  guardrails?:
+    | {
+        maxTurnsPerRun?: number | undefined;
+        maxSubtasksPerRun?: number | undefined;
+        scheduleConsecutiveFailureLimit?: number | undefined;
+      }
+    | undefined;
   chatIntro?: string | null | undefined;
   starterPrompts?: BotStarterPrompt[] | undefined;
   customRoleLabel?: string | null | undefined;
@@ -246,7 +266,7 @@ export interface BotTemplateClusterMember {
 }
 
 export type BotTemplateDependencyKind = "binary" | "python_package" | "npm_package";
-export type BotTemplateDependencyInstallMethod = "brew" | "pip" | "npm" | "manual";
+export type BotTemplateDependencyInstallMethod = "uv" | "pip" | "npm" | "brew" | "manual";
 
 export interface BotTemplateDependency {
   id: string;
@@ -260,6 +280,7 @@ export interface BotTemplateDependency {
   installPackage?: string | undefined;
   installCommandPreview?: string | undefined;
   docsUrl?: string | undefined;
+  isolatedRuntime?: boolean | undefined;
 }
 
 export interface BotTemplateDependencyCheckItem {
@@ -276,12 +297,15 @@ export interface BotTemplateDependencyCheckItem {
   installCommandPreview: string | null;
   docsUrl: string | null;
   message: string | null;
+  mirrorApplied?: string | null | undefined;
+  isolatedRuntimePath?: string | null | undefined;
   checkedAt: string;
 }
 
 export interface BotTemplateDependencyCheckResult {
   templateId: string;
   allRequiredSatisfied: boolean;
+  mirrorRegion?: "cn" | "global" | undefined;
   checkedAt: string;
   items: BotTemplateDependencyCheckItem[];
 }
@@ -294,6 +318,8 @@ export interface BotTemplateDependencyInstallResult {
   detectedVersion: string | null;
   detectedPath: string | null;
   command: string | null;
+  mirrorApplied?: string | null | undefined;
+  isolatedRuntimePath?: string | null | undefined;
   logs: string;
   error: string | null;
   checkedAt: string;
@@ -339,7 +365,16 @@ export interface BotTemplate {
   installCount?: number | undefined;
   changelog?: string | undefined;
   updatedAt?: string | undefined;
+  publisherType?: "official" | "developer" | undefined;
+  protectionMode?: "local_share" | "store_protected" | undefined;
+  licenseType?: string | undefined;
+  listingStatus?: "published" | "pending_review" | "rejected" | "unlisted" | "archived" | undefined;
+  reviewStatus?: "pending_review" | "approved" | "rejected" | undefined;
+  reviewNote?: string | null | undefined;
+  pendingVersion?: string | null | undefined;
 }
+
+export type CloudBotStoreReviewStatus = "pending_review" | "approved" | "rejected";
 
 export interface CloudBotStoreListing {
   readonly id: string;
@@ -354,7 +389,17 @@ export interface CloudBotStoreListing {
   readonly description: string;
   readonly overview: string;
   readonly latestVersion: string;
-  readonly status: "published" | "unlisted" | "archived";
+  readonly status: "published" | "pending_review" | "rejected" | "unlisted" | "archived";
+  readonly publisherType?: "official" | "developer" | undefined;
+  readonly distributionMode?: string | undefined;
+  readonly licenseType?: string | undefined;
+  readonly protectionMode?: "local_share" | "store_protected" | undefined;
+  readonly reviewStatus?: CloudBotStoreReviewStatus | undefined;
+  readonly reviewNote?: string | null | undefined;
+  readonly reviewedBy?: string | null | undefined;
+  readonly reviewedAt?: string | null | undefined;
+  readonly pendingVersion?: string | null | undefined;
+  readonly latestVersionReviewStatus?: CloudBotStoreReviewStatus | undefined;
   readonly templatePayload: Record<string, unknown>;
   readonly installCount: number;
   readonly isOwner: boolean;
@@ -367,6 +412,9 @@ export interface CloudBotStoreVersion {
   readonly listingId: string;
   readonly version: string;
   readonly changelog: string;
+  readonly reviewStatus?: CloudBotStoreReviewStatus | undefined;
+  readonly reviewNote?: string | null | undefined;
+  readonly reviewedAt?: string | null | undefined;
   readonly templatePayload: Record<string, unknown>;
   readonly createdAt: string;
 }
@@ -1238,6 +1286,7 @@ export interface BotSkill {
   parameters?: Record<string, string> | undefined;
   secretRefs?: string[] | undefined;
   enabled: boolean;
+  protected?: boolean | undefined;
   createdAt: string;
   updatedAt: string;
 }
@@ -1955,7 +2004,12 @@ export const BOTVIS_CAPABILITY_CODES = [
   "video.generate",
   "video.parse",
   "audio.vocal_separate",
+  "audio.tts",
+  "audio.voice_clone",
+  "audio.asr",
   "model.standard",
+  "ecommerce.white_background",
+  "ecommerce.pose_change",
 ] as const;
 
 export type BotvisCapabilityCode = (typeof BOTVIS_CAPABILITY_CODES)[number];
@@ -1968,6 +2022,8 @@ export const BOTVIS_INTERNAL_VAULT_PREFIXES = [
   "botvis/gateway/",
   "botvis/byok/",
   "botvis/gettoken/",
+  "botvis/feishu/",
+  "botvis/packs/",
 ] as const;
 
 /**
@@ -1982,11 +2038,39 @@ export function isReservedBotvisInternalSecretKey(key: string): boolean {
   return BOTVIS_INTERNAL_VAULT_PREFIXES.some((prefix) => normalized.startsWith(prefix));
 }
 
+export type BotvisUserRole = "user" | "developer" | "admin";
+
+export type BotvisDeveloperApplicationStatus = "none" | "pending" | "approved" | "rejected";
+
+export interface BotvisDeveloperApplicationSummary {
+  id?: string | undefined;
+  status: BotvisDeveloperApplicationStatus;
+  displayName?: string | null | undefined;
+  reviewNote?: string | null | undefined;
+  reviewedAt?: string | null | undefined;
+  createdAt?: string | null | undefined;
+}
+
 export interface BotvisAccountUser {
   id: string;
   name: string;
   email: string | null;
   avatarUrl: string | null;
+  role?: BotvisUserRole | undefined;
+  isAdmin?: boolean | undefined;
+}
+
+export interface BotvisCreditLot {
+  id: string;
+  sourceType: "free_trial" | "paid" | "bonus" | string;
+  remainingCredits: number;
+  expiresAt: string;
+  grantedCredits?: number | null | undefined;
+}
+
+export interface BotvisWalletNextExpiring {
+  credits: number;
+  expiresAt: string;
 }
 
 export interface BotvisWalletSnapshot {
@@ -1999,6 +2083,108 @@ export interface BotvisWalletSnapshot {
   spentTodayCredits: number;
   sessionSpentTodayCredits: number;
   updatedAt: string;
+  nextExpiring?: BotvisWalletNextExpiring | null | undefined;
+  lots?: BotvisCreditLot[] | undefined;
+}
+
+export interface BotvisBillingFreeTrial {
+  credits: number;
+  validityDays: number;
+  valueCny: number;
+}
+
+export interface BotvisBillingPackage {
+  productCode: string;
+  label?: string | null | undefined;
+  credits: number;
+  baseCredits?: number | null | undefined;
+  bonusPercent: number;
+  priceCny: number;
+  priceUsd: number;
+  amountMinorCny?: number | null | undefined;
+  amountMinorUsd?: number | null | undefined;
+  validityDays: number;
+  popular?: boolean | undefined;
+  badge?: string | null | undefined;
+}
+
+export interface BotvisBillingCatalog {
+  fixedCreditsPerCny: number;
+  freeTrial: BotvisBillingFreeTrial;
+  packages: BotvisBillingPackage[];
+  fetchedAt: string;
+  source: "remote" | "fallback";
+  error?: string | null | undefined;
+}
+
+export interface BotvisBillingCheckoutInput {
+  productCode: string;
+  currency: "CNY" | "USD";
+  locale: string;
+}
+
+export interface BotvisBillingCheckoutResult {
+  orderId: string;
+  checkoutUrl: string;
+  creditsGranted: number;
+  amountMinor: number;
+  currency: "CNY" | "USD";
+}
+
+export interface BotvisBillingOrderStatus {
+  orderId: string;
+  status: "pending" | "paid" | "failed" | "expired" | "cancelled";
+  creditsGranted: number;
+  balanceCredits?: number | null | undefined;
+  paidAt?: string | null | undefined;
+  expiresAt?: string | null | undefined;
+}
+
+export type BotvisOnboardingStatus = "unseen" | "skipped" | "completed";
+
+export interface BotvisOnboardingState {
+  status: BotvisOnboardingStatus;
+  skippedAt: string | null;
+  completedAt: string | null;
+  trialBonusClaimed: boolean;
+  trialBonusCredits: number;
+  trialBonusValidityDays: number;
+  codexAutoSetupDone: boolean;
+}
+
+export type BotvisOfficialCodexInstallPhase =
+  | "idle"
+  | "downloading"
+  | "extracting"
+  | "verifying"
+  | "succeeded"
+  | "failed"
+  | "cancelled";
+
+export interface BotvisOfficialCodexStatus {
+  codexCliInstalled: boolean;
+  codexCliSource: "local" | "managed" | null;
+  codexCliVersion: string | null;
+  codexCliPath: string | null;
+  installPhase: BotvisOfficialCodexInstallPhase;
+  installDownloadedBytes: number;
+  installTotalBytes: number | null;
+  installMessage: string | null;
+  installOperationId: string | null;
+  cliMirrorBaseUrl: string | null;
+  officialInstanceId: string;
+  officialInstanceConfigured: boolean;
+  officialInstanceIsDefault: boolean;
+  officialGatewayUrl: string;
+  localCodexProtected: boolean;
+}
+
+export interface BotvisOfficialCodexSetupResult {
+  ok: boolean;
+  action: "configured" | "installing" | "already_configured" | "auth_required";
+  status: BotvisOfficialCodexStatus;
+  persistedToServerSettings: boolean;
+  message: string;
 }
 
 export interface BotvisAccountState {
@@ -2009,6 +2195,9 @@ export interface BotvisAccountState {
   sessionId: string | null;
   expiresAt: string | null;
   user: BotvisAccountUser | null;
+  role?: BotvisUserRole | undefined;
+  developerApplication?: BotvisDeveloperApplicationSummary | null | undefined;
+  developerApplyUrl?: string | undefined;
   wallet: BotvisWalletSnapshot | null;
   lastSyncedAt: string | null;
   lastError: string | null;
@@ -2041,6 +2230,26 @@ export interface BotvisCliCredentialsResult {
   models: BotvisCliCredentialsModelOption[];
 }
 
+export interface BotvisWechatQrStartResponse {
+  attemptId: string;
+  qrIframeUrl: string;
+  expiresAt: string;
+  colorScheme: "light" | "dark";
+}
+
+export interface BotvisWechatQrPollResponse {
+  status: "pending" | "success" | "expired" | "failed";
+  account?: BotvisAccountState | null | undefined;
+  error?: string | null | undefined;
+}
+
+export interface BotvisCapabilityPricingTier {
+  resolution?: string | null | undefined;
+  durationSec?: number | null | undefined;
+  credits: number;
+  label?: string | null | undefined;
+}
+
 export interface BotvisCapabilityModelOption {
   code: string;
   displayName: string;
@@ -2051,6 +2260,10 @@ export interface BotvisCapabilityModelOption {
   defaultDuration: number | null;
   estimatedCredits: number;
   availableChannels: number;
+  billingUnit?: string | null | undefined;
+  inputCreditsPer1M?: number | null | undefined;
+  outputCreditsPer1M?: number | null | undefined;
+  pricingTiers?: BotvisCapabilityPricingTier[] | undefined;
 }
 
 export interface BotvisCapabilityCatalogItem {

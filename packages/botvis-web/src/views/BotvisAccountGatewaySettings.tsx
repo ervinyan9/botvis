@@ -3,6 +3,7 @@ import {
   CheckCircle2Icon,
   CoinsIcon,
   ExternalLinkIcon,
+  GiftIcon,
   KeyRoundIcon,
   LogInIcon,
   LogOutIcon,
@@ -20,6 +21,7 @@ import {
   type BotvisCapabilityCode,
   type BotvisCapabilityConfigMap,
   type BotvisCapabilitySlotConfig,
+  type FeishuConnectorConfig,
 } from "@botvis/contracts";
 
 import { BotvisAccountQuickStartCard } from "~/components/onboarding/BotvisAccountQuickStartCard";
@@ -36,8 +38,19 @@ import {
 import { useServerConfigs } from "~/state/entities";
 import { useEnvironmentProviders, usePrimaryEnvironmentId } from "~/state/environments";
 
-import { useBotvisApi, useBotvisRefreshEffect } from "../context/BotvisContext.tsx";
+import {
+  openBotvisCreditTopupModal,
+  openBotvisWelcomeOnboarding,
+  syncBotvisAccountSummary,
+  useBotvisApi,
+  useBotvisRefreshEffect,
+} from "../context/BotvisContext.tsx";
+import { CreditPricingGuideCard } from "../components/CreditPricingGuideCard.tsx";
+import { CreditTopupPanel } from "../components/CreditTopupPanel.tsx";
+import { computeDaysUntilExpiry, isExpiringSoon } from "../components/CreditTopupPanel.logic.ts";
+import { OfficialCodexStatusCard } from "../components/OfficialCodexStatusCard.tsx";
 import { useBotvisText } from "../i18n.ts";
+import { resolveEffectiveUserRole } from "./botStoreRoles.logic.ts";
 
 const CAPABILITY_META: Readonly<
   Record<
@@ -79,12 +92,47 @@ const CAPABILITY_META: Readonly<
     descZh: "分离纯净口播人声与背景音乐伴奏轨道。",
     toolName: "botvis_vocal_separate",
   },
+  "audio.tts": {
+    titleEn: "Text to Speech (MiniMax / AI Voice)",
+    titleZh: "文本转语音（AI 配音）",
+    descEn: "Natural voiceover narration via MiniMax Speech-02 or official audio channels.",
+    descZh: "使用 MiniMax 等官方语音通道，一键生成自然流畅的口播配音。",
+    toolName: "botvis_text_to_speech",
+  },
+  "audio.voice_clone": {
+    titleEn: "Voice Cloning (MiniMax)",
+    titleZh: "声音克隆（音色复刻）",
+    descEn: "Clone a custom voice from a short clean vocal sample for brand narration.",
+    descZh: "上传 10 秒~5 分钟人声样本即可复刻专属主播音色，供配音持续复用。",
+    toolName: "botvis_voice_clone",
+  },
+  "audio.asr": {
+    titleEn: "Speech to Text",
+    titleZh: "语音转文字",
+    descEn: "Transcribe audio recordings or voice clips into clean editable text.",
+    descZh: "将口播录音、会议或短视频音频一键转为可编辑文字稿。",
+    toolName: "botvis_speech_to_text",
+  },
   "model.standard": {
     titleEn: "Standard Model Capability",
     titleZh: "标准模型能力",
     descEn: "General text/multimodal capability channel.",
     descZh: "通用文本与多模态能力通道。",
     toolName: "model.standard",
+  },
+  "ecommerce.white_background": {
+    titleEn: "E-Commerce White Background",
+    titleZh: "电商白底图生成",
+    descEn: "Clean studio white-background product cutouts.",
+    descZh: "商品一键抠图与高质感棚拍白底主图生成。",
+    toolName: "ecommerce.white_background",
+  },
+  "ecommerce.pose_change": {
+    titleEn: "E-Commerce Model Pose Change",
+    titleZh: "电商模特换姿",
+    descEn: "Swap product/apparel model poses while preserving garment details.",
+    descZh: "保持服装与商品细节一致的模特多姿势生成。",
+    toolName: "ecommerce.pose_change",
   },
 };
 
@@ -151,14 +199,38 @@ export function BotvisAccountGatewaySettingsPage() {
   const [personalApiKey, setPersonalApiKey] = useState("");
   const [showApiKeyBox, setShowApiKeyBox] = useState(false);
 
+  // B6: Feishu Open API Connector settings
+  const [feishuCfg, setFeishuCfg] = useState<FeishuConnectorConfig | null>(null);
+  const [feishuAuthMode, setFeishuAuthMode] = useState<"app_credentials" | "oauth">(
+    "app_credentials",
+  );
+  const [feishuAppId, setFeishuAppId] = useState("");
+  const [feishuAppSecret, setFeishuAppSecret] = useState("");
+  const [feishuTargetType, setFeishuTargetType] = useState<"bitable" | "docx">("bitable");
+  const [feishuAppToken, setFeishuAppToken] = useState("");
+  const [feishuTableId, setFeishuTableId] = useState("");
+  const [feishuDocToken, setFeishuDocToken] = useState("");
+  const [feishuOAuthCallback, setFeishuOAuthCallback] = useState("");
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [acct, catRes] = await Promise.all([
+      const [acct, catRes, feishuRes] = await Promise.all([
         api.getAccountState(),
         api.getCapabilitiesCatalog(),
+        api.getFeishuConnectorConfig?.().catch(() => null) ?? Promise.resolve(null),
       ]);
+      if (feishuRes) {
+        setFeishuCfg(feishuRes);
+        setFeishuAuthMode(feishuRes.authMode);
+        setFeishuAppId(feishuRes.appId);
+        setFeishuTargetType(feishuRes.targetType);
+        setFeishuAppToken(feishuRes.appToken);
+        setFeishuTableId(feishuRes.tableId);
+        setFeishuDocToken(feishuRes.docToken);
+      }
       setAccount(acct);
+      syncBotvisAccountSummary(acct);
       setCatalog(catRes.catalog);
       setConfig(catRes.config);
       const nextDrafts: Partial<Record<BotvisCapabilityCode, SlotDraftState>> = {};
@@ -187,11 +259,16 @@ export function BotvisAccountGatewaySettingsPage() {
         .then((fresh) => {
           if (fresh.connected) {
             setAccount(fresh);
+            syncBotvisAccountSummary(fresh);
             setPendingOAuthState(null);
             setNotice({
               kind: "ok",
-              text: t("Signed in to Botvis account successfully.", "已成功登录 Botvis 账号。"),
+              text: t(
+                "Signed in to Botvis! Your 500 free credits are synced and your official smart engine is getting ready.",
+                "登录成功！500 体验积分已同步，正在为您自动配置官方默认智能引擎...",
+              ),
             });
+            void api.setupOfficialCodex({ autoInstall: true, setAsDefault: true }).catch(() => {});
           }
         })
         .catch(() => {});
@@ -223,6 +300,77 @@ export function BotvisAccountGatewaySettingsPage() {
     }
   };
 
+  const handleSaveFeishuConfig = async () => {
+    setBusyAction("feishu-save");
+    setNotice(null);
+    try {
+      const next = await api.updateFeishuConnectorConfig({
+        authMode: feishuAuthMode,
+        appId: feishuAppId,
+        ...(feishuAppSecret.trim() ? { appSecret: feishuAppSecret.trim() } : {}),
+        targetType: feishuTargetType,
+        appToken: feishuAppToken,
+        tableId: feishuTableId,
+        docToken: feishuDocToken,
+      });
+      setFeishuCfg(next);
+      setFeishuAppSecret("");
+      setNotice({
+        kind: "ok",
+        text: t(
+          "Saved Feishu connector config (credentials encrypted in Secret Vault).",
+          "已保存飞书连接器配置（App Secret 已加密存入 Secret Vault）。",
+        ),
+      });
+    } catch (err) {
+      setNotice({ kind: "error", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleStartFeishuOAuth = async () => {
+    setBusyAction("feishu-oauth");
+    setNotice(null);
+    try {
+      const res = await api.startFeishuOAuth();
+      window.open(res.authorizeUrl, "_blank", "noopener,noreferrer");
+      setNotice({
+        kind: "ok",
+        text: t(
+          "Opened Feishu OAuth relay in browser. Paste callback URL below if it did not auto-return.",
+          "已在浏览器打开飞书 OAuth 授权中转页，授权完成后可粘贴回调链接完成绑定。",
+        ),
+      });
+    } catch (err) {
+      setNotice({ kind: "error", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleCompleteFeishuOAuth = async () => {
+    if (!feishuOAuthCallback.trim()) return;
+    setBusyAction("feishu-oauth-complete");
+    setNotice(null);
+    try {
+      const next = await api.completeFeishuOAuth({ callbackUrl: feishuOAuthCallback.trim() });
+      setFeishuCfg(next);
+      setFeishuOAuthCallback("");
+      setNotice({
+        kind: "ok",
+        text: t(
+          "Feishu OAuth token saved to Secret Vault.",
+          "飞书 OAuth Token 已加密保存至 Secret Vault。",
+        ),
+      });
+    } catch (err) {
+      setNotice({ kind: "error", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const handleCompleteManualCallback = async () => {
     if (!manualCallbackUrl.trim()) return;
     setBusyAction("oauth-complete");
@@ -230,15 +378,17 @@ export function BotvisAccountGatewaySettingsPage() {
     try {
       const next = await api.completeDesktopOAuth({ callbackUrl: manualCallbackUrl.trim() });
       setAccount(next);
+      syncBotvisAccountSummary(next);
       setPendingOAuthState(null);
       setManualCallbackUrl("");
       setNotice({
         kind: "ok",
         text: t(
-          "Authorization completed and tokens stored in Secret Vault.",
-          "授权完成，令牌已安全加密存入本地密钥库。",
+          "Signed in successfully! Your 500 trial credits are synced and the official engine is ready.",
+          "登录成功！您的账号凭证已加密保存，500 体验积分已同步并正在开启官方智能引擎。",
         ),
       });
+      void api.setupOfficialCodex({ autoInstall: true, setAsDefault: true }).catch(() => {});
     } catch (err) {
       setNotice({
         kind: "error",
@@ -278,6 +428,7 @@ export function BotvisAccountGatewaySettingsPage() {
     try {
       const next = await api.refreshAccountWallet();
       setAccount(next);
+      syncBotvisAccountSummary(next);
       setNotice({
         kind: "ok",
         text: t("Wallet balance synced.", "积分余额已同步。"),
@@ -298,6 +449,7 @@ export function BotvisAccountGatewaySettingsPage() {
     try {
       const next = await api.logoutAccount();
       setAccount(next);
+      syncBotvisAccountSummary(next);
       setNotice({
         kind: "ok",
         text: t(
@@ -374,18 +526,18 @@ export function BotvisAccountGatewaySettingsPage() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-base font-semibold tracking-tight text-foreground">
-            {t("Botvis Account & Connectors", "Botvis 账号与连接器")}
+            {t("Account", "账号")}
           </h1>
           <p className="mt-1 text-xs text-muted-foreground">
             {t(
-              "Sign in once to use official Botvis credits for image/video/parsing/vocal separation, or switch any capability to your own BYOK API key.",
-              "登录 Botvis 统一账号即可开箱使用生图、生视频、抖音/YouTube 解析与人声分离，或按能力自由切换为自定义 API Key（BYOK）。",
+              "Manage your Botvis account, credit balance, and top-up packages. Sign in once to use AI chat, product visuals, video analysis, and vocal separation out of the box.",
+              "管理您的 Botvis 账号、可用积分与充值套餐。登录后即可开箱使用智能对话、商品主图/白底图、模特换姿与视频解析。",
             )}
           </p>
         </div>
         <Button size="xs" variant="outline" disabled={loading} onClick={() => void loadAll()}>
           <RefreshCwIcon className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
-          <span>{t("Sync Connectors", "同步连接器配置")}</span>
+          <span>{t("Refresh", "刷新数据")}</span>
         </Button>
       </div>
 
@@ -417,7 +569,7 @@ export function BotvisAccountGatewaySettingsPage() {
               </div>
             )}
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm font-semibold text-foreground">
                   {account?.connected
                     ? (account.user?.name ?? t("Botvis Account", "Botvis 账号"))
@@ -430,15 +582,65 @@ export function BotvisAccountGatewaySettingsPage() {
                       : t("OAuth Connected", "已登录")
                     : t("Not signed in", "未登录")}
                 </Badge>
+                {account?.connected ? (
+                  <Badge
+                    data-account-role-badge=""
+                    variant={
+                      resolveEffectiveUserRole(account) === "admin"
+                        ? "default"
+                        : resolveEffectiveUserRole(account) === "developer"
+                          ? "info"
+                          : "outline"
+                    }
+                    size="sm"
+                  >
+                    {resolveEffectiveUserRole(account) === "admin"
+                      ? t("👑 Official Admin", "👑 官方管理员")
+                      : resolveEffectiveUserRole(account) === "developer"
+                        ? t("🟦 Certified Developer", "🟦 认证开发者")
+                        : t("Standard User", "普通用户")}
+                  </Badge>
+                ) : null}
               </div>
               <p className="mt-0.5 text-xs text-muted-foreground">
                 {account?.connected
-                  ? (account.user?.email ?? `${t("Connector", "连接器")}: ${account.gatewayUrl}`)
+                  ? (account.user?.email ??
+                    t("Botvis official cloud connected", "已连接 Botvis 官方云端服务"))
                   : t(
-                      `Authorize via ${account?.webUrl ?? "https://botvis.dev"}/auth/desktop (OAuth 2.0 + PKCE).`,
-                      `通过 ${account?.webUrl ?? "https://botvis.dev"}/auth/desktop 完成 OAuth 2.0 + PKCE 安全授权。`,
+                      "Sign in safely via your browser to claim 500 free trial credits and sync across devices.",
+                      "通过官网安全快捷登录，即享 500 体验积分并实时同步您的账户余额。",
                     )}
               </p>
+              {account?.connected && resolveEffectiveUserRole(account) === "user" ? (
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                  {account.developerApplication?.status === "pending" ? (
+                    <Badge variant="warning" size="sm">
+                      {t("Developer Application: Pending Review", "认证开发者申请：审核中")}
+                    </Badge>
+                  ) : account.developerApplication?.status === "rejected" ? (
+                    <Badge variant="error" size="sm">
+                      {t(
+                        `Developer Application Rejected${account.developerApplication.reviewNote ? `: ${account.developerApplication.reviewNote}` : ""}`,
+                        `认证开发者申请已驳回${account.developerApplication.reviewNote ? `：${account.developerApplication.reviewNote}` : ""}`,
+                      )}
+                    </Badge>
+                  ) : null}
+                  <a
+                    href={account.developerApplyUrl || `${account.webUrl}/account`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+                  >
+                    <span>
+                      {t(
+                        "Apply to become a Certified Developer on /account",
+                        "前往官网 /account 申请认证开发者（解锁商城上架权限）",
+                      )}
+                    </span>
+                    <ExternalLinkIcon className="size-3" />
+                  </a>
+                </div>
+              ) : null}
             </div>
           </div>
 
@@ -456,14 +658,17 @@ export function BotvisAccountGatewaySettingsPage() {
                   />
                   <span>{t("Refresh Balance", "刷新余额")}</span>
                 </Button>
+                <Button size="xs" onClick={() => openBotvisCreditTopupModal()}>
+                  <CoinsIcon className="size-3.5" />
+                  <span>{t("Top up Credits", "立即充值积分")}</span>
+                </Button>
                 <a
                   href={account.rechargeUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex h-7 items-center gap-1.5 rounded-md bg-primary px-2.5 text-xs font-medium text-primary-foreground hover:bg-primary/90"
+                  className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-background px-2.5 text-xs text-foreground hover:bg-accent"
                 >
-                  <CoinsIcon className="size-3.5" />
-                  <span>{t("Top up Credits", "官网充值积分")}</span>
+                  <span>{t("Web /credits", "官网积分页")}</span>
                   <ExternalLinkIcon className="size-3" />
                 </a>
                 <a
@@ -487,13 +692,18 @@ export function BotvisAccountGatewaySettingsPage() {
               </>
             ) : (
               <>
+                <Button size="sm" onClick={() => openBotvisWelcomeOnboarding()} className="gap-1.5">
+                  <GiftIcon className="size-4" />
+                  <span>{t("Sign in · Get 500 Credits (¥5)", "登录领 500 积分（¥5）")}</span>
+                </Button>
                 <Button
                   size="sm"
+                  variant="outline"
                   disabled={busyAction !== null}
                   onClick={() => void handleStartOAuth()}
                 >
                   <LogInIcon className="size-4" />
-                  <span>{t("Sign in with Browser", "前往官网登录授权")}</span>
+                  <span>{t("Browser OAuth", "官网授权登录")}</span>
                 </Button>
                 <Button
                   size="sm"
@@ -508,14 +718,17 @@ export function BotvisAccountGatewaySettingsPage() {
           </div>
         </div>
 
-        {/* Wallet stats */}
+        {/* Wallet stats (single source of truth on Account page) */}
         {account?.connected && account.wallet ? (
           <div className="mt-4 grid grid-cols-2 gap-3 border-t border-border/70 pt-4 sm:grid-cols-4">
             <div className="rounded-lg border border-border/60 bg-background/70 p-3">
               <div className="text-[11px] text-muted-foreground">
-                {t("Available Credits", "可用积分")}
+                {t("Available Credits", "当前可用积分")}
               </div>
-              <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-foreground">
+              <div
+                data-testid="account-wallet-balance"
+                className="mt-1 font-mono text-lg font-semibold tabular-nums text-foreground"
+              >
                 {account.wallet.balanceCredits.toLocaleString()}
               </div>
             </div>
@@ -537,12 +750,28 @@ export function BotvisAccountGatewaySettingsPage() {
             </div>
             <div className="rounded-lg border border-border/60 bg-background/70 p-3">
               <div className="text-[11px] text-muted-foreground">
-                {t("Daily Limit", "单日消费上限")}
+                {account.wallet.nextExpiring
+                  ? t("Next Expiring", "最近即将到期")
+                  : t("Balance Validity", "余额有效期")}
               </div>
-              <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-foreground">
-                {account.wallet.dailyLimitCredits > 0
-                  ? account.wallet.dailyLimitCredits.toLocaleString()
-                  : t("Unlimited", "不限")}
+              <div className="mt-1 text-sm font-semibold tabular-nums text-foreground">
+                {account.wallet.nextExpiring ? (
+                  <span
+                    className={
+                      isExpiringSoon(account.wallet.nextExpiring.expiresAt)
+                        ? "text-amber-600 dark:text-amber-400"
+                        : "text-foreground"
+                    }
+                  >
+                    {account.wallet.nextExpiring.credits.toLocaleString()} {t("pts", "积分")} ·{" "}
+                    {computeDaysUntilExpiry(account.wallet.nextExpiring.expiresAt)}
+                    {t("d", "天")}
+                  </span>
+                ) : (
+                  <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                    {t("Unified · Never expires", "统一余额 · 长期有效")}
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -581,8 +810,8 @@ export function BotvisAccountGatewaySettingsPage() {
           <div className="mt-4 space-y-2 rounded-lg border border-border bg-muted/30 p-3">
             <div className="text-xs font-medium text-foreground">
               {t(
-                "Connect with Botvis Personal API Key (bvk_live_...)",
-                "使用 Botvis 个人 API Key（bvk_live_...）连接",
+                "Connect with Botvis Personal API Key (sk-... or bvk_live_...)",
+                "使用 Botvis 个人 API Key（sk-... 或 bvk_live_...）连接",
               )}
             </div>
             <div className="flex gap-2">
@@ -592,7 +821,7 @@ export function BotvisAccountGatewaySettingsPage() {
                 font="mono"
                 value={personalApiKey}
                 onChange={(e) => setPersonalApiKey(e.target.value)}
-                placeholder="bvk_live_..."
+                placeholder="sk-... / bvk_live_..."
               />
               <Button
                 size="sm"
@@ -610,12 +839,30 @@ export function BotvisAccountGatewaySettingsPage() {
           <ShieldCheckIcon className="size-4 shrink-0 text-emerald-500" />
           <span>
             {t(
-              "Token Physical Isolation: Gateway tokens and BYOK keys are encrypted in Botvis Secret Vault and injected exclusively by botvis-server. Never exposed to LLM prompts or third-party Skills.",
-              "物理安全隔离：官方积分令牌与 BYOK 密钥仅加密存储于本地 Secret Vault，由 botvis-server 代理层统一注入请求头，绝不暴露给 LLM 上下文或第三方 Skill。",
+              "Privacy & Security: Your account credentials and keys are encrypted on your device and never shared with chat history or third-party tools.",
+              "隐私安全保护：您的账号凭证与自定义密钥仅加密保存在您的本机，绝不会泄露给聊天内容或第三方工具，安心使用。",
             )}
           </span>
         </div>
       </section>
+
+      {/* 1.5. In-App Credit Packages (Top) & Credit Batch Expiry Details (Below) */}
+      <section className="rounded-xl border border-border bg-card p-5">
+        <CreditTopupPanel
+          account={account}
+          showWalletSummary={false}
+          onAccountUpdated={(next) => {
+            setAccount(next);
+            syncBotvisAccountSummary(next);
+          }}
+        />
+      </section>
+
+      {/* 1.6. Built-in 4-Category Credit Usage & Pricing Guide */}
+      <CreditPricingGuideCard catalog={catalog} />
+
+      {/* 1.8. Official Default Codex CLI Auto-Detection & Isolated Setup */}
+      <OfficialCodexStatusCard account={account} />
 
       {/* 2. Coding Agents (Codex & Claude Code) with isolated sessions */}
       {account?.connected && primaryEnvironmentId !== null ? (
@@ -967,6 +1214,207 @@ export function BotvisAccountGatewaySettingsPage() {
               </div>
             );
           })}
+        </div>
+      </section>
+
+      {/* B6 · Feishu Real Open API Sync Connector */}
+      <section
+        data-feishu-connector-settings=""
+        className="space-y-4 rounded-xl border border-border bg-card p-5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-2">
+              <h3 className="text-sm font-semibold text-foreground">
+                {t(
+                  "Feishu Bitable / Cloud Doc Sync Connector",
+                  "飞书多维表格 / 云文档真实同步连接器",
+                )}
+              </h3>
+              <Badge variant={feishuCfg?.configured ? "success" : "secondary"} size="sm">
+                {feishuCfg?.configured ? t("Configured", "已就绪") : t("Not Configured", "待配置")}
+              </Badge>
+            </div>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              {t(
+                "Sync Asset Hub images, videos, and copy directly to Feishu Bitable or Cloud Docs via Feishu Open API. Secrets are encrypted in Botvis Secret Vault.",
+                "通过飞书 Open API 将资产中心的图片、视频与文案真实上传并写入飞书多维表格或云文档，凭据全程加密存储在 Botvis Secret Vault。",
+              )}
+            </p>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <Button
+              size="xs"
+              variant={feishuAuthMode === "app_credentials" ? "default" : "outline"}
+              onClick={() => setFeishuAuthMode("app_credentials")}
+            >
+              {t("App ID / Secret", "自建应用凭据")}
+            </Button>
+            <Button
+              size="xs"
+              variant={feishuAuthMode === "oauth" ? "default" : "outline"}
+              onClick={() => setFeishuAuthMode("oauth")}
+            >
+              {t("Official OAuth", "官方 OAuth 授权")}
+            </Button>
+          </div>
+        </div>
+
+        {feishuAuthMode === "app_credentials" ? (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="grid gap-1">
+              <label className="text-[11px] font-medium text-muted-foreground">
+                {t("Feishu App ID", "飞书 App ID")}
+              </label>
+              <Input
+                size="sm"
+                font="mono"
+                value={feishuAppId}
+                onChange={(e) => setFeishuAppId(e.target.value)}
+                placeholder="cli_a1b2c3d4e5f6..."
+              />
+            </div>
+            <div className="grid gap-1">
+              <label className="text-[11px] font-medium text-muted-foreground">
+                {t("Feishu App Secret (Secret Vault)", "飞书 App Secret（加密入库）")}
+                {feishuCfg?.hasAppSecret ? (
+                  <span className="ml-1.5 text-emerald-600 dark:text-emerald-400">
+                    {t("Saved", "已保存")}
+                  </span>
+                ) : null}
+              </label>
+              <Input
+                size="sm"
+                type="password"
+                font="mono"
+                value={feishuAppSecret}
+                onChange={(e) => setFeishuAppSecret(e.target.value)}
+                placeholder={
+                  feishuCfg?.hasAppSecret
+                    ? t("Leave blank to keep saved secret", "留空保持已保存密钥")
+                    : t("Enter Feishu App Secret", "输入飞书 App Secret")
+                }
+              />
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-2 rounded-lg border border-border/70 bg-background/60 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-muted-foreground">
+                {feishuCfg?.hasOAuthToken
+                  ? t(
+                      "OAuth token is stored securely in Secret Vault.",
+                      "已保存飞书 OAuth 授权令牌。",
+                    )
+                  : t(
+                      "Authorize via botvis.dev OAuth relay without storing business data in cloud.",
+                      "通过 botvis.dev 轻量 OAuth 中转完成飞书授权，云端不落库任何业务数据。",
+                    )}
+              </span>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={busyAction !== null}
+                onClick={() => void handleStartFeishuOAuth()}
+              >
+                <ExternalLinkIcon className="size-3" />
+                <span>{t("Connect Feishu OAuth", "发起飞书 OAuth 授权")}</span>
+              </Button>
+            </div>
+            <div className="flex gap-2">
+              <Input
+                size="sm"
+                font="mono"
+                value={feishuOAuthCallback}
+                onChange={(e) => setFeishuOAuthCallback(e.target.value)}
+                placeholder="botvis://connectors/feishu/callback?access_token=..."
+              />
+              <Button
+                size="xs"
+                disabled={!feishuOAuthCallback.trim() || busyAction !== null}
+                onClick={() => void handleCompleteFeishuOAuth()}
+              >
+                {t("Bind Token", "绑定令牌")}
+              </Button>
+            </div>
+          </div>
+        )}
+
+        <div className="grid gap-3 sm:grid-cols-3">
+          <div className="grid gap-1">
+            <label className="text-[11px] font-medium text-muted-foreground">
+              {t("Sync Target", "同步目标类型")}
+            </label>
+            <Select
+              value={feishuTargetType}
+              onValueChange={(v) => {
+                if (v === "bitable" || v === "docx") setFeishuTargetType(v);
+              }}
+            >
+              <SelectTrigger size="sm">
+                <SelectValue>
+                  {feishuTargetType === "bitable"
+                    ? t("Bitable Table", "飞书多维表格")
+                    : t("Cloud Doc", "飞书云文档")}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="start">
+                <SelectItem value="bitable">{t("Bitable Table", "飞书多维表格")}</SelectItem>
+                <SelectItem value="docx">{t("Cloud Doc", "飞书云文档")}</SelectItem>
+              </SelectPopup>
+            </Select>
+          </div>
+          {feishuTargetType === "bitable" ? (
+            <>
+              <div className="grid gap-1">
+                <label className="text-[11px] font-medium text-muted-foreground">
+                  {t("Bitable appToken", "多维表格 appToken")}
+                </label>
+                <Input
+                  size="sm"
+                  font="mono"
+                  value={feishuAppToken}
+                  onChange={(e) => setFeishuAppToken(e.target.value)}
+                  placeholder="bascnXXXXXXXXXXXX"
+                />
+              </div>
+              <div className="grid gap-1">
+                <label className="text-[11px] font-medium text-muted-foreground">
+                  {t("Table ID (tableId)", "数据表 tableId")}
+                </label>
+                <Input
+                  size="sm"
+                  font="mono"
+                  value={feishuTableId}
+                  onChange={(e) => setFeishuTableId(e.target.value)}
+                  placeholder="tblXXXXXXXXXXXX"
+                />
+              </div>
+            </>
+          ) : (
+            <div className="grid gap-1 sm:col-span-2">
+              <label className="text-[11px] font-medium text-muted-foreground">
+                {t("Cloud Doc Token (docToken)", "云文档 docToken")}
+              </label>
+              <Input
+                size="sm"
+                font="mono"
+                value={feishuDocToken}
+                onChange={(e) => setFeishuDocToken(e.target.value)}
+                placeholder="doxcnXXXXXXXXXXXX"
+              />
+            </div>
+          )}
+        </div>
+
+        <div className="flex justify-end">
+          <Button
+            size="xs"
+            disabled={busyAction !== null}
+            onClick={() => void handleSaveFeishuConfig()}
+          >
+            {t("Save Feishu Config", "保存飞书同步配置")}
+          </Button>
         </div>
       </section>
     </div>

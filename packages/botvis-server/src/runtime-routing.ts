@@ -325,8 +325,15 @@ export function dispatchConversationMessage(
     };
     const refined = input.content.trim();
     const shortDescription = refined.length > 120 ? `${refined.slice(0, 120)}…` : refined;
+    const isProtectedBot = resolvedBot.protectionMode === "store_protected";
     const updatedBot = store.updateBot(resolvedBot.id, {
-      instructions: refined,
+      ...(isProtectedBot
+        ? {
+            localOverride: resolvedBot.localOverride?.trim()
+              ? `${resolvedBot.localOverride.trim()}\n\n${refined}`
+              : refined,
+          }
+        : { instructions: refined }),
       description: resolvedBot.description?.trim() ? resolvedBot.description : shortDescription,
       chatIntro: null,
       starterPrompts: [],
