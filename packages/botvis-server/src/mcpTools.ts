@@ -49,6 +49,7 @@ import {
 } from "@botvis/execution";
 import { manageBotWebhook } from "./botWebhooks.ts";
 import { normalizeBotFormCard } from "./botFormCard.ts";
+import { buildGoldenAppDevGuide, resolveRepoDir, resolveRuntimeDir } from "./goldenAppScaffold.ts";
 import { ScheduledTaskService } from "../../../apps/server/src/scheduledTasks/ScheduledTaskService.ts";
 import { OrchestratorMcpFailure, ThreadId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -4630,6 +4631,171 @@ const BotvisAppCallTool = Tool.dynamic("botvis_app_call_tool", {
   .addDependency(McpInvocationContext)
   .addDependency(BotvisControlPlaneService);
 
+const APP_DEV_GUIDE_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  properties: {
+    appSlug: {
+      type: "string",
+      description:
+        "Optional Managed System slug to include its exact repo/, releases/current/, and DB schema paths in the guide.",
+    },
+  },
+  additionalProperties: false,
+};
+
+const APP_CREATE_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  properties: {
+    slug: {
+      type: "string",
+      description: "URL-safe lowercase slug for the system (e.g. 'sales-crm').",
+    },
+    name: {
+      type: "string",
+      description: "Human-readable display name (e.g. 'Sales CRM').",
+    },
+    description: {
+      type: "string",
+      description: "Optional short description of the business system.",
+    },
+    botId: {
+      type: "string",
+      description: "Optional owning Bot ID (defaults to the current Bot).",
+    },
+    stack: {
+      type: "string",
+      enum: ["botvis-golden-v1", "custom"],
+      description: "Stack chassis (defaults to 'botvis-golden-v1').",
+    },
+    confirmCustomStack: {
+      type: "boolean",
+      description: "Must be true only after explicitly warning the user for 'custom' stack.",
+    },
+    lanExposed: { type: "boolean" },
+    lanPasscode: { type: "string" },
+    autoStart: { type: "boolean" },
+    autoStartNow: {
+      type: "boolean",
+      description: "Start the system immediately after scaffolding (defaults to true).",
+    },
+    mcpAccessPolicy: {
+      type: "string",
+      enum: ["workspace", "owner_only", "allowlist"],
+    },
+  },
+  required: ["slug", "name"],
+  additionalProperties: false,
+};
+
+const APP_RELEASE_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  properties: {
+    appSlug: {
+      type: "string",
+      description: "Target Managed System slug or ID.",
+    },
+    commitMessage: {
+      type: "string",
+      description: "Optional Git commit message for pending edits in repo/.",
+    },
+    skipBuild: {
+      type: "boolean",
+      description: "Skip build command (only for emergency / prebuilt changes).",
+    },
+  },
+  required: ["appSlug"],
+  additionalProperties: false,
+};
+
+const APP_DIFF_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  properties: {
+    appSlug: {
+      type: "string",
+      description: "Target Managed System slug or ID.",
+    },
+  },
+  required: ["appSlug"],
+  additionalProperties: false,
+};
+
+const APP_REVERT_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  properties: {
+    appSlug: {
+      type: "string",
+      description: "Target Managed System slug or ID.",
+    },
+    mode: {
+      type: "string",
+      enum: ["repo", "release"],
+      description:
+        "'repo' (default) discards unreleased edits in repo/ back to releases/current; 'release' rolls back releases/current to the previous release slot.",
+    },
+    targetReleaseId: {
+      type: "string",
+      description: "Optional specific release ID when mode='release'.",
+    },
+  },
+  required: ["appSlug"],
+  additionalProperties: false,
+};
+
+const BotvisAppDevGuideTool = Tool.dynamic("botvis_app_dev_guide", {
+  description:
+    "Load the complete on-demand Botvis Golden App Stack development, dual-form repo/ vs releases/current/ release workflow, /mcp contract, and guardrail reference.",
+  parameters: APP_DEV_GUIDE_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, true)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisAppCreateTool = Tool.dynamic("botvis_app_create", {
+  description:
+    "Deterministically scaffold and create a Managed System with isolated Multi-Schema DB, repo/ Git repository, read-only releases/current/ slot, and built-in /mcp endpoint.",
+  parameters: APP_CREATE_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisAppReleaseTool = Tool.dynamic("botvis_app_release", {
+  description:
+    "Deterministically commit repo/, validate/build, snapshot to a new read-only releases/<id>/ slot, blue-green probe /health on a temporary port, and atomically switch releases/current/.",
+  parameters: APP_RELEASE_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisAppDiffTool = Tool.dynamic("botvis_app_diff", {
+  description:
+    "Inspect Git dirty status and unified diff of a Managed System's repo/ compared to the currently running releases/current/ commit.",
+  parameters: APP_DIFF_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, true)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisAppRevertTool = Tool.dynamic("botvis_app_revert", {
+  description:
+    "Revert unreleased edits in repo/ back to the active release commit (mode='repo') or roll back releases/current/ to the previous release slot (mode='release').",
+  parameters: APP_REVERT_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
 export const BotvisMcpToolkit = Toolkit.make(
   listTopics,
   getTopic,
@@ -4671,6 +4837,11 @@ export const BotvisMcpToolkit = Toolkit.make(
   BotvisVocalSeparateTool,
   BotvisRegisterAssetTool,
   BotvisAskFormTool,
+  BotvisAppDevGuideTool,
+  BotvisAppCreateTool,
+  BotvisAppReleaseTool,
+  BotvisAppDiffTool,
+  BotvisAppRevertTool,
   BotvisAppListToolsTool,
   BotvisAppCallTool,
 );
@@ -6277,6 +6448,227 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
                 ),
               },
             ],
+          });
+        }),
+      ),
+      botvis_app_dev_guide: McpToolAccess.reads((rawArgs: unknown) =>
+        Effect.sync(() => {
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const appSlug =
+            typeof raw.appSlug === "string" && raw.appSlug.trim() ? raw.appSlug.trim() : undefined;
+          const sys = appSlug ? cp.managedSystems.getSystem(appSlug) : null;
+          const guide = buildGoldenAppDevGuide({
+            system: sys
+              ? {
+                  slug: sys.slug,
+                  name: sys.name,
+                  rootDir: sys.rootDir,
+                  repoDir: resolveRepoDir(sys.rootDir),
+                  runtimeDir: resolveRuntimeDir(sys.rootDir),
+                  schemaName: sys.schemaName,
+                  activeReleaseId: sys.activeReleaseId,
+                  status: sys.status,
+                }
+              : null,
+          });
+          return new McpSchema.CallToolResult({
+            isError: false,
+            content: [{ type: "text", text: guide }],
+          });
+        }),
+      ),
+      botvis_app_create: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const invocation = yield* McpInvocationContext;
+          const caller = yield* resolveCallerContext(cp, invocation.thread?.threadId);
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const slug = typeof raw.slug === "string" ? raw.slug.trim() : "";
+          const name = typeof raw.name === "string" ? raw.name.trim() : "";
+          const botId =
+            typeof raw.botId === "string" && raw.botId.trim()
+              ? raw.botId.trim()
+              : (caller.botId ?? "");
+          if (!slug || !name || !botId) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [
+                { type: "text", text: "Fields 'slug', 'name', and owning 'botId' are required." },
+              ],
+            });
+          }
+          return yield* Effect.tryPromise({
+            try: () =>
+              cp.managedSystems.createSystem({
+                botId,
+                slug,
+                name,
+                description: typeof raw.description === "string" ? raw.description : null,
+                stack: raw.stack === "custom" ? "custom" : "botvis-golden-v1",
+                confirmCustomStack: raw.confirmCustomStack === true,
+                lanExposed: raw.lanExposed === true,
+                lanPasscode: typeof raw.lanPasscode === "string" ? raw.lanPasscode : null,
+                autoStart: raw.autoStart !== false,
+                autoStartNow: raw.autoStartNow !== false,
+                mcpAccessPolicy:
+                  raw.mcpAccessPolicy === "owner_only" || raw.mcpAccessPolicy === "allowlist"
+                    ? raw.mcpAccessPolicy
+                    : "workspace",
+              }),
+            catch: (err) => ({
+              _tag: "BotvisManagedSystemToolError" as const,
+              message: err instanceof Error ? err.message : String(err),
+            }),
+          }).pipe(
+            Effect.match({
+              onSuccess: (created) =>
+                new McpSchema.CallToolResult({
+                  isError: false,
+                  content: [
+                    {
+                      type: "text",
+                      text: JSON.stringify(
+                        {
+                          ok: true,
+                          system: created.system,
+                          repoDir: resolveRepoDir(created.system.rootDir),
+                          runtimeDir: resolveRuntimeDir(created.system.rootDir),
+                          scaffoldFiles: created.scaffoldFiles,
+                        },
+                        null,
+                        2,
+                      ),
+                    },
+                  ],
+                }),
+              onFailure: (err) =>
+                new McpSchema.CallToolResult({
+                  isError: true,
+                  content: [{ type: "text", text: err.message }],
+                }),
+            }),
+          );
+        }),
+      ),
+      botvis_app_release: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const appSlug = typeof raw.appSlug === "string" ? raw.appSlug.trim() : "";
+          if (!appSlug) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [{ type: "text", text: "Field 'appSlug' is required." }],
+            });
+          }
+          return yield* Effect.tryPromise({
+            try: () =>
+              cp.managedSystems.releaseSystem(appSlug, {
+                commitMessage:
+                  typeof raw.commitMessage === "string" ? raw.commitMessage : undefined,
+                skipBuild: raw.skipBuild === true,
+              }),
+            catch: (err) => ({
+              _tag: "BotvisManagedSystemToolError" as const,
+              message: err instanceof Error ? err.message : String(err),
+            }),
+          }).pipe(
+            Effect.match({
+              onSuccess: (result) =>
+                new McpSchema.CallToolResult({
+                  isError: false,
+                  content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+                }),
+              onFailure: (err) =>
+                new McpSchema.CallToolResult({
+                  isError: true,
+                  content: [{ type: "text", text: err.message }],
+                }),
+            }),
+          );
+        }),
+      ),
+      botvis_app_diff: McpToolAccess.reads((rawArgs: unknown) =>
+        Effect.sync(() => {
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const appSlug = typeof raw.appSlug === "string" ? raw.appSlug.trim() : "";
+          if (!appSlug) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [{ type: "text", text: "Field 'appSlug' is required." }],
+            });
+          }
+          const tried = trySyncValue(() => cp.managedSystems.getRepoDiff(appSlug));
+          if (!tried.ok) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [{ type: "text", text: tried.error.message }],
+            });
+          }
+          return new McpSchema.CallToolResult({
+            isError: false,
+            content: [{ type: "text", text: JSON.stringify(tried.value, null, 2) }],
+          });
+        }),
+      ),
+      botvis_app_revert: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const appSlug = typeof raw.appSlug === "string" ? raw.appSlug.trim() : "";
+          if (!appSlug) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [{ type: "text", text: "Field 'appSlug' is required." }],
+            });
+          }
+          const mode = raw.mode === "release" ? "release" : "repo";
+          if (mode === "release") {
+            const targetReleaseId =
+              typeof raw.targetReleaseId === "string" ? raw.targetReleaseId : undefined;
+            return yield* Effect.tryPromise({
+              try: () => cp.managedSystems.rollbackRelease(appSlug, targetReleaseId),
+              catch: (err) => ({
+                _tag: "BotvisManagedSystemToolError" as const,
+                message: err instanceof Error ? err.message : String(err),
+              }),
+            }).pipe(
+              Effect.match({
+                onSuccess: (result) =>
+                  new McpSchema.CallToolResult({
+                    isError: false,
+                    content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+                  }),
+                onFailure: (err) =>
+                  new McpSchema.CallToolResult({
+                    isError: true,
+                    content: [{ type: "text", text: err.message }],
+                  }),
+              }),
+            );
+          }
+          const tried = trySyncValue(() => cp.managedSystems.revertRepoChanges(appSlug));
+          if (!tried.ok) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [{ type: "text", text: tried.error.message }],
+            });
+          }
+          return new McpSchema.CallToolResult({
+            isError: false,
+            content: [{ type: "text", text: JSON.stringify(tried.value, null, 2) }],
           });
         }),
       ),

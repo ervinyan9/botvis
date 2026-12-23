@@ -1964,6 +1964,8 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
               createdAt: entry.createdAt,
               updatedAt: entry.updatedAt,
               choiceCard: entry.choiceCard,
+              formCard: entry.formCard,
+              systemReleaseCard: entry.systemReleaseCard,
               projectAction: entry.projectAction,
               quickCommandProposal: entry.quickCommandProposal,
               quickCommandProposalIds: entry.quickCommandProposalIds,

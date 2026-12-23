@@ -1558,6 +1558,7 @@ export class InboxStore {
         hostMessageId,
         choiceCard,
         formCard,
+        systemReleaseCard,
         projectAction,
         quickCommandProposal,
         kind,
@@ -1569,6 +1570,7 @@ export class InboxStore {
         !hostMessageId &&
         !choiceCard &&
         !formCard &&
+        !systemReleaseCard &&
         !projectAction &&
         !quickCommandProposal &&
         kind !== "bot_onboarding"
@@ -1581,6 +1583,7 @@ export class InboxStore {
           hostMessageId,
           choiceCard,
           formCard,
+          systemReleaseCard,
           projectAction,
           quickCommandProposal,
           ...(kind === "bot_onboarding" ? { kind, suggestedDirections, locale } : {}),

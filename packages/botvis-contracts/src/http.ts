@@ -226,6 +226,10 @@ export const BOTVIS_HTTP_ROUTES = {
   managedSystemLogs: `${BOTVIS_HTTP_BASE_PATH}/managed-systems/:systemId/logs`,
   managedSystemTools: `${BOTVIS_HTTP_BASE_PATH}/managed-systems/:systemId/tools`,
   managedSystemInvokeTool: `${BOTVIS_HTTP_BASE_PATH}/managed-systems/:systemId/tools/:toolName/invoke`,
+  managedSystemRelease: `${BOTVIS_HTTP_BASE_PATH}/managed-systems/:systemId/release`,
+  managedSystemDiff: `${BOTVIS_HTTP_BASE_PATH}/managed-systems/:systemId/diff`,
+  managedSystemRevert: `${BOTVIS_HTTP_BASE_PATH}/managed-systems/:systemId/revert`,
+  managedSystemRollback: `${BOTVIS_HTTP_BASE_PATH}/managed-systems/:systemId/rollback`,
   managedSystemAppProxy: `${BOTVIS_HTTP_BASE_PATH}/apps/*`,
 } as const;
 

@@ -33,7 +33,10 @@ import type {
 } from "../../../apps/server/src/orchestration-v2/TurnContext.ts";
 import { buildBotProjectActionGuidance } from "./botProjectAction.ts";
 import { buildTapFirstGuidance } from "./botFormCard.ts";
-import { buildGoldenStackAndSystemsGuidance } from "./goldenAppScaffold.ts";
+import {
+  buildGoldenStackAndSystemsGuidance,
+  isVagueSystemBuildIntent,
+} from "./goldenAppScaffold.ts";
 import { captureUserMemory, inheritedSchedulePolicy } from "./memoryCapture.ts";
 import { extractInlineMentionTokens, extractProjectHintsFromText } from "./projectMentions.ts";
 import { BotvisControlPlaneService, type BotvisControlPlane } from "./runtime.ts";
@@ -955,12 +958,18 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
         ownerBotId: sys.botId,
         toolCount: sys.discoveredTools.length,
       }));
-    stableSections.push(
-      buildGoldenStackAndSystemsGuidance({
-        botId: target.bot?.id ?? null,
-        accessibleSystems,
-      }),
-    );
+    const systemsGuidance = buildGoldenStackAndSystemsGuidance({
+      botId: target.bot?.id ?? null,
+      accessibleSystems,
+    });
+    if (systemsGuidance) {
+      stableSections.push(systemsGuidance);
+    }
+    if (input.createdBy === "user" && isVagueSystemBuildIntent(input.text)) {
+      dynamicSections.push(
+        "[建系统引导] 请先用 botvis_ask_form 或 botvis-choice 给出 2 选 1：Botvis 托管业务系统（推荐，botvis_app_create）vs 一次性脚本。",
+      );
+    }
 
     if (rendered.stableText) stableSections.push(rendered.stableText);
     if (rendered.dynamicText) dynamicSections.push(rendered.dynamicText);

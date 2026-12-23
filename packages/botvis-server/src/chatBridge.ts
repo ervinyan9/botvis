@@ -7,6 +7,7 @@ import { collectAssetsFromAssistantText } from "./assetAutoCollect.ts";
 import type {
   AssembledBotContext,
   BotProfile,
+  BotSystemReleaseCard,
   ConversationMessage,
   DynamicExecutorSpec,
   PermissionMode,
@@ -5340,6 +5341,53 @@ function suggestTaskMemory(
   });
 }
 
+/**
+ * Deterministic turn-end Git dirty check for a Bot's associated Managed Systems.
+ * Whenever any owned system's `repo/` has uncommitted edits or unreleased commits relative to
+ * `releases/current/`, returns a `BotSystemReleaseCard` so the UI renders `[Test & Release] / [View Diff] / [Revert]`
+ * without relying on the AI remembering to call a release tool.
+ */
+export function detectBotDirtySystemsReleaseCard(
+  cp: BotvisControlPlane,
+  botId: string | null | undefined,
+): BotSystemReleaseCard | null {
+  if (!botId) return null;
+  let ownedSystems;
+  try {
+    ownedSystems = cp.managedSystems.listSystems({ botId });
+  } catch {
+    return null;
+  }
+  if (ownedSystems.length === 0) return null;
+
+  const dirtyItems: BotSystemReleaseCard["systems"] = [];
+  for (const sys of ownedSystems) {
+    try {
+      const status = cp.managedSystems.getRepoDirtyStatus(sys.id);
+      if (status.dirty) {
+        dirtyItems.push({
+          systemId: sys.id,
+          slug: sys.slug,
+          name: sys.name,
+          changedFiles: status.changedFiles,
+          hasUncommittedChanges: status.hasUncommittedChanges,
+          hasUnreleasedCommits: status.hasUnreleasedCommits,
+          activeReleaseId: status.activeReleaseId,
+          summary: status.summary,
+        });
+      }
+    } catch {
+      // Ignore individual system git inspection errors so turn completion is never blocked.
+    }
+  }
+  if (dirtyItems.length === 0) return null;
+  return {
+    id: `relcard_${NodeCrypto.randomUUID().replace(/-/g, "").slice(0, 12)}`,
+    systems: dirtyItems,
+    detectedAt: cp.nowDate().toISOString(),
+  };
+}
+
 function finalizeBotAssistantCompletion(input: {
   readonly memoryText: string | undefined;
   readonly cp: BotvisControlPlane;
@@ -5424,12 +5472,15 @@ function finalizeBotAssistantCompletion(input: {
         >)
       : null);
 
+  const systemReleaseCard = detectBotDirtySystemsReleaseCard(input.cp, input.bot?.id ?? null);
+
   const completionMetadata: Record<string, unknown> = {
     status: "completed",
     process: input.finalProcess,
     ...(proposedPlanMarkdown ? { proposedPlanMarkdown } : {}),
     ...(choiceCard ? { choiceCard } : {}),
     ...(formCard ? { formCard } : {}),
+    ...(systemReleaseCard ? { systemReleaseCard } : {}),
     ...(resolvedProjectAction
       ? { projectAction: resolvedProjectAction, hostMessageId: input.enrichmentMessageId }
       : {}),
@@ -5462,7 +5513,14 @@ function finalizeBotAssistantCompletion(input: {
           text: input.memoryText,
         })
       : null;
-  if (proposal || proposedPlanMarkdown || choiceCard || formCard || resolvedQuickCommandProposal) {
+  if (
+    proposal ||
+    proposedPlanMarkdown ||
+    choiceCard ||
+    formCard ||
+    systemReleaseCard ||
+    resolvedQuickCommandProposal
+  ) {
     input.cp.store.inbox.upsertThreadTurnContext({
       threadId: input.threadId,
       messageId: input.enrichmentMessageId,
@@ -5473,6 +5531,7 @@ function finalizeBotAssistantCompletion(input: {
         ...(proposedPlanMarkdown ? { proposedPlanMarkdown } : {}),
         ...(choiceCard ? { choiceCard } : {}),
         ...(formCard ? { formCard } : {}),
+        ...(systemReleaseCard ? { systemReleaseCard } : {}),
         ...(resolvedQuickCommandProposal
           ? {
               quickCommandProposal: resolvedQuickCommandProposal,

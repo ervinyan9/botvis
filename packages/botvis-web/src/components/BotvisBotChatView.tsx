@@ -1,10 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArchiveIcon, ArchiveRestoreIcon, FileArchiveIcon, SparklesIcon } from "lucide-react";
+import {
+  ArchiveIcon,
+  ArchiveRestoreIcon,
+  ClipboardListIcon,
+  FileArchiveIcon,
+  FileDiffIcon,
+  GitBranchIcon,
+  RocketIcon,
+  RotateCcwIcon,
+  ServerIcon,
+  SparklesIcon,
+} from "lucide-react";
 import { botConversationThreadId } from "@botvis/contracts";
 import type {
   BotProjectExecutionMode,
   BotStarterPrompt,
   Conversation,
+  ManagedSystem,
+  ManagedSystemRepoDiff,
   ProjectInstance,
 } from "@botvis/contracts";
 import {
@@ -14,6 +27,7 @@ import {
   type RuntimeMode,
 } from "@t3tools/contracts";
 
+import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import ChatView, { type ChatViewBotModeConfig } from "~/components/ChatView";
 import { SessionErrorBoundary } from "~/components/SessionErrorBoundary";
@@ -30,6 +44,7 @@ import {
   bumpBotvisEventVersion,
   useBotvisApi,
   useBotvisEnvironmentId,
+  useBotvisRefreshEffect,
 } from "../context/BotvisContext.tsx";
 import { isScheduleChildConversationId } from "../hubSelection.ts";
 import { BOTVIS_V02_LABELS, useBotvisLocale, useBotvisText } from "../i18n.ts";
@@ -37,6 +52,8 @@ import { BotChatChangedFilesDrawer } from "./BotChatChangedFilesDrawer.tsx";
 import { aggregateThreadChangedFiles } from "./BotChatChangedFilesDrawer.logic.ts";
 import { isThreadStatusRunning } from "./botLiveStatus.logic.ts";
 import { BotProjectActionDialog } from "./BotProjectActionDialog.tsx";
+import { BotSystemOnboardingCard } from "./BotSystemOnboardingCard.tsx";
+import { RunStreamResumeStrip, useRunStreamResume } from "./useRunStreamResume.tsx";
 import { dismissScheduleAlertKeys } from "./BotTaskStatusBar.logic.ts";
 import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
 import { resolveBotCharacterState } from "./BotvisSidebarSection.logic.ts";
@@ -129,6 +146,27 @@ export function BotvisBotChatView({
     selectedConversation?.compactedAt && selectedConversation?.archivedAt,
   );
   const [restoringArchived, setRestoringArchived] = useState(false);
+  const [emptyOnboardingOpen, setEmptyOnboardingOpen] = useState(false);
+  const [botSystems, setBotSystems] = useState<ManagedSystem[]>([]);
+  const [systemsBarBusy, setSystemsBarBusy] = useState<string | null>(null);
+  const [systemsBarDiff, setSystemsBarDiff] = useState<ManagedSystemRepoDiff | null>(null);
+  const [systemsBarNotice, setSystemsBarNotice] = useState<string | null>(null);
+
+  const loadBotSystems = useCallback(async () => {
+    try {
+      const list = await api.listManagedSystems(activeBot.id);
+      setBotSystems(list);
+    } catch {
+      // Non-fatal: keep previous systems list.
+    }
+  }, [activeBot.id, api]);
+
+  useBotvisRefreshEffect(loadBotSystems);
+
+  const dirtyBotSystems = useMemo(
+    () => botSystems.filter((sys) => Boolean(sys.hasUnreleasedChanges)),
+    [botSystems],
+  );
 
   const resolvedServerThreadId = useMemo(() => {
     if (!effectiveConversationId) return null;
@@ -412,6 +450,25 @@ export function BotvisBotChatView({
       isDraft || !primaryEnvId ? null : { environmentId: primaryEnvId, threadId: activeThreadId },
     )?.projection ?? null;
 
+  const activeServerRunId = useMemo(() => {
+    const runs = serverProjection?.runs ?? [];
+    const active = runs.find(
+      (run) =>
+        run.status === "preparing" ||
+        run.status === "queued" ||
+        run.status === "starting" ||
+        run.status === "running" ||
+        run.status === "waiting",
+    );
+    return active ? String(active.id) : null;
+  }, [serverProjection?.runs]);
+
+  const resumedRunProgress = useRunStreamResume({
+    threadId: isDraft ? null : String(activeThreadId),
+    botId: activeBot.id,
+    activeRunId: activeServerRunId,
+  });
+
   const threadOverlaySummary = useMemo(
     () => summarizeThreadOverlayContext(threadContext, serverProjection?.messages),
     [threadContext, serverProjection?.messages],
@@ -510,7 +567,7 @@ export function BotvisBotChatView({
           </div>
         </div>
         {effectiveStarterPrompts.length > 0 ? (
-          <div className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-wrap items-center justify-center gap-2 pt-2 pb-3">
+          <div className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-wrap items-center justify-center gap-2 pt-2 pb-2">
             {effectiveStarterPrompts.map((item) => (
               <button
                 key={item.label}
@@ -524,6 +581,58 @@ export function BotvisBotChatView({
             ))}
           </div>
         ) : null}
+        <div className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-col items-center gap-2 pb-3">
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => setEmptyOnboardingOpen((prev) => !prev)}
+              data-botvis-empty-quick-entry="build-managed-system"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-primary/35 bg-primary/6 px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-primary hover:bg-primary/12"
+            >
+              <ServerIcon className="size-3.5 text-primary" />
+              <span>{t("Build Managed System", "搭建托管业务系统")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                applyStarterPrompt(
+                  t(
+                    "Please render an interactive form (botvis_ask_form) so I can enter or import structured data with minimal typing.",
+                    "请弹出一个交互式表单卡片（botvis_ask_form），方便我少打字完成数据录入或 CSV 导入：",
+                  ),
+                )
+              }
+              data-botvis-empty-quick-entry="interactive-form"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-primary/40 hover:bg-primary/5"
+            >
+              <ClipboardListIcon className="size-3.5 text-primary" />
+              <span>{t("Interactive Form Entry", "交互表单录入")}</span>
+            </button>
+          </div>
+          {emptyOnboardingOpen ? (
+            <BotSystemOnboardingCard
+              onClose={() => setEmptyOnboardingOpen(false)}
+              onSelectManagedSystem={() => {
+                setEmptyOnboardingOpen(false);
+                applyStarterPrompt(
+                  t(
+                    "I choose a Botvis Managed System (Golden Stack, botvis_app_create). Please use botvis_ask_form to confirm the system name, slug, and core modules I need:",
+                    "我选择「Botvis 托管业务系统（黄金栈，botvis_app_create）」。请用交互表单（botvis_ask_form）帮我确认系统名称、英文标识和核心业务模块：",
+                  ),
+                );
+              }}
+              onSelectOneOffScript={() => {
+                setEmptyOnboardingOpen(false);
+                applyStarterPrompt(
+                  t(
+                    "I choose a one-off script / lightweight prototype (no managed hosting needed). Here is what I need:",
+                    "我选择「一次性脚本 / 轻量原型」（无需后台托管与跨 Bot MCP）。我想实现：",
+                  ),
+                );
+              }}
+            />
+          ) : null}
+        </div>
       </div>
     ),
     [
@@ -535,6 +644,7 @@ export function BotvisBotChatView({
       applyStarterPrompt,
       effectiveChatIntro,
       effectiveStarterPrompts,
+      emptyOnboardingOpen,
       t,
     ],
   );
@@ -686,6 +796,117 @@ export function BotvisBotChatView({
       onKeyDownCapture={handleConversationInteract}
     >
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <RunStreamResumeStrip progress={resumedRunProgress} />
+        {dirtyBotSystems.length > 0 ? (
+          <div
+            className="space-y-1.5 border-b border-amber-500/35 bg-amber-500/8 px-3 py-1.5 text-xs"
+            data-botvis-bot-systems-status-bar=""
+          >
+            {dirtyBotSystems.map((sys) => (
+              <div key={sys.id} className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <GitBranchIcon className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <span className="truncate font-medium text-foreground">{sys.name}</span>
+                  <Badge
+                    variant="outline"
+                    size="sm"
+                    className="border-amber-500/50 bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                  >
+                    {t(
+                      `Unreleased changes (${sys.unreleasedFileCount ?? 1})`,
+                      `有未发布改动 (${sys.unreleasedFileCount ?? 1})`,
+                    )}
+                  </Badge>
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="default"
+                    disabled={systemsBarBusy !== null}
+                    onClick={() => {
+                      setSystemsBarBusy(`release:${sys.id}`);
+                      setSystemsBarNotice(null);
+                      void api
+                        .releaseManagedSystem(sys.id)
+                        .then((res) => {
+                          setSystemsBarDiff(null);
+                          setSystemsBarNotice(
+                            t(
+                              `Published ${sys.name} (${res.release.releaseId})`,
+                              `已发布「${sys.name}」新版 ${res.release.releaseId}`,
+                            ),
+                          );
+                          bumpBotvisEventVersion();
+                          return loadBotSystems();
+                        })
+                        .catch((err) => {
+                          setSystemsBarNotice(err instanceof Error ? err.message : String(err));
+                        })
+                        .finally(() => setSystemsBarBusy(null));
+                    }}
+                  >
+                    <RocketIcon className="size-3" />
+                    {systemsBarBusy === `release:${sys.id}`
+                      ? t("Publishing...", "发布中...")
+                      : t("Test & Release", "测试并发布新版")}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={systemsBarBusy !== null}
+                    onClick={() => {
+                      if (systemsBarDiff?.systemId === sys.id) {
+                        setSystemsBarDiff(null);
+                        return;
+                      }
+                      setSystemsBarBusy(`diff:${sys.id}`);
+                      void api
+                        .getManagedSystemDiff(sys.id)
+                        .then((diff) => setSystemsBarDiff(diff))
+                        .finally(() => setSystemsBarBusy(null));
+                    }}
+                  >
+                    <FileDiffIcon className="size-3" />
+                    {t("View Diff", "查看改动")}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    disabled={systemsBarBusy !== null}
+                    onClick={() => {
+                      setSystemsBarBusy(`revert:${sys.id}`);
+                      setSystemsBarNotice(null);
+                      void api
+                        .revertManagedSystemRepo(sys.id)
+                        .then(() => {
+                          setSystemsBarDiff(null);
+                          bumpBotvisEventVersion();
+                          return loadBotSystems();
+                        })
+                        .finally(() => setSystemsBarBusy(null));
+                    }}
+                  >
+                    <RotateCcwIcon className="size-3" />
+                    {t("Revert", "撤销修改")}
+                  </Button>
+                </div>
+              </div>
+            ))}
+            {systemsBarNotice ? (
+              <div className="text-[11px] text-foreground">{systemsBarNotice}</div>
+            ) : null}
+            {systemsBarDiff ? (
+              <pre className="max-h-40 overflow-auto rounded border border-amber-500/30 bg-background/80 p-2 font-mono text-[10px] leading-relaxed text-foreground">
+                {systemsBarDiff.diffText ||
+                  systemsBarDiff.statText ||
+                  t("No text diff available.", "暂无文本差异。")}
+              </pre>
+            ) : null}
+          </div>
+        ) : null}
         {effectiveConversationId && isScheduleChildConversationId(effectiveConversationId) ? (
           <ScheduleRunContextBanner
             conversationId={effectiveConversationId}

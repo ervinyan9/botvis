@@ -150,6 +150,8 @@ export function EmbeddedAppView({
           ref={iframeRef}
           title={system.name}
           src={iframeSrc}
+          // oxlint-disable-next-line react/iframe-missing-sandbox -- same-origin reverse-proxied Golden App requires both scripts and same-origin fetch/postMessage
+          sandbox="allow-same-origin allow-scripts allow-forms allow-downloads allow-popups"
           className="min-h-0 w-full flex-1 border-0 bg-background"
           data-botvis-embedded-app-iframe={system.slug}
         />

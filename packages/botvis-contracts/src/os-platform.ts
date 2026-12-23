@@ -243,6 +243,79 @@ export interface ManagedSystem {
   startedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  activeReleaseId?: string | null | undefined;
+  activeReleaseCommitSha?: string | null | undefined;
+  hasUnreleasedChanges?: boolean | undefined;
+  unreleasedFileCount?: number | undefined;
+}
+
+export interface ManagedSystemReleaseMetadata {
+  releaseId: string;
+  commitSha: string;
+  releasedAt: string;
+  previousReleaseId: string | null;
+  slug: string;
+  healthPath: string;
+  buildSkipped?: boolean | undefined;
+  verifiedPort?: number | undefined;
+}
+
+export interface ManagedSystemRepoDirtyStatus {
+  systemId: string;
+  slug: string;
+  name: string;
+  repoDir: string;
+  activeReleaseId: string | null;
+  activeReleaseCommitSha: string | null;
+  headCommitSha: string | null;
+  hasUncommittedChanges: boolean;
+  hasUnreleasedCommits: boolean;
+  dirty: boolean;
+  changedFiles: string[];
+  summary: string;
+}
+
+export interface ManagedSystemRepoDiff extends ManagedSystemRepoDirtyStatus {
+  diffText: string;
+  statText: string;
+}
+
+export interface ManagedSystemReleaseResult {
+  system: ManagedSystem;
+  release: ManagedSystemReleaseMetadata;
+  previousReleaseId: string | null;
+  commitSha: string;
+  verifiedHealth: boolean;
+  restarted: boolean;
+  buildOutput?: string | undefined;
+}
+
+export interface BotSystemReleaseCardItem {
+  systemId: string;
+  slug: string;
+  name: string;
+  changedFiles: string[];
+  hasUncommittedChanges: boolean;
+  hasUnreleasedCommits: boolean;
+  activeReleaseId: string | null;
+  summary: string;
+}
+
+export interface BotSystemReleaseCard {
+  id: string;
+  systems: BotSystemReleaseCardItem[];
+  detectedAt: string;
+  resolvedAction?: "released" | "reverted" | "dismissed" | null | undefined;
+  resolvedAt?: string | null | undefined;
+  resolvedSummary?: string | null | undefined;
+}
+
+export interface ManagedSystemGuardDecision {
+  allowed: boolean;
+  code?: "managed_system_releases_readonly" | "managed_system_supervisor_bypass" | undefined;
+  reasonZh?: string | undefined;
+  reasonEn?: string | undefined;
+  message?: string | undefined;
 }
 
 export interface ManagedSystemStackPolicyDecision {

@@ -1,25 +1,39 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { RefreshCwIcon, SparklesIcon, XIcon } from "lucide-react";
 
 import { Button } from "~/components/ui/button";
-import { useBotvisStore } from "../context/BotvisContext.tsx";
+import { getBotvisStoreSnapshot, subscribeBotvisStore } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
+import {
+  dismissUiBundleBanner,
+  getVisibleUiBundleVersion,
+  INITIAL_UI_BUNDLE_BANNER_STATE,
+  reduceUiBundleBannerEvent,
+  type UiBundleBannerState,
+} from "./UiBundleUpdateBanner.logic.ts";
 
 /**
  * Listens for `ui.bundle_updated` SSE events pushed by Core Server when a new Web UI
- * bundle is activated and offers a one-click refresh without interrupting running tasks.
+ * bundle is activated and locks the version in persistent state so unrelated subsequent
+ * SSE events never clear the banner.
  */
 export function UiBundleUpdateBanner() {
   const t = useBotvisText();
-  const { lastEvent } = useBotvisStore();
-  const [dismissedVersion, setDismissedVersion] = useState<string | null>(null);
+  const [bannerState, setBannerState] = useState<UiBundleBannerState>(() =>
+    reduceUiBundleBannerEvent(INITIAL_UI_BUNDLE_BANNER_STATE, getBotvisStoreSnapshot().lastEvent),
+  );
 
-  const availableVersion =
-    lastEvent?.type === "ui.bundle_updated" && typeof lastEvent.payload.activeVersion === "string"
-      ? lastEvent.payload.activeVersion
-      : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to external Botvis SSE store to latch ui.bundle_updated events persistently
+  useEffect(() => {
+    return subscribeBotvisStore(() => {
+      const ev = getBotvisStoreSnapshot().lastEvent;
+      if (!ev || ev.type !== "ui.bundle_updated") return;
+      setBannerState((prev) => reduceUiBundleBannerEvent(prev, ev));
+    });
+  }, []);
 
-  if (!availableVersion || availableVersion === dismissedVersion) {
+  const availableVersion = getVisibleUiBundleVersion(bannerState);
+  if (!availableVersion) {
     return null;
   }
 
@@ -50,7 +64,7 @@ export function UiBundleUpdateBanner() {
         size="icon-xs"
         variant="ghost"
         aria-label={t("Dismiss", "稍后")}
-        onClick={() => setDismissedVersion(availableVersion)}
+        onClick={() => setBannerState((prev) => dismissUiBundleBanner(prev))}
       >
         <XIcon className="size-3" />
       </Button>

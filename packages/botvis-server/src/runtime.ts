@@ -129,6 +129,7 @@ import {
 import { LocalAssetHubManager } from "./assetHubServer.ts";
 import { BusinessDatabaseService } from "./businessDatabase.ts";
 import { ManagedSystemService } from "./managedSystems.ts";
+import { checkManagedSystemCommandGuard } from "./managedSystemGuard.ts";
 import { UiBundleManager } from "./uiBundleManager.ts";
 import { BOT_TEMPLATES, DEFAULT_BOT_ID, seedControlPlaneDefaults } from "./seed.ts";
 import { checkTemplateDependencies, installTemplateDependency } from "./templateDependencies.ts";
@@ -2090,6 +2091,16 @@ export class BotvisControlPlane {
       throw new ValidationError((err as Error).message);
     }
 
+    const guard = checkManagedSystemCommandGuard({
+      command: command.command,
+      cwd,
+      appsBaseDir: this.managedSystems.appsBaseDir,
+      systemRootDirs: this.managedSystems.listSystems().map((s) => s.rootDir),
+    });
+    if (!guard.allowed) {
+      throw new ValidationError(guard.message ?? "Blocked by Managed System guardrail");
+    }
+
     const run = this.quickCommandRunner.startRun({
       command,
       cwd,
@@ -2267,6 +2278,16 @@ export class BotvisControlPlane {
       } catch (err) {
         throw new ValidationError((err as Error).message);
       }
+    }
+
+    const bgGuard = checkManagedSystemCommandGuard({
+      command,
+      cwd,
+      appsBaseDir: this.managedSystems.appsBaseDir,
+      systemRootDirs: this.managedSystems.listSystems().map((s) => s.rootDir),
+    });
+    if (!bgGuard.allowed) {
+      throw new ValidationError(bgGuard.message ?? "Blocked by Managed System guardrail");
     }
 
     const run = this.quickCommandRunner.startBackgroundRun({

@@ -1,5 +1,5 @@
 // @effect-diagnostics globalDate:off
-import type { BotFormCard } from "@botvis/contracts";
+import type { BotFormCard, BotSystemReleaseCard } from "@botvis/contracts";
 import type * as NodeSqlite from "node:sqlite";
 import { id } from "./id.ts";
 import type { QuickCommandProposal } from "./quick-command-store.ts";
@@ -3403,6 +3403,7 @@ export interface ThreadProjectHint {
 export interface ThreadTurnEnrichmentPayload {
   choiceCard?: ThreadChoiceCard | null | undefined;
   formCard?: BotFormCard | null | undefined;
+  systemReleaseCard?: BotSystemReleaseCard | null | undefined;
   projectAction?: ThreadProjectActionProposal | null | undefined;
   quickCommandProposal?: QuickCommandProposal | null | undefined;
   quickCommandProposalIds?: string[] | undefined;

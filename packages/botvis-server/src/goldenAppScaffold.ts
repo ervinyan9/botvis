@@ -1,8 +1,11 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off
+import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import type {
   BotvisAppManifest,
+  ManagedSystemReleaseMetadata,
   ManagedSystemStack,
   ManagedSystemStackPolicyDecision,
 } from "@botvis/contracts";
@@ -10,6 +13,8 @@ import { normalizeAppSlug, schemaNameForSlug } from "./businessDatabase.ts";
 import { ValidationError } from "./errors.ts";
 
 export const GOLDEN_STACK_ID: ManagedSystemStack = "botvis-golden-v1";
+export const RELEASE_METADATA_FILE = ".botvis-release.json";
+export const CURRENT_POINTER_FILE = ".current";
 
 export const CUSTOM_STACK_WARNING_ZH =
   "自定义技术栈可能无法自动内嵌管理界面、自动适配反代路径或自动注册 /mcp 工具。请确认后再继续，并自行确保提供 /health 与 /mcp 契约。";
@@ -56,11 +61,167 @@ export interface ScaffoldGoldenAppInput {
 
 export interface ScaffoldGoldenAppResult {
   readonly rootDir: string;
+  readonly repoDir: string;
+  readonly releasesDir: string;
+  readonly currentReleaseDir: string;
+  readonly initialReleaseId: string;
+  readonly initialCommitSha: string;
   readonly manifest: BotvisAppManifest;
   readonly filesCreated: ReadonlyArray<string>;
 }
 
-/** Generates the official Botvis Golden App Stack (Hono + /mcp + React/Vite + Multi-Schema PG). */
+const RELEASE_COPY_SKIP = new Set([".git", "node_modules", ".data"]);
+
+export function setTreeReadOnly(dirPath: string, readOnly: boolean): void {
+  if (!NodeFS.existsSync(dirPath)) return;
+  const walk = (target: string) => {
+    let stat: NodeFS.Stats;
+    try {
+      stat = NodeFS.lstatSync(target);
+    } catch {
+      return;
+    }
+    if (stat.isSymbolicLink()) return;
+    if (stat.isDirectory()) {
+      if (!readOnly) {
+        try {
+          NodeFS.chmodSync(target, 0o755);
+        } catch {
+          // Best-effort on non-POSIX filesystems.
+        }
+      }
+      for (const entry of NodeFS.readdirSync(target)) {
+        walk(NodePath.join(target, entry));
+      }
+      if (readOnly) {
+        try {
+          NodeFS.chmodSync(target, 0o555);
+        } catch {
+          // Best-effort on non-POSIX filesystems.
+        }
+      }
+      return;
+    }
+    try {
+      NodeFS.chmodSync(target, readOnly ? 0o444 : 0o644);
+    } catch {
+      // Best-effort on non-POSIX filesystems.
+    }
+  };
+  walk(dirPath);
+}
+
+export function copyRepoToReleaseSlot(repoDir: string, releaseDir: string): void {
+  NodeFS.mkdirSync(releaseDir, { recursive: true });
+  const copyEntries = (srcDir: string, dstDir: string) => {
+    for (const entry of NodeFS.readdirSync(srcDir, { withFileTypes: true })) {
+      if (RELEASE_COPY_SKIP.has(entry.name)) continue;
+      const srcPath = NodePath.join(srcDir, entry.name);
+      const dstPath = NodePath.join(dstDir, entry.name);
+      if (entry.isDirectory()) {
+        NodeFS.mkdirSync(dstPath, { recursive: true });
+        copyEntries(srcPath, dstPath);
+      } else if (entry.isFile()) {
+        NodeFS.copyFileSync(srcPath, dstPath);
+      }
+    }
+  };
+  copyEntries(repoDir, releaseDir);
+}
+
+export function switchCurrentReleaseSlot(releasesDir: string, releaseId: string): string {
+  NodeFS.mkdirSync(releasesDir, { recursive: true });
+  const currentLink = NodePath.join(releasesDir, "current");
+  const tmpLink = NodePath.join(
+    releasesDir,
+    `.current.tmp.${process.pid}.${NodeCrypto.randomUUID().slice(0, 6)}`,
+  );
+  try {
+    NodeFS.rmSync(tmpLink, { force: true, recursive: true });
+    NodeFS.symlinkSync(releaseId, tmpLink, "dir");
+    NodeFS.renameSync(tmpLink, currentLink);
+  } catch {
+    // Fallback when symlink rename fails (e.g., Windows without symlink privilege)
+    try {
+      NodeFS.rmSync(tmpLink, { force: true, recursive: true });
+    } catch {
+      // Ignore.
+    }
+    try {
+      NodeFS.rmSync(currentLink, { force: true, recursive: true });
+      NodeFS.symlinkSync(releaseId, currentLink, "dir");
+    } catch {
+      // Pointer file fallback handles non-symlink environments cleanly.
+    }
+  }
+  NodeFS.writeFileSync(NodePath.join(releasesDir, CURRENT_POINTER_FILE), `${releaseId}\n`, "utf8");
+  return NodePath.join(releasesDir, releaseId);
+}
+
+export function resolveRepoDir(rootDir: string): string {
+  const nestedRepo = NodePath.join(rootDir, "repo");
+  if (NodeFS.existsSync(nestedRepo)) return nestedRepo;
+  return rootDir;
+}
+
+export function resolveRuntimeDir(rootDir: string): string {
+  const releasesDir = NodePath.join(rootDir, "releases");
+  const currentLink = NodePath.join(releasesDir, "current");
+  if (NodeFS.existsSync(currentLink)) {
+    try {
+      return NodeFS.realpathSync(currentLink);
+    } catch {
+      return currentLink;
+    }
+  }
+  const pointerFile = NodePath.join(releasesDir, CURRENT_POINTER_FILE);
+  if (NodeFS.existsSync(pointerFile)) {
+    const releaseId = NodeFS.readFileSync(pointerFile, "utf8").trim();
+    const target = NodePath.join(releasesDir, releaseId);
+    if (releaseId && NodeFS.existsSync(target)) return target;
+  }
+  return rootDir;
+}
+
+export function readActiveReleaseMetadata(rootDir: string): ManagedSystemReleaseMetadata | null {
+  const runtimeDir = resolveRuntimeDir(rootDir);
+  const metaPath = NodePath.join(runtimeDir, RELEASE_METADATA_FILE);
+  if (!NodeFS.existsSync(metaPath)) return null;
+  try {
+    const parsed = JSON.parse(
+      NodeFS.readFileSync(metaPath, "utf8"),
+    ) as ManagedSystemReleaseMetadata;
+    if (parsed && typeof parsed.releaseId === "string" && typeof parsed.commitSha === "string") {
+      return parsed;
+    }
+  } catch {
+    // Ignore malformed metadata.
+  }
+  return null;
+}
+
+function runGitInRepo(repoDir: string, args: ReadonlyArray<string>): string {
+  return NodeChildProcess.execFileSync("git", [...args], {
+    cwd: repoDir,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+}
+
+function initGitRepoForScaffold(repoDir: string): string {
+  try {
+    runGitInRepo(repoDir, ["init", "-b", "main"]);
+  } catch {
+    runGitInRepo(repoDir, ["init"]);
+  }
+  runGitInRepo(repoDir, ["config", "user.name", "Botvis App Builder"]);
+  runGitInRepo(repoDir, ["config", "user.email", "botvis-app@local.botvis.dev"]);
+  runGitInRepo(repoDir, ["add", "-A"]);
+  runGitInRepo(repoDir, ["commit", "-m", "chore: initial botvis golden app scaffold"]);
+  return runGitInRepo(repoDir, ["rev-parse", "HEAD"]);
+}
+
+/** Generates the official Botvis Golden App Stack (dual-form repo/ + read-only releases/current/). */
 export function scaffoldGoldenApp(input: ScaffoldGoldenAppInput): ScaffoldGoldenAppResult {
   const slug = normalizeAppSlug(input.slug);
   const name = input.name.trim();
@@ -69,7 +230,11 @@ export function scaffoldGoldenApp(input: ScaffoldGoldenAppInput): ScaffoldGolden
   }
   const schema = schemaNameForSlug(slug);
   const rootDir = NodePath.resolve(input.targetDir);
-  NodeFS.mkdirSync(rootDir, { recursive: true });
+  const repoDir = NodePath.join(rootDir, "repo");
+  const releasesDir = NodePath.join(rootDir, "releases");
+  NodeFS.mkdirSync(repoDir, { recursive: true });
+  NodeFS.mkdirSync(releasesDir, { recursive: true });
+  NodeFS.mkdirSync(NodePath.join(rootDir, ".data"), { recursive: true });
 
   const manifest: BotvisAppManifest = {
     slug,
@@ -285,6 +450,107 @@ app.post("/mcp", async (c) => {
   if (req.method === "tools/list") {
     return c.json({ jsonrpc: "2.0", id: req.id ?? null, result: { tools: GOLDEN_APP_MCP_TOOLS } });
   }
+  if (req.method === "tools/call") {
+    const params = req.params ?? {};
+    const toolName = String(params.name ?? "");
+    const args =
+      params.arguments && typeof params.arguments === "object"
+        ? (params.arguments as Record<string, unknown>)
+        : {};
+    let output: unknown;
+    if (toolName === "records_list") {
+      const clauses: string[] = [];
+      const values: unknown[] = [];
+      if (typeof args.collection === "string" && args.collection) {
+        values.push(args.collection);
+        clauses.push(\`collection = $\${values.length}\`);
+      }
+      if (typeof args.status === "string" && args.status) {
+        values.push(args.status);
+        clauses.push(\`status = $\${values.length}\`);
+      }
+      const limit = Math.max(1, Math.min(500, Number(args.limit ?? 50)));
+      values.push(limit);
+      const where = clauses.length ? \`WHERE \${clauses.join(" AND ")}\` : "";
+      const { rows } = await pool.query(
+        \`SELECT * FROM records \${where} ORDER BY updated_at DESC LIMIT $\${values.length}\`,
+        values,
+      );
+      output = { records: rows };
+    } else if (toolName === "records_upsert") {
+      const title = String(args.title ?? "").trim();
+      if (!title) {
+        return c.json({
+          jsonrpc: "2.0",
+          id: req.id ?? null,
+          error: { code: -32602, message: "Field 'title' is required" },
+        });
+      }
+      const id = typeof args.id === "string" && args.id ? args.id : crypto.randomUUID();
+      const collection = String(args.collection ?? "default");
+      const status = String(args.status ?? "active");
+      const amount = typeof args.amount === "number" ? args.amount : null;
+      const payload = args.payload && typeof args.payload === "object" ? args.payload : {};
+      const { rows } = await pool.query(
+        \`INSERT INTO records (id, collection, title, status, amount, payload_json, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET
+           collection = EXCLUDED.collection,
+           title = EXCLUDED.title,
+           status = EXCLUDED.status,
+           amount = EXCLUDED.amount,
+           payload_json = EXCLUDED.payload_json,
+           updated_at = NOW()
+         RETURNING *\`,
+        [id, collection, title, status, amount, JSON.stringify(payload)],
+      );
+      output = { record: rows[0] ?? { id, collection, title, status, amount, payload } };
+    } else if (toolName === "records_stats") {
+      const hasCollection = typeof args.collection === "string" && args.collection.length > 0;
+      const { rows } = hasCollection
+        ? await pool.query(
+            "SELECT status, COUNT(*)::int AS count, COALESCE(SUM(amount), 0)::double precision AS total_amount FROM records WHERE collection = $1 GROUP BY status",
+            [args.collection],
+          )
+        : await pool.query(
+            "SELECT status, COUNT(*)::int AS count, COALESCE(SUM(amount), 0)::double precision AS total_amount FROM records GROUP BY status",
+          );
+      const byStatus: Record<string, number> = {};
+      let totalCount = 0;
+      let totalAmount = 0;
+      for (const row of rows as Array<{ status: string; count: number; total_amount: number }>) {
+        byStatus[row.status] = Number(row.count);
+        totalCount += Number(row.count);
+        totalAmount += Number(row.total_amount ?? 0);
+      }
+      output = { totalCount, totalAmount, byStatus, schema: ${JSON.stringify(schema)} };
+    } else if (toolName === "records_delete") {
+      const id = String(args.id ?? "").trim();
+      if (!id) {
+        return c.json({
+          jsonrpc: "2.0",
+          id: req.id ?? null,
+          error: { code: -32602, message: "Field 'id' is required" },
+        });
+      }
+      const res = await pool.query("DELETE FROM records WHERE id = $1", [id]);
+      output = { deleted: (res.rowCount ?? 0) > 0, id };
+    } else {
+      return c.json({
+        jsonrpc: "2.0",
+        id: req.id ?? null,
+        error: { code: -32601, message: \`Unknown tool "\${toolName}"\` },
+      });
+    }
+    return c.json({
+      jsonrpc: "2.0",
+      id: req.id ?? null,
+      result: {
+        content: [{ type: "text", text: JSON.stringify(output, null, 2) }],
+        structuredContent: output,
+      },
+    });
+  }
   return c.json({ jsonrpc: "2.0", id: req.id ?? null, error: { code: -32601, message: "Method not implemented" } }, 400);
 });
 
@@ -434,7 +700,8 @@ function resolveSqlitePath() {
       if (sp) return sp;
     } catch {}
   }
-  return path.join(process.cwd(), ".data", \`\${SCHEMA_NAME}.sqlite\`);
+  const fallbackDir = process.env.BOTVIS_APP_DATA_DIR || path.resolve(process.cwd(), "..", "..", ".data");
+  return path.join(fallbackDir, \`\${SCHEMA_NAME}.sqlite\`);
 }
 
 const dbPath = resolveSqlitePath();
@@ -846,7 +1113,20 @@ server.listen(PORT, "127.0.0.1", () => {
 });
 `;
 
+  const gitignoreContent = "node_modules/\n.data/\n*.log\n";
+  const distMarker = JSON.stringify(
+    {
+      slug,
+      stack: GOLDEN_STACK_ID,
+      entry: "runtime/boot.mjs",
+      precompiled: true,
+    },
+    null,
+    2,
+  );
+
   const files: ReadonlyArray<readonly [string, string]> = [
+    [".gitignore", gitignoreContent],
     ["botvis-app.json", `${JSON.stringify(manifest, null, 2)}\n`],
     ["package.json", `${JSON.stringify(packageJson, null, 2)}\n`],
     ["tsconfig.json", `${JSON.stringify(tsconfigJson, null, 2)}\n`],
@@ -857,19 +1137,54 @@ server.listen(PORT, "127.0.0.1", () => {
     ["web/index.html", webIndexHtml],
     ["web/src/App.tsx", webAppTsx],
     ["runtime/boot.mjs", runtimeBootMjs],
+    ["dist/manifest.json", `${distMarker}\n`],
   ];
 
   const filesCreated: string[] = [];
   for (const [relPath, content] of files) {
-    const absPath = NodePath.join(rootDir, relPath);
+    const absPath = NodePath.join(repoDir, relPath);
     NodeFS.mkdirSync(NodePath.dirname(absPath), { recursive: true });
     NodeFS.writeFileSync(absPath, content, "utf8");
-    filesCreated.push(relPath);
+    filesCreated.push(`repo/${relPath}`);
   }
 
-  return { rootDir, manifest, filesCreated };
+  const initialCommitSha = initGitRepoForScaffold(repoDir);
+  const initialReleaseId = `rel_${Date.now().toString(36)}_${NodeCrypto.randomUUID().slice(0, 6)}`;
+  const initialReleaseDir = NodePath.join(releasesDir, initialReleaseId);
+  copyRepoToReleaseSlot(repoDir, initialReleaseDir);
+
+  const releaseMeta: ManagedSystemReleaseMetadata = {
+    releaseId: initialReleaseId,
+    commitSha: initialCommitSha,
+    releasedAt: new Date().toISOString(),
+    previousReleaseId: null,
+    slug,
+    healthPath: manifest.healthPath,
+  };
+  NodeFS.writeFileSync(
+    NodePath.join(initialReleaseDir, RELEASE_METADATA_FILE),
+    `${JSON.stringify(releaseMeta, null, 2)}\n`,
+    "utf8",
+  );
+  setTreeReadOnly(initialReleaseDir, true);
+  const currentReleaseDir = switchCurrentReleaseSlot(releasesDir, initialReleaseId);
+
+  return {
+    rootDir,
+    repoDir,
+    releasesDir,
+    currentReleaseDir,
+    initialReleaseId,
+    initialCommitSha,
+    manifest,
+    filesCreated,
+  };
 }
 
+/**
+ * Zero-bloat 1-line routing hint (< 80 chars).
+ * Returns null for ordinary Bots without associated/accessible Managed Systems.
+ */
 export function buildGoldenStackAndSystemsGuidance(input: {
   readonly botId: string | null;
   readonly accessibleSystems: ReadonlyArray<{
@@ -879,25 +1194,73 @@ export function buildGoldenStackAndSystemsGuidance(input: {
     readonly ownerBotId: string;
     readonly toolCount: number;
   }>;
+}): string | null {
+  const count = input.accessibleSystems.length;
+  if (count === 0) return null;
+  return `[关联系统(${count})] 读botvis_app_dev_guide，调botvis_app_list_tools/botvis_app_call_tool`;
+}
+
+/**
+ * Detects vague app/system/website building requests from everyday users so the Bot
+ * prioritizes the 2-in-1 onboarding choice ("Botvis Managed System (Recommended) vs One-Off Script").
+ */
+export function isVagueSystemBuildIntent(text: string): boolean {
+  const normalized = text.trim();
+  if (!normalized) return false;
+  // Skip if user already chose one of the 2-in-1 options explicitly
+  if (/托管业务系统|botvis-golden-v1|一次性脚本|one-off script|managed system/i.test(normalized)) {
+    return false;
+  }
+  return /(?:帮我|我想|给我|我要|想)?(?:做|搭|建|写|开发)(?:一个|个)?(?:网站|网页|系统|后台|管理后台|管理系统|看板|仪表盘|工具站|台账|进销存|记账|CRM|ERP|OA|CMS|库存|订单|客户管理|web\s*app|dashboard|portal|tracker)/i.test(
+    normalized,
+  );
+}
+
+/**
+ * Full on-demand Golden App Stack development & release manual returned by `botvis_app_dev_guide`.
+ */
+export function buildGoldenAppDevGuide(options?: {
+  readonly system?: {
+    readonly slug: string;
+    readonly name: string;
+    readonly rootDir: string;
+    readonly repoDir: string;
+    readonly runtimeDir: string;
+    readonly schemaName: string;
+    readonly activeReleaseId?: string | null | undefined;
+    readonly status: string;
+  } | null;
 }): string {
-  const systemLines =
-    input.accessibleSystems.length > 0
-      ? [
-          "Accessible Managed Systems in this workspace (callable across Bots via `botvis_app_list_tools` / `botvis_app_call_tool`):",
-          ...input.accessibleSystems
-            .slice(0, 12)
-            .map(
-              (sys) =>
-                `- ${sys.name} (slug: ${sys.slug}, status: ${sys.status}, owner: ${sys.ownerBotId}, tools: ${sys.toolCount})`,
-            ),
-        ]
-      : ["No Managed Systems are currently running in this workspace."];
+  const systemBlock = options?.system
+    ? [
+        `## Target Managed System: ${options.system.name} (${options.system.slug})`,
+        `- Status: ${options.system.status}, Active Release: ${options.system.activeReleaseId ?? "legacy"}`,
+        `- Editable Source Repo (\`repo/\`): ${options.system.repoDir}`,
+        `- Read-Only Running Slot (\`releases/current/\`): ${options.system.runtimeDir}`,
+        `- Database Schema: ${options.system.schemaName}`,
+        "",
+      ]
+    : [];
 
   return [
-    "[Botvis Managed Systems & Golden App Stack (关联系统与黄金技术栈规范)]",
-    '- When building or linking a business web system for a Bot (ERP, CRM, inventory, dashboard, data tracker, etc.), ALWAYS default to the official Golden Stack (`stack: "botvis-golden-v1"`: Node.js + TypeScript + Hono REST & `/mcp` Streamable HTTP MCP Server + `/health` + React/Vite respecting `BOTVIS_APP_BASE_PATH` + Multi-Schema PostgreSQL `DATABASE_URL`). Business functionality is unrestricted; only the platform chassis is standardized for zero-conflict embedding and cross-Bot MCP interoperability.',
-    `- Only allow \`stack: "custom"\` if the user explicitly insists after warning them: "${CUSTOM_STACK_WARNING_ZH}".`,
-    "- Use `botvis_app_list_tools` to discover tools exposed by any authorized Managed System in this workspace, and `botvis_app_call_tool` (passing `appSlug` + `toolName` or qualified `app_<slug>__<toolName>`) to read/write/aggregate business data across Bots.",
-    ...systemLines,
+    "# Botvis Golden App Stack & Dual-Form Release Guide",
+    "",
+    ...systemBlock,
+    "## 1. Golden Stack Chassis (`botvis-golden-v1`)",
+    "- Runtime: Node.js + TypeScript + Hono REST API + built-in `/mcp` (Streamable HTTP JSON-RPC 2.0 with `BOTVIS_APP_MCP_TOKEN`) + `/health` + React/Vite respecting `BOTVIS_APP_BASE_PATH` + Multi-Schema PostgreSQL (`DATABASE_URL` with `search_path=app_<slug>`).",
+    "- Business logic is completely unrestricted; only the chassis is standardized for zero-conflict ports, same-origin iframe embedding, and global cross-Bot `/mcp` discovery.",
+    `- Custom stack (\`stack: "custom"\`) requires explicit user confirmation after warning: "${CUSTOM_STACK_WARNING_ZH}".`,
+    "",
+    "## 2. Dual-Form Physical Isolation (`repo/` vs `releases/current/`)",
+    "- ALWAYS edit source code ONLY inside `managed-apps/<slug>/repo/` (a local Git repository).",
+    "- NEVER edit or write to `managed-apps/<slug>/releases/` (immutable read-only release slots).",
+    "- NEVER spawn bare/daemon processes (`node runtime/boot.mjs`, `npm start`, `npm run dev`, `nohup`, `&`) inside `managed-apps/<slug>`; Supervisor runs `releases/current/` automatically.",
+    "",
+    "## 3. Deterministic Lifecycle Tools",
+    "- `botvis_app_create`: Create & scaffold a Golden App (`repo/` git init + initial `releases/current/` slot + isolated DB schema + optional auto-start).",
+    "- `botvis_app_diff`: Inspect unreleased `repo/` edits & commits against `releases/current/`.",
+    "- `botvis_app_release`: Commit `repo/`, run build/syntax checks, snapshot to a new `releases/<id>/` slot, run blue-green `/health` probe on a temporary port, lock read-only, atomically switch `releases/current`, and cut over the running service.",
+    "- `botvis_app_revert`: Revert unreleased `repo/` edits (`mode: 'repo'`) or roll back `releases/current` to the previous release (`mode: 'release'`).",
+    "- `botvis_app_list_tools` / `botvis_app_call_tool`: Discover and invoke `/mcp` tools across any authorized Managed System in the workspace.",
   ].join("\n");
 }

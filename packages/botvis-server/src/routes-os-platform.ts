@@ -601,6 +601,60 @@ export const BOTVIS_OS_PLATFORM_ROUTES: ReadonlyArray<HttpRouteContribution> = [
     },
   ),
 
+  defineBotvisRoute(
+    "managed-systems.release",
+    "POST",
+    BOTVIS_HTTP_ROUTES.managedSystemRelease,
+    async (ctx) => {
+      const systemId = requireParam(ctx.params, "systemId");
+      const body = ctx.readBody<{
+        commitMessage?: string;
+        skipBuild?: boolean;
+        healthTimeoutMs?: number;
+      }>();
+      const result = await ctx.cp.managedSystems.releaseSystem(systemId, {
+        commitMessage: body.commitMessage,
+        skipBuild: body.skipBuild,
+        healthTimeoutMs: body.healthTimeoutMs,
+      });
+      return jsonResponse(result);
+    },
+  ),
+
+  defineBotvisRoute(
+    "managed-systems.diff",
+    "GET",
+    BOTVIS_HTTP_ROUTES.managedSystemDiff,
+    ({ cp, params }) => {
+      const systemId = requireParam(params, "systemId");
+      const diff = cp.managedSystems.getRepoDiff(systemId);
+      return jsonResponse({ diff });
+    },
+  ),
+
+  defineBotvisRoute(
+    "managed-systems.revert",
+    "POST",
+    BOTVIS_HTTP_ROUTES.managedSystemRevert,
+    ({ cp, params }) => {
+      const systemId = requireParam(params, "systemId");
+      const status = cp.managedSystems.revertRepoChanges(systemId);
+      return jsonResponse({ status });
+    },
+  ),
+
+  defineBotvisRoute(
+    "managed-systems.rollback",
+    "POST",
+    BOTVIS_HTTP_ROUTES.managedSystemRollback,
+    async (ctx) => {
+      const systemId = requireParam(ctx.params, "systemId");
+      const body = ctx.readBody<{ targetReleaseId?: string }>();
+      const result = await ctx.cp.managedSystems.rollbackRelease(systemId, body.targetReleaseId);
+      return jsonResponse(result);
+    },
+  ),
+
   // Unified reverse proxy for Managed Systems: /api/extensions/botvis.core/apps/*
   makeManagedSystemProxyRoute("GET"),
   makeManagedSystemProxyRoute("POST"),

@@ -2,10 +2,14 @@ import { useCallback, useMemo, useState } from "react";
 import {
   AppWindowIcon,
   DatabaseBackupIcon,
+  FileDiffIcon,
+  GitBranchIcon,
   GlobeIcon,
+  HistoryIcon,
   PlayIcon,
   PlusIcon,
   RefreshCwIcon,
+  RocketIcon,
   RotateCcwIcon,
   ScrollTextIcon,
   ServerIcon,
@@ -14,10 +18,12 @@ import {
   WrenchIcon,
 } from "lucide-react";
 import type {
+  BusinessDatabaseBackupRecord,
   BusinessDatabaseStatus,
   ManagedSystem,
   ManagedSystemLogEntry,
   ManagedSystemMcpAccessPolicy,
+  ManagedSystemRepoDiff,
   ManagedSystemStack,
 } from "@botvis/contracts";
 
@@ -59,9 +65,13 @@ export function BotManagedSystemsPanel({
   // Embedded App View state
   const [embeddedSystemId, setEmbeddedSystemId] = useState<string | null>(null);
 
-  // Logs drawer state
+  // Logs & Diff drawer state
   const [logsSystemId, setLogsSystemId] = useState<string | null>(null);
   const [logs, setLogs] = useState<ManagedSystemLogEntry[]>([]);
+  const [diffSystemId, setDiffSystemId] = useState<string | null>(null);
+  const [diffDetail, setDiffDetail] = useState<ManagedSystemRepoDiff | null>(null);
+  const [confirmRevertSystemId, setConfirmRevertSystemId] = useState<string | null>(null);
+  const [confirmRestoreBackupId, setConfirmRestoreBackupId] = useState<string | null>(null);
 
   // Create form state
   const [createOpen, setCreateOpen] = useState(false);
@@ -201,6 +211,106 @@ export function BotManagedSystemsPanel({
     }
   };
 
+  const handleRestoreBackup = async (backup: BusinessDatabaseBackupRecord) => {
+    setBusyId(`restore:${backup.id}`);
+    setErrorMsg(null);
+    try {
+      const res = await api.restoreBusinessDbBackup(backup.id, backup.slug ?? undefined);
+      setConfirmRestoreBackupId(null);
+      setNoticeMsg(
+        t(
+          `Restored ${res.restoredSchema ?? "all schemas"} (${res.restoredRows} row(s))`,
+          `已恢复 ${res.restoredSchema ?? "全部 Schema"}（共恢复 ${res.restoredRows} 行数据）`,
+        ),
+      );
+      await loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleReleaseSystem = async (sys: ManagedSystem) => {
+    setBusyId(`release:${sys.id}`);
+    setErrorMsg(null);
+    try {
+      const res = await api.releaseManagedSystem(sys.id);
+      setDiffSystemId((cur) => (cur === sys.id ? null : cur));
+      setNoticeMsg(
+        t(
+          `Published ${sys.name} (${res.release.releaseId}), health probe passed.`,
+          `「${sys.name}」已通过探活并发布新版 ${res.release.releaseId}。`,
+        ),
+      );
+      await loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleToggleDiff = async (systemId: string) => {
+    if (diffSystemId === systemId) {
+      setDiffSystemId(null);
+      return;
+    }
+    setBusyId(`diff:${systemId}`);
+    setErrorMsg(null);
+    try {
+      const diff = await api.getManagedSystemDiff(systemId);
+      setDiffDetail(diff);
+      setDiffSystemId(systemId);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRevertRepo = async (sys: ManagedSystem) => {
+    setBusyId(`revert:${sys.id}`);
+    setErrorMsg(null);
+    try {
+      await api.revertManagedSystemRepo(sys.id);
+      setConfirmRevertSystemId(null);
+      setDiffSystemId((cur) => (cur === sys.id ? null : cur));
+      setNoticeMsg(
+        t(`Reverted unreleased repo/ changes in ${sys.name}.`, `已撤销「${sys.name}」未发布修改。`),
+      );
+      await loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRollbackRelease = async (sys: ManagedSystem) => {
+    setBusyId(`rollback:${sys.id}`);
+    setErrorMsg(null);
+    try {
+      const res = await api.rollbackManagedSystemRelease(sys.id);
+      setNoticeMsg(
+        t(
+          `Rolled back ${sys.name} to ${res.release.releaseId}.`,
+          `「${sys.name}」已回滚至历史版本 ${res.release.releaseId}。`,
+        ),
+      );
+      await loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const dirtySystems = useMemo(
+    () => systems.filter((sys) => Boolean(sys.hasUnreleasedChanges)),
+    [systems],
+  );
+
   const handleOpenLogs = async (systemId: string) => {
     if (logsSystemId === systemId) {
       setLogsSystemId(null);
@@ -291,6 +401,40 @@ export function BotManagedSystemsPanel({
         {noticeMsg ? (
           <div className="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-emerald-700 dark:text-emerald-300">
             {noticeMsg}
+          </div>
+        ) : null}
+
+        {dirtySystems.length > 0 ? (
+          <div
+            className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/8 p-2.5 text-[11px]"
+            data-botvis-systems-dirty-banner=""
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-semibold text-amber-800 dark:text-amber-300">
+                <GitBranchIcon className="size-3.5 shrink-0" />
+                <span>
+                  {t(
+                    `${dirtySystems.length} system(s) have unreleased repo/ changes`,
+                    `${dirtySystems.length} 个关联系统有未发布改动`,
+                  )}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1">
+                {dirtySystems.slice(0, 2).map((dirtySys) => (
+                  <Button
+                    key={dirtySys.id}
+                    type="button"
+                    size="xs"
+                    variant="default"
+                    disabled={busyId === `release:${dirtySys.id}`}
+                    onClick={() => void handleReleaseSystem(dirtySys)}
+                  >
+                    <RocketIcon className="size-3" />
+                    {t(`Publish ${dirtySys.name}`, `发布 ${dirtySys.name}`)}
+                  </Button>
+                ))}
+              </div>
+            </div>
           </div>
         ) : null}
 
@@ -464,6 +608,19 @@ export function BotManagedSystemsPanel({
                             :{sys.port}
                           </Badge>
                         ) : null}
+                        {sys.hasUnreleasedChanges ? (
+                          <Badge
+                            variant="outline"
+                            size="sm"
+                            className="border-amber-500/50 bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                            data-botvis-system-dirty-badge={sys.slug}
+                          >
+                            {t(
+                              `Unreleased (${sys.unreleasedFileCount ?? 1})`,
+                              `有未发布改动 (${sys.unreleasedFileCount ?? 1})`,
+                            )}
+                          </Badge>
+                        ) : null}
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
                         <span>{sys.schemaName}</span>
@@ -583,6 +740,77 @@ export function BotManagedSystemsPanel({
                       {t("Backup", "备份库")}
                     </Button>
 
+                    {sys.hasUnreleasedChanges ? (
+                      <>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="default"
+                          disabled={busyId === `release:${sys.id}`}
+                          onClick={() => void handleReleaseSystem(sys)}
+                        >
+                          <RocketIcon className="size-3" />
+                          {busyId === `release:${sys.id}`
+                            ? t("Publishing...", "发布中...")
+                            : t("Test & Release", "测试并发布新版")}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          disabled={busyId === `diff:${sys.id}`}
+                          onClick={() => void handleToggleDiff(sys.id)}
+                        >
+                          <FileDiffIcon className="size-3" />
+                          {t("Diff", "查看改动")}
+                        </Button>
+                        {confirmRevertSystemId === sys.id ? (
+                          <>
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="destructive"
+                              disabled={busyId === `revert:${sys.id}`}
+                              onClick={() => void handleRevertRepo(sys)}
+                            >
+                              {t("Confirm Revert", "确认撤销")}
+                            </Button>
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="ghost"
+                              onClick={() => setConfirmRevertSystemId(null)}
+                            >
+                              {t("Cancel", "取消")}
+                            </Button>
+                          </>
+                        ) : (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            disabled={busyId === `revert:${sys.id}`}
+                            onClick={() => setConfirmRevertSystemId(sys.id)}
+                          >
+                            <RotateCcwIcon className="size-3" />
+                            {t("Revert", "撤销修改")}
+                          </Button>
+                        )}
+                      </>
+                    ) : sys.activeReleaseId ? (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        disabled={busyId === `rollback:${sys.id}`}
+                        title={t("Roll back to previous release slot", "回滚到上一个发布槽")}
+                        onClick={() => void handleRollbackRelease(sys)}
+                      >
+                        <HistoryIcon className="size-3" />
+                        {t("Rollback", "回滚")}
+                      </Button>
+                    ) : null}
+
                     <Button
                       type="button"
                       size="icon-xs"
@@ -594,6 +822,14 @@ export function BotManagedSystemsPanel({
                       <Trash2Icon className="size-3 text-destructive" />
                     </Button>
                   </div>
+
+                  {diffSystemId === sys.id && diffDetail ? (
+                    <pre className="max-h-44 overflow-auto rounded border border-amber-500/30 bg-muted/40 p-2 font-mono text-[10px] leading-relaxed text-foreground">
+                      {diffDetail.diffText ||
+                        diffDetail.statText ||
+                        t("No diff available.", "暂无差异内容。")}
+                    </pre>
+                  ) : null}
 
                   {logsSystemId === sys.id ? (
                     <pre className="max-h-36 overflow-auto rounded border border-border/60 bg-muted/40 p-2 font-mono text-[10px] leading-relaxed text-foreground">
@@ -631,6 +867,78 @@ export function BotManagedSystemsPanel({
                 `${dbStatus.schemas.length} 个独立隔离 Schema · ${dbStatus.recentBackups.length} 份归档备份`,
               )}
             </div>
+            {dbStatus.recentBackups.length > 0 ? (
+              <div
+                className="mt-1.5 space-y-1 border-t border-border/60 pt-1.5"
+                data-botvis-business-db-backups=""
+              >
+                {dbStatus.recentBackups.slice(0, 8).map((backup) => {
+                  const isRestoring = busyId === `restore:${backup.id}`;
+                  const isConfirming = confirmRestoreBackupId === backup.id;
+                  const sizeKb = Math.max(1, Math.round(backup.byteSize / 1024));
+                  return (
+                    <div
+                      key={backup.id}
+                      className="flex flex-wrap items-center justify-between gap-1.5 rounded border border-border/60 bg-background/70 px-2 py-1"
+                      data-botvis-db-backup-row={backup.id}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <Badge variant="outline" size="sm">
+                            {backup.scope === "full"
+                              ? t("Full DB", "全库")
+                              : (backup.schemaName ?? backup.slug ?? "schema")}
+                          </Badge>
+                          <span className="truncate font-mono text-[10px] text-foreground">
+                            {backup.fileName}
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-muted-foreground">
+                          {sizeKb} KB · {backup.createdAt.slice(0, 19).replace("T", " ")}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {isConfirming ? (
+                          <>
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="destructive"
+                              disabled={isRestoring}
+                              onClick={() => void handleRestoreBackup(backup)}
+                            >
+                              {isRestoring
+                                ? t("Restoring...", "恢复中...")
+                                : t("Confirm Restore", "确认恢复")}
+                            </Button>
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="ghost"
+                              disabled={isRestoring}
+                              onClick={() => setConfirmRestoreBackupId(null)}
+                            >
+                              {t("Cancel", "取消")}
+                            </Button>
+                          </>
+                        ) : (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            disabled={isRestoring}
+                            onClick={() => setConfirmRestoreBackupId(backup.id)}
+                          >
+                            <HistoryIcon className="size-3" />
+                            {t("Restore", "恢复")}
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
           </div>
         ) : null}
       </div>

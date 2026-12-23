@@ -11,6 +11,10 @@ import {
   type ManagedSystemLogEntry,
   type ManagedSystemMcpAccessPolicy,
   type ManagedSystemMcpTool,
+  type ManagedSystemReleaseMetadata,
+  type ManagedSystemReleaseResult,
+  type ManagedSystemRepoDiff,
+  type ManagedSystemRepoDirtyStatus,
   type ManagedSystemRuntimeProcessState,
   type ManagedSystemStack,
   type ManagedSystemStackPolicyDecision,
@@ -28,9 +32,16 @@ import {
 } from "./businessDatabase.ts";
 import { ConflictError, NotFoundError, ValidationError } from "./errors.ts";
 import {
+  copyRepoToReleaseSlot,
   evaluateManagedSystemStackPolicy,
   GOLDEN_STACK_ID,
+  readActiveReleaseMetadata,
+  RELEASE_METADATA_FILE,
+  resolveRepoDir,
+  resolveRuntimeDir,
   scaffoldGoldenApp,
+  setTreeReadOnly,
+  switchCurrentReleaseSlot,
 } from "./goldenAppScaffold.ts";
 
 export const DEFAULT_PORT_POOL_MIN = 18000;
@@ -304,14 +315,65 @@ export class ManagedSystemService {
     }
   }
 
+  private runGitSync(repoDir: string, args: ReadonlyArray<string>): string {
+    return NodeChildProcess.execFileSync("git", [...args], {
+      cwd: repoDir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+  }
+
+  private hasGitRepo(repoDir: string): boolean {
+    return NodeFS.existsSync(NodePath.join(repoDir, ".git"));
+  }
+
+  private computeQuickDirtySummary(row: StoredManagedSystemRow): {
+    readonly activeReleaseId: string | null;
+    readonly activeReleaseCommitSha: string | null;
+    readonly hasUnreleasedChanges: boolean;
+    readonly unreleasedFileCount: number;
+  } {
+    const activeMeta = readActiveReleaseMetadata(row.rootDir);
+    const repoDir = resolveRepoDir(row.rootDir);
+    if (!this.hasGitRepo(repoDir)) {
+      return {
+        activeReleaseId: activeMeta?.releaseId ?? null,
+        activeReleaseCommitSha: activeMeta?.commitSha ?? null,
+        hasUnreleasedChanges: false,
+        unreleasedFileCount: 0,
+      };
+    }
+    try {
+      const status = this.computeRepoDirtyStatusForRow(row);
+      return {
+        activeReleaseId: status.activeReleaseId,
+        activeReleaseCommitSha: status.activeReleaseCommitSha,
+        hasUnreleasedChanges: status.dirty,
+        unreleasedFileCount: status.changedFiles.length,
+      };
+    } catch {
+      return {
+        activeReleaseId: activeMeta?.releaseId ?? null,
+        activeReleaseCommitSha: activeMeta?.commitSha ?? null,
+        hasUnreleasedChanges: false,
+        unreleasedFileCount: 0,
+      };
+    }
+  }
+
   private toPublicSystem(row: StoredManagedSystemRow): ManagedSystem {
     const { lanPasscodeHash: _hidden, ...rest } = row;
     const lanUrls = row.lanExposed
       ? detectLanIpv4Addresses().map((ip) => `http://${ip}:${this.serverPort}${row.proxyBasePath}/`)
       : [];
+    const quick = this.computeQuickDirtySummary(row);
     return {
       ...rest,
       lanUrls,
+      activeReleaseId: quick.activeReleaseId,
+      activeReleaseCommitSha: quick.activeReleaseCommitSha,
+      hasUnreleasedChanges: quick.hasUnreleasedChanges,
+      unreleasedFileCount: quick.unreleasedFileCount,
     };
   }
 
@@ -428,6 +490,7 @@ export class ManagedSystemService {
     const shouldScaffold =
       input.scaffold ??
       (policy.stack === GOLDEN_STACK_ID &&
+        !NodeFS.existsSync(NodePath.join(rootDir, "repo", "botvis-app.json")) &&
         !NodeFS.existsSync(NodePath.join(rootDir, "botvis-app.json")));
 
     if (shouldScaffold && policy.stack === GOLDEN_STACK_ID) {
@@ -590,6 +653,11 @@ export class ManagedSystemService {
     const outFd = NodeFS.openSync(logPath, "a");
     const errFd = NodeFS.openSync(logPath, "a");
 
+    const runtimeDir = resolveRuntimeDir(existing.rootDir);
+    const repoDir = resolveRepoDir(existing.rootDir);
+    const dataDirPath = NodePath.join(existing.rootDir, ".data");
+    NodeFS.mkdirSync(dataDirPath, { recursive: true });
+
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       PORT: String(port),
@@ -599,18 +667,21 @@ export class ManagedSystemService {
       BOTVIS_APP_SCHEMA: existing.schemaName,
       BOTVIS_APP_BASE_PATH: existing.proxyBasePath,
       BOTVIS_APP_MCP_TOKEN: mcpAuth.token,
+      BOTVIS_APP_ROOT_DIR: existing.rootDir,
+      BOTVIS_APP_REPO_DIR: repoDir,
+      BOTVIS_APP_DATA_DIR: dataDirPath,
     };
 
     const simpleNodeMatch = /^node\s+([^\s"'|&;<>]+)$/.exec(existing.startCommand.trim());
     const child = simpleNodeMatch
       ? NodeChildProcess.spawn(process.execPath, [simpleNodeMatch[1]!], {
-          cwd: existing.rootDir,
+          cwd: runtimeDir,
           env,
           detached: true,
           stdio: ["ignore", outFd, errFd],
         })
       : NodeChildProcess.spawn(existing.startCommand, {
-          cwd: existing.rootDir,
+          cwd: runtimeDir,
           env,
           shell: true,
           detached: true,
@@ -809,12 +880,497 @@ export class ManagedSystemService {
     await this.stopSystem(systemId);
     const deleted = this.store.osPlatform.deleteManagedSystem(systemId);
     if (options?.removeFiles && existing.rootDir.startsWith(`${this.appsBaseDir}${NodePath.sep}`)) {
+      setTreeReadOnly(NodePath.join(existing.rootDir, "releases"), false);
       NodeFS.rmSync(existing.rootDir, { recursive: true, force: true });
     }
     if (deleted) {
       this.onEvent?.("managed_system.deleted", systemId, { systemId, slug: existing.slug });
     }
     return deleted;
+  }
+
+  private resolveSystemRowOrThrow(systemIdOrSlug: string): StoredManagedSystemRow {
+    const row =
+      this.store.osPlatform.getManagedSystem(systemIdOrSlug) ??
+      this.store.osPlatform.getManagedSystemBySlug(systemIdOrSlug);
+    if (!row) {
+      throw new NotFoundError(`Managed system "${systemIdOrSlug}" not found`);
+    }
+    return row;
+  }
+
+  private computeRepoDirtyStatusForRow(row: StoredManagedSystemRow): ManagedSystemRepoDirtyStatus {
+    const repoDir = resolveRepoDir(row.rootDir);
+    const activeMeta = readActiveReleaseMetadata(row.rootDir);
+    const activeReleaseId = activeMeta?.releaseId ?? null;
+    const activeReleaseCommitSha = activeMeta?.commitSha ?? null;
+
+    if (!this.hasGitRepo(repoDir)) {
+      return {
+        systemId: row.id,
+        slug: row.slug,
+        name: row.name,
+        repoDir,
+        activeReleaseId,
+        activeReleaseCommitSha,
+        headCommitSha: null,
+        hasUncommittedChanges: false,
+        hasUnreleasedCommits: false,
+        dirty: false,
+        changedFiles: [],
+        summary: "Legacy non-git directory",
+      };
+    }
+
+    const porcelain = NodeChildProcess.execFileSync("git", ["status", "--porcelain"], {
+      cwd: repoDir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const uncommittedFiles = porcelain
+      .split(/\r?\n/)
+      .filter((line) => line.length >= 4)
+      .map((line) => line.slice(3).trim())
+      .filter(Boolean);
+    const hasUncommittedChanges = uncommittedFiles.length > 0;
+
+    let headCommitSha: string | null = null;
+    try {
+      headCommitSha = this.runGitSync(repoDir, ["rev-parse", "HEAD"]);
+    } catch {
+      headCommitSha = null;
+    }
+
+    const hasUnreleasedCommits = Boolean(
+      headCommitSha && activeReleaseCommitSha && headCommitSha !== activeReleaseCommitSha,
+    );
+
+    const committedChangedFiles: string[] = [];
+    if (hasUnreleasedCommits && activeReleaseCommitSha) {
+      try {
+        const diffNames = this.runGitSync(repoDir, [
+          "diff",
+          "--name-only",
+          `${activeReleaseCommitSha}..HEAD`,
+        ]);
+        if (diffNames) {
+          for (const f of diffNames.split(/\r?\n/).filter(Boolean)) {
+            committedChangedFiles.push(f.trim());
+          }
+        }
+      } catch {
+        // Ignore if activeReleaseCommitSha is not an ancestor.
+      }
+    }
+
+    const changedFiles = Array.from(new Set([...committedChangedFiles, ...uncommittedFiles]));
+    const dirty = hasUncommittedChanges || hasUnreleasedCommits;
+    const summary = !dirty
+      ? "Up to date with active release"
+      : `${changedFiles.length || 1} file(s) changed since ${activeReleaseId ?? "initial release"}`;
+
+    return {
+      systemId: row.id,
+      slug: row.slug,
+      name: row.name,
+      repoDir,
+      activeReleaseId,
+      activeReleaseCommitSha,
+      headCommitSha,
+      hasUncommittedChanges,
+      hasUnreleasedCommits,
+      dirty,
+      changedFiles,
+      summary,
+    };
+  }
+
+  getRepoDirtyStatus(systemIdOrSlug: string): ManagedSystemRepoDirtyStatus {
+    const row = this.resolveSystemRowOrThrow(systemIdOrSlug);
+    return this.computeRepoDirtyStatusForRow(row);
+  }
+
+  getRepoDiff(systemIdOrSlug: string): ManagedSystemRepoDiff {
+    const row = this.resolveSystemRowOrThrow(systemIdOrSlug);
+    const status = this.computeRepoDirtyStatusForRow(row);
+    if (!this.hasGitRepo(status.repoDir)) {
+      return {
+        ...status,
+        diffText: "",
+        statText: "",
+      };
+    }
+
+    const baseRef = status.activeReleaseCommitSha ?? "HEAD";
+    let statText = "";
+    let diffText = "";
+    try {
+      statText = this.runGitSync(status.repoDir, ["diff", "--stat", baseRef]);
+    } catch {
+      try {
+        statText = this.runGitSync(status.repoDir, ["status", "--short"]);
+      } catch {
+        statText = "";
+      }
+    }
+    try {
+      diffText = this.runGitSync(status.repoDir, ["diff", baseRef]);
+    } catch {
+      try {
+        diffText = this.runGitSync(status.repoDir, ["diff"]);
+      } catch {
+        diffText = "";
+      }
+    }
+
+    // Include untracked file list in diffText so newly created files are visible
+    const untracked = this.runGitSync(status.repoDir, [
+      "ls-files",
+      "--others",
+      "--exclude-standard",
+    ]);
+    if (untracked) {
+      const untrackedSection = untracked
+        .split(/\r?\n/)
+        .filter(Boolean)
+        .map((f) => `+++ untracked: ${f}`)
+        .join("\n");
+      diffText = diffText ? `${diffText}\n\n${untrackedSection}` : untrackedSection;
+    }
+
+    const MAX_DIFF_CHARS = 32_768;
+    if (diffText.length > MAX_DIFF_CHARS) {
+      diffText = `${diffText.slice(0, MAX_DIFF_CHARS)}\n... (diff truncated)`;
+    }
+
+    return {
+      ...status,
+      diffText,
+      statText,
+    };
+  }
+
+  private async probeReleaseSlotHealth(
+    row: StoredManagedSystemRow,
+    slotDir: string,
+    healthTimeoutMs = 10_000,
+  ): Promise<{ readonly healthy: boolean; readonly port: number; readonly error?: string }> {
+    const tempPort = await this.allocatePort();
+    const databaseUrl = this.businessDb.resolveSchemaDatabaseUrl(row.slug, row.botId) ?? "";
+    const mcpAuth = this.ensureMcpToken(row.slug, row.botId);
+    const dataDirPath = NodePath.join(row.rootDir, ".data");
+    NodeFS.mkdirSync(dataDirPath, { recursive: true });
+
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      PORT: String(tempPort),
+      HOST: "127.0.0.1",
+      DATABASE_URL: databaseUrl,
+      BOTVIS_APP_SLUG: row.slug,
+      BOTVIS_APP_SCHEMA: row.schemaName,
+      BOTVIS_APP_BASE_PATH: row.proxyBasePath,
+      BOTVIS_APP_MCP_TOKEN: mcpAuth.token,
+      BOTVIS_APP_ROOT_DIR: row.rootDir,
+      BOTVIS_APP_REPO_DIR: resolveRepoDir(row.rootDir),
+      BOTVIS_APP_DATA_DIR: dataDirPath,
+    };
+
+    let stderrTail = "";
+    const simpleNodeMatch = /^node\s+([^\s"'|&;<>]+)$/.exec(row.startCommand.trim());
+    const child = simpleNodeMatch
+      ? NodeChildProcess.spawn(process.execPath, [simpleNodeMatch[1]!], {
+          cwd: slotDir,
+          env,
+          detached: true,
+          stdio: ["ignore", "pipe", "pipe"],
+        })
+      : NodeChildProcess.spawn(row.startCommand, {
+          cwd: slotDir,
+          env,
+          shell: true,
+          detached: true,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderrTail = `${stderrTail}${chunk.toString("utf8")}`.slice(-1000);
+    });
+
+    const pid = child.pid ?? null;
+    try {
+      if (!pid) {
+        return {
+          healthy: false,
+          port: tempPort,
+          error: "Failed to spawn candidate release process",
+        };
+      }
+      const healthy = await this.waitForHealth(tempPort, row.healthPath, healthTimeoutMs);
+      return healthy
+        ? { healthy: true, port: tempPort }
+        : {
+            healthy: false,
+            port: tempPort,
+            error:
+              stderrTail.trim() ||
+              `Blue-green health probe failed at http://127.0.0.1:${tempPort}${row.healthPath}`,
+          };
+    } finally {
+      if (pid && pid !== process.pid && isProcessAlive(pid)) {
+        try {
+          process.kill(-pid, "SIGTERM");
+        } catch {
+          try {
+            process.kill(pid, "SIGTERM");
+          } catch {
+            // Ignore.
+          }
+        }
+        const deadline = Date.now() + 2000;
+        while (Date.now() < deadline && isProcessAlive(pid)) {
+          await new Promise((resolve) => setTimeout(resolve, 60));
+        }
+        if (isProcessAlive(pid)) {
+          try {
+            process.kill(-pid, "SIGKILL");
+          } catch {
+            try {
+              process.kill(pid, "SIGKILL");
+            } catch {
+              // Ignore.
+            }
+          }
+        }
+      }
+      this.reservedPorts.delete(tempPort);
+    }
+  }
+
+  async releaseSystem(
+    systemIdOrSlug: string,
+    options?: {
+      readonly commitMessage?: string | undefined;
+      readonly skipBuild?: boolean | undefined;
+      readonly healthTimeoutMs?: number | undefined;
+    },
+  ): Promise<ManagedSystemReleaseResult> {
+    const row = this.resolveSystemRowOrThrow(systemIdOrSlug);
+    const repoDir = resolveRepoDir(row.rootDir);
+    const releasesDir = NodePath.join(row.rootDir, "releases");
+    NodeFS.mkdirSync(releasesDir, { recursive: true });
+
+    // Ensure repo is initialized as a git repo
+    if (!this.hasGitRepo(repoDir)) {
+      this.runGitSync(repoDir, ["init"]);
+      this.runGitSync(repoDir, ["config", "user.name", "Botvis App Builder"]);
+      this.runGitSync(repoDir, ["config", "user.email", "botvis-app@local.botvis.dev"]);
+    }
+
+    // Step 1: Run build / syntax validation inside repo/ BEFORE snapshotting
+    let buildOutput = "";
+    let buildSkipped = Boolean(options?.skipBuild);
+    if (!buildSkipped) {
+      const hasNodeModules = NodeFS.existsSync(NodePath.join(repoDir, "node_modules"));
+      const isDefaultNpmBuild = row.buildCommand.trim() === "npm run build";
+      if (isDefaultNpmBuild && !hasNodeModules) {
+        // Zero-dependency Golden App fallback: syntax-check the entrypoint script
+        const simpleNodeMatch = /^node\s+([^\s"'|&;<>]+)$/.exec(row.startCommand.trim());
+        const entryFile = simpleNodeMatch?.[1] ?? "runtime/boot.mjs";
+        const absEntry = NodePath.join(repoDir, entryFile);
+        if (NodeFS.existsSync(absEntry)) {
+          try {
+            buildOutput = NodeChildProcess.execFileSync(process.execPath, ["--check", absEntry], {
+              cwd: repoDir,
+              encoding: "utf8",
+              stdio: ["ignore", "pipe", "pipe"],
+            });
+          } catch (err) {
+            const msg =
+              err instanceof Error && "stderr" in err
+                ? String((err as { stderr?: unknown }).stderr || err.message)
+                : String(err);
+            throw new ValidationError(`Syntax check failed in repo/: ${msg.trim()}`);
+          }
+        }
+        buildSkipped = true;
+      } else if (row.buildCommand.trim()) {
+        try {
+          buildOutput = NodeChildProcess.execSync(row.buildCommand, {
+            cwd: repoDir,
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "pipe"],
+          });
+        } catch (err) {
+          const msg =
+            err instanceof Error && "stderr" in err
+              ? String((err as { stderr?: unknown }).stderr || err.message)
+              : String(err);
+          throw new ValidationError(`Build failed (${row.buildCommand}): ${msg.trim()}`);
+        }
+      }
+    }
+
+    // Step 2: Commit pending repo/ changes so every release maps 1:1 to a Git commit SHA
+    const porcelain = this.runGitSync(repoDir, ["status", "--porcelain"]);
+    if (porcelain.length > 0) {
+      this.runGitSync(repoDir, ["add", "-A"]);
+      const msg =
+        options?.commitMessage?.trim() ||
+        `release(${row.slug}): publish update via botvis_app_release`;
+      this.runGitSync(repoDir, ["commit", "-m", msg]);
+    }
+    const commitSha = this.runGitSync(repoDir, ["rev-parse", "HEAD"]);
+
+    // Step 3: Copy repo/ into an isolated candidate slot releases/<releaseId>/
+    const previousMeta = readActiveReleaseMetadata(row.rootDir);
+    const previousReleaseId = previousMeta?.releaseId ?? null;
+    const releaseId = `rel_${Date.now().toString(36)}_${NodeCrypto.randomUUID().slice(0, 6)}`;
+    const candidateDir = NodePath.join(releasesDir, releaseId);
+    copyRepoToReleaseSlot(repoDir, candidateDir);
+
+    const releaseMeta: ManagedSystemReleaseMetadata = {
+      releaseId,
+      commitSha,
+      releasedAt: this.now().toISOString(),
+      previousReleaseId,
+      slug: row.slug,
+      healthPath: row.healthPath,
+      buildSkipped,
+    };
+    NodeFS.writeFileSync(
+      NodePath.join(candidateDir, RELEASE_METADATA_FILE),
+      `${JSON.stringify(releaseMeta, null, 2)}\n`,
+      "utf8",
+    );
+
+    // Step 4: Blue-green temporary port /health probe BEFORE touching running releases/current!
+    const probe = await this.probeReleaseSlotHealth(
+      row,
+      candidateDir,
+      options?.healthTimeoutMs ?? 10_000,
+    );
+    if (!probe.healthy) {
+      NodeFS.rmSync(candidateDir, { recursive: true, force: true });
+      throw new ValidationError(
+        `Release aborted: ${probe.error ?? "Candidate release failed health check"}. Running release (${previousReleaseId ?? "none"}) was not affected.`,
+      );
+    }
+
+    releaseMeta.verifiedPort = probe.port;
+    NodeFS.writeFileSync(
+      NodePath.join(candidateDir, RELEASE_METADATA_FILE),
+      `${JSON.stringify(releaseMeta, null, 2)}\n`,
+      "utf8",
+    );
+
+    // Step 5: Lock candidate read-only, atomically switch releases/current, and cut over running service
+    setTreeReadOnly(candidateDir, true);
+    switchCurrentReleaseSlot(releasesDir, releaseId);
+
+    const wasRunning = row.status === "running" || Boolean(row.pid && isProcessAlive(row.pid));
+    let updatedSystem: ManagedSystem;
+    let restarted = false;
+    if (wasRunning) {
+      updatedSystem = await this.restartSystem(row.id);
+      restarted = true;
+    } else {
+      updatedSystem = await this.startSystem(row.id);
+      restarted = true;
+    }
+
+    this.onEvent?.("managed_system.released", row.id, {
+      systemId: row.id,
+      slug: row.slug,
+      release: releaseMeta,
+      previousReleaseId,
+    });
+
+    return {
+      system: updatedSystem,
+      release: releaseMeta,
+      previousReleaseId,
+      commitSha,
+      verifiedHealth: true,
+      restarted,
+      ...(buildOutput.trim() ? { buildOutput: buildOutput.trim() } : {}),
+    };
+  }
+
+  revertRepoChanges(systemIdOrSlug: string): ManagedSystemRepoDirtyStatus {
+    const row = this.resolveSystemRowOrThrow(systemIdOrSlug);
+    const repoDir = resolveRepoDir(row.rootDir);
+    if (!this.hasGitRepo(repoDir)) {
+      throw new ValidationError(`Managed system "${row.slug}" does not have a Git repo/`);
+    }
+    const activeMeta = readActiveReleaseMetadata(row.rootDir);
+    const targetRef = activeMeta?.commitSha ?? "HEAD";
+    this.runGitSync(repoDir, ["reset", "--hard", targetRef]);
+    this.runGitSync(repoDir, ["clean", "-fd"]);
+
+    const status = this.computeRepoDirtyStatusForRow(row);
+    this.onEvent?.("managed_system.repo_reverted", row.id, {
+      systemId: row.id,
+      slug: row.slug,
+      targetRef,
+    });
+    return status;
+  }
+
+  async rollbackRelease(
+    systemIdOrSlug: string,
+    targetReleaseId?: string,
+  ): Promise<ManagedSystemReleaseResult> {
+    const row = this.resolveSystemRowOrThrow(systemIdOrSlug);
+    const releasesDir = NodePath.join(row.rootDir, "releases");
+    const activeMeta = readActiveReleaseMetadata(row.rootDir);
+    const candidateReleaseId = targetReleaseId?.trim() || activeMeta?.previousReleaseId || null;
+    if (!candidateReleaseId) {
+      throw new ValidationError(`No previous release available to roll back for "${row.slug}"`);
+    }
+    const targetDir = NodePath.join(releasesDir, candidateReleaseId);
+    if (!NodeFS.existsSync(targetDir)) {
+      throw new NotFoundError(`Release slot "${candidateReleaseId}" not found for "${row.slug}"`);
+    }
+    const metaPath = NodePath.join(targetDir, RELEASE_METADATA_FILE);
+    const targetMeta: ManagedSystemReleaseMetadata = NodeFS.existsSync(metaPath)
+      ? (JSON.parse(NodeFS.readFileSync(metaPath, "utf8")) as ManagedSystemReleaseMetadata)
+      : {
+          releaseId: candidateReleaseId,
+          commitSha: activeMeta?.commitSha ?? "",
+          releasedAt: this.now().toISOString(),
+          previousReleaseId: null,
+          slug: row.slug,
+          healthPath: row.healthPath,
+        };
+
+    const probe = await this.probeReleaseSlotHealth(row, targetDir, 10_000);
+    if (!probe.healthy) {
+      throw new ValidationError(
+        `Rollback target "${candidateReleaseId}" failed health check: ${probe.error ?? "unhealthy"}`,
+      );
+    }
+
+    switchCurrentReleaseSlot(releasesDir, candidateReleaseId);
+    const wasRunning = row.status === "running" || Boolean(row.pid && isProcessAlive(row.pid));
+    const updatedSystem = wasRunning
+      ? await this.restartSystem(row.id)
+      : this.toPublicSystem(this.resolveSystemRowOrThrow(row.id));
+
+    this.onEvent?.("managed_system.rolled_back", row.id, {
+      systemId: row.id,
+      slug: row.slug,
+      release: targetMeta,
+      fromReleaseId: activeMeta?.releaseId ?? null,
+    });
+
+    return {
+      system: updatedSystem,
+      release: targetMeta,
+      previousReleaseId: activeMeta?.releaseId ?? null,
+      commitSha: targetMeta.commitSha,
+      verifiedHealth: true,
+      restarted: wasRunning,
+    };
   }
 
   /**

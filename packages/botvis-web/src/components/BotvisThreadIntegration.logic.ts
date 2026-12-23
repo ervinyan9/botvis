@@ -124,6 +124,8 @@ function mergeTurnEnrichments(
   );
 
   let choiceCard = null as ThreadTurnEnrichment["choiceCard"];
+  let formCard = null as ThreadTurnEnrichment["formCard"];
+  let systemReleaseCard = null as ThreadTurnEnrichment["systemReleaseCard"];
   const actionEntry =
     enrichments.findLast(
       ({ projectAction }) =>
@@ -133,6 +135,8 @@ function mergeTurnEnrichments(
   let proposedPlanMarkdown = null as ThreadTurnEnrichment["proposedPlanMarkdown"];
   for (const entry of enrichments) {
     if (entry.choiceCard) choiceCard = entry.choiceCard;
+    if (entry.formCard) formCard = entry.formCard;
+    if (entry.systemReleaseCard) systemReleaseCard = entry.systemReleaseCard;
     if (entry.quickCommandProposal) quickCommandProposal = entry.quickCommandProposal;
     if (entry.proposedPlanMarkdown) proposedPlanMarkdown = entry.proposedPlanMarkdown;
   }
@@ -145,6 +149,8 @@ function mergeTurnEnrichments(
     createdAt: enrichments[0]!.createdAt,
     updatedAt: base.updatedAt,
     ...(choiceCard ? { choiceCard } : {}),
+    ...(formCard ? { formCard } : {}),
+    ...(systemReleaseCard ? { systemReleaseCard } : {}),
     ...(actionEntry ? { projectAction: actionEntry.projectAction } : {}),
     ...(quickCommandProposal ? { quickCommandProposal } : {}),
     ...(proposedPlanMarkdown ? { proposedPlanMarkdown } : {}),

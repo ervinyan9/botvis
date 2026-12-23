@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalFetch:off
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
@@ -20,7 +20,19 @@ import {
   BusinessDatabaseService,
   schemaNameForSlug,
 } from "./businessDatabase.ts";
-import { evaluateManagedSystemStackPolicy, scaffoldGoldenApp } from "./goldenAppScaffold.ts";
+import {
+  buildGoldenAppDevGuide,
+  buildGoldenStackAndSystemsGuidance,
+  evaluateManagedSystemStackPolicy,
+  isVagueSystemBuildIntent,
+  scaffoldGoldenApp,
+  setTreeReadOnly,
+} from "./goldenAppScaffold.ts";
+import { detectBotDirtySystemsReleaseCard } from "./chatBridge.ts";
+import {
+  checkManagedSystemCommandGuard,
+  checkManagedSystemWriteGuard,
+} from "./managedSystemGuard.ts";
 import { isProcessAlive } from "./managedSystems.ts";
 import { BotvisControlPlane } from "./runtime.ts";
 import { resolveBotvisTurnContext } from "./turnContext.ts";
@@ -62,6 +74,7 @@ afterEach(async () => {
     }
   }
   for (const dir of tempDirs.splice(0)) {
+    setTreeReadOnly(dir, false);
     NodeFS.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -106,6 +119,35 @@ describe("Botvis OS Phase 1 & Phase 2 Platform Suite", () => {
         });
         expect(valid.valid).toBe(true);
 
+        // P2-6: required data_table must reject normalized empty selection { selectedIds: [] }
+        const tableCard = extractBotFormCard(
+          [
+            "```botvis-form",
+            JSON.stringify({
+              id: "form-table-req",
+              title: "选择行",
+              fields: [
+                {
+                  name: "picks",
+                  label: "记录",
+                  type: "data_table",
+                  required: true,
+                  rows: [{ id: "r1", title: "Row 1" }],
+                },
+              ],
+            }),
+            "```",
+          ].join("\n"),
+        ).formCard!;
+        expect(validateBotFormSubmission(tableCard, { picks: { selectedIds: [] } }).valid).toBe(
+          false,
+        );
+        expect(validateBotFormSubmission(tableCard, { picks: [] }).valid).toBe(false);
+        expect(validateBotFormSubmission(tableCard, { picks: { selectedIds: ["r1"] } }).valid).toBe(
+          true,
+        );
+
+        // Zero-bloat context assertions (P1-2 + Architecture Discipline #1)
         const dir = createTempDir("botvis-os-p12-");
         const cp = createTestControlPlane(dir);
         const bot = cp.createBot({ name: "Ops Bot", role: "worker" });
@@ -116,6 +158,11 @@ describe("Botvis OS Phase 1 & Phase 2 Platform Suite", () => {
         });
         const threadId = ThreadId.make(`botvis:conv:${conv.id}`);
 
+        const slimTapFirst = buildTapFirstGuidance(cp.store.getBot(bot.id));
+        expect(slimTapFirst).not.toBeNull();
+        expect(slimTapFirst!.includes("\n")).toBe(false);
+        expect(slimTapFirst!.length).toBeLessThan(160);
+
         const turnDefault = yield* resolveBotvisTurnContext(cp, {
           threadId,
           projectId: ProjectId.make("botvis-chat-project"),
@@ -123,9 +170,53 @@ describe("Botvis OS Phase 1 & Phase 2 Platform Suite", () => {
           text: "帮我录入客户数据",
           createdBy: "user",
         });
-        expect(turnDefault.text).toContain("Tap-First Interactive UX");
+        expect(turnDefault.text).toContain("Tap-First");
         expect(turnDefault.text).toContain("botvis_ask_form");
-        expect(turnDefault.text).toContain("botvis-golden-v1");
+        // Ordinary Bot with 0 accessible systems gets ZERO golden stack bloat!
+        expect(turnDefault.text).not.toContain("botvis-golden-v1");
+        expect(turnDefault.text).not.toContain("botvis_app_dev_guide");
+
+        // Vague build intent triggers 2-in-1 onboarding hint dynamically
+        expect(isVagueSystemBuildIntent("帮我做一个客户管理系统")).toBe(true);
+        expect(isVagueSystemBuildIntent("我选择 Botvis 托管业务系统")).toBe(false);
+        const turnVagueBuild = yield* resolveBotvisTurnContext(cp, {
+          threadId,
+          projectId: ProjectId.make("botvis-chat-project"),
+          messageId: MessageId.make("msg-build"),
+          text: "帮我做一个客户管理系统",
+          createdBy: "user",
+        });
+        expect(turnVagueBuild.text).toContain("建系统引导");
+        expect(turnVagueBuild.text).toContain("botvis_app_create");
+
+        // Once a Bot has an accessible Managed System, it receives a 1-line <80-char routing hint
+        expect(
+          buildGoldenStackAndSystemsGuidance({ botId: bot.id, accessibleSystems: [] }),
+        ).toBeNull();
+        const routingHint = buildGoldenStackAndSystemsGuidance({
+          botId: bot.id,
+          accessibleSystems: [
+            {
+              slug: "sales-crm",
+              name: "Sales CRM",
+              status: "running",
+              ownerBotId: bot.id,
+              toolCount: 4,
+            },
+          ],
+        });
+        expect(routingHint).not.toBeNull();
+        expect(routingHint!.includes("\n")).toBe(false);
+        expect(routingHint!.length).toBeLessThan(80);
+        expect(routingHint).toContain("botvis_app_dev_guide");
+        expect(routingHint).toContain("botvis_app_list_tools");
+        expect(routingHint).toContain("botvis_app_call_tool");
+
+        // Full reference manual is loaded strictly on-demand via buildGoldenAppDevGuide
+        const fullGuide = buildGoldenAppDevGuide();
+        expect(fullGuide).toContain("botvis-golden-v1");
+        expect(fullGuide).toContain("releases/current/");
+        expect(fullGuide).toContain("botvis_app_release");
 
         cp.updateBot(bot.id, { tapFirstInteractive: false });
         expect(buildTapFirstGuidance(cp.store.getBot(bot.id))).toBeNull();
@@ -136,7 +227,7 @@ describe("Botvis OS Phase 1 & Phase 2 Platform Suite", () => {
           text: "帮我录入客户数据",
           createdBy: "user",
         });
-        expect(turnDisabled.text).not.toContain("Tap-First Interactive UX");
+        expect(turnDisabled.text).not.toContain("[Tap-First]");
       }),
   );
 
@@ -303,7 +394,7 @@ describe("Botvis OS Phase 1 & Phase 2 Platform Suite", () => {
     expect(NodeFS.existsSync(fullBackup.filePath)).toBe(true);
   });
 
-  it("P2-2: scaffolds Golden App Stack and enforces bounded scope confirmation for custom stacks", () => {
+  it("P2-2: scaffolds dual-form Golden App Stack (repo/ git + read-only releases/current/) and enforces bounded scope + anti-bypass guardrails", () => {
     const dir = createTempDir("botvis-os-p22-");
     const targetDir = NodePath.join(dir, "inventory-app");
     const result = scaffoldGoldenApp({
@@ -315,10 +406,31 @@ describe("Botvis OS Phase 1 & Phase 2 Platform Suite", () => {
     expect(result.manifest.mcpPath).toBe("/mcp");
     expect(result.manifest.healthPath).toBe("/health");
     expect(result.manifest.schema).toBe("app_inventory_app");
-    expect(NodeFS.existsSync(NodePath.join(targetDir, "botvis-app.json"))).toBe(true);
-    expect(NodeFS.existsSync(NodePath.join(targetDir, "src/server.ts"))).toBe(true);
-    expect(NodeFS.existsSync(NodePath.join(targetDir, "web/vite.config.ts"))).toBe(true);
-    expect(NodeFS.existsSync(NodePath.join(targetDir, "runtime/boot.mjs"))).toBe(true);
+    expect(result.initialCommitSha.length).toBeGreaterThanOrEqual(7);
+    expect(result.initialReleaseId.startsWith("rel_")).toBe(true);
+
+    // Dual-form physical isolation: repo/ (git initialized) + releases/current/ (read-only snapshot)
+    expect(NodeFS.existsSync(NodePath.join(targetDir, "repo", ".git"))).toBe(true);
+    expect(NodeFS.existsSync(NodePath.join(targetDir, "repo", "botvis-app.json"))).toBe(true);
+    expect(NodeFS.existsSync(NodePath.join(targetDir, "repo", "src", "server.ts"))).toBe(true);
+    expect(NodeFS.existsSync(NodePath.join(targetDir, "repo", "web", "vite.config.ts"))).toBe(true);
+    expect(NodeFS.existsSync(NodePath.join(targetDir, "repo", "runtime", "boot.mjs"))).toBe(true);
+    expect(
+      NodeFS.existsSync(NodePath.join(targetDir, "releases", "current", ".botvis-release.json")),
+    ).toBe(true);
+    expect(
+      NodeFS.existsSync(NodePath.join(targetDir, "releases", "current", "runtime", "boot.mjs")),
+    ).toBe(true);
+
+    // Verify src/server.ts implements /mcp tools/call end-to-end
+    const serverTs = NodeFS.readFileSync(
+      NodePath.join(targetDir, "repo", "src", "server.ts"),
+      "utf8",
+    );
+    expect(serverTs).toContain('req.method === "tools/call"');
+    expect(serverTs).toContain("records_upsert");
+    expect(serverTs).toContain("records_stats");
+    expect(serverTs).toContain("records_delete");
 
     // Bounded scope guard
     const goldenDecision = evaluateManagedSystemStackPolicy({});
@@ -336,6 +448,141 @@ describe("Botvis OS Phase 1 & Phase 2 Platform Suite", () => {
     });
     expect(customConfirmed.allowed).toBe(true);
     expect(customConfirmed.requiresConfirmation).toBe(false);
+
+    // Anti-bypass guardrails
+    const appsBase = NodePath.join(dir, "managed-apps");
+    const writeBlocked = checkManagedSystemWriteGuard({
+      targetPath: NodePath.join(appsBase, "crm", "releases", "current", "runtime", "boot.mjs"),
+      appsBaseDir: appsBase,
+    });
+    expect(writeBlocked.allowed).toBe(false);
+    expect(writeBlocked.code).toBe("managed_system_releases_readonly");
+    expect(writeBlocked.message).toContain("botvis_app_release");
+
+    const writeRepoAllowed = checkManagedSystemWriteGuard({
+      targetPath: NodePath.join(appsBase, "crm", "repo", "runtime", "boot.mjs"),
+      appsBaseDir: appsBase,
+    });
+    expect(writeRepoAllowed.allowed).toBe(true);
+
+    const bypassBareNode = checkManagedSystemCommandGuard({
+      command: "node runtime/boot.mjs",
+      cwd: NodePath.join(appsBase, "crm", "repo"),
+      appsBaseDir: appsBase,
+    });
+    expect(bypassBareNode.allowed).toBe(false);
+    expect(bypassBareNode.code).toBe("managed_system_supervisor_bypass");
+
+    const bypassNohup = checkManagedSystemCommandGuard({
+      command: "nohup npm start &",
+      cwd: NodePath.join(appsBase, "crm", "repo"),
+      appsBaseDir: appsBase,
+    });
+    expect(bypassNohup.allowed).toBe(false);
+    expect(bypassNohup.code).toBe("managed_system_supervisor_bypass");
+
+    const mutateReleasesCmd = checkManagedSystemCommandGuard({
+      command: "rm -rf ../releases/current",
+      cwd: NodePath.join(appsBase, "crm", "repo"),
+      appsBaseDir: appsBase,
+    });
+    expect(mutateReleasesCmd.allowed).toBe(false);
+    expect(mutateReleasesCmd.code).toBe("managed_system_releases_readonly");
+
+    const safeSyntaxCheck = checkManagedSystemCommandGuard({
+      command: "node --check runtime/boot.mjs",
+      cwd: NodePath.join(appsBase, "crm", "repo"),
+      appsBaseDir: appsBase,
+    });
+    expect(safeSyntaxCheck.allowed).toBe(true);
+  });
+
+  it("P2-2 dual-form release pipeline: isolates broken repo/ edits, passes blue-green health probe, switches releases/current, rolls back, reverts, and triggers turn-end dirty release card", async () => {
+    const dir = createTempDir("botvis-os-release-");
+    const cp = createTestControlPlane(dir);
+    const bot = cp.createBot({ name: "Builder Bot", role: "worker" });
+
+    const created = await cp.managedSystems.createSystem({
+      botId: bot.id,
+      slug: "orders-app",
+      name: "Orders App",
+      autoStartNow: true,
+    });
+    const sys = created.system;
+    expect(sys.status).toBe("running");
+    expect(sys.activeReleaseId).toBeTruthy();
+    expect(sys.hasUnreleasedChanges).toBe(false);
+
+    // Clean repo -> no turn-end release card
+    expect(detectBotDirtySystemsReleaseCard(cp, bot.id)).toBeNull();
+
+    // Anti-bypass guardrail wired into runtime startBackgroundRun
+    expect(() =>
+      cp.startBackgroundRun({
+        scope: "bot",
+        botId: bot.id,
+        command: "node runtime/boot.mjs",
+        cwd: NodePath.join(sys.rootDir, "repo"),
+      }),
+    ).toThrow(/botvis_app_release/i);
+
+    const bootPath = NodePath.join(sys.rootDir, "repo", "runtime", "boot.mjs");
+    const originalBoot = NodeFS.readFileSync(bootPath, "utf8");
+
+    // 1. Break repo/ syntax -> running releases/current MUST stay completely healthy!
+    NodeFS.writeFileSync(bootPath, `${originalBoot}\nconst broken = (((\n`, "utf8");
+    const dirtyBroken = cp.managedSystems.getRepoDirtyStatus(sys.id);
+    expect(dirtyBroken.dirty).toBe(true);
+    expect(dirtyBroken.changedFiles).toContain("runtime/boot.mjs");
+
+    // Turn-end automatic Git dirty check emits deterministic release card
+    const releaseCard = detectBotDirtySystemsReleaseCard(cp, bot.id);
+    expect(releaseCard).not.toBeNull();
+    expect(releaseCard?.systems).toHaveLength(1);
+    expect(releaseCard?.systems[0]?.slug).toBe("orders-app");
+
+    // Release must fail syntax gate without killing running service
+    await expect(cp.managedSystems.releaseSystem(sys.id)).rejects.toThrow(/Syntax check failed/i);
+    const healthWhileBroken = await fetch(`http://127.0.0.1:${sys.port}/health`);
+    expect(healthWhileBroken.ok).toBe(true);
+
+    // 2. Write valid v2 change in repo/ -> getRepoDiff -> releaseSystem (blue-green probe + atomic cutover)
+    const v2Boot = originalBoot.replace(
+      "pid: process.pid, port: PORT",
+      'pid: process.pid, port: PORT, versionTag: "v2-released"',
+    );
+    NodeFS.writeFileSync(bootPath, v2Boot, "utf8");
+    const diff = cp.managedSystems.getRepoDiff(sys.id);
+    expect(diff.dirty).toBe(true);
+    expect(diff.diffText).toContain("v2-released");
+
+    const released = await cp.managedSystems.releaseSystem(sys.id, {
+      commitMessage: "feat: add v2 versionTag to health",
+    });
+    expect(released.verifiedHealth).toBe(true);
+    expect(released.previousReleaseId).toBe(sys.activeReleaseId);
+    expect(released.release.releaseId).not.toBe(sys.activeReleaseId);
+    expect(cp.managedSystems.getRepoDirtyStatus(sys.id).dirty).toBe(false);
+    expect(detectBotDirtySystemsReleaseCard(cp, bot.id)).toBeNull();
+
+    const healthV2 = (await (
+      await fetch(`http://127.0.0.1:${released.system.port}/health`)
+    ).json()) as { versionTag?: string };
+    expect(healthV2.versionTag).toBe("v2-released");
+
+    // 3. Rollback to previous release slot -> health reverts cleanly
+    const rolledBack = await cp.managedSystems.rollbackRelease(sys.id);
+    expect(rolledBack.release.releaseId).toBe(sys.activeReleaseId);
+    const healthV1 = (await (
+      await fetch(`http://127.0.0.1:${rolledBack.system.port}/health`)
+    ).json()) as { versionTag?: string };
+    expect(healthV1.versionTag).toBeUndefined();
+
+    // 4. Revert unreleased edits in repo/
+    NodeFS.writeFileSync(bootPath, `${originalBoot}\n// temp edit\n`, "utf8");
+    expect(cp.managedSystems.getRepoDirtyStatus(sys.id).dirty).toBe(true);
+    const reverted = cp.managedSystems.revertRepoChanges(sys.id);
+    expect(reverted.dirty).toBe(false);
   });
 
   it("P1-3 + P2-3 + P2-4: boots real Golden App on auto port pool, proxies with LAN passcode, runs cross-Bot MCP calls, and reattaches detached process across Core Server restart", async () => {

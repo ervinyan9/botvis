@@ -4,5 +4,6 @@ export * from "./runtime-helpers.ts";
 export * from "./runtime.ts";
 export * from "./httpHelpers.ts";
 export * from "./httpRoutes.ts";
+export * from "./managedSystemGuard.ts";
 export * from "./rpc.ts";
 export * from "./serverFeature.ts";

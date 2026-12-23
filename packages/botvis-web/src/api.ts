@@ -35,7 +35,11 @@ import type {
   ManagedSystemLogEntry,
   ManagedSystemMcpAccessPolicy,
   ManagedSystemMcpTool,
+  ManagedSystemReleaseResult,
+  ManagedSystemRepoDiff,
+  ManagedSystemRepoDirtyStatus,
   ManagedSystemStack,
+  RunStreamEvent,
   RunStreamResumeSnapshot,
   UiBundleState,
   CloudBotStoreListResult,
@@ -4246,6 +4250,217 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
       );
     },
 
+    subscribeRunEvents(
+      runId: string,
+      afterSeq: number,
+      handlers: {
+        readonly onEvent: (event: RunStreamEvent) => void;
+        readonly onStatus?: (status: BotvisSseStatus) => void;
+      },
+    ): BotvisSseSubscription {
+      const qs = toQueryString({ afterSeq: Math.max(0, Math.floor(afterSeq)) });
+      const streamUrl = `${baseUrl}${fillRoute(BOTVIS_HTTP_ROUTES.runEventsStream, { runId })}${qs}`;
+      const useFetchStream = options.fetchImpl !== undefined || options.headers !== undefined;
+
+      if (useFetchStream) {
+        let closed = false;
+        let activeController: AbortController | null = null;
+        let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+        let latestSeq = Math.max(0, Math.floor(afterSeq));
+        let attempt = 0;
+
+        const scheduleReconnect = () => {
+          if (closed) return;
+          handlers.onStatus?.("offline");
+          const delayMs = Math.min(10_000, 1_000 * Math.pow(1.6, attempt));
+          attempt += 1;
+          reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
+            void connectFetch();
+          }, delayMs);
+        };
+
+        const dispatchFrame = (frame: string) => {
+          if (!frame.trim() || closed) return;
+          const dataLines: string[] = [];
+          for (const rawLine of frame.split(/\r?\n/)) {
+            if (rawLine.startsWith(":")) continue;
+            if (rawLine.startsWith("data:")) {
+              dataLines.push(rawLine.slice(5).replace(/^ /, ""));
+            }
+          }
+          if (dataLines.length === 0) return;
+          const payload = dataLines.join("\n").trim();
+          if (!payload) return;
+          try {
+            const parsed = JSON.parse(payload) as RunStreamEvent;
+            if (typeof parsed.eventSeq === "number") {
+              latestSeq = Math.max(latestSeq, parsed.eventSeq);
+            }
+            handlers.onEvent(parsed);
+          } catch {
+            // Ignore non-JSON heartbeat frames.
+          }
+        };
+
+        const connectFetch = async () => {
+          if (closed) return;
+          handlers.onStatus?.("connecting");
+          const controller = new AbortController();
+          activeController = controller;
+          const headers: Record<string, string> = {
+            Accept: "text/event-stream",
+            ...(options.headers ? options.headers() : {}),
+          };
+          const url = `${baseUrl}${fillRoute(BOTVIS_HTTP_ROUTES.runEventsStream, { runId })}${toQueryString({ afterSeq: latestSeq })}`;
+          try {
+            const response = await fetchImpl(url, {
+              method: "GET",
+              headers,
+              signal: controller.signal,
+            });
+            if (closed || controller.signal.aborted) return;
+            if (!response.ok) {
+              scheduleReconnect();
+              return;
+            }
+            attempt = 0;
+            handlers.onStatus?.("connected");
+
+            if (!response.body) {
+              const fullText = await response.text();
+              for (const frame of fullText.split(/\r?\n\r?\n/)) {
+                if (closed) return;
+                dispatchFrame(frame);
+              }
+              scheduleReconnect();
+              return;
+            }
+
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = "";
+            for (;;) {
+              if (closed) break;
+              const { value, done } = await reader.read();
+              if (done || closed) break;
+              buffer += decoder.decode(value, { stream: true });
+              const frames = buffer.split(/\r?\n\r?\n/);
+              buffer = frames.pop() ?? "";
+              for (const frame of frames) {
+                if (closed) break;
+                dispatchFrame(frame);
+              }
+            }
+            buffer += decoder.decode();
+            if (!closed && buffer.trim()) {
+              for (const frame of buffer.split(/\r?\n\r?\n/)) {
+                if (closed) break;
+                dispatchFrame(frame);
+              }
+            }
+            if (!closed) {
+              scheduleReconnect();
+            }
+          } catch {
+            if (closed || controller.signal.aborted) return;
+            scheduleReconnect();
+          }
+        };
+
+        void connectFetch();
+        return {
+          close: () => {
+            closed = true;
+            if (reconnectTimer !== null) {
+              clearTimeout(reconnectTimer);
+              reconnectTimer = null;
+            }
+            activeController?.abort();
+            activeController = null;
+          },
+        };
+      }
+
+      if (typeof EventSource === "undefined") {
+        handlers.onStatus?.("offline");
+        return { close: () => {} };
+      }
+
+      let closed = false;
+      let source: EventSource | null = null;
+      let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+      let latestSeq = Math.max(0, Math.floor(afterSeq));
+      let attempt = 0;
+
+      const handleRawData = (raw: string) => {
+        if (!raw || closed) return;
+        try {
+          const parsed = JSON.parse(raw) as RunStreamEvent;
+          if (typeof parsed.eventSeq === "number") {
+            latestSeq = Math.max(latestSeq, parsed.eventSeq);
+          }
+          handlers.onEvent(parsed);
+        } catch {
+          // Ignore malformed frame.
+        }
+      };
+
+      const connect = () => {
+        if (closed) return;
+        handlers.onStatus?.("connecting");
+        const url =
+          latestSeq === Math.max(0, Math.floor(afterSeq))
+            ? streamUrl
+            : `${baseUrl}${fillRoute(BOTVIS_HTTP_ROUTES.runEventsStream, { runId })}${toQueryString({ afterSeq: latestSeq })}`;
+        try {
+          source = new EventSource(url);
+        } catch {
+          handlers.onStatus?.("offline");
+          return;
+        }
+        source.onopen = () => {
+          attempt = 0;
+          handlers.onStatus?.("connected");
+        };
+        source.onmessage = (message) => handleRawData(String(message.data ?? ""));
+        for (const eventName of [
+          "run.started",
+          "run.progress",
+          "run.updated",
+          "run.completed",
+          "run.failed",
+          "run.cancelled",
+        ]) {
+          source.addEventListener(eventName, (ev) => {
+            handleRawData(String((ev as MessageEvent).data ?? ""));
+          });
+        }
+        source.onerror = () => {
+          source?.close();
+          source = null;
+          if (closed) return;
+          handlers.onStatus?.("offline");
+          const delayMs = Math.min(10_000, 1_000 * Math.pow(1.6, attempt));
+          attempt += 1;
+          reconnectTimer = setTimeout(connect, delayMs);
+        };
+      };
+
+      connect();
+      return {
+        close: () => {
+          closed = true;
+          if (reconnectTimer !== null) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+          }
+          source?.close();
+          source = null;
+        },
+      };
+    },
+
     async getBusinessDbStatus(): Promise<BusinessDatabaseStatus> {
       const raw = await request<{ status: BusinessDatabaseStatus }>(
         BOTVIS_HTTP_ROUTES.businessDbStatus,
@@ -4399,6 +4614,47 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         },
       );
       return raw.result;
+    },
+
+    async releaseManagedSystem(
+      systemId: string,
+      input?: { readonly commitMessage?: string | undefined; readonly skipBuild?: boolean },
+    ): Promise<ManagedSystemReleaseResult> {
+      return request<ManagedSystemReleaseResult>(
+        fillRoute(BOTVIS_HTTP_ROUTES.managedSystemRelease, { systemId }),
+        {
+          method: "POST",
+          body: input ?? {},
+        },
+      );
+    },
+
+    async getManagedSystemDiff(systemId: string): Promise<ManagedSystemRepoDiff> {
+      const raw = await request<{ diff: ManagedSystemRepoDiff }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.managedSystemDiff, { systemId }),
+      );
+      return raw.diff;
+    },
+
+    async revertManagedSystemRepo(systemId: string): Promise<ManagedSystemRepoDirtyStatus> {
+      const raw = await request<{ status: ManagedSystemRepoDirtyStatus }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.managedSystemRevert, { systemId }),
+        { method: "POST", body: {} },
+      );
+      return raw.status;
+    },
+
+    async rollbackManagedSystemRelease(
+      systemId: string,
+      targetReleaseId?: string,
+    ): Promise<ManagedSystemReleaseResult> {
+      return request<ManagedSystemReleaseResult>(
+        fillRoute(BOTVIS_HTTP_ROUTES.managedSystemRollback, { systemId }),
+        {
+          method: "POST",
+          body: targetReleaseId ? { targetReleaseId } : {},
+        },
+      );
     },
 
     subscribeEvents(handlers: {

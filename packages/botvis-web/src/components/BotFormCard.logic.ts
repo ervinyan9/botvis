@@ -226,11 +226,19 @@ export function validateFormValues(
     if (field.type === "export_action") continue;
     const value = values[field.name];
     if (field.required) {
+      const emptyDataTable =
+        field.type === "data_table" &&
+        !Array.isArray(value) &&
+        (typeof value !== "object" ||
+          value === null ||
+          !Array.isArray((value as { selectedIds?: unknown }).selectedIds) ||
+          ((value as { selectedIds?: unknown[] }).selectedIds?.length ?? 0) === 0);
       const empty =
         value === undefined ||
         value === null ||
         (typeof value === "string" && value.trim().length === 0) ||
         (Array.isArray(value) && value.length === 0) ||
+        emptyDataTable ||
         (field.type === "csv_import" &&
           (typeof value !== "object" ||
             !Array.isArray((value as BotFormCsvImportValue).rows) ||

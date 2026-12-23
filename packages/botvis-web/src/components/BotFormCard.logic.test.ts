@@ -83,6 +83,25 @@ describe("BotFormCard logic (P1-1)", () => {
     const validValues = { ...init, customer: "Acme Corp", amount: "250", items: ["r2"] };
     expect(validateFormValues(sampleCard, validValues, true)).toEqual({});
 
+    // Required data_table rejects normalized empty selection { selectedIds: [] }
+    const requiredTableCard = {
+      ...sampleCard,
+      fields: sampleCard.fields.map((f) => (f.name === "items" ? { ...f, required: true } : f)),
+    };
+    const emptySelectedErrors = validateFormValues(
+      requiredTableCard,
+      { ...validValues, items: { selectedIds: [], selectedRows: [] } },
+      false,
+    );
+    expect(emptySelectedErrors.items).toContain("required");
+    expect(
+      validateFormValues(
+        requiredTableCard,
+        { ...validValues, items: { selectedIds: ["r2"], selectedRows: [] } },
+        false,
+      ),
+    ).toEqual({});
+
     const normalized = normalizeSubmittedValues(sampleCard, validValues);
     expect(normalized.amount).toBe(250);
     expect(normalized.items).toEqual({

@@ -294,11 +294,19 @@ export function validateBotFormSubmission(
     if (field.type === "export_action") continue;
     const value = values[field.name];
     if (field.required) {
+      const emptyDataTable =
+        field.type === "data_table" &&
+        !Array.isArray(value) &&
+        (typeof value !== "object" ||
+          value === null ||
+          !Array.isArray((value as { selectedIds?: unknown }).selectedIds) ||
+          ((value as { selectedIds?: unknown[] }).selectedIds?.length ?? 0) === 0);
       const empty =
         value === undefined ||
         value === null ||
         (typeof value === "string" && value.trim().length === 0) ||
         (Array.isArray(value) && value.length === 0) ||
+        emptyDataTable ||
         (field.type === "csv_import" &&
           (typeof value !== "object" ||
             !Array.isArray((value as { rows?: unknown }).rows) ||
@@ -345,11 +353,5 @@ export function buildTapFirstGuidance(
   if (bot && bot.tapFirstInteractive === false) {
     return null;
   }
-  return [
-    "[Tap-First Interactive UX (少打字交互优先)]",
-    "Minimize manual typing for everyday users. Whenever you need to clarify requirements, collect structured parameters, confirm options, enter business records, pick rows from a list, import CSV/TSV files, or offer one-click CSV/JSON exports:",
-    "- Prefer calling `botvis_ask_form` to render an interactive `BotFormCard` (supports `text`, `textarea`, `number`, `date`, `select`, `multi_select`, `toggle`, `file_upload`, `csv_import`, `data_table`, `export_action`, quick `presets`, and direct `submitTarget` to chat or a Managed System MCP tool).",
-    "- For simple 2-6 option choices, you may also emit a ```botvis-choice fenced block (or use `botvis_ask_form` with `select`/`multi_select`).",
-    "- Avoid asking users to manually type long structured paragraphs or paste raw JSON when a form card, table selector, or file/CSV uploader can capture the input in 1-2 taps.",
-  ].join("\n");
+  return "[Tap-First] Need choices, params, records, CSV import, or table picks? Prefer `botvis_ask_form` over asking the user to type.";
 }
