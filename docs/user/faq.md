@@ -94,7 +94,7 @@ totals. They never include prompts, replies or file contents. To turn them off, 
 
 ## Does it work on Windows, Mac and Linux?
 
-Yes. There are desktop builds for macOS (Apple Silicon and Intel), Windows and Linux. On Windows you
+Yes. There are desktop builds for macOS 13.5+ (Apple Silicon and Intel), Windows and Linux. On Windows you
 can also run agents inside WSL: choose a distro in **Settings → Sharing & access**. See
 [Install](./install.md).
 

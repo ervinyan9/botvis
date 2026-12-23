@@ -1312,4 +1312,163 @@ describe("BotvisTasksSidebarSection.logic", () => {
     const silentFailed = allRuns.find((r) => r.occurrenceId === "occ-silent-failed")!;
     expect(isTaskRunUnread(silentFailed)).toBe(true);
   });
+
+  it("excludes skipped runs and archived/deleted host threads from unread alerts and supports unread filtering", () => {
+    const now = new Date("2026-12-23T09:50:00.000Z");
+    const bots = [makeBot("bot-1", "Ops Bot")];
+    const schedules = [makeSchedule({ id: "sched-1", name: "Daily Patrol", botId: "bot-1" })];
+    const occurrences: ScheduleOccurrence[] = [
+      makeOccurrence({
+        id: "occ-skipped",
+        scheduleId: "sched-1",
+        botId: "bot-1",
+        rootTaskId: "",
+        status: "skipped",
+        scheduledAt: "2026-12-23T09:00:00.000Z",
+        startedAt: null,
+        completedAt: "2026-12-23T09:00:00.500Z",
+        error: "Skipped due to concurrencyPolicy=skip",
+      }),
+      makeOccurrence({
+        id: "occ-yesterday-unread",
+        scheduleId: "sched-1",
+        botId: "bot-1",
+        rootTaskId: "task-yesterday",
+        status: "completed",
+        scheduledAt: "2026-12-22T23:30:00.000Z",
+        startedAt: "2026-12-22T23:30:01.000Z",
+        completedAt: "2026-12-22T23:32:00.000Z",
+      }),
+      makeOccurrence({
+        id: "occ-today-read",
+        scheduleId: "sched-1",
+        botId: "bot-1",
+        rootTaskId: "task-today",
+        status: "completed",
+        scheduledAt: "2026-12-23T08:00:00.000Z",
+        startedAt: "2026-12-23T08:00:01.000Z",
+        completedAt: "2026-12-23T08:02:00.000Z",
+      }),
+    ];
+
+    const { allRuns, scheduleGroups } = buildSidebarTasksModel({
+      schedules,
+      occurrences,
+      bots,
+      conversations: [],
+      threads: [
+        {
+          id: "botvis:conv:conv_sched_task-today",
+          environmentId: "env-1",
+          updatedAt: "2026-12-23T08:02:00.000Z",
+          lastVisitedAt: "2026-12-23T08:05:00.000Z",
+          latestRun: { status: "completed", completedAt: "2026-12-23T08:02:00.000Z" },
+        },
+        {
+          id: "host-thread-archived",
+          environmentId: "env-1",
+          scheduledTaskId: "host-archived",
+          createdAt: "2026-12-23T07:00:00.000Z",
+          updatedAt: "2026-12-23T07:05:00.000Z",
+          archivedAt: "2026-12-23T07:10:00.000Z",
+          lastVisitedAt: null,
+          latestRun: { status: "completed", completedAt: "2026-12-23T07:05:00.000Z" },
+        },
+        {
+          id: "host-thread-deleted",
+          environmentId: "env-1",
+          scheduledTaskId: "host-deleted",
+          createdAt: "2026-12-23T06:00:00.000Z",
+          updatedAt: "2026-12-23T06:05:00.000Z",
+          deletedAt: "2026-12-23T06:10:00.000Z",
+          lastVisitedAt: null,
+          latestRun: { status: "completed", completedAt: "2026-12-23T06:05:00.000Z" },
+        },
+      ],
+      hostTasks: [
+        {
+          id: "host-archived",
+          title: "Archived Host Task",
+          prompt: "Check",
+          enabled: true,
+          schedule: { type: "fixed_time", timeOfDay: "07:00" },
+          projectId: "proj-1",
+          threadId: "host-thread-archived",
+          createdAt: "2026-12-20T00:00:00.000Z",
+          updatedAt: "2026-12-23T07:05:00.000Z",
+          nextRunAt: null,
+          lastRunAt: "2026-12-23T07:05:00.000Z",
+          lastRunStatus: "succeeded",
+          lastRunError: null,
+          runCount: 1,
+        },
+        {
+          id: "host-deleted",
+          title: "Deleted Host Task",
+          prompt: "Check",
+          enabled: true,
+          schedule: { type: "fixed_time", timeOfDay: "06:00" },
+          projectId: "proj-1",
+          threadId: "host-thread-deleted",
+          createdAt: "2026-12-20T00:00:00.000Z",
+          updatedAt: "2026-12-23T06:05:00.000Z",
+          nextRunAt: null,
+          lastRunAt: "2026-12-23T06:05:00.000Z",
+          lastRunStatus: "succeeded",
+          lastRunError: null,
+          runCount: 1,
+        },
+      ],
+      environmentId: "env-1",
+      now,
+    });
+
+    // Archived and deleted host threads are excluded and do not produce fallback runs.
+    expect(allRuns.map((run) => run.key)).toEqual([
+      "occ:occ-skipped",
+      "occ:occ-today-read",
+      "occ:occ-yesterday-unread",
+    ]);
+
+    const skippedRun = allRuns.find((run) => run.key === "occ:occ-skipped")!;
+    expect(isTaskRunUnread(skippedRun)).toBe(false);
+
+    const skippedMenu = buildTaskRunContextMenuItems({
+      run: skippedRun,
+      isUnread: false,
+      t: (en) => en,
+    });
+    expect(skippedMenu.map((item) => item.id)).not.toContain("mark-read");
+    expect(skippedMenu.map((item) => item.id)).not.toContain("mark-unread");
+
+    // Only the genuinely unread run from yesterday counts toward badges and clearable alerts.
+    expect(countTaskRunBadgeCounts(allRuns, { localRunReadState: {} })).toEqual({
+      pendingApproval: 0,
+      running: 0,
+      unread: 1,
+    });
+    expect(
+      collectClearableUnreadTaskRuns(allRuns, { localRunReadState: {} }).map((r) => r.key),
+    ).toEqual(["occ:occ-yesterday-unread"]);
+
+    // Unread filter surfaces the exact clearable unread runs across both Runs and Schedules views.
+    const isUnread = (run: SidebarTaskRunItem) => isTaskRunUnread(run);
+    expect(
+      filterTaskRuns(allRuns, {
+        statusFilter: "unread",
+        botIdFilter: null,
+        searchQuery: "",
+        isUnread,
+      }).map((run) => run.key),
+    ).toEqual(["occ:occ-yesterday-unread"]);
+
+    const unreadGroups = filterScheduleGroups(scheduleGroups, {
+      statusFilter: "unread",
+      botIdFilter: null,
+      searchQuery: "",
+      isUnread,
+    });
+    expect(unreadGroups.map((group) => group.scheduleId)).toEqual(["sched-1"]);
+    expect(unreadGroups[0]?.runs.map((run) => run.key)).toEqual(["occ:occ-yesterday-unread"]);
+  });
 });

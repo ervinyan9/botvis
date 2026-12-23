@@ -1,7 +1,10 @@
 import { BOTVIS_EXTENSION_OWNER_ID } from "@botvis/contracts";
 import { ThreadId } from "@t3tools/contracts";
+import * as Config from "effect/Config";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import {
   defineExperimentalServerFeature,
   eraseExperimentalServerLayer,
@@ -125,6 +128,28 @@ const BotvisHostThreadWatcherLive = Layer.effectDiscard(
         ),
       ),
     );
+    const isVitest = Option.isSome(
+      yield* Config.String("VITEST").pipe(
+        Config.option,
+        Effect.orElseSucceed(() => Option.none<string>()),
+      ),
+    );
+    if (!isVitest) {
+      const syncFeedbackOnce = Effect.tryPromise({
+        try: () => cp.feedback.syncIfRelevant(),
+        catch: (cause) => cause,
+      }).pipe(Effect.ignore);
+      yield* forkParked(
+        Effect.gen(function* () {
+          yield* Effect.sleep(Duration.seconds(15));
+          yield* syncFeedbackOnce;
+          return yield* Effect.forever(
+            Effect.sleep(Duration.minutes(5)).pipe(Effect.andThen(syncFeedbackOnce)),
+            { disableYield: true },
+          );
+        }).pipe(Effect.ignoreCause),
+      );
+    }
   }),
 ).pipe(Layer.provide(BotvisControlPlaneLive));
 

@@ -35,6 +35,7 @@ import { serverEnvironment } from "../../state/server";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
+import { BotvisAccountQuickStartCard } from "./BotvisAccountQuickStartCard";
 import {
   ManagedCliQuickInstallButton,
   ProviderInlineSetupTerminal,
@@ -352,6 +353,20 @@ export default function AgentSetupGuideDialog({
         </DialogHeader>
 
         <DialogPanel>
+          <BotvisAccountQuickStartCard
+            environmentId={environmentId}
+            providers={providers}
+            serverConfig={serverConfig}
+            compact
+            onInstallClaudeCli={(provider, command) =>
+              setTerminalSession({
+                provider,
+                command,
+                kind: "install",
+              })
+            }
+          />
+
           {/* 1. Installed agents that only need account sign-in / re-login */}
           {readiness.needsSignIn.length > 0 ? (
             <section className="space-y-2 rounded-xl border border-warning/35 bg-warning/5 p-3.5">
@@ -646,15 +661,27 @@ export default function AgentSetupGuideDialog({
               serverConfig={serverConfig}
               command={terminalSession.command}
               kind={terminalSession.kind}
-              onCommandFinished={() => {
-                void refreshProviders({
+              onCommandFinished={async () => {
+                const targetInstanceId = terminalSession.provider.instanceId;
+                const result = await refreshProviders({
                   environmentId,
-                  input: { instanceId: terminalSession.provider.instanceId },
+                  input: { instanceId: targetInstanceId, fresh: true },
                 });
+                if (
+                  terminalSession.kind === "signIn" &&
+                  result._tag === "Success" &&
+                  result.value.providers.some(
+                    (candidate) =>
+                      candidate.instanceId === targetInstanceId &&
+                      candidate.auth.status === "authenticated",
+                  )
+                ) {
+                  setTerminalSession(null);
+                }
               }}
               onClose={() => {
                 setTerminalSession(null);
-                void refreshProviders({ environmentId, input: {} });
+                void refreshProviders({ environmentId, input: { fresh: true } });
               }}
             />
           ) : null}

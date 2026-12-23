@@ -22,6 +22,7 @@ import {
   type BotvisCapabilitySlotConfig,
 } from "@botvis/contracts";
 
+import { BotvisAccountQuickStartCard } from "~/components/onboarding/BotvisAccountQuickStartCard";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
@@ -32,6 +33,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "~/components/ui/select";
+import { useServerConfigs } from "~/state/entities";
+import { useEnvironmentProviders, usePrimaryEnvironmentId } from "~/state/environments";
 
 import { useBotvisApi, useBotvisRefreshEffect } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
@@ -126,6 +129,13 @@ function slotToDraft(slot: BotvisCapabilitySlotConfig): SlotDraftState {
 export function BotvisAccountGatewaySettingsPage() {
   const api = useBotvisApi();
   const t = useBotvisText();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const providersByEnvironment = useEnvironmentProviders();
+  const serverConfigs = useServerConfigs();
+  const primaryProviders =
+    primaryEnvironmentId !== null ? providersByEnvironment.get(primaryEnvironmentId) : undefined;
+  const primaryServerConfig =
+    primaryEnvironmentId !== null ? (serverConfigs.get(primaryEnvironmentId) ?? null) : null;
 
   const [account, setAccount] = useState<BotvisAccountState | null>(null);
   const [catalog, setCatalog] = useState<BotvisCapabilityCatalog | null>(null);
@@ -607,7 +617,17 @@ export function BotvisAccountGatewaySettingsPage() {
         </div>
       </section>
 
-      {/* 2. Capability Channels & BYOK Dual-Mode Configurator */}
+      {/* 2. Coding Agents (Codex & Claude Code) with isolated sessions */}
+      {account?.connected && primaryEnvironmentId !== null ? (
+        <BotvisAccountQuickStartCard
+          environmentId={primaryEnvironmentId}
+          providers={primaryProviders}
+          serverConfig={primaryServerConfig}
+          compact
+        />
+      ) : null}
+
+      {/* 3. Capability Channels & BYOK Dual-Mode Configurator */}
       <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">

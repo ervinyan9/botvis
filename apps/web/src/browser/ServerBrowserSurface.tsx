@@ -73,6 +73,8 @@ const MULTI_CLICK_SLOP_PX = 4;
 const WHEEL_LINE_PX = 16;
 // The server answers a new viewer with a still within seconds, so silence means Chromium is not painting.
 const NO_FRAME_TIMEOUT_MS = 10_000;
+// Disconnect hidden/minimized windows after a short grace period so server tabs can freeze and retire.
+const HIDDEN_DISCONNECT_DELAY_MS = 30_000;
 
 type MouseInput = Extract<PreviewStreamInput, { type: "mouse" }>;
 type WheelInput = Extract<PreviewStreamInput, { type: "wheel" }>;
@@ -211,7 +213,11 @@ export function ServerBrowserSurface(props: {
   };
   const unauthorizedRef = useRef(0);
   const [accessDenied, setAccessDenied] = useState(false);
-  const access = usePreviewStreamAccess(environmentId, { retry: visible && !accessDenied });
+  const [documentHidden, setDocumentHidden] = useState(
+    () => typeof document !== "undefined" && document.visibilityState === "hidden",
+  );
+  const streamActive = visible && !documentHidden;
+  const access = usePreviewStreamAccess(environmentId, { retry: streamActive && !accessDenied });
   const [hostSetup, setHostSetup] = useState<PreviewStreamHostSetup | null>(null);
   const [retryStatus, setRetryStatus] = useState<string | null>(null);
   const pendingMoveRef = useRef<MouseInput | null>(null);
@@ -382,10 +388,36 @@ export function ServerBrowserSurface(props: {
     };
   }, [followSize]);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to document visibilitychange so hidden windows release the preview stream after a grace delay
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    let hideTimer: ReturnType<typeof setTimeout> | null = null;
+    const syncVisibility = () => {
+      if (hideTimer !== null) {
+        clearTimeout(hideTimer);
+        hideTimer = null;
+      }
+      if (document.visibilityState === "hidden") {
+        hideTimer = setTimeout(() => {
+          hideTimer = null;
+          setDocumentHidden(true);
+        }, HIDDEN_DISCONNECT_DELAY_MS);
+      } else {
+        setDocumentHidden(false);
+      }
+    };
+    syncVisibility();
+    document.addEventListener("visibilitychange", syncVisibility);
+    return () => {
+      if (hideTimer !== null) clearTimeout(hideTimer);
+      document.removeEventListener("visibilitychange", syncVisibility);
+    };
+  }, []);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the preview stream client and paints its frames onto the canvas while visible
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!visible || accessDenied || hostSetup || !access || !cap || !canvas) return;
+    if (!streamActive || accessDenied || hostSetup || !access || !cap || !canvas) return;
     let refreshTimer: ReturnType<typeof setTimeout> | null = null;
     let noFrameTimer: ReturnType<typeof setTimeout> | null = null;
     const clearNoFrameTimer = () => {
@@ -502,9 +534,9 @@ export function ServerBrowserSurface(props: {
     environmentId,
     followSize,
     hostSetup,
+    streamActive,
     tabId,
     threadId,
-    visible,
   ]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers a non-passive wheel listener on the canvas so it can stop the panel scrolling

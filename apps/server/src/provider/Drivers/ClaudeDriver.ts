@@ -1,4 +1,8 @@
-import { ClaudeSettings, ProviderDriverKind } from "@t3tools/contracts";
+import {
+  ClaudeSettings,
+  isIsolatedProviderLocalConfigDirName,
+  ProviderDriverKind,
+} from "@t3tools/contracts";
 import * as Cache from "effect/Cache";
 import type * as Cause from "effect/Cause";
 import * as Duration from "effect/Duration";
@@ -139,6 +143,20 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     );
     const continuationGroupKey = yield* makeClaudeContinuationGroupKey(effectiveConfig, processEnv);
     const configDir = yield* resolveClaudeHomePath(effectiveConfig, processEnv);
+    const homeDirectory = path.resolve(yield* HostProcess.HomeDirectory);
+    if (
+      effectiveConfig.homePath.trim().length > 0 &&
+      configDir !== homeDirectory &&
+      path.dirname(configDir) === homeDirectory &&
+      isIsolatedProviderLocalConfigDirName(DRIVER_KIND, path.basename(configDir))
+    ) {
+      const exists = yield* fileSystem.exists(configDir).pipe(Effect.orElseSucceed(() => true));
+      if (!exists) {
+        yield* fileSystem
+          .makeDirectory(configDir, { recursive: true, mode: 0o700 })
+          .pipe(Effect.ignore);
+      }
+    }
     const accountConfigPath = yield* ClaudeResetCredits.claudeAccountConfigPath(
       effectiveConfig.homePath.trim() || processEnv.CLAUDE_CONFIG_DIR?.trim()
         ? configDir

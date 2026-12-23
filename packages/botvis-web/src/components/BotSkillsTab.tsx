@@ -1,4 +1,5 @@
-import { useCallback, useState } from "react";
+import { BotSettingsList } from "./BotSettingsList.tsx";
+import { useCallback, useRef, useState } from "react";
 import { Edit3Icon, KeyRoundIcon, PlusIcon, Trash2Icon, WrenchIcon } from "lucide-react";
 import type { BotSkill } from "@botvis/contracts";
 
@@ -6,7 +7,7 @@ import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { Switch } from "~/components/ui/switch";
-import { Textarea } from "~/components/ui/textarea";
+import { BotSettingsPreview, BotSettingsTextField } from "./BotSettingsText.tsx";
 
 import {
   bumpBotvisEventVersion,
@@ -54,6 +55,7 @@ export function BotSkillsTab({ botId }: BotSkillsTabProps) {
 
   useBotvisRefreshEffect(loadSkills);
 
+  const formRef = useRef<HTMLFormElement>(null);
   const resetForm = () => {
     setEditingSkillId(null);
     setName("");
@@ -76,6 +78,7 @@ export function BotSkillsTab({ botId }: BotSkillsTabProps) {
     setContent(skill.content);
     setEnabled(skill.enabled);
     setShowForm(true);
+    formRef.current?.scrollIntoView({ block: "start" });
   };
 
   const handleSaveSkill = async (event: React.FormEvent) => {
@@ -139,15 +142,15 @@ export function BotSkillsTab({ botId }: BotSkillsTabProps) {
   };
 
   return (
-    <div className="space-y-4 p-4 text-xs">
+    <div className="space-y-4 text-xs wrap-anywhere">
       {error ? (
         <div className="rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-destructive-foreground">
           {error}
         </div>
       ) : null}
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-muted-foreground">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-background p-3 shadow-xs">
+        <p className="min-w-48 flex-1 leading-relaxed text-muted-foreground">
           {t(
             "Skills define reusable step-by-step SOPs loaded on demand. Use secret:// references instead of plaintext keys.",
             "Skill 用于沉淀可复用的标准操作流程（SOP）并按需加载。请使用 secret:// 引用而非明文密钥。",
@@ -172,14 +175,16 @@ export function BotSkillsTab({ botId }: BotSkillsTabProps) {
 
       {showForm ? (
         <form
+          ref={formRef}
           onSubmit={(e) => void handleSaveSkill(e)}
-          className="grid gap-3 rounded-xl border border-border bg-background p-3.5 sm:grid-cols-2"
+          className="scroll-mt-3 grid grid-cols-1 gap-3 rounded-xl border border-border bg-background p-3.5 [&>*]:min-w-0 @xl:grid-cols-2"
         >
           <label className="space-y-1">
             <span className="font-medium text-foreground">{t("Skill Name", "Skill 名称")}</span>
             <Input
               size="sm"
               required
+              autoFocus
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={t("e.g. Deploy Health Check SOP", "例如 站点发布健康检查 SOP")}
@@ -197,7 +202,7 @@ export function BotSkillsTab({ botId }: BotSkillsTabProps) {
             />
           </label>
 
-          <label className="space-y-1 sm:col-span-2">
+          <label className="space-y-1 @xl:col-span-2">
             <span className="font-medium text-foreground">{t("Description", "描述")}</span>
             <Input
               size="sm"
@@ -235,12 +240,9 @@ export function BotSkillsTab({ botId }: BotSkillsTabProps) {
             />
           </label>
 
-          <label className="space-y-1 sm:col-span-2">
-            <span className="font-medium text-foreground">
-              {t("Playbook / SOP Content", "流程步骤内容")}
-            </span>
-            <Textarea
-              rows={5}
+          <div className="space-y-1 @xl:col-span-2">
+            <BotSettingsTextField
+              label={t("Playbook / SOP Content", "流程步骤内容")}
               required
               value={content}
               onChange={(e) => setContent(e.target.value)}
@@ -249,9 +251,9 @@ export function BotSkillsTab({ botId }: BotSkillsTabProps) {
                 "1. 检查状态\n2. 运行验证检查\n3. 汇总结果与风险",
               )}
             />
-          </label>
+          </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 sm:col-span-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 @xl:col-span-2">
             <div className="flex items-center gap-2">
               <Switch size="sm" checked={enabled} onCheckedChange={setEnabled} />
               <span className="text-muted-foreground">{t("Enabled", "启用该技能")}</span>
@@ -276,9 +278,9 @@ export function BotSkillsTab({ botId }: BotSkillsTabProps) {
         <div className="py-10 text-center text-muted-foreground">
           {t("Loading skills...", "正在加载技能...")}
         </div>
-      ) : skills.length === 0 ? (
-        <div className="flex flex-col items-center gap-2 rounded-xl border border-border bg-background py-10 text-center text-muted-foreground">
-          <WrenchIcon className="size-5" />
+      ) : showForm && skills.length === 0 ? null : skills.length === 0 ? (
+        <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-border bg-background px-5 py-12 text-center leading-relaxed text-muted-foreground">
+          <WrenchIcon className="size-10 rounded-xl bg-teal-500/10 p-2.5 text-teal-700 dark:text-teal-300" />
           <p>
             {t(
               "No skills configured for this Bot yet. Create one or promote lessons from memory proposals.",
@@ -287,16 +289,21 @@ export function BotSkillsTab({ botId }: BotSkillsTabProps) {
           </p>
         </div>
       ) : (
-        <div className="space-y-2.5">
-          {skills.map((skill) => (
+        <BotSettingsList
+          items={skills}
+          className="grid items-start gap-3 @3xl:grid-cols-2 [&>*:only-child]:col-span-full"
+        >
+          {(skill) => (
             <div
               key={skill.id}
-              className="space-y-2 rounded-lg border border-border bg-background p-3"
+              className="min-w-0 space-y-3 rounded-xl border border-border bg-background p-4 shadow-xs"
             >
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-sm font-semibold text-foreground">{skill.name}</span>
+                    <span className="line-clamp-2 text-sm font-semibold text-foreground">
+                      {skill.name}
+                    </span>
                     <Badge size="sm" variant="outline">
                       v{skill.version}
                     </Badge>
@@ -305,7 +312,9 @@ export function BotSkillsTab({ botId }: BotSkillsTabProps) {
                     </Badge>
                   </div>
                   {skill.description ? (
-                    <p className="text-muted-foreground">{skill.description}</p>
+                    <div className="text-muted-foreground">
+                      <BotSettingsPreview title={skill.name} text={skill.description} />
+                    </div>
                   ) : null}
                 </div>
 
@@ -333,31 +342,31 @@ export function BotSkillsTab({ botId }: BotSkillsTabProps) {
               </div>
 
               {skill.triggers.length > 0 || (skill.secretRefs && skill.secretRefs.length > 0) ? (
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex max-h-24 flex-wrap items-center gap-1.5 overflow-y-auto">
                   {skill.triggers.map((trigger) => (
                     <Badge key={trigger} size="sm" variant="secondary">
-                      #{trigger}
+                      <span className="max-w-48 truncate">#{trigger}</span>
                     </Badge>
                   ))}
                   {(skill.secretRefs ?? []).map((ref) => (
                     <Badge key={ref} size="sm" variant="info">
                       <KeyRoundIcon className="size-3" />
-                      {ref}
+                      <span className="max-w-48 truncate">{ref}</span>
                     </Badge>
                   ))}
                 </div>
               ) : null}
 
-              <pre className="max-h-32 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-card p-2 font-mono text-[11px] text-foreground">
-                {skill.content}
-              </pre>
+              <div className="rounded-lg bg-muted/60 p-3 font-mono text-xs leading-relaxed text-foreground">
+                <BotSettingsPreview title={skill.name} text={skill.content} />
+              </div>
 
               <div className="text-[11px] text-muted-foreground">
                 {t("Updated", "更新于")} {formatShortTimestamp(skill.updatedAt)}
               </div>
             </div>
-          ))}
-        </div>
+          )}
+        </BotSettingsList>
       )}
     </div>
   );

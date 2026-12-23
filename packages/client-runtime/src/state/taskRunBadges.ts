@@ -193,7 +193,7 @@ export function isTaskRunUnread(
   ) {
     return false;
   }
-  if (run.status === "running" || run.status === "pending") {
+  if (run.status === "running" || run.status === "pending" || run.status === "skipped") {
     return false;
   }
   const activityAt = getTaskRunActivityAt(run);

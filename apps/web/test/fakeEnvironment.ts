@@ -245,6 +245,7 @@ export interface FakeThread {
   readonly providerThreads?: ReadonlyArray<OrchestrationV2ProviderThread>;
   readonly pendingRuntimeRequest?: OrchestrationV2ThreadShell["pendingRuntimeRequest"];
   readonly issues?: OrchestrationV2ThreadShell["issues"];
+  readonly lastVisitedAt?: DateTime.Utc | null;
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
   readonly runtimeRequests?: OrchestrationV2ThreadProjection["runtimeRequests"];
@@ -343,6 +344,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     createdBy: "user",
     creationSource: "web",
     latestRunId: latest?.id ?? null,
+    ...(latest?.completedAt ? { latestRunCompletedAt: latest.completedAt } : {}),
     activeRunId: null,
     // Idle reads as waiting on the user, which shows a per-second duration in the sidebar.
     status: latest ? "completed" : "idle",
@@ -357,7 +359,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     archivedAt: null,
     settledOverride: thread.olderSettled ? "settled" : null,
     settledAt: thread.olderSettled ? AT : null,
-    lastVisitedAt: AT,
+    lastVisitedAt: thread.lastVisitedAt === undefined ? AT : thread.lastVisitedAt,
     deletedAt: null,
   };
 }
@@ -457,6 +459,24 @@ const handlers: Record<string, (input: never) => unknown> = {
     Effect.suspend(() => {
       dispatched.push(command);
       if (acceptCommands && !holdCommand(command)) {
+        if (command.type === "thread.visit" && shellSubscriber !== null) {
+          const index = threads.findIndex((candidate) => candidate.id === command.threadId);
+          if (index !== -1) {
+            const updated: FakeThread = {
+              ...threads[index]!,
+              lastVisitedAt: DateTime.makeUnsafe(command.visitedAt),
+            };
+            threads = threads.with(index, updated);
+            sequence += 1;
+            return Queue.offer(shellSubscriber, {
+              kind: "thread.updated",
+              sequence,
+              location: "active",
+              thread: shellOf(updated),
+            }).pipe(Effect.as({ sequence }));
+          }
+          return Effect.succeed({ sequence: sequence + 1 });
+        }
         if (command.type !== "thread.fork" || !command.sideChat || shellSubscriber === null)
           return Effect.succeed({ sequence: sequence + 1 });
         const fork: FakeThread = {

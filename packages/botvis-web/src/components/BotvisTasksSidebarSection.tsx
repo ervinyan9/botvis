@@ -278,13 +278,22 @@ function localDayStart() {
 
 function RunDateSection({
   group,
+  unreadCount,
+  hasUnreadFailed,
+  forceExpanded,
   children,
 }: {
   readonly group: TaskRunDateGroup;
+  readonly unreadCount: number;
+  readonly hasUnreadFailed: boolean;
+  readonly forceExpanded: boolean;
   readonly children: (run: SidebarTaskRunItem) => ReactNode;
 }) {
   const locale = useBotvisLocale();
-  const [expanded, setExpanded] = useState(group.kind === "today");
+  const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
+  const expanded = forceExpanded
+    ? true
+    : (userExpanded ?? (group.kind === "today" || unreadCount > 0));
   const Chevron = expanded ? ChevronDownIcon : ChevronRightIcon;
 
   return (
@@ -292,7 +301,7 @@ function RunDateSection({
       <button
         type="button"
         aria-expanded={expanded}
-        onClick={() => setExpanded((open) => !open)}
+        onClick={() => setUserExpanded(!expanded)}
         className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-[10.5px] font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring"
       >
         <span className="flex items-center gap-1">
@@ -300,6 +309,26 @@ function RunDateSection({
           {formatDateGroupLabel(group, locale)}
         </span>
         <span className="flex items-center gap-1.5 font-mono tabular-nums">
+          {unreadCount > 0 ? (
+            <span
+              data-testid={`tasks-sidebar-date-unread-${group.dateKey}`}
+              className={cn(
+                "inline-flex items-center gap-1",
+                hasUnreadFailed
+                  ? "text-[#D9381E] dark:text-[#FF785A]"
+                  : "text-emerald-600 dark:text-emerald-400",
+              )}
+            >
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "size-1.5 shrink-0 rounded-full",
+                  hasUnreadFailed ? "bg-[#E54826] dark:bg-[#FF5A36]" : "bg-emerald-500",
+                )}
+              />
+              {locale === "zh" ? `${unreadCount} 未读` : `${unreadCount} unread`}
+            </span>
+          ) : null}
           <span>{locale === "zh" ? `${group.totalCount} 次` : group.totalCount}</span>
           {group.failedCount > 0 ? (
             <span className="text-[#D9381E] dark:text-[#FF785A]">
@@ -406,17 +435,34 @@ export function BotvisTasksSidebarSection() {
     ],
   );
 
+  const isRunUnread = useCallback(
+    (run: SidebarTaskRunItem): boolean => {
+      const localThreadLastVisitedAt =
+        run.threadId && run.environmentId
+          ? threadLastVisitedAtById[`${run.environmentId}:${run.threadId}`]
+          : undefined;
+      return isTaskRunUnread(run, {
+        localOverride: localRunReadState[run.key],
+        localThreadLastVisitedAt,
+      });
+    },
+    [localRunReadState, threadLastVisitedAtById],
+  );
+
   const defaultExpandedKeys = useMemo(() => {
     const initial = new Set<string>();
     for (const group of scheduleGroups) {
-      if (group.runningCount > 0 || group.failedCount > 0 || initial.size < 3) {
+      const hasUnread = group.runs.some(
+        (run) => !run.needsApproval && !run.needsInput && isRunUnread(run),
+      );
+      if (group.runningCount > 0 || group.failedCount > 0 || hasUnread || initial.size < 3) {
         if (group.runs.length > 0 || initial.size < 2) {
           initial.add(group.key);
         }
       }
     }
     return initial;
-  }, [scheduleGroups]);
+  }, [isRunUnread, scheduleGroups]);
 
   const visibleRuns = useMemo(() => allRuns.filter((run) => !isTaskRunSilenced(run)), [allRuns]);
 
@@ -452,8 +498,9 @@ export function BotvisTasksSidebarSection() {
         statusFilter,
         botIdFilter: activeBotFilter?.id ?? null,
         searchQuery,
+        isUnread: isRunUnread,
       }),
-    [activeBotFilter?.id, visibleRuns, searchQuery, statusFilter],
+    [activeBotFilter?.id, isRunUnread, visibleRuns, searchQuery, statusFilter],
   );
 
   const dateGroups = useMemo(
@@ -467,8 +514,9 @@ export function BotvisTasksSidebarSection() {
         statusFilter,
         botIdFilter: activeBotFilter?.id ?? null,
         searchQuery,
+        isUnread: isRunUnread,
       }),
-    [activeBotFilter?.id, scheduleGroups, searchQuery, statusFilter],
+    [activeBotFilter?.id, isRunUnread, scheduleGroups, searchQuery, statusFilter],
   );
 
   const activeConversationId = selectedBotId
@@ -491,22 +539,10 @@ export function BotvisTasksSidebarSection() {
     return false;
   };
 
-  const isRunUnread = useCallback(
-    (run: SidebarTaskRunItem): boolean => {
-      const localThreadLastVisitedAt =
-        run.threadId && run.environmentId
-          ? threadLastVisitedAtById[`${run.environmentId}:${run.threadId}`]
-          : undefined;
-      return isTaskRunUnread(run, {
-        localOverride: localRunReadState[run.key],
-        localThreadLastVisitedAt,
-      });
-    },
-    [localRunReadState, threadLastVisitedAtById],
-  );
-
   const markRunRead = useCallback(
     (run: SidebarTaskRunItem) => {
+      const wasLastUnread =
+        statusFilter === "unread" && clearableUnreadCount <= 1 && isRunUnread(run);
       const activityAt = getTaskRunActivityAt(run);
       const activityMs = Date.parse(activityAt);
       const nowMs = Date.now();
@@ -514,6 +550,9 @@ export function BotvisTasksSidebarSection() {
         !Number.isNaN(activityMs) ? Math.max(nowMs, activityMs) : nowMs,
       ).toISOString();
       setTaskRunReadOverride(run.key, { mode: "read", readAt: readAtIso });
+      if (wasLastUnread) {
+        setStatusFilter("all");
+      }
       if (run.threadId && run.environmentId) {
         useUiStateStore
           .getState()
@@ -527,7 +566,7 @@ export function BotvisTasksSidebarSection() {
         });
       }
     },
-    [visitThreadMutation],
+    [clearableUnreadCount, isRunUnread, statusFilter, visitThreadMutation],
   );
 
   const markRunUnread = useCallback(
@@ -1037,6 +1076,12 @@ export function BotvisTasksSidebarSection() {
   }> = [
     { mode: "all", label: t("All", "全部"), count: counts.total },
     {
+      mode: "unread",
+      label: t("Unread", "未读"),
+      count: clearableUnreadCount,
+      dotClass: hasUnreadFailedRun ? "bg-[#E54826] dark:bg-[#FF5A36]" : "bg-emerald-500",
+    },
+    {
       mode: "waiting_approval",
       label: t("Needs approval", "等待我批准"),
       count: counts.needsApproval,
@@ -1518,29 +1563,64 @@ export function BotvisTasksSidebarSection() {
         {clearableUnreadCount > 0 ? (
           <div
             data-testid="tasks-sidebar-unread-bar"
-            className="mx-2.5 mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-sidebar-border/80 bg-sidebar-row-hover/45 px-2 py-1"
+            className="mx-2.5 mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-sidebar-border/80 bg-sidebar-row-hover/45 px-1.5 py-1"
           >
-            <span className="flex min-w-0 items-center gap-1.5 text-[11px] text-sidebar-muted-foreground">
-              <span
-                aria-hidden="true"
-                className={cn(
-                  "size-1.5 shrink-0 rounded-full",
-                  hasUnreadFailedRun ? "bg-[#E54826] dark:bg-[#FF5A36]" : "bg-emerald-500",
-                )}
-              />
-              <span className="truncate tabular-nums">
-                {t(
-                  clearableUnreadCount === 1
-                    ? "1 unread alert"
-                    : `${clearableUnreadCount} unread alerts`,
-                  `${clearableUnreadCount} 条未读提醒`,
-                )}
-              </span>
-            </span>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    data-testid="tasks-sidebar-unread-filter"
+                    aria-pressed={statusFilter === "unread"}
+                    onClick={() => {
+                      if (statusFilter === "unread") {
+                        setStatusFilter("all");
+                      } else {
+                        setStatusFilter("unread");
+                        setBotIdFilter(null);
+                        setSearchQuery("");
+                      }
+                    }}
+                    className={cn(
+                      "flex min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1 py-0.5 text-[11px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      statusFilter === "unread"
+                        ? "bg-background font-medium text-sidebar-foreground ring-1 ring-inset ring-sidebar-border"
+                        : "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
+                    )}
+                  />
+                }
+              >
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "size-1.5 shrink-0 rounded-full",
+                    hasUnreadFailedRun ? "bg-[#E54826] dark:bg-[#FF5A36]" : "bg-emerald-500",
+                  )}
+                />
+                <span className="truncate tabular-nums">
+                  {t(
+                    clearableUnreadCount === 1
+                      ? "1 unread alert"
+                      : `${clearableUnreadCount} unread alerts`,
+                    `${clearableUnreadCount} 条未读提醒`,
+                  )}
+                </span>
+              </TooltipTrigger>
+              <TooltipPopup side="bottom">
+                {statusFilter === "unread"
+                  ? t("Click to show all records", "点击恢复显示全部记录")
+                  : t("Click to view unread records", "点击定位未读执行记录")}
+              </TooltipPopup>
+            </Tooltip>
             <button
               type="button"
               data-testid="tasks-sidebar-clear-alerts"
-              onClick={() => clearAllAlerts()}
+              onClick={() => {
+                clearAllAlerts();
+                if (statusFilter === "unread") {
+                  setStatusFilter("all");
+                }
+              }}
               className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-sidebar-foreground transition-colors hover:bg-sidebar-row-hover active:scale-95"
             >
               <CheckCheckIcon aria-hidden="true" className="size-3 shrink-0" />
@@ -1603,176 +1683,194 @@ export function BotvisTasksSidebarSection() {
               </div>
             ) : (
               <div className="space-y-2.5" data-testid="tasks-sidebar-runs-list">
-                {dateGroups.map((group) => (
-                  <section key={group.dateKey} className="space-y-0.5">
-                    <RunDateSection key={group.kind} group={group}>
-                      {(run) => {
-                        const active = isRunActive(run);
-                        const unread = isRunUnread(run);
-                        const duration = formatRunDuration(run.startedAt, run.completedAt);
-                        const rowStyle = resolveTaskRunRowStyle({
-                          status: run.status,
-                          needsApproval: run.needsApproval,
-                          needsInput: run.needsInput,
-                          isUnread: unread,
-                          isActive: active,
-                        });
-                        return (
-                          <div
-                            key={run.key}
-                            data-testid={`tasks-sidebar-run-${run.key}`}
-                            data-unread={unread ? "true" : undefined}
-                            onContextMenu={(event) => void handleRunContextMenu(event, run)}
-                            className="group/run-row relative"
-                          >
-                            <button
-                              type="button"
-                              onClick={() => void openRunSession(run)}
-                              className={cn(
-                                "flex w-full cursor-pointer items-start gap-2 rounded-xl px-2 py-2 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                                active
-                                  ? "bg-sidebar-row-selected text-sidebar-foreground ring-1 ring-inset ring-primary/15"
-                                  : "text-sidebar-foreground hover:bg-sidebar-row-hover/75",
-                              )}
+                {dateGroups.map((group) => {
+                  let groupUnreadCount = 0;
+                  let groupHasUnreadFailed = false;
+                  for (const run of group.runs) {
+                    if (!run.needsApproval && !run.needsInput && isRunUnread(run)) {
+                      groupUnreadCount += 1;
+                      if (run.status === "failed") {
+                        groupHasUnreadFailed = true;
+                      }
+                    }
+                  }
+                  return (
+                    <section key={group.dateKey} className="space-y-0.5">
+                      <RunDateSection
+                        key={group.kind}
+                        group={group}
+                        unreadCount={groupUnreadCount}
+                        hasUnreadFailed={groupHasUnreadFailed}
+                        forceExpanded={hasActiveFilters}
+                      >
+                        {(run) => {
+                          const active = isRunActive(run);
+                          const unread = isRunUnread(run);
+                          const duration = formatRunDuration(run.startedAt, run.completedAt);
+                          const rowStyle = resolveTaskRunRowStyle({
+                            status: run.status,
+                            needsApproval: run.needsApproval,
+                            needsInput: run.needsInput,
+                            isUnread: unread,
+                            isActive: active,
+                          });
+                          return (
+                            <div
+                              key={run.key}
+                              data-testid={`tasks-sidebar-run-${run.key}`}
+                              data-unread={unread ? "true" : undefined}
+                              onContextMenu={(event) => void handleRunContextMenu(event, run)}
+                              className="group/run-row relative"
                             >
-                              <RunStatusDot
-                                indicatorKind={rowStyle.indicatorKind}
-                                className="mt-0.5"
-                              />
-                              <div className="min-w-0 flex-1 space-y-0.5">
-                                <div className="flex items-center justify-between gap-1.5">
-                                  <span
-                                    className={cn(
-                                      "truncate text-[12.5px] leading-snug",
-                                      rowStyle.titleFontWeightClassName,
-                                      rowStyle.titleColorClassName,
-                                      rowStyle.titlePulse &&
-                                        "animate-pulse motion-reduce:animate-none",
-                                    )}
-                                  >
-                                    {run.scheduleName}
-                                  </span>
-                                  <span className="flex shrink-0 items-center gap-1 transition-opacity group-hover/run-row:opacity-0">
-                                    <span className="font-mono text-[10px] tabular-nums text-sidebar-muted-foreground">
-                                      {formatRunTimeOnly(run.scheduledAt)}
+                              <button
+                                type="button"
+                                onClick={() => void openRunSession(run)}
+                                className={cn(
+                                  "flex w-full cursor-pointer items-start gap-2 rounded-xl px-2 py-2 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                                  active
+                                    ? "bg-sidebar-row-selected text-sidebar-foreground ring-1 ring-inset ring-primary/15"
+                                    : "text-sidebar-foreground hover:bg-sidebar-row-hover/75",
+                                )}
+                              >
+                                <RunStatusDot
+                                  indicatorKind={rowStyle.indicatorKind}
+                                  className="mt-0.5"
+                                />
+                                <div className="min-w-0 flex-1 space-y-0.5">
+                                  <div className="flex items-center justify-between gap-1.5">
+                                    <span
+                                      className={cn(
+                                        "truncate text-[12.5px] leading-snug",
+                                        rowStyle.titleFontWeightClassName,
+                                        rowStyle.titleColorClassName,
+                                        rowStyle.titlePulse &&
+                                          "animate-pulse motion-reduce:animate-none",
+                                      )}
+                                    >
+                                      {run.scheduleName}
                                     </span>
-                                  </span>
-                                </div>
+                                    <span className="flex shrink-0 items-center gap-1 transition-opacity group-hover/run-row:opacity-0">
+                                      <span className="font-mono text-[10px] tabular-nums text-sidebar-muted-foreground">
+                                        {formatRunTimeOnly(run.scheduledAt)}
+                                      </span>
+                                    </span>
+                                  </div>
 
-                                <div className="flex items-center gap-1.5 text-[11px] leading-tight text-sidebar-muted-foreground">
-                                  {run.botId ? (
-                                    <span className="inline-flex min-w-0 items-center gap-1 truncate">
-                                      <BotvisBotAvatar
-                                        avatar={run.botAvatar}
-                                        botId={run.botId}
-                                        state="idle"
-                                        size={13}
-                                        decorative
-                                      />
-                                      <span className="truncate">{run.botName ?? run.botId}</span>
+                                  <div className="flex items-center gap-1.5 text-[11px] leading-tight text-sidebar-muted-foreground">
+                                    {run.botId ? (
+                                      <span className="inline-flex min-w-0 items-center gap-1 truncate">
+                                        <BotvisBotAvatar
+                                          avatar={run.botAvatar}
+                                          botId={run.botId}
+                                          state="idle"
+                                          size={13}
+                                          decorative
+                                        />
+                                        <span className="truncate">{run.botName ?? run.botId}</span>
+                                      </span>
+                                    ) : null}
+                                    {run.botId ? (
+                                      <span aria-hidden="true" className="opacity-45">
+                                        ·
+                                      </span>
+                                    ) : null}
+                                    <span
+                                      className={cn(
+                                        "shrink-0",
+                                        rowStyle.statusFontWeightClassName,
+                                        rowStyle.statusColorClassName,
+                                      )}
+                                    >
+                                      {getRunStatusLabel(run.status, t, {
+                                        needsApproval: run.needsApproval,
+                                        needsInput: run.needsInput,
+                                      })}
                                     </span>
-                                  ) : null}
-                                  {run.botId ? (
-                                    <span aria-hidden="true" className="opacity-45">
-                                      ·
-                                    </span>
-                                  ) : null}
-                                  <span
-                                    className={cn(
-                                      "shrink-0",
-                                      rowStyle.statusFontWeightClassName,
-                                      rowStyle.statusColorClassName,
-                                    )}
-                                  >
-                                    {getRunStatusLabel(run.status, t, {
-                                      needsApproval: run.needsApproval,
-                                      needsInput: run.needsInput,
-                                    })}
-                                  </span>
-                                  {duration ? (
-                                    <span className="shrink-0 font-mono text-[10px] tabular-nums opacity-75">
-                                      {duration}
-                                    </span>
+                                    {duration ? (
+                                      <span className="shrink-0 font-mono text-[10px] tabular-nums opacity-75">
+                                        {duration}
+                                      </span>
+                                    ) : null}
+                                  </div>
+
+                                  {run.error ? (
+                                    <p
+                                      className={cn(
+                                        "truncate text-[11px] leading-snug",
+                                        rowStyle.errorColorClassName,
+                                      )}
+                                    >
+                                      {localizeBotvisError(run.error, locale)}
+                                    </p>
+                                  ) : run.summary ? (
+                                    <p
+                                      className={cn(
+                                        "truncate text-[11px] leading-snug",
+                                        rowStyle.summaryColorClassName,
+                                      )}
+                                    >
+                                      {run.summary}
+                                    </p>
                                   ) : null}
                                 </div>
+                              </button>
 
-                                {run.error ? (
-                                  <p
-                                    className={cn(
-                                      "truncate text-[11px] leading-snug",
-                                      rowStyle.errorColorClassName,
-                                    )}
-                                  >
-                                    {localizeBotvisError(run.error, locale)}
-                                  </p>
-                                ) : run.summary ? (
-                                  <p
-                                    className={cn(
-                                      "truncate text-[11px] leading-snug",
-                                      rowStyle.summaryColorClassName,
-                                    )}
-                                  >
-                                    {run.summary}
-                                  </p>
+                              {/* Hover quick actions */}
+                              <div className="pointer-events-none absolute top-1.5 right-1.5 hidden items-center gap-0.5 rounded-md bg-sidebar/95 p-0.5 shadow-2xs group-hover/run-row:pointer-events-auto group-hover/run-row:flex">
+                                {run.rootTaskId ? (
+                                  <Tooltip>
+                                    <TooltipTrigger
+                                      render={
+                                        <button
+                                          type="button"
+                                          aria-label={t("Task details", "查看任务详情")}
+                                          onClick={(event) => {
+                                            event.stopPropagation();
+                                            openBotvisTaskDrawer(run.rootTaskId!);
+                                          }}
+                                          className="inline-flex size-5 cursor-pointer items-center justify-center rounded text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                                        >
+                                          <FileTextIcon className="size-3" />
+                                        </button>
+                                      }
+                                    />
+                                    <TooltipPopup side="right">
+                                      {t("Task details", "查看任务详情")}
+                                    </TooltipPopup>
+                                  </Tooltip>
                                 ) : null}
-                              </div>
-                            </button>
-
-                            {/* Hover quick actions */}
-                            <div className="pointer-events-none absolute top-1.5 right-1.5 hidden items-center gap-0.5 rounded-md bg-sidebar/95 p-0.5 shadow-2xs group-hover/run-row:pointer-events-auto group-hover/run-row:flex">
-                              {run.rootTaskId ? (
                                 <Tooltip>
                                   <TooltipTrigger
                                     render={
                                       <button
                                         type="button"
-                                        aria-label={t("Task details", "查看任务详情")}
+                                        aria-label={t("Schedule settings", "查看所属定时器")}
                                         onClick={(event) => {
                                           event.stopPropagation();
-                                          openBotvisTaskDrawer(run.rootTaskId!);
+                                          openScheduleDetail({
+                                            source: run.source,
+                                            scheduleId: run.scheduleId,
+                                            environmentId: run.environmentId,
+                                          });
                                         }}
                                         className="inline-flex size-5 cursor-pointer items-center justify-center rounded text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
                                       >
-                                        <FileTextIcon className="size-3" />
+                                        <SlidersHorizontalIcon className="size-3" />
                                       </button>
                                     }
                                   />
                                   <TooltipPopup side="right">
-                                    {t("Task details", "查看任务详情")}
+                                    {t("View schedule", "查看所属定时器")}
                                   </TooltipPopup>
                                 </Tooltip>
-                              ) : null}
-                              <Tooltip>
-                                <TooltipTrigger
-                                  render={
-                                    <button
-                                      type="button"
-                                      aria-label={t("Schedule settings", "查看所属定时器")}
-                                      onClick={(event) => {
-                                        event.stopPropagation();
-                                        openScheduleDetail({
-                                          source: run.source,
-                                          scheduleId: run.scheduleId,
-                                          environmentId: run.environmentId,
-                                        });
-                                      }}
-                                      className="inline-flex size-5 cursor-pointer items-center justify-center rounded text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-                                    >
-                                      <SlidersHorizontalIcon className="size-3" />
-                                    </button>
-                                  }
-                                />
-                                <TooltipPopup side="right">
-                                  {t("View schedule", "查看所属定时器")}
-                                </TooltipPopup>
-                              </Tooltip>
+                              </div>
                             </div>
-                          </div>
-                        );
-                      }}
-                    </RunDateSection>
-                  </section>
-                ))}
+                          );
+                        }}
+                      </RunDateSection>
+                    </section>
+                  );
+                })}
               </div>
             )
           ) : filteredScheduleGroups.length === 0 ? (
@@ -1816,6 +1914,16 @@ export function BotvisTasksSidebarSection() {
                   : group.runs.slice(0, INITIAL_CHILD_RUNS_PER_SCHEDULE);
                 const hiddenRunCount = Math.max(0, group.runs.length - visibleRuns.length);
                 const isTriggering = triggeringKey === group.key;
+                let groupUnreadCount = 0;
+                let groupHasUnreadFailed = false;
+                for (const run of group.runs) {
+                  if (!run.needsApproval && !run.needsInput && isRunUnread(run)) {
+                    groupUnreadCount += 1;
+                    if (run.status === "failed") {
+                      groupHasUnreadFailed = true;
+                    }
+                  }
+                }
 
                 return (
                   <div
@@ -1865,6 +1973,20 @@ export function BotvisTasksSidebarSection() {
                             </div>
 
                             <div className="flex shrink-0 items-center gap-1 transition-opacity group-hover/sched-row:opacity-0">
+                              {groupUnreadCount > 0 ? (
+                                <span
+                                  className={cn(
+                                    "rounded-full px-1.5 py-0.5 font-mono text-[10px] leading-none font-medium tabular-nums",
+                                    groupHasUnreadFailed
+                                      ? "bg-[#E54826]/12 text-[#D9381E] dark:text-[#FF785A]"
+                                      : "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300",
+                                  )}
+                                >
+                                  {locale === "zh"
+                                    ? `${groupUnreadCount} 未读`
+                                    : `${groupUnreadCount} new`}
+                                </span>
+                              ) : null}
                               {group.failedCount > 0 ? (
                                 <span className="rounded-full bg-[#E54826]/12 px-1.5 py-0.5 font-mono text-[10px] leading-none font-medium tabular-nums text-[#D9381E] dark:text-[#FF785A]">
                                   {locale === "zh"

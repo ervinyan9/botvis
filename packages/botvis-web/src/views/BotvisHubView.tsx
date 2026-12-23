@@ -1466,15 +1466,9 @@ function BotvisHubViewContent() {
           </section>
         </div>
       ) : settingsOpen ? (
-        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5 scrollbar-gutter-both">
-          <div className="mx-auto w-full max-w-5xl space-y-4">
-            {error ? (
-              <div className="rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs text-destructive-foreground">
-                {error}
-              </div>
-            ) : null}
-
-            <div className="flex flex-wrap items-center gap-1 border-b border-border pb-2.5">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-muted/20">
+          <div className="@container mx-auto w-full max-w-[67rem] shrink-0 px-3 sm:px-6">
+            <div className="flex flex-wrap items-center gap-x-1 border-b border-border pt-1">
               {(
                 [
                   {
@@ -1528,16 +1522,17 @@ function BotvisHubViewContent() {
                     key={tabItem.id}
                     type="button"
                     onClick={() => setBotvisSettingsSection(tabItem.id)}
-                    className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs transition-colors ${
+                    aria-pressed={isActive}
+                    className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 border-b-2 px-2 py-2 text-xs @2xl:gap-2 @2xl:px-3 @2xl:py-3 @2xl:text-[13px] transition-colors ${
                       isActive
-                        ? "bg-accent font-medium text-foreground"
-                        : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+                        ? "border-primary font-semibold text-foreground [&>svg]:text-primary"
+                        : "border-transparent text-muted-foreground hover:border-border hover:text-foreground"
                     }`}
                   >
                     <Icon className="size-3.5" />
                     <span>{t(tabItem.label[0], tabItem.label[1])}</span>
                     {tabItem.count > 0 ? (
-                      <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
+                      <span className="rounded-full bg-sky-500/10 px-1.5 text-[11px] tabular-nums text-sky-700 dark:text-sky-300">
                         {tabItem.count}
                       </span>
                     ) : null}
@@ -1545,8 +1540,27 @@ function BotvisHubViewContent() {
                 );
               })}
             </div>
-
-            <div className="overflow-hidden rounded-xl border border-border bg-background">
+          </div>
+          {error ? (
+            <div
+              role="alert"
+              className="mx-auto max-h-24 w-full max-w-5xl shrink-0 overflow-auto rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs wrap-anywhere text-destructive-foreground"
+            >
+              {error}
+            </div>
+          ) : null}
+          <div
+            key={settingsSection}
+            data-defaults={settingsSection === "defaults" || undefined}
+            className="min-h-0 flex-1 overflow-y-auto px-3 py-4 scrollbar-gutter-both sm:px-6 data-defaults:overflow-visible data-defaults:p-0"
+          >
+            <div
+              className={
+                settingsSection === "defaults"
+                  ? "@container h-full"
+                  : "@container mx-auto w-full max-w-5xl"
+              }
+            >
               <SessionErrorBoundary resetKeys={[activeBot.id, settingsSection]}>
                 <Suspense fallback={null}>
                   {settingsSection === "tasks" ? (
@@ -1601,7 +1615,7 @@ function BotvisHubViewContent() {
                   ) : null}
 
                   {settingsSection === "defaults" ? (
-                    <div className="p-5">
+                    <div className="mx-auto h-full max-w-4xl">
                       {(() => {
                         const editorSyncKey = buildBotEditorSyncKey(
                           activeBot,

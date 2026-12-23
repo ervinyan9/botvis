@@ -1,3 +1,4 @@
+import { BotSettingsList } from "./BotSettingsList.tsx";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -28,7 +29,7 @@ import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { Switch } from "~/components/ui/switch";
-import { Textarea } from "~/components/ui/textarea";
+import { BotSettingsPreview, BotSettingsTextField } from "./BotSettingsText.tsx";
 
 import type { BotRosterItem } from "../api.ts";
 import { BotvisProjectIcon } from "./BotvisProjectIdentity.tsx";
@@ -283,7 +284,7 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
   };
 
   return (
-    <div className="space-y-4 p-4 text-xs">
+    <div className="space-y-4 text-xs wrap-anywhere">
       {error ? (
         <div className="rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-destructive-foreground">
           {error}
@@ -302,7 +303,7 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
       <MemoryProposalReview proposals={proposals} projects={projects} bots={bots} botId={botId} />
 
       {/* Filter Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-background p-3 shadow-xs">
         <div className="flex flex-wrap items-center gap-1.5">
           <Button
             size="xs"
@@ -359,7 +360,7 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
       {showAdd ? (
         <form
           onSubmit={(e) => void handleCreateMemory(e)}
-          className="grid gap-3 rounded-xl border border-border bg-background p-3.5 sm:grid-cols-3"
+          className="grid grid-cols-1 gap-3 rounded-xl border border-border bg-background p-3.5 [&>*]:min-w-0 @xl:grid-cols-3"
         >
           <label className="space-y-1">
             <span className="font-medium text-foreground">{t("Scope", "记忆层级")}</span>
@@ -419,10 +420,9 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
             </label>
           )}
 
-          <label className="space-y-1 sm:col-span-3">
-            <span className="font-medium text-foreground">{t("Memory Content", "记忆内容")}</span>
-            <Textarea
-              rows={2}
+          <div className="space-y-1 @xl:col-span-3">
+            <BotSettingsTextField
+              label={t("Memory Content", "记忆内容")}
               required
               value={newContent}
               onChange={(e) => setNewContent(e.target.value)}
@@ -431,9 +431,9 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
                 "声明式事实、偏好、约束或项目特例（请勿写入明文密钥）。",
               )}
             />
-          </label>
+          </div>
 
-          <div className="space-y-3 sm:col-span-3">
+          <div className="space-y-3 @xl:col-span-3">
             <MemoryOrganizationFields draft={newOrganization} entities={entities} />
             <MemoryRecallField
               value={newRecallMode}
@@ -442,7 +442,7 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
               userLocked={newLocked}
             />
           </div>
-          <div className="flex flex-wrap items-center justify-between gap-2 sm:col-span-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 @xl:col-span-3">
             <div className="flex items-center gap-2">
               <Switch size="sm" checked={newLocked} onCheckedChange={setNewLocked} />
               <span className="text-muted-foreground">
@@ -473,14 +473,19 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
         <div className="py-10 text-center text-muted-foreground">
           {t("Loading memories...", "正在加载记忆...")}
         </div>
-      ) : topicFilter.memories.length === 0 ? (
-        <div className="flex flex-col items-center gap-2 rounded-xl border border-border bg-background py-10 text-center text-muted-foreground">
-          <BrainIcon className="size-5" />
+      ) : showAdd && topicFilter.memories.length === 0 ? null : topicFilter.memories.length ===
+        0 ? (
+        <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-border bg-background px-5 py-12 text-center leading-relaxed text-muted-foreground">
+          <BrainIcon className="size-10 rounded-xl bg-violet-500/10 p-2.5 text-violet-700 dark:text-violet-300" />
           <p>{t("No memories recorded for this filter yet.", "当前筛选条件下还没有记忆条目。")}</p>
         </div>
       ) : (
-        <div className="space-y-2">
-          {topicFilter.memories.map((entry) => {
+        <BotSettingsList
+          items={topicFilter.memories}
+          key={JSON.stringify([scopeFilter, statusFilter, topicFilter.topic])}
+          className="divide-y divide-border rounded-xl border border-border bg-background shadow-xs"
+        >
+          {(entry) => {
             const isEditing = editingMemoryId === entry.id;
             const linkedProject = entry.projectId
               ? projects.find((p) => p.id === entry.projectId)
@@ -498,10 +503,7 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
                   ? t("Project Shared · Cross-Bot", "项目共享 · 跨 Bot")
                   : scopeLabel(entry.scope);
             return (
-              <div
-                key={entry.id}
-                className="space-y-2 rounded-lg border border-border bg-background p-3"
-              >
+              <div key={entry.id} className="space-y-2 p-4 leading-relaxed">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Badge
@@ -523,12 +525,14 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
                         {linkedProject ? (
                           <BotvisProjectIcon project={linkedProject} className="size-3 shrink-0" />
                         ) : null}
-                        {projectName}
+                        <span className="max-w-40 truncate">{projectName}</span>
                       </Badge>
                     ) : null}
                     {authorBotName && (entry.scope === "global" || entry.scope === "project") ? (
                       <Badge size="sm" variant="outline">
-                        {t(`Author: ${authorBotName}`, `来源 Bot: ${authorBotName}`)}
+                        <span className="max-w-48 truncate">
+                          {t(`Author: ${authorBotName}`, `来源 Bot: ${authorBotName}`)}
+                        </span>
                       </Badge>
                     ) : null}
                     {entry.userLocked ? (
@@ -561,8 +565,8 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
                       onChange={(e) => setEditSummary(e.target.value)}
                       placeholder={t("Summary", "摘要")}
                     />
-                    <Textarea
-                      rows={2}
+                    <BotSettingsTextField
+                      label={t("Memory Content", "记忆内容")}
                       value={editContent}
                       onChange={(e) => setEditContent(e.target.value)}
                     />
@@ -593,14 +597,17 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
                 ) : (
                   <>
                     {entry.summary ? (
-                      <div className="font-medium text-foreground">{entry.summary}</div>
+                      <div className="font-medium text-foreground">
+                        <BotSettingsPreview title={t("Summary", "摘要")} text={entry.summary} />
+                      </div>
                     ) : null}
-                    <p className="whitespace-pre-wrap text-foreground">
-                      {entry.content ?? entry.contentRef}
-                    </p>
+                    <BotSettingsPreview
+                      title={t("Memory Content", "记忆内容")}
+                      text={entry.content ?? entry.contentRef}
+                    />
                     <MemoryTopicLabels entry={entry} />
                     {linkedEntityIds.length > 0 ? (
-                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      <div className="flex max-h-24 flex-wrap items-center gap-1.5 overflow-auto pt-0.5">
                         {linkedEntityIds.map((eid) => {
                           const ent = entitiesById.get(eid);
                           return (
@@ -699,8 +706,8 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
                 )}
               </div>
             );
-          })}
-        </div>
+          }}
+        </BotSettingsList>
       )}
     </div>
   );

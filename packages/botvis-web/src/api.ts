@@ -42,6 +42,11 @@ import type {
   BotvisCapabilityConfigMap,
   BotvisCapabilityInvokeRequest,
   BotvisCapabilityInvokeResponse,
+  BotvisCliCredentialsResult,
+  BotvisFeedbackCreateInput,
+  BotvisFeedbackItem,
+  BotvisFeedbackListResult,
+  BotvisFeedbackReply,
   BotvisOAuthStartResponse,
   GetTokenConfigureInput,
   GetTokenConfigureResult,
@@ -3701,6 +3706,49 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
       );
     },
 
+    async listFeedback(options?: { readonly sync?: boolean }): Promise<BotvisFeedbackListResult> {
+      const qs = toQueryString({
+        sync: options?.sync === false ? "0" : undefined,
+      });
+      return request<BotvisFeedbackListResult>(`${BOTVIS_HTTP_ROUTES.feedbackList}${qs}`);
+    },
+
+    async submitFeedback(input: BotvisFeedbackCreateInput): Promise<BotvisFeedbackItem> {
+      const raw = await request<{ ok?: boolean; feedback?: BotvisFeedbackItem }>(
+        BOTVIS_HTTP_ROUTES.feedbackList,
+        {
+          method: "POST",
+          body: input,
+        },
+      );
+      return raw.feedback as BotvisFeedbackItem;
+    },
+
+    async replyToFeedback(
+      feedbackId: string,
+      message: string,
+    ): Promise<{ readonly feedback: BotvisFeedbackItem; readonly reply: BotvisFeedbackReply }> {
+      const raw = await request<{
+        ok?: boolean;
+        feedback: BotvisFeedbackItem;
+        reply: BotvisFeedbackReply;
+      }>(fillRoute(BOTVIS_HTTP_ROUTES.feedbackReply, { feedbackId }), {
+        method: "POST",
+        body: { message },
+      });
+      return { feedback: raw.feedback, reply: raw.reply };
+    },
+
+    async markFeedbackRead(feedbackId: string): Promise<BotvisFeedbackListResult> {
+      return request<BotvisFeedbackListResult>(
+        fillRoute(BOTVIS_HTTP_ROUTES.feedbackMarkRead, { feedbackId }),
+        {
+          method: "POST",
+          body: {},
+        },
+      );
+    },
+
     resolveAssetHubMediaUrl(r2Key: string): string {
       const encoded = r2Key
         .replace(/^\/+/, "")
@@ -3980,6 +4028,17 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         { method: "POST", body: {} },
       );
       return raw.account;
+    },
+
+    async provisionCliCredentials(input?: {
+      readonly forceRotate?: boolean | undefined;
+      readonly deviceName?: string | undefined;
+    }): Promise<BotvisCliCredentialsResult> {
+      const raw = await request<{ credentials: BotvisCliCredentialsResult }>(
+        BOTVIS_HTTP_ROUTES.accountCliCredentials,
+        { method: "POST", body: input ?? {} },
+      );
+      return raw.credentials;
     },
 
     async logoutAccount(): Promise<BotvisAccountState> {

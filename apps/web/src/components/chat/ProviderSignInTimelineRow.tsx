@@ -12,7 +12,7 @@ import {
 } from "@t3tools/shared/providerSignIn";
 import { resolveProviderInstanceDisplayName } from "@t3tools/client-runtime/state/provider-instance-display";
 import { T, useGT } from "gt-react";
-import { use, useEffect, useRef } from "react";
+import { use, useEffect, useState } from "react";
 
 import { useEnvironment } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
@@ -25,8 +25,10 @@ import { turnedOnInstance } from "../../onboarding/welcomePage.logic";
 import { SwitchChatToSignedInAgent } from "../../onboardingSurface/SwitchChatToSignedInAgent";
 import { SetupTerminal } from "../onboarding/SetupTerminal";
 import { ProviderAuthenticationSection } from "../settings/ProviderAuthenticationSection";
+import { resolveCliTerminalActivityPhase } from "../settings/providerCliRuntime.logic";
 import { readAntigravityAuthMethod, ProviderSetupSection } from "../settings/ProviderSetupSection";
 import { Button } from "../ui/button";
+import { Spinner } from "../ui/spinner";
 import { TimelineRowCtx, type TimelineRow } from "./timelineRowContext";
 
 type ProviderSignInRow = Extract<TimelineRow, { kind: "provider-sign-in" }>;
@@ -86,20 +88,38 @@ function SignInTerminal({
   });
   const instanceId = providerSignInInstanceId(terminalId);
   const running = session?.state.hasRunningSubprocess ?? false;
-  const startedRef = useRef(false);
+  const [prevRunning, setPrevRunning] = useState(running);
+  const [awaitingVerification, setAwaitingVerification] = useState(false);
+  if (running !== prevRunning) {
+    setPrevRunning(running);
+    if (!running && prevRunning && instanceId !== null) {
+      setAwaitingVerification(true);
+    } else if (running) {
+      setAwaitingVerification(false);
+    }
+  }
+  const activityPhase = resolveCliTerminalActivityPhase({
+    commandRunning: running,
+    isVerifying: false,
+    awaitingVerification,
+  });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the shell stays open after sign-in, so its command exiting is the only signal to check the provider again
   useEffect(() => {
-    if (running) {
-      startedRef.current = true;
-    } else if (startedRef.current && instanceId !== null) {
-      startedRef.current = false;
-      void refreshProviders({
-        environmentId,
-        input: { instanceId: ProviderInstanceId.make(instanceId) },
-      });
-    }
-  }, [environmentId, instanceId, refreshProviders, running]);
+    if (!awaitingVerification || instanceId === null) return;
+    let cancelled = false;
+    void refreshProviders({
+      environmentId,
+      input: { instanceId: ProviderInstanceId.make(instanceId), fresh: true },
+    }).finally(() => {
+      if (!cancelled) {
+        setAwaitingVerification(false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [awaitingVerification, environmentId, instanceId, refreshProviders]);
 
   if (session === undefined || serverConfig === null) return null;
   return (
@@ -121,9 +141,25 @@ function SignInTerminal({
         textSize="chat"
         onSessionExited={() => undefined}
         status={
-          canOperateTerminal
-            ? gt("Review the command, then press Enter to run it.")
-            : gt("This connection cannot control terminals.")
+          !canOperateTerminal ? (
+            gt("This connection cannot control terminals.")
+          ) : activityPhase === "verifying" ? (
+            <span role="status" className="inline-flex items-center gap-1.5 text-primary">
+              <Spinner size="sm" aria-hidden role={undefined} />
+              <span>{gt("Signing in and syncing account status, please wait a moment…")}</span>
+            </span>
+          ) : activityPhase === "running" ? (
+            <span role="status" className="inline-flex items-center gap-1.5 text-primary">
+              <Spinner size="sm" aria-hidden role={undefined} />
+              <span>
+                {gt(
+                  "Signing in, please wait a moment… Status will update automatically once finished.",
+                )}
+              </span>
+            </span>
+          ) : (
+            gt("Review the command, then press Enter to run it.")
+          )
         }
         actions={
           <Button

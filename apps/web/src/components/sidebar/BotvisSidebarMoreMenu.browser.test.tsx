@@ -46,6 +46,7 @@ it("renders signed-in account summary and dispatches secondary menu navigation",
   const onNavigateAgentSettings = vi.fn();
   const onNavigateAssets = vi.fn();
   const onNavigateBotStore = vi.fn();
+  const onNavigateFeedback = vi.fn();
   const noop = vi.fn();
 
   await using screen = await render(
@@ -62,6 +63,7 @@ it("renders signed-in account summary and dispatches secondary menu navigation",
       onNavigateSchedules={noop}
       onNavigateVault={noop}
       onNavigateUsage={noop}
+      onNavigateFeedback={onNavigateFeedback}
       onNavigatePullRequests={noop}
       onNavigateIssues={noop}
     />,
@@ -85,6 +87,9 @@ it("renders signed-in account summary and dispatches secondary menu navigation",
 
   await userEvent.click(screen.getByText("Settings"));
   expect(onNavigateSettings).toHaveBeenCalledTimes(1);
+
+  await userEvent.click(screen.getByText("Feedback & Support"));
+  expect(onNavigateFeedback).toHaveBeenCalledTimes(1);
 
   await userEvent.click(screen.getByText("YangKui"));
   expect(onNavigateAccount).toHaveBeenCalledTimes(2);

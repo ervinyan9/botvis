@@ -90,6 +90,26 @@ export function formatRelativeTime(iso: string | null | undefined): string {
   return `${days}d ago`;
 }
 
+export function formatLocalizedRelativeTime(
+  iso: string | null | undefined,
+  locale: "en" | "zh",
+): string {
+  if (!iso) return "";
+  if (locale !== "zh") {
+    return formatRelativeTime(iso);
+  }
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return "";
+  const diffSec = Math.floor((Date.now() - ms) / 1000);
+  if (diffSec < 60) return "刚刚";
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins} 分钟前`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs} 小时前`;
+  const days = Math.floor(hrs / 24);
+  return `${days} 天前`;
+}
+
 export function formatShortTimestamp(iso: string | null | undefined): string {
   if (!iso) return "-";
   const date = new Date(iso);

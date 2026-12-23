@@ -1,5 +1,12 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
-import type { ApprovalRequest, Conversation, DomainEvent, InboxTask } from "@botvis/contracts";
+import type {
+  ApprovalRequest,
+  BotvisFeedbackItem,
+  BotvisFeedbackListResult,
+  Conversation,
+  DomainEvent,
+  InboxTask,
+} from "@botvis/contracts";
 import type { EnvironmentId } from "@t3tools/contracts";
 
 import { useOptionalSettingsScope } from "~/components/settings/SettingsScopeContext";
@@ -168,6 +175,7 @@ export interface BotvisBadgeCounts {
   readonly needsActionTasks: number;
   readonly pendingApprovals: number;
   readonly pendingInboxDecisions: number;
+  readonly unreadFeedbackReplies: number;
   readonly pendingCandidates: number;
   readonly runningTasks: number;
 }
@@ -182,6 +190,8 @@ interface BotvisUiStoreState {
   readonly conversations: ReadonlyArray<Conversation>;
   readonly inboxTasks: ReadonlyArray<InboxTask>;
   readonly pendingApprovalsList: ReadonlyArray<ApprovalRequest>;
+  readonly feedbackItems: ReadonlyArray<BotvisFeedbackItem>;
+  readonly activeFeedbackId: string | null;
   readonly localBotReadState: Readonly<Record<string, BotLocalReadOverride>>;
   readonly selectedBotId: string | null;
   readonly selectedConversationByBot: Readonly<Record<string, string | null>>;
@@ -216,6 +226,8 @@ let storeState: BotvisUiStoreState = {
   conversations: [],
   inboxTasks: [],
   pendingApprovalsList: [],
+  feedbackItems: [],
+  activeFeedbackId: null,
   localBotReadState: {},
   selectedBotId: null,
   selectedConversationByBot: loadSelectedConversationsFromSession(),
@@ -232,6 +244,7 @@ let storeState: BotvisUiStoreState = {
     needsActionTasks: 0,
     pendingApprovals: 0,
     pendingInboxDecisions: 0,
+    unreadFeedbackReplies: 0,
     pendingCandidates: 0,
     runningTasks: 0,
   },
@@ -418,6 +431,8 @@ export function resetBotvisForEnvironmentSwitch(nextEnvironmentId: EnvironmentId
       conversations: [],
       inboxTasks: [],
       pendingApprovalsList: [],
+      feedbackItems: [],
+      activeFeedbackId: null,
       localBotReadState: {},
       selectedBotId: null,
       draftConversationByBot: {},
@@ -427,6 +442,7 @@ export function resetBotvisForEnvironmentSwitch(nextEnvironmentId: EnvironmentId
         needsActionTasks: 0,
         pendingApprovals: 0,
         pendingInboxDecisions: 0,
+        unreadFeedbackReplies: 0,
         pendingCandidates: 0,
         runningTasks: 0,
       },
@@ -797,23 +813,48 @@ export function setBotvisWorkspaceMode(workspaceMode: BotvisWorkspaceMode) {
 export function syncBotvisInboxSnapshot(input: {
   readonly inboxTasks?: ReadonlyArray<InboxTask> | undefined;
   readonly pendingApprovals?: ReadonlyArray<ApprovalRequest> | undefined;
+  readonly feedbackItems?: ReadonlyArray<BotvisFeedbackItem> | undefined;
+  readonly unreadFeedbackReplies?: number | undefined;
 }) {
   setStoreState((prev) => {
     const nextTasks = input.inboxTasks ? [...input.inboxTasks] : prev.inboxTasks;
     const nextApprovals = input.pendingApprovals
       ? input.pendingApprovals.filter((item) => item.status === "pending")
       : prev.pendingApprovalsList;
-    const pendingInboxDecisions = countPendingInboxDecisions(nextTasks, nextApprovals);
+    const nextFeedback = input.feedbackItems ? [...input.feedbackItems] : prev.feedbackItems;
+    const unreadFeedbackReplies =
+      input.unreadFeedbackReplies !== undefined
+        ? Math.max(0, input.unreadFeedbackReplies)
+        : input.feedbackItems
+          ? nextFeedback.reduce((sum, item) => sum + item.unreadReplyCount, 0)
+          : prev.badges.unreadFeedbackReplies;
+    const pendingInboxDecisions =
+      countPendingInboxDecisions(nextTasks, nextApprovals) + unreadFeedbackReplies;
     return {
       ...prev,
       inboxTasks: nextTasks,
       pendingApprovalsList: nextApprovals,
+      feedbackItems: nextFeedback,
       badges: {
         ...prev.badges,
+        unreadFeedbackReplies,
         pendingInboxDecisions,
       },
     };
   });
+}
+
+export function syncBotvisFeedbackSnapshot(result: BotvisFeedbackListResult) {
+  syncBotvisInboxSnapshot({
+    feedbackItems: result.items,
+    unreadFeedbackReplies: result.unreadReplyCount,
+  });
+}
+
+export function setBotvisActiveFeedbackId(feedbackId: string | null) {
+  setStoreState((prev) =>
+    prev.activeFeedbackId === feedbackId ? prev : { ...prev, activeFeedbackId: feedbackId },
+  );
 }
 
 export function openBotvisAttentionDrawer() {
@@ -1084,10 +1125,12 @@ function startBadgeSync(api: BotvisApiClient, environmentId: EnvironmentId | nul
   const refreshBadges = async () => {
     const current = ++generation;
     try {
-      const [{ inbox, rootGroups, bots, conversations }, approvals] = await Promise.all([
-        loadBotvisWorkspaceLists(api, environmentId),
-        api.listApprovals("pending").catch(() => null),
-      ]);
+      const [{ inbox, rootGroups, bots, conversations }, approvals, feedbackResult] =
+        await Promise.all([
+          loadBotvisWorkspaceLists(api, environmentId),
+          api.listApprovals("pending").catch(() => null),
+          api.listFeedback({ sync: true }).catch(() => null),
+        ]);
       if (current !== generation) return;
       let pendingCandidates = 0;
       if (rootGroups && rootGroups.length > 0) {
@@ -1114,14 +1157,22 @@ function startBadgeSync(api: BotvisApiClient, environmentId: EnvironmentId | nul
       if (conversations !== null) {
         syncBotvisConversations(conversations.conversations);
       }
-      if (inbox !== null || approvals !== null) {
+      if (inbox !== null || approvals !== null || feedbackResult !== null) {
         syncBotvisInboxSnapshot({
           ...(inbox !== null ? { inboxTasks: inbox } : {}),
           ...(approvals !== null ? { pendingApprovals: approvals } : {}),
+          ...(feedbackResult !== null
+            ? {
+                feedbackItems: feedbackResult.items,
+                unreadFeedbackReplies: feedbackResult.unreadReplyCount,
+              }
+            : {}),
         });
       }
       const nextTasksForBadges = inbox ?? getStoreSnapshot().inboxTasks;
       const nextApprovalsForBadges = approvals ?? getStoreSnapshot().pendingApprovalsList;
+      const nextUnreadFeedbackReplies =
+        feedbackResult?.unreadReplyCount ?? getStoreSnapshot().badges.unreadFeedbackReplies;
       updateBotvisBadges({
         ...(inbox
           ? {
@@ -1134,10 +1185,10 @@ function startBadgeSync(api: BotvisApiClient, environmentId: EnvironmentId | nul
               pendingApprovals: approvals.filter((item) => item.status === "pending").length,
             }
           : {}),
-        pendingInboxDecisions: countPendingInboxDecisions(
-          nextTasksForBadges,
-          nextApprovalsForBadges,
-        ),
+        unreadFeedbackReplies: nextUnreadFeedbackReplies,
+        pendingInboxDecisions:
+          countPendingInboxDecisions(nextTasksForBadges, nextApprovalsForBadges) +
+          nextUnreadFeedbackReplies,
         ...(rootGroups ? { pendingCandidates } : {}),
         ...(hasRunningSource ? { runningTasks: Math.max(inboxRunning, botRunning) } : {}),
       });

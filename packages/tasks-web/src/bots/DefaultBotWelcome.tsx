@@ -32,9 +32,14 @@ import {
 import { DEFAULT_BOT_ID, DEFAULT_BOT_NAME, type Bot } from "@t3tools/tasks-contracts/v1";
 
 import { ProviderInstanceIcon } from "../../../../apps/web/src/components/chat/ProviderInstanceIcon.tsx";
+import { BotvisAccountQuickStartCard } from "../../../../apps/web/src/components/onboarding/BotvisAccountQuickStartCard.tsx";
 import { SetupTerminal } from "../../../../apps/web/src/components/onboarding/SetupTerminal.tsx";
 import { ManagedCliQuickInstallButton } from "../../../../apps/web/src/components/settings/ProviderCliRuntimeControl.tsx";
-import { supportsManagedCliInstall } from "../../../../apps/web/src/components/settings/providerCliRuntime.logic.ts";
+import {
+  formatAutoRunTerminalCommand,
+  resolveCliTerminalActivityPhase,
+  supportsManagedCliInstall,
+} from "../../../../apps/web/src/components/settings/providerCliRuntime.logic.ts";
 import { Badge } from "../../../../apps/web/src/components/ui/badge.tsx";
 import { Button } from "../../../../apps/web/src/components/ui/button.tsx";
 import { Spinner } from "../../../../apps/web/src/components/ui/spinner.tsx";
@@ -446,6 +451,23 @@ function ColdStartOnboardingView({
           </div>
         ) : null}
 
+        <BotvisAccountQuickStartCard
+          environmentId={environmentId}
+          providers={providers}
+          serverConfig={serverConfig}
+          onInstallClaudeCli={(provider, command) => {
+            if (serverConfig === null) return;
+            setTerminalSession({
+              environmentId,
+              provider,
+              cwd: serverConfig.cwd,
+              command,
+              keybindings: serverConfig.keybindings,
+              kind: "install",
+            });
+          }}
+        />
+
         {isScanningAccounts || importableAccounts.length > 0 ? (
           <div className="mt-5 rounded-xl border border-border/70 bg-muted/30 p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -560,7 +582,8 @@ function ColdStartOnboardingView({
               {quickSetupCards.map((card) => {
                 const name = resolveProviderInstanceDisplayName(card.provider);
                 const isActiveTerminal =
-                  terminalSession?.provider.instanceId === card.provider.instanceId;
+                  terminalSession?.provider.instanceId === card.provider.instanceId &&
+                  terminalSession?.kind === card.actionKind;
                 return (
                   <div
                     key={card.provider.instanceId}
@@ -652,15 +675,27 @@ function ColdStartOnboardingView({
           <InlineAgentSetupTerminal
             key={`${terminalSession.environmentId}:${terminalSession.provider.instanceId}:${terminalSession.command}`}
             session={terminalSession}
-            onCommandFinished={() =>
-              void refreshProviders({
+            onCommandFinished={async () => {
+              const targetInstanceId = terminalSession.provider.instanceId;
+              const result = await refreshProviders({
                 environmentId,
-                input: { instanceId: terminalSession.provider.instanceId },
-              })
-            }
+                input: { instanceId: targetInstanceId, fresh: true },
+              });
+              if (
+                terminalSession.kind === "signIn" &&
+                result._tag === "Success" &&
+                result.value.providers.some(
+                  (candidate) =>
+                    candidate.instanceId === targetInstanceId &&
+                    candidate.auth.status === "authenticated",
+                )
+              ) {
+                setTerminalSession(null);
+              }
+            }}
             onClose={() => {
               setTerminalSession(null);
-              void refreshProviders({ environmentId, input: {} });
+              void refreshProviders({ environmentId, input: { fresh: true } });
             }}
           />
         ) : null}
@@ -696,7 +731,7 @@ function InlineAgentSetupTerminal({
   onClose,
 }: {
   readonly session: InlineTerminalSession;
-  readonly onCommandFinished: () => void;
+  readonly onCommandFinished: () => void | Promise<unknown>;
   readonly onClose: () => void;
 }) {
   const { command, cwd, environmentId, keybindings, kind, provider } = session;
@@ -718,20 +753,39 @@ function InlineAgentSetupTerminal({
     environmentId,
     threadId: AGENT_SETUP_THREAD_ID,
   }).includes(terminalId);
-  const commandStartedRef = useRef(false);
+  const [prevCommandRunning, setPrevCommandRunning] = useState(commandRunning);
+  const [awaitingVerification, setAwaitingVerification] = useState(false);
+  const [manualVerifying, setManualVerifying] = useState(false);
+  if (commandRunning !== prevCommandRunning) {
+    setPrevCommandRunning(commandRunning);
+    if (!commandRunning && prevCommandRunning) {
+      setAwaitingVerification(true);
+    } else if (commandRunning) {
+      setAwaitingVerification(false);
+    }
+  }
+  const activityPhase = resolveCliTerminalActivityPhase({
+    commandRunning,
+    isVerifying: manualVerifying,
+    awaitingVerification,
+  });
   const handleCommandFinished = useEffectEvent(onCommandFinished);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes provider status once the interactive setup command finishes in the PTY
   useEffect(() => {
-    if (commandRunning) {
-      commandStartedRef.current = true;
-    } else if (commandStartedRef.current) {
-      commandStartedRef.current = false;
-      handleCommandFinished();
-    }
-  }, [commandRunning]);
+    if (!awaitingVerification) return;
+    let cancelled = false;
+    void Promise.resolve(handleCommandFinished()).finally(() => {
+      if (!cancelled) {
+        setAwaitingVerification(false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [awaitingVerification]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the setup PTY, pre-types the install/sign-in command, and closes it on unmount
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the setup PTY, runs the install/sign-in command immediately, and closes it on unmount
   useEffect(() => {
     const generation = setupGenerationRef.current + 1;
     setupGenerationRef.current = generation;
@@ -765,7 +819,11 @@ function InlineAgentSetupTerminal({
       }
       const wrote = await writeTerminal({
         environmentId,
-        input: { threadId: AGENT_SETUP_THREAD_ID, terminalId, data: command },
+        input: {
+          threadId: AGENT_SETUP_THREAD_ID,
+          terminalId,
+          data: formatAutoRunTerminalCommand(command),
+        },
       });
       if (activeSetupGenerationRef.current !== generation) return;
       setSetupState(wrote._tag === "Success" ? "ready" : "writeFailed");
@@ -796,18 +854,48 @@ function InlineAgentSetupTerminal({
     writeTerminal,
   ]);
 
-  const statusText =
-    setupState === "preparing"
-      ? gt("Opening terminal for {agent}…", { agent: providerName })
-      : setupState === "openFailed"
-        ? gt("Could not open terminal for {agent}.", { agent: providerName })
-        : setupState === "writeFailed"
-          ? gt("Run `{command}` below, then click Check again.", { command })
-          : kind === "install"
-            ? gt("Press Enter to install {agent}, then follow any sign-in prompt.", {
+  const runManualRefresh = () => {
+    if (activityPhase === "verifying") return;
+    setManualVerifying(true);
+    void Promise.resolve(onCommandFinished()).finally(() => {
+      setManualVerifying(false);
+    });
+  };
+
+  const statusContent =
+    setupState === "preparing" ? (
+      gt("Opening terminal for {agent}…", { agent: providerName })
+    ) : setupState === "openFailed" ? (
+      gt("Could not open terminal for {agent}.", { agent: providerName })
+    ) : activityPhase === "verifying" ? (
+      <span role="status" className="inline-flex items-center gap-1.5 text-primary">
+        <Spinner size="sm" aria-hidden role={undefined} />
+        <span>
+          {kind === "install"
+            ? gt("Checking {agent} CLI status, please wait…", { agent: providerName })
+            : gt("Signing in to {agent} and syncing status, please wait a moment…", {
                 agent: providerName,
-              })
-            : gt("Press Enter to sign in to {agent}.", { agent: providerName });
+              })}
+        </span>
+      </span>
+    ) : activityPhase === "running" ? (
+      <span role="status" className="inline-flex items-center gap-1.5 text-primary">
+        <Spinner size="sm" aria-hidden role={undefined} />
+        <span>
+          {kind === "install"
+            ? gt("Installing {agent} CLI, please wait…", { agent: providerName })
+            : gt("Signing in to {agent}, please wait a moment…", { agent: providerName })}
+        </span>
+      </span>
+    ) : setupState === "writeFailed" ? (
+      gt("Run `{command}` below, then click Check again.", { command })
+    ) : kind === "install" ? (
+      gt("Started installing {agent}. Follow any prompts below.", {
+        agent: providerName,
+      })
+    ) : (
+      gt("Started signing in to {agent}. Follow any prompts below.", { agent: providerName })
+    );
 
   return (
     <SetupTerminal
@@ -823,7 +911,7 @@ function InlineAgentSetupTerminal({
             : gt("Sign in to {agent}", { agent: providerName }),
         keybindings,
       }}
-      status={statusText}
+      status={statusContent}
       actions={
         <>
           {setupState === "openFailed" ? (
@@ -835,8 +923,20 @@ function InlineAgentSetupTerminal({
               <T>Retry</T>
             </Button>
           ) : (
-            <Button size="xs" variant="ghost-muted" onClick={onCommandFinished}>
-              <T>Check status</T>
+            <Button
+              size="xs"
+              variant="ghost-muted"
+              disabled={activityPhase === "verifying"}
+              onClick={runManualRefresh}
+            >
+              {activityPhase === "verifying" ? (
+                <>
+                  <Spinner size="sm" aria-hidden role={undefined} />
+                  <T>Checking…</T>
+                </>
+              ) : (
+                <T>Check status</T>
+              )}
             </Button>
           )}
           <Button
@@ -850,8 +950,8 @@ function InlineAgentSetupTerminal({
         </>
       }
       showTerminal={terminalReady}
-      onSessionExited={onCommandFinished}
-      autoFocus={false}
+      onSessionExited={runManualRefresh}
+      autoFocus
     />
   );
 }

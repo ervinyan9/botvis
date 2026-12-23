@@ -384,7 +384,11 @@ export const SidebarNotifications = memo(function SidebarNotifications(
                       ) : null
                     }
                     onClose={() => setOpen(false)}
-                    onSendFeedback={feedbackSource.available ? () => setView("feedback") : null}
+                    onSendFeedback={
+                      !moreMenuHeader && feedbackSource.available
+                        ? () => setView("feedback")
+                        : null
+                    }
                   />
                 </>
               )}

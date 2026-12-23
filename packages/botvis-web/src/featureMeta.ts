@@ -17,6 +17,7 @@ export const BOTVIS_WEB_FEATURE_META = {
     { id: "botvis.asset-hub", path: "/asset-hub" as const },
     { id: "botvis.assets", path: "/assets" as const },
     { id: "botvis.bot-store", path: "/bot-store" as const },
+    { id: "botvis.feedback", path: "/feedback" as const },
   ],
   navigation: [] as const,
   settings: [

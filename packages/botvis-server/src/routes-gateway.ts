@@ -78,6 +78,23 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
     },
   ),
 
+  defineBotvisRoute(
+    "gateway.account.cli-credentials",
+    "POST",
+    BOTVIS_HTTP_ROUTES.accountCliCredentials,
+    async (ctx) => {
+      const body = ctx.readBody<{
+        forceRotate?: boolean;
+        deviceName?: string;
+      }>();
+      const credentials = await ctx.cp.gateway.provisionCliCredentials({
+        forceRotate: typeof body.forceRotate === "boolean" ? body.forceRotate : undefined,
+        deviceName: typeof body.deviceName === "string" ? body.deviceName : undefined,
+      });
+      return jsonResponse({ credentials }, 200);
+    },
+  ),
+
   defineBotvisRoute("gateway.account.logout", "POST", BOTVIS_HTTP_ROUTES.accountLogout, (ctx) => {
     const account = ctx.cp.gateway.logout();
     return jsonResponse({ account }, 200);

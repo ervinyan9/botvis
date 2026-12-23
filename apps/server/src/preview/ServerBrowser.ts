@@ -348,6 +348,7 @@ interface ServerTab {
   copyKeyedUntil: number;
   readonly createdAt: number;
   usedAt: number;
+  frozen: boolean;
   readonly viewers: Set<ViewerState>;
   viewerAttached: PromiseWithResolvers<void> | null;
   readonly consoleEntries: Array<PreviewAutomationConsoleEntry>;
@@ -432,6 +433,10 @@ const READ_OPERATIONS: ReadonlySet<PreviewAutomationRequest["operation"]> = new 
 const AGENT_TAB_LIMIT = 8;
 const SERVER_TAB_LIMIT = 32;
 const AGENT_TAB_IDLE_MS = 30 * 60 * 1000;
+const HEADLESS_AGENT_TAB_IDLE_MS = 15 * 60 * 1000;
+const HEADLESS_HUMAN_TAB_IDLE_MS = 15 * 60 * 1000;
+const HEADLESS_BACKGROUND_FREEZE_MS = 2 * 60 * 1000;
+const HEADLESS_VIEWER_IDLE_FREEZE_MS = 30 * 60 * 1000;
 const IDLE_SWEEP_INTERVAL = "1 minute";
 
 const DOWNLOAD_LIMIT = 20;
@@ -1090,6 +1095,24 @@ const make = Effect.gen(function* () {
     snapshot: PreviewSessionSnapshot,
     crashedUrl?: string,
   ): Promise<ServerTab> => {
+    // Enforce global tab capacity for human-opened headless tabs by discarding the longest-idle hidden one.
+    if (snapshot.automationOwner === undefined && serverAtTabLimit()) {
+      closeIdleAgentTabs();
+      if (serverAtTabLimit()) {
+        const victim = [...tabs.values()]
+          .filter(
+            (candidate) =>
+              candidate.desktop === null &&
+              candidate.control.agentId === null &&
+              !reclaimingTabs.has(candidate) &&
+              !isVisible(candidate) &&
+              candidate.recording === null &&
+              candidate.recordingStart === null,
+          )
+          .sort((left, right) => left.usedAt - right.usedAt)[0];
+        if (victim) dropTab(victim, false, true);
+      }
+    }
     const opened: Array<() => Promise<void>> = [];
     try {
       return await setUpTab(snapshot, opened, crashedUrl);
@@ -1161,6 +1184,7 @@ const make = Effect.gen(function* () {
       copyKeyedUntil: 0,
       createdAt: Date.now(),
       usedAt: Date.now(),
+      frozen: false,
       viewers: new Set(),
       viewerAttached: null,
       consoleEntries: [],
@@ -1378,19 +1402,25 @@ const make = Effect.gen(function* () {
     // A desktop page navigates on its own and can finish loading before these listeners attach.
     if (desktop) void page.waitForLoadState("load").then(() => reportLoaded(tab), constVoid);
     // Existing desktop and popup PDFs can start loading before interception attaches.
+    // A discarded headless tab keeps its last Success URL in PreviewManager and reloads on revisit.
+    const initialTargetUrl =
+      snapshot.navStatus._tag === "Loading" || snapshot.navStatus._tag === "Success"
+        ? snapshot.navStatus.url
+        : undefined;
     if (
-      snapshot.navStatus._tag === "Loading" &&
-      ((!adopted && !desktop) || isPdfAssetUrl(snapshot.navStatus.url))
+      initialTargetUrl !== undefined &&
+      ((!adopted && !desktop) ||
+        (snapshot.navStatus._tag === "Loading" && isPdfAssetUrl(initialTargetUrl)))
     ) {
       tab.loading = true;
-      const initialUrl = URL.parse(snapshot.navStatus.url);
+      const initialUrl = URL.parse(initialTargetUrl);
       if (initialUrl) initialUrl.hash = "";
       tab.pendingInitialRequestUrl = initialUrl?.href ?? null;
       const options = { waitUntil: "commit", timeout: NAVIGATION_TIMEOUT_MS } as const;
       tab.initialNavigation = (
-        (desktop || adopted) && page.url() === snapshot.navStatus.url
+        (desktop || adopted) && page.url() === initialTargetUrl
           ? page.reload(options)
-          : page.goto(snapshot.navStatus.url, options)
+          : page.goto(initialTargetUrl, options)
       ).then(constVoid, (cause: unknown) => {
         throw ServerBrowserPage.toOperationError(cause, NAVIGATION_TIMEOUT_MS);
       });
@@ -1886,10 +1916,77 @@ const make = Effect.gen(function* () {
     );
   }, Effect.uninterruptible);
 
+  const touchTab = (tab: ServerTab) => {
+    tab.usedAt = Date.now();
+  };
+
   // Desktop browsing bypasses streamed viewers and server input tracking,
   // so these idle signals only apply to headless tabs.
+  const setTabFrozen = async (tab: ServerTab, frozen: boolean) => {
+    if (tab.desktop !== null || tab.closing || tab.frozen === frozen) return;
+    if (
+      frozen &&
+      (tab.recording !== null || tab.recordingStart !== null || tab.agentOperating || tab.loading)
+    ) {
+      return;
+    }
+    tab.frozen = frozen;
+    await tab.cdp
+      .send("Page.setWebLifecycleState", { state: frozen ? "frozen" : "active" })
+      .catch(() => {
+        if (frozen) tab.frozen = false;
+      });
+  };
+
   const closeIdleAgentTabs = () => {
-    for (const tab of idleAgentTabs()) if (tab.desktop === null) dropTab(tab, true);
+    const cutoff = Date.now() - HEADLESS_AGENT_TAB_IDLE_MS;
+    for (const tab of tabs.values()) {
+      if (
+        tab.desktop === null &&
+        tab.control.agentId !== null &&
+        !reclaimingTabs.has(tab) &&
+        !isVisible(tab) &&
+        tab.recording === null &&
+        tab.recordingStart === null &&
+        !tab.agentOperating &&
+        tab.usedAt < cutoff
+      ) {
+        dropTab(tab, true);
+      }
+    }
+  };
+
+  const sweepIdleHeadlessTabs = () => {
+    const now = Date.now();
+    for (const tab of tabs.values()) {
+      if (
+        tab.desktop !== null ||
+        tab.closing ||
+        reclaimingTabs.has(tab) ||
+        tab.recording !== null ||
+        tab.recordingStart !== null ||
+        tab.agentOperating
+      ) {
+        continue;
+      }
+      const idleMs = now - tab.usedAt;
+      if (!isVisible(tab)) {
+        if (tab.control.agentId !== null && idleMs >= HEADLESS_AGENT_TAB_IDLE_MS) {
+          dropTab(tab, true);
+          continue;
+        }
+        if (tab.control.agentId === null && idleMs >= HEADLESS_HUMAN_TAB_IDLE_MS) {
+          // Preserve the PreviewManager session so revisiting the tab reloads its URL on demand.
+          dropTab(tab, false, true);
+          continue;
+        }
+        if (idleMs >= HEADLESS_BACKGROUND_FREEZE_MS) {
+          void setTabFrozen(tab, true);
+        }
+      } else if (idleMs >= HEADLESS_VIEWER_IDLE_FREEZE_MS) {
+        void setTabFrozen(tab, true);
+      }
+    }
   };
 
   const latestThreadTab = (threadId: string, agentSessionId?: string) => {
@@ -2542,13 +2639,14 @@ const make = Effect.gen(function* () {
   ): Promise<unknown> => {
     const input = request.input;
     switch (request.operation) {
-      case "status":
-        return statusWithTitle(
+      case "status": {
+        const target =
           request.tabId === undefined
             ? latestThreadTab(request.threadId, request.agentSessionId)
-            : tabs.get(tabKey(request.threadId, request.tabId)),
-          request.agentSessionId,
-        );
+            : tabs.get(tabKey(request.threadId, request.tabId));
+        if (target) await setTabFrozen(target, false);
+        return statusWithTitle(target, request.agentSessionId);
+      }
       case "open": {
         if (!request.agentSessionId)
           throw new BrowserControlInterrupted({
@@ -2633,6 +2731,7 @@ const make = Effect.gen(function* () {
                 reason: "dialogPending",
               });
             if (existing) {
+              await setTabFrozen(tab, false);
               if (url) await navigate(tab, url, "load", navigationTimeout);
             } else {
               // A failed open returns no tabId; a leftover hidden tab would block later reuse.
@@ -2721,6 +2820,7 @@ const make = Effect.gen(function* () {
       }
     }
     const tab = await requireTab(request);
+    await setTabFrozen(tab, false);
     // Closing must unblock an action waiting on a dialog, without queueing behind it.
     if (request.operation === "close") {
       if (tab.control.agentId === null)
@@ -2989,6 +3089,7 @@ const make = Effect.gen(function* () {
         if (tab.desktop) tab.setting = event.snapshot.viewport ?? FILL_PREVIEW_VIEWPORT;
         await tab.control
           .system(async () => {
+            await setTabFrozen(tab, false);
             if (
               !viewportSettingsEqual(event.snapshot.viewport ?? FILL_PREVIEW_VIEWPORT, tab.setting)
             ) {
@@ -3038,6 +3139,10 @@ const make = Effect.gen(function* () {
   ) => {
     const message = asRecord(raw);
     if (!message) return;
+    if (message.type !== "resize") {
+      tab.usedAt = Date.now();
+      if (tab.frozen) await setTabFrozen(tab, false);
+    }
     const modifiers = modifiersOf(message);
     switch (message.type) {
       case "mouse": {
@@ -3282,6 +3387,7 @@ const make = Effect.gen(function* () {
     };
     yield* Effect.acquireRelease(
       Effect.sync(() => {
+        touchTab(tab);
         tab.viewers.add(viewer);
         tab.viewerAttached?.resolve();
         tab.viewerAttached = null;
@@ -3291,10 +3397,12 @@ const make = Effect.gen(function* () {
         Effect.promise(async () => {
           await tab.control.disconnect(viewer.id, () => releaseViewerInput(viewer, session));
           tab.viewers.delete(viewer);
+          touchTab(tab);
           broadcastControl(tab);
           reportLiveTabs();
         }),
     );
+    yield* Effect.promise(() => setTabFrozen(tab, false));
     if (input.canOperate && tab.control.agentId === null && tab.control.controller === null) {
       yield* Effect.promise(() => tab.control.take(viewer.id));
     }
@@ -3381,9 +3489,11 @@ const make = Effect.gen(function* () {
           if (!message) return;
           try {
             if (message.type === "takeControl") {
+              touchTab(tab);
               const taking = tab.control.take(viewer.id);
               broadcastControl(tab);
               await taking;
+              if (tab.frozen) await setTabFrozen(tab, false);
               pushFileChooser(tab);
             } else if (message.type === "releaseControl") {
               const releasing = tab.control.release(viewer.id, () =>
@@ -3396,6 +3506,8 @@ const make = Effect.gen(function* () {
               tab.control.controller === viewer.id &&
               typeof message.accept === "boolean"
             ) {
+              touchTab(tab);
+              if (tab.frozen) await setTabFrozen(tab, false);
               await resolveDialog(tab, {
                 accept: message.accept,
                 ...(typeof message.promptText === "string"
@@ -3489,7 +3601,7 @@ const make = Effect.gen(function* () {
     ),
     Effect.forkScoped,
   );
-  yield* Effect.sync(closeIdleAgentTabs).pipe(
+  yield* Effect.sync(sweepIdleHeadlessTabs).pipe(
     Effect.repeat(Schedule.spaced(IDLE_SWEEP_INTERVAL)),
     Effect.forkScoped,
   );

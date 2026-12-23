@@ -44,6 +44,7 @@ export {
 export type TasksSidebarListMode = "runs" | "schedules";
 export type TasksSidebarStatusFilter =
   | "all"
+  | "unread"
   | "waiting_approval"
   | "running"
   | "failed"
@@ -85,6 +86,8 @@ export interface SidebarHostThreadLike {
   readonly scheduledTaskId?: string | null | undefined;
   readonly createdAt?: string | null | undefined;
   readonly updatedAt?: string | null | undefined;
+  readonly archivedAt?: string | null | undefined;
+  readonly deletedAt?: string | null | undefined;
   readonly lastVisitedAt?: string | null | undefined;
   readonly hasPendingApprovals?: boolean | undefined;
   readonly hasPendingUserInput?: boolean | undefined;
@@ -250,10 +253,14 @@ function resolveHostThreadOccurrenceStatus(
 }
 
 function matchesStatusFilter(
-  run: Pick<SidebarTaskRunItem, "status" | "needsApproval" | "needsInput">,
+  run: SidebarTaskRunItem,
   filter: TasksSidebarStatusFilter,
+  isUnread?: (run: SidebarTaskRunItem) => boolean,
 ): boolean {
   if (filter === "all") return true;
+  if (filter === "unread") {
+    return !run.needsApproval && !run.needsInput && Boolean(isUnread?.(run));
+  }
   if (filter === "waiting_approval") return run.needsApproval || run.needsInput;
   if (filter === "running") {
     return (
@@ -308,6 +315,7 @@ export function buildSidebarTasksModel(input: {
   const threadById = new Map<string, SidebarHostThreadLike>();
   const threadByConversationId = new Map<string, SidebarHostThreadLike>();
   const threadsByHostScheduleId = new Map<string, SidebarHostThreadLike[]>();
+  const inactiveThreadIds = new Set<string>();
   const threadRecencyMs = (thread: SidebarHostThreadLike): number =>
     Math.max(
       parseIsoMs(thread.updatedAt),
@@ -315,6 +323,10 @@ export function buildSidebarTasksModel(input: {
       parseIsoMs(thread.lastVisitedAt),
     );
   for (const thread of input.threads) {
+    const isInactive = thread.archivedAt != null || thread.deletedAt != null;
+    if (isInactive) {
+      inactiveThreadIds.add(thread.id);
+    }
     threadById.set(thread.id, thread);
     const convId = extractConversationIdFromHostThreadId(thread.id);
     if (convId) {
@@ -323,7 +335,7 @@ export function buildSidebarTasksModel(input: {
         threadByConversationId.set(convId, thread);
       }
     }
-    if (thread.scheduledTaskId) {
+    if (thread.scheduledTaskId && !isInactive) {
       const list = threadsByHostScheduleId.get(thread.scheduledTaskId) ?? [];
       list.push(thread);
       threadsByHostScheduleId.set(thread.scheduledTaskId, list);
@@ -456,7 +468,11 @@ export function buildSidebarTasksModel(input: {
     const cronLabel = formatHostScheduleSummary(hostTask.schedule, locale);
     const linkedThreads = [...(threadsByHostScheduleId.get(hostTask.id) ?? [])];
     const seenThreadIds = new Set(linkedThreads.map((item) => item.id));
-    if (hostTask.threadId && !seenThreadIds.has(hostTask.threadId)) {
+    if (
+      hostTask.threadId &&
+      !seenThreadIds.has(hostTask.threadId) &&
+      !inactiveThreadIds.has(hostTask.threadId)
+    ) {
       const lastThread = threadById.get(hostTask.threadId);
       if (lastThread) {
         linkedThreads.push(lastThread);
@@ -513,8 +529,13 @@ export function buildSidebarTasksModel(input: {
       .filter(keepRun);
 
     // If a host task has run at least once (e.g. failed before creating a thread) and has no thread record yet,
-    // surface its last run so failures are never invisible.
-    if (linkedThreads.length === 0 && hostTask.lastRunAt && hostTask.lastRunStatus !== "never") {
+    // surface its last run so failures are never invisible. Skip when its linked thread was explicitly archived/deleted.
+    if (
+      linkedThreads.length === 0 &&
+      !(hostTask.threadId && inactiveThreadIds.has(hostTask.threadId)) &&
+      hostTask.lastRunAt &&
+      hostTask.lastRunStatus !== "never"
+    ) {
       const fallbackStatus: ScheduleOccurrenceStatus =
         hostTask.lastRunStatus === "running"
           ? "running"
@@ -733,10 +754,11 @@ export function filterTaskRuns(
     readonly statusFilter: TasksSidebarStatusFilter;
     readonly botIdFilter: string | null;
     readonly searchQuery: string;
+    readonly isUnread?: ((run: SidebarTaskRunItem) => boolean) | undefined;
   },
 ): SidebarTaskRunItem[] {
   return runs.filter((run) => {
-    if (!matchesStatusFilter(run, options.statusFilter)) return false;
+    if (!matchesStatusFilter(run, options.statusFilter, options.isUnread)) return false;
     if (options.botIdFilter && run.botId !== options.botIdFilter) return false;
     if (
       !matchesSearch(options.searchQuery, [
@@ -759,6 +781,7 @@ export function filterScheduleGroups(
     readonly statusFilter: TasksSidebarStatusFilter;
     readonly botIdFilter: string | null;
     readonly searchQuery: string;
+    readonly isUnread?: ((run: SidebarTaskRunItem) => boolean) | undefined;
   },
 ): SidebarScheduleGroup[] {
   const hasSearch = options.searchQuery.trim().length > 0;
@@ -772,7 +795,7 @@ export function filterScheduleGroups(
       matchesSearch(options.searchQuery, [group.name, group.botName, group.cronLabel]);
 
     const filteredRuns = group.runs.filter((run) => {
-      if (!matchesStatusFilter(run, options.statusFilter)) return false;
+      if (!matchesStatusFilter(run, options.statusFilter, options.isUnread)) return false;
       if (!hasSearch || groupMatchesSearch) return true;
       return matchesSearch(options.searchQuery, [run.error, run.summary, run.scheduleName]);
     });
@@ -1232,7 +1255,8 @@ export function buildTaskRunContextMenuItems(input: {
 }): ReadonlyArray<TaskRunContextMenuItem> {
   const { run, isUnread, t } = input;
   const sessionId = run.threadId ?? run.conversationId;
-  const canToggleRead = run.status !== "running" && run.status !== "pending";
+  const canToggleRead =
+    run.status !== "running" && run.status !== "pending" && run.status !== "skipped";
   const canDelete =
     (run.source === "botvis" && Boolean(run.occurrenceId)) ||
     (run.source === "host" && Boolean(run.threadId));

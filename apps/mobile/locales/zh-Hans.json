@@ -1,0 +1,9 @@
+{
+  "ios": {
+    "NSCameraUsageDescription": "允许 Botvis 使用相机，以便扫描配对二维码。",
+    "NSFaceIDUsageDescription": "允许 Botvis 使用面容 ID 解锁你的工作区。",
+    "NSLocalNetworkUsageDescription": "允许 Botvis 连接你局域网或 Tailnet 中的 Botvis 桌面端服务。",
+    "NSMicrophoneUsageDescription": "允许 Botvis 使用麦克风进行语音输入。",
+    "NSPhotoLibraryAddUsageDescription": "允许 Botvis 将图片保存到你的相册。"
+  }
+}

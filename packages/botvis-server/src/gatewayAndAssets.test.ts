@@ -8,6 +8,7 @@ import { SecretAccessDeniedError } from "@botvis/execution";
 import { collectAssetsFromAssistantText } from "./assetAutoCollect.ts";
 import {
   VAULT_GATEWAY_ACCESS_TOKEN_KEY,
+  VAULT_GATEWAY_CLI_KEY,
   VAULT_GATEWAY_REFRESH_TOKEN_KEY,
   byokVaultSecretKey,
 } from "./gatewayAccount.ts";
@@ -620,6 +621,93 @@ describe("Asset Hub Auto-Collection, Filtering, ZIP Bundle & E-Commerce Template
     } finally {
       cpAuthor.close();
       cpNewUser.close();
+    }
+  });
+
+  it("provisions and caches a long-lived CLI key via /v1/me/cli-credentials and clears it on logout", async () => {
+    let mintCalls = 0;
+    const mockFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "https://botvis.dev/api/v1/auth/desktop/exchange") {
+        return new Response(
+          JSON.stringify({
+            token_type: "Bearer",
+            access_token: "bva1.oauth.access.token",
+            refresh_token: "bvr_refresh_token",
+            expires_in: 1800,
+            session_id: "sess_oauth_1",
+            user: { id: "usr_cli", name: "Tester", email: "t@botvis.dev", avatarUrl: null },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "https://gateway.botvis.dev/v1/me/wallet") {
+        return new Response(
+          JSON.stringify({
+            userId: "usr_cli",
+            userName: "Tester",
+            sessionId: "sess_oauth_1",
+            balanceCredits: 500,
+            frozenCredits: 0,
+            lifetimeRecharged: 500,
+            lifetimeSpent: 0,
+            dailyLimitCredits: 5000,
+            spentTodayCredits: 0,
+            sessionSpentTodayCredits: 0,
+            updatedAt: "2026-12-23T00:00:00.000Z",
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "https://gateway.botvis.dev/v1/me/cli-credentials") {
+        mintCalls += 1;
+        return new Response(
+          JSON.stringify({
+            apiKey: `bvk_live_minted_cli_${mintCalls}`,
+            apiKeySource: "minted_cli_key",
+            keySessionId: `sess_cli_${mintCalls}`,
+            expiresAt: "2027-12-23T00:00:00.000Z",
+            codexBaseUrl: "https://gateway.botvis.dev/v1/llm/v1",
+            claudeBaseUrl: "https://gateway.botvis.dev/v1/llm",
+            openaiBaseUrl: "https://gateway.botvis.dev/v1/llm/v1",
+            balanceCredits: 500,
+            models: [
+              { code: "deepseek-v4.1-flash", displayName: "DeepSeek V4.1", isDefault: true },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const cp = createTempControlPlane({ gatewayFetch: mockFetch });
+    try {
+      const start = await cp.gateway.startDesktopOAuth({ useLoopbackServer: false });
+      await cp.gateway.completeDesktopOAuth({
+        callbackUrl: `botvis://auth/callback?code=code_123456&state=${start.state}`,
+      });
+
+      const first = await cp.gateway.provisionCliCredentials();
+      expect(first.apiKey).toBe("bvk_live_minted_cli_1");
+      expect(first.apiKeySource).toBe("minted_cli_key");
+      expect(first.codexBaseUrl).toBe("https://gateway.botvis.dev/v1/llm/v1");
+      expect(first.claudeBaseUrl).toBe("https://gateway.botvis.dev/v1/llm");
+      expect(first.balanceCredits).toBe(500);
+      expect(cp.vault.getSecretMetadata(VAULT_GATEWAY_CLI_KEY)).not.toBeNull();
+      expect(mintCalls).toBe(1);
+
+      // Second call reuses cached CLI key without re-minting
+      const second = await cp.gateway.provisionCliCredentials();
+      expect(second.apiKey).toBe("bvk_live_minted_cli_1");
+      expect(second.apiKeySource).toBe("cached_cli_key");
+      expect(mintCalls).toBe(1);
+
+      // Logout removes the cached CLI key from Vault
+      cp.gateway.logout();
+      expect(cp.vault.getSecretMetadata(VAULT_GATEWAY_CLI_KEY)).toBeNull();
+    } finally {
+      cp.close();
     }
   });
 });

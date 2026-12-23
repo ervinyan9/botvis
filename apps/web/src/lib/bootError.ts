@@ -4,13 +4,110 @@ const FALLBACK_TRIAGE_COMMAND = "up triage";
 const DOWNLOAD_URL = "https://botvis.dev/download/";
 const NIGHTLY_DOWNLOAD_URL = "https://github.com/yaakua/botvis/releases";
 const ISSUE_URL = "https://github.com/yaakua/botvis/issues/new";
+const CLIENT_SETTINGS_STORAGE_KEY = "t3code:client-settings:v1";
 const LAST_FAILURE_KEY = "t3code:boot-failed-at";
 const REPEAT_FAILURE_MS = 5 * 60_000;
 const MAX_CAUSES = 3;
 const MAX_ERROR_CHARS = 6_000;
-const COPY_BLOCKED = "Copy was blocked. The text is selected so you can copy it manually.";
-const UPDATE_DOWNLOAD_FAILED = "The update download failed. Try Download update again.";
-const UPDATE_INSTALL_FAILED = "The update install failed. Try Restart to update again.";
+const UNSUPPORTED_WEBKIT_REGEX_ERROR =
+  /invalid regular expression:\s*invalid group specifier name/i;
+
+export type BootErrorLocale = "en" | "zh";
+
+interface BootErrorCopy {
+  readonly defaultTitle: string;
+  readonly defaultDescription: string;
+  readonly offlineDescription: string;
+  readonly unsupportedMacOSTitle: string;
+  readonly unsupportedMacOSDescription: string;
+  readonly unsupportedBrowserTitle: string;
+  readonly unsupportedBrowserDescription: string;
+  readonly reload: string;
+  readonly downloadUpdate: string;
+  readonly downloadingUpdate: (percent: number) => string;
+  readonly restartToUpdate: string;
+  readonly updateDownloadFailed: string;
+  readonly updateInstallFailed: string;
+  readonly moreOptions: string;
+  readonly downloadLatestNightly: string;
+  readonly downloadReinstall: string;
+  readonly triageHint: string;
+  readonly copyCommand: string;
+  readonly copied: string;
+  readonly copiedAnnouncement: string;
+  readonly copyBlocked: string;
+  readonly pressToCopyMac: string;
+  readonly pressToCopyOther: string;
+  readonly copyErrorDetails: string;
+  readonly detailsPrivacyNote: string;
+  readonly fileBugReport: string;
+}
+
+/* oxlint-disable t3code/no-untranslated-copy -- boot failure page renders before the i18n runtime loads */
+const BOOT_ERROR_COPY: Record<BootErrorLocale, BootErrorCopy> = {
+  en: {
+    defaultTitle: "Botvis failed to start",
+    defaultDescription: "We are not sure why. Try a reload first.",
+    offlineDescription: "This browser appears to be offline. Check the connection, then reload.",
+    unsupportedMacOSTitle: "macOS 13.5 or later is required",
+    unsupportedMacOSDescription:
+      "This Mac is running an older system WebView that Botvis cannot load. Update macOS to 13.5 (Ventura) or later, then reopen Botvis.",
+    unsupportedBrowserTitle: "This browser version is not supported",
+    unsupportedBrowserDescription:
+      "Botvis requires Safari 16.4 (macOS 13.3 / iOS 16.4) or a newer browser. Update your browser or operating system, then reload.",
+    reload: "Reload",
+    downloadUpdate: "Download update",
+    downloadingUpdate: (percent) => `Downloading update (${percent}%)`,
+    restartToUpdate: "Restart to update",
+    updateDownloadFailed: "The update download failed. Try Download update again.",
+    updateInstallFailed: "The update install failed. Try Restart to update again.",
+    moreOptions: "More options if it keeps failing",
+    downloadLatestNightly: "Download and reinstall the latest nightly build",
+    downloadReinstall: "Download and reinstall Botvis",
+    triageHint:
+      "Run this on the computer that runs Botvis. Your agent can check the local logs and help you file a bug report.",
+    copyCommand: "Copy command",
+    copied: "Copied",
+    copiedAnnouncement: "Copied to clipboard.",
+    copyBlocked: "Copy was blocked. The text is selected so you can copy it manually.",
+    pressToCopyMac: "Press ⌘C to copy",
+    pressToCopyOther: "Press Ctrl+C to copy",
+    copyErrorDetails: "Copy error details",
+    detailsPrivacyNote: "Details may include local file paths and names. Check before sharing.",
+    fileBugReport: "File a bug report on GitHub",
+  },
+  zh: {
+    defaultTitle: "Botvis 启动失败",
+    defaultDescription: "暂时无法确定原因，请先尝试重新加载。",
+    offlineDescription: "当前网络似乎已断开。请检查网络连接后重新加载。",
+    unsupportedMacOSTitle: "需要 macOS 13.5 或更高版本",
+    unsupportedMacOSDescription:
+      "当前 Mac 的系统 WebView 版本过旧，无法加载 Botvis。请将 macOS 升级至 13.5 (Ventura) 或更高版本后重新打开。",
+    unsupportedBrowserTitle: "当前浏览器版本不受支持",
+    unsupportedBrowserDescription:
+      "Botvis 需要 Safari 16.4 (macOS 13.3 / iOS 16.4) 或更新版本的现代浏览器。请升级浏览器或操作系统后重新加载。",
+    reload: "重新加载",
+    downloadUpdate: "下载更新",
+    downloadingUpdate: (percent) => `正在下载更新 (${percent}%)`,
+    restartToUpdate: "重启以更新",
+    updateDownloadFailed: "更新下载失败，请再次点击“下载更新”。",
+    updateInstallFailed: "更新安装失败，请再次点击“重启以更新”。",
+    moreOptions: "如果持续失败，查看更多选项",
+    downloadLatestNightly: "下载并重新安装最新 Nightly 版本",
+    downloadReinstall: "下载并重新安装 Botvis",
+    triageHint: "在运行 Botvis 的电脑上执行以下命令，Agent 可检查本地日志并协助提交问题报告。",
+    copyCommand: "复制命令",
+    copied: "已复制",
+    copiedAnnouncement: "已复制到剪贴板。",
+    copyBlocked: "复制被拦截，文本已选中，请手动复制。",
+    pressToCopyMac: "按 ⌘C 复制",
+    pressToCopyOther: "按 Ctrl+C 复制",
+    copyErrorDetails: "复制错误详情",
+    detailsPrivacyNote: "错误详情可能包含本地文件路径与名称，分享前请先检查。",
+    fileBugReport: "在 GitHub 上提交问题报告",
+  },
+};
+/* oxlint-enable t3code/no-untranslated-copy */
 
 /** The Windows launcher is a `.cmd` run from PowerShell, which needs `&` to run a quoted path. */
 function launcherCommand(launcherPath: string) {
@@ -91,6 +188,136 @@ export interface BootErrorEnvironment {
   readonly platform: string;
   readonly userAgent: string;
   readonly time: string;
+}
+
+export interface BootFailureSummary {
+  readonly title: string;
+  readonly description: string;
+}
+
+function isMacOSEnvironment(
+  environment: Pick<BootErrorEnvironment, "platform" | "userAgent">,
+): boolean {
+  const combined = `${environment.platform} ${environment.userAgent}`;
+  if (/iphone|ipad|ipod/i.test(combined)) return false;
+  return /darwin|macintosh|macintel|mac os x|\bmacos\b/i.test(combined);
+}
+
+/** Older WebKit (< Safari 16.4 / macOS 13.3) rejects lookbehind regexes during module parsing. */
+export function isUnsupportedWebKitError(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  let current = error;
+  let depth = 0;
+  while (current != null && !seen.has(current) && depth <= MAX_CAUSES) {
+    seen.add(current);
+    if (UNSUPPORTED_WEBKIT_REGEX_ERROR.test(describeOne(current))) {
+      return true;
+    }
+    current = current instanceof Error ? current.cause : undefined;
+    depth += 1;
+  }
+  return false;
+}
+
+function matchBootLocale(tag: string | null | undefined): BootErrorLocale | null {
+  if (typeof tag !== "string") return null;
+  const normalized = tag.trim().toLowerCase();
+  if (!normalized || normalized === "auto") return null;
+  if (normalized === "zh" || normalized.startsWith("zh-") || normalized.startsWith("zh_")) {
+    return "zh";
+  }
+  if (normalized === "en" || normalized.startsWith("en-") || normalized.startsWith("en_")) {
+    return "en";
+  }
+  return null;
+}
+
+export function resolveBootErrorLocale(options?: {
+  readonly preferredLanguages?: ReadonlyArray<string>;
+  readonly savedLanguage?: string | null;
+}): BootErrorLocale {
+  const saved = options?.savedLanguage;
+  if (typeof saved === "string") {
+    const trimmed = saved.trim().toLowerCase();
+    if (trimmed && trimmed !== "auto") {
+      return matchBootLocale(trimmed) ?? "en";
+    }
+  }
+  for (const tag of options?.preferredLanguages ?? []) {
+    const matched = matchBootLocale(tag);
+    if (matched) return matched;
+  }
+  return "en";
+}
+
+function readSavedLanguagePreference(): string | null {
+  try {
+    const raw = window.localStorage.getItem(CLIENT_SETTINGS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed === "object" && parsed !== null && "language" in parsed) {
+      const value = (parsed as { readonly language?: unknown }).language;
+      return typeof value === "string" ? value : null;
+    }
+  } catch {}
+  return null;
+}
+
+function detectBootErrorLocale(bridge: DesktopBridge | undefined): BootErrorLocale {
+  const preferredLanguages: Array<string> = [];
+  try {
+    const desktopLanguages = bridge?.getPreferredSystemLanguages?.();
+    if (Array.isArray(desktopLanguages)) {
+      preferredLanguages.push(...desktopLanguages);
+    }
+  } catch {}
+  if (typeof navigator !== "undefined") {
+    if (Array.isArray(navigator.languages) && navigator.languages.length > 0) {
+      preferredLanguages.push(...navigator.languages);
+    } else if (navigator.language) {
+      preferredLanguages.push(navigator.language);
+    }
+  }
+  try {
+    const systemLocale = bridge?.getSystemLocale?.();
+    if (typeof systemLocale === "string" && systemLocale) {
+      preferredLanguages.push(systemLocale);
+    }
+  } catch {}
+  return resolveBootErrorLocale({
+    preferredLanguages,
+    savedLanguage: readSavedLanguagePreference(),
+  });
+}
+
+export function describeBootFailure(
+  error: unknown,
+  environment: Pick<BootErrorEnvironment, "surface" | "platform" | "userAgent">,
+  options?: { readonly offline?: boolean; readonly locale?: BootErrorLocale },
+): BootFailureSummary {
+  const copy = BOOT_ERROR_COPY[options?.locale ?? "en"];
+  if (options?.offline) {
+    return {
+      title: copy.defaultTitle,
+      description: copy.offlineDescription,
+    };
+  }
+  if (isUnsupportedWebKitError(error)) {
+    if (environment.surface === "desktop" && isMacOSEnvironment(environment)) {
+      return {
+        title: copy.unsupportedMacOSTitle,
+        description: copy.unsupportedMacOSDescription,
+      };
+    }
+    return {
+      title: copy.unsupportedBrowserTitle,
+      description: copy.unsupportedBrowserDescription,
+    };
+  }
+  return {
+    title: copy.defaultTitle,
+    description: copy.defaultDescription,
+  };
 }
 
 /** Plain text that is shown and copied as-is, so users see exactly what they share. */
@@ -186,12 +413,17 @@ function copySelection() {
 }
 
 /** Plain http has no Clipboard API, but the legacy copy command still works on a selection. */
-function copyText(target: HTMLElement, onCopied: () => void, onBlocked: (hint: string) => void) {
+function copyText(
+  target: HTMLElement,
+  copy: BootErrorCopy,
+  onCopied: () => void,
+  onBlocked: (hint: string) => void,
+) {
   const fallback = () => {
     selectContents(target);
     if (copySelection()) return onCopied();
     onBlocked(
-      /Mac|iPhone|iPad/.test(navigator.platform) ? "Press ⌘C to copy" : "Press Ctrl+C to copy",
+      /Mac|iPhone|iPad/.test(navigator.platform) ? copy.pressToCopyMac : copy.pressToCopyOther,
     );
   };
   const clipboard = window.isSecureContext ? navigator.clipboard : undefined;
@@ -201,6 +433,7 @@ function copyText(target: HTMLElement, onCopied: () => void, onBlocked: (hint: s
 
 function mountUpdateButton(
   bridge: DesktopBridge,
+  copy: BootErrorCopy,
   button: HTMLButtonElement,
   note: HTMLParagraphElement,
   announce: (text: string) => void,
@@ -211,16 +444,15 @@ function mountUpdateButton(
     button.hidden = action === null;
     // aria-disabled keeps keyboard focus on the button while the download runs.
     button.setAttribute("aria-disabled", String(action?.kind === "downloading"));
-    if (action?.kind === "download") button.textContent = "Download update";
-    if (action?.kind === "downloading")
-      button.textContent = `Downloading update (${action.percent}%)`;
-    if (action?.kind === "install") button.textContent = "Restart to update";
+    if (action?.kind === "download") button.textContent = copy.downloadUpdate;
+    if (action?.kind === "downloading") button.textContent = copy.downloadingUpdate(action.percent);
+    if (action?.kind === "install") button.textContent = copy.restartToUpdate;
     const failure = !action
       ? ""
       : state.errorContext === "download"
-        ? UPDATE_DOWNLOAD_FAILED
+        ? copy.updateDownloadFailed
         : state.errorContext === "install"
-          ? UPDATE_INSTALL_FAILED
+          ? copy.updateInstallFailed
           : "";
     if (failure === note.textContent) return;
     note.textContent = failure;
@@ -263,6 +495,9 @@ export function showBootError(error: unknown) {
   const bridge = window.desktopBridge;
   const environment = readEnvironment(bridge);
   const offline = !bridge && navigator.onLine === false;
+  const locale = detectBootErrorLocale(bridge);
+  const copy = BOOT_ERROR_COPY[locale];
+  document.documentElement.lang = locale === "zh" ? "zh-CN" : "en";
 
   const status = element("span", { className: "boot-error-sr" });
   status.setAttribute("aria-live", "polite");
@@ -274,52 +509,46 @@ export function showBootError(error: unknown) {
     announcement = setTimeout(() => (status.textContent = text), 100);
   };
 
+  const summary = describeBootFailure(error, environment, { offline, locale });
   const message = element("div", {}, [
-    element("h1", { textContent: "Botvis failed to start" }),
-    element("p", {
-      textContent: offline
-        ? "This browser appears to be offline. Check the connection, then reload."
-        : "We are not sure why. Try a reload first.",
-    }),
+    element("h1", { textContent: summary.title }),
+    element("p", { textContent: summary.description }),
   ]);
   message.setAttribute("role", "alert");
 
   const reload = element("button", {
     id: "boot-error-reload",
     type: "button",
-    textContent: "Reload",
+    textContent: copy.reload,
   });
   reload.addEventListener("click", () => window.location.reload());
   const update = element("button", { id: "boot-error-update", type: "button", hidden: true });
   const updateNote = element("p", { id: "boot-error-update-note", hidden: true });
-  if (bridge) mountUpdateButton(bridge, update, updateNote, announce);
+  if (bridge) mountUpdateButton(bridge, copy, update, updateNote, announce);
 
   const command = element("code", { textContent: FALLBACK_TRIAGE_COMMAND });
   const copyCommand = element("button", {
     className: "boot-error-icon",
     type: "button",
-    // oxlint-disable-next-line t3code/no-untranslated-copy -- boot failure page renders before the i18n runtime loads
-    title: "Copy command",
+    title: copy.copyCommand,
     innerHTML: COPY_ICON,
   });
-  // oxlint-disable-next-line t3code/no-untranslated-copy -- boot failure page renders before the i18n runtime loads
-  copyCommand.setAttribute("aria-label", "Copy command");
+  copyCommand.setAttribute("aria-label", copy.copyCommand);
   copyCommand.addEventListener("click", () =>
     copyText(
       command,
+      copy,
       () => {
         copyCommand.innerHTML = CHECK_ICON;
-        copyCommand.title = "Copied";
-        // oxlint-disable-next-line t3code/no-untranslated-copy -- boot failure page renders before the i18n runtime loads
-        copyCommand.setAttribute("aria-label", "Copied");
-        // oxlint-disable-next-line t3code/no-untranslated-copy -- boot failure page renders before the i18n runtime loads
-        announce("Copied to clipboard.");
+        copyCommand.title = copy.copied;
+        copyCommand.setAttribute("aria-label", copy.copied);
+        announce(copy.copiedAnnouncement);
       },
       (hint) => {
         copyCommand.textContent = hint;
         copyCommand.title = hint;
         copyCommand.setAttribute("aria-label", hint);
-        announce(COPY_BLOCKED);
+        announce(copy.copyBlocked);
       },
     ),
   );
@@ -332,18 +561,18 @@ export function showBootError(error: unknown) {
     console.warn("Could not describe the startup error.", reportError);
   }
   const details = element("pre", { id: "boot-error-details", tabIndex: 0, textContent: report });
-  const copyDetails = element("button", { type: "button", textContent: "Copy error details" });
+  const copyDetails = element("button", { type: "button", textContent: copy.copyErrorDetails });
   copyDetails.addEventListener("click", () =>
     copyText(
       details,
+      copy,
       () => {
-        copyDetails.textContent = "Copied";
-        // oxlint-disable-next-line t3code/no-untranslated-copy -- boot failure page renders before the i18n runtime loads
-        announce("Copied to clipboard.");
+        copyDetails.textContent = copy.copied;
+        announce(copy.copiedAnnouncement);
       },
       (hint) => {
         copyDetails.textContent = hint;
-        announce(COPY_BLOCKED);
+        announce(copy.copyBlocked);
       },
     ),
   );
@@ -359,32 +588,29 @@ export function showBootError(error: unknown) {
   const nightly = environment.channel === "nightly";
 
   const more = element("details", { open: isRepeatFailure(Date.now()) }, [
-    element("summary", { textContent: "More options if it keeps failing" }),
+    element("summary", { textContent: copy.moreOptions }),
     ...(bridge
       ? [
           link(
             nightly ? NIGHTLY_DOWNLOAD_URL : DOWNLOAD_URL,
-            nightly
-              ? "Download and reinstall the latest nightly build"
-              : "Download and reinstall Botvis",
+            nightly ? copy.downloadLatestNightly : copy.downloadReinstall,
           ),
         ]
       : []),
     element("div", {}, [
       element("p", {
-        textContent:
-          "Run this on the computer that runs Botvis. Your agent can check the local logs and help you file a bug report.",
+        textContent: copy.triageHint,
       }),
       element("div", { id: "boot-error-command" }, [command, copyCommand]),
     ]),
     element("div", {}, [
       details,
       element("p", {
-        textContent: "Details may include local file paths and names. Check before sharing.",
+        textContent: copy.detailsPrivacyNote,
       }),
       element("div", { id: "boot-error-report" }, [
         copyDetails,
-        link(issue.href, "File a bug report on GitHub"),
+        link(issue.href, copy.fileBugReport),
       ]),
     ]),
   ]);

@@ -22,7 +22,7 @@ order: 20
 
 前往 [GitHub Releases](https://github.com/yaakua/botvis/releases) 或 [下载页](/download) 获取原生安装包：
 
-- **macOS**：提供 Apple Silicon（`arm64`）与 Intel（`x64`）原生 Wails v3 构建。
+- **macOS**：提供 Apple Silicon（`arm64`）与 Intel（`x64`）原生 Wails v3 构建（需 macOS 13.5 及以上版本）。
 - **Windows**：`x64` 安装包（基于系统自带 WebView2，无需额外打包 Chromium）。
 - **Linux**：`x64` 构建包（基于 WebKitGTK）。
 
@@ -72,8 +72,8 @@ node scripts/build-wails-desktop.mjs --dev --standalone
 
 回到 **Bot Hub**，打开默认自带的 **Botvis** 助手：
 
-1. **无绑定跨项目对话**：直接提问，例如 *「我手头哪些项目用了 Next.js，且配置了 Docker 部署？」*
-2. **定向派发代码任务**：用 `@` 指定目标项目，例如 *「`@my-web-app` 检查登录接口的错误处理并补充单测。」*
+1. **无绑定跨项目对话**：直接提问，例如 _「我手头哪些项目用了 Next.js，且配置了 Docker 部署？」_
+2. **定向派发代码任务**：用 `@` 指定目标项目，例如 _「`@my-web-app` 检查登录接口的错误处理并补充单测。」_
 3. **隔离执行与验收**：Bot 会为该任务分配独立的 Git Worktree 与权限上限，完成后汇总 Diff 与测试结果；若涉及 `git_push` 或部署等高危操作，会弹出审批卡片等你确认。
 
 ## 版本更新与 OTA 机制

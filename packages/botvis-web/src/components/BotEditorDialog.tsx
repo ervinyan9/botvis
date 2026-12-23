@@ -34,6 +34,7 @@ import {
   SelectValue,
 } from "~/components/ui/select";
 import { Switch } from "~/components/ui/switch";
+import { BotSettingsTextField } from "./BotSettingsText.tsx";
 import { Textarea } from "~/components/ui/textarea";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { useEnvironmentSettings } from "~/hooks/useSettings";
@@ -552,7 +553,13 @@ export function BotEditorForm({
         />
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2">
+      <div
+        className={
+          inline
+            ? "grid grid-cols-1 gap-4 rounded-xl border border-border bg-background p-4 @lg:grid-cols-2"
+            : "grid gap-4 sm:grid-cols-2"
+        }
+      >
         <label className="min-w-0 space-y-1.5 text-[13px]">
           <span className="font-medium text-foreground">{t("Bot Name", "Bot 名称")}</span>
           <Input
@@ -585,20 +592,17 @@ export function BotEditorForm({
 
       <label className="block space-y-1.5 text-[13px]">
         <span className="font-medium text-foreground">{t("Description", "简介")}</span>
-        <Input
-          size="sm"
+        <Textarea
+          rows={2}
           value={description}
           onChange={(e) => setDescription(e.target.value)}
           placeholder={t("Short summary of what this Bot handles", "简要说明该 Bot 负责的工作方向")}
         />
       </label>
 
-      <label className="block space-y-1.5 text-[13px]">
-        <span className="font-medium text-foreground">
-          {t("Instructions & Behavior", "基础指令与行为准则")}
-        </span>
-        <Textarea
-          rows={3}
+      <section className="space-y-1.5 text-[13px]">
+        <BotSettingsTextField
+          label={t("Instructions & Behavior", "基础指令与行为准则")}
           value={instructions}
           onChange={(e) => setInstructions(e.target.value)}
           placeholder={t(
@@ -606,9 +610,13 @@ export function BotEditorForm({
             "定义该 Bot 的目标、工程规范、回复风格与执行者派发原则...",
           )}
         />
-      </label>
+      </section>
 
-      <div className="space-y-3">
+      <div
+        className={
+          inline ? "space-y-3 rounded-xl border border-border bg-background p-4" : "space-y-3"
+        }
+      >
         <div className="space-y-1.5 text-xs">
           <span className="font-medium text-foreground">
             {t("Default Agent & Model", "默认智能体与模型")}
@@ -754,7 +762,7 @@ export function BotEditorForm({
                 <span className="font-medium text-foreground">
                   {t("Match Root Groups", "限定根目录组")}
                 </span>
-                <div className="flex flex-wrap gap-1.5">
+                <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto">
                   {rootGroups.map((group) => {
                     const active = scopeRootGroupIds.includes(group.id);
                     return (
@@ -1032,9 +1040,13 @@ export function BotEditorForm({
 
   if (inline) {
     return (
-      <form onSubmit={(e) => void handleSubmit(e)} className="space-y-5">
-        <div className="space-y-4">{formBody}</div>
-        <div className="border-t border-border pt-4">{footerActions}</div>
+      <form onSubmit={(e) => void handleSubmit(e)} className="flex h-full min-h-0 flex-col">
+        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-3 py-4 wrap-anywhere scrollbar-gutter-both sm:px-6">
+          {formBody}
+        </div>
+        <div className="shrink-0 border-t border-border bg-background px-3 py-3 sm:px-6">
+          {footerActions}
+        </div>
       </form>
     );
   }

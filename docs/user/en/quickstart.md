@@ -22,7 +22,7 @@ This guide takes you from a fresh download to your first cross-project task in a
 
 Download the prebuilt native binary from [GitHub Releases](https://github.com/yaakua/botvis/releases) or [botvis.dev/download](/download):
 
-- **macOS**: Apple Silicon (`arm64`) and Intel (`x64`) native Wails v3 builds.
+- **macOS**: Apple Silicon (`arm64`) and Intel (`x64`) native Wails v3 builds (requires macOS 13.5 or later).
 - **Windows**: `x64` installer (uses built-in Edge WebView2).
 - **Linux**: `x64` package (uses WebKitGTK).
 
@@ -72,8 +72,8 @@ Open **Portfolio → Scan Workspace** and point Botvis to one or more root folde
 
 Return to **Bot Hub** and open your default **Botvis** Bot:
 
-1. **Unbound planning**: Ask a portfolio-wide question, e.g. *"Which of my projects use Next.js and have pending Docker configs?"*
-2. **Targeted execution**: Mention a project explicitly with `@`, e.g. *"`@my-web-app` audit the login error handling and open a patch with tests."*
+1. **Unbound planning**: Ask a portfolio-wide question, e.g. _"Which of my projects use Next.js and have pending Docker configs?"_
+2. **Targeted execution**: Mention a project explicitly with `@`, e.g. _"`@my-web-app` audit the login error handling and open a patch with tests."_
 3. **Review & approve**: Watch the spawned executor work in an isolated git worktree, review its diff and verification output, and approve any guarded operations (such as `git_push` or `deploy`).
 
 ## Updates & OTA

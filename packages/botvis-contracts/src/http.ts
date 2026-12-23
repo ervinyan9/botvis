@@ -185,6 +185,7 @@ export const BOTVIS_HTTP_ROUTES = {
   accountOAuthComplete: `${BOTVIS_HTTP_BASE_PATH}/account/oauth/complete`,
   accountApiKeyConnect: `${BOTVIS_HTTP_BASE_PATH}/account/api-key`,
   accountWalletRefresh: `${BOTVIS_HTTP_BASE_PATH}/account/wallet/refresh`,
+  accountCliCredentials: `${BOTVIS_HTTP_BASE_PATH}/account/cli-credentials`,
   accountLogout: `${BOTVIS_HTTP_BASE_PATH}/account/logout`,
   capabilitiesCatalog: `${BOTVIS_HTTP_BASE_PATH}/capabilities/catalog`,
   capabilitiesConfig: `${BOTVIS_HTTP_BASE_PATH}/capabilities/config`,
@@ -203,6 +204,11 @@ export const BOTVIS_HTTP_ROUTES = {
   assetsBundle: `${BOTVIS_HTTP_BASE_PATH}/assets/bundle`,
   assetRelay: `${BOTVIS_HTTP_BASE_PATH}/assets/:assetId/relay`,
   assetFeishuSync: `${BOTVIS_HTTP_BASE_PATH}/assets/:assetId/feishu-sync`,
+
+  // User Feedback & Support Replies
+  feedbackList: `${BOTVIS_HTTP_BASE_PATH}/feedback`,
+  feedbackReply: `${BOTVIS_HTTP_BASE_PATH}/feedback/:feedbackId/reply`,
+  feedbackMarkRead: `${BOTVIS_HTTP_BASE_PATH}/feedback/:feedbackId/read`,
 } as const;
 
 export type BotvisHttpRoute = (typeof BOTVIS_HTTP_ROUTES)[keyof typeof BOTVIS_HTTP_ROUTES];

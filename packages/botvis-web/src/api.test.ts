@@ -44,6 +44,7 @@ describe("BOTVIS_WEB_FEATURE registration shape & invariants", () => {
       "/asset-hub",
       "/assets",
       "/bot-store",
+      "/feedback",
     ]);
     for (const route of BOTVIS_WEB_FEATURE_META.routes) {
       expect(STABLE_ID.test(route.id)).toBe(true);

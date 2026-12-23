@@ -1,3 +1,4 @@
+import { BotSettingsList } from "./BotSettingsList.tsx";
 import { useCallback, useState } from "react";
 import { CalendarClockIcon, ExternalLinkIcon, PlayIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import type {
@@ -15,7 +16,7 @@ import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { Switch } from "~/components/ui/switch";
-import { Textarea } from "~/components/ui/textarea";
+import { BotSettingsPreview, BotSettingsTextField } from "./BotSettingsText.tsx";
 
 import { BotvisProjectPicker } from "./BotvisProjectPicker.tsx";
 import { OccurrenceStatusBadge } from "./StatusBadges.tsx";
@@ -203,15 +204,15 @@ export function BotSchedulesTab({
   };
 
   return (
-    <div className="space-y-4 p-4 text-xs">
+    <div className="space-y-4 text-xs wrap-anywhere">
       {error ? (
         <div className="rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-destructive-foreground">
           {error}
         </div>
       ) : null}
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-muted-foreground">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-background p-3 shadow-xs">
+        <p className="min-w-48 flex-1 leading-relaxed text-muted-foreground">
           {t(
             `Schedules owned by ${botName}. By default each run dynamically inherits this Bot's managed projects, latest memories, and enabled skills.`,
             `归属于 ${botName} 的专属定时任务。默认每次触发自动继承该 Bot 最新的管辖项目、分层记忆与启用技能。`,
@@ -236,7 +237,7 @@ export function BotSchedulesTab({
       {showCreate ? (
         <form
           onSubmit={(e) => void handleCreate(e)}
-          className="grid gap-3 rounded-xl border border-border bg-background p-3.5 sm:grid-cols-2"
+          className="grid grid-cols-1 gap-3 rounded-xl border border-border bg-background p-3.5 [&>*]:min-w-0 @xl:grid-cols-2"
         >
           <label className="space-y-1">
             <span className="font-medium text-foreground">
@@ -305,7 +306,7 @@ export function BotSchedulesTab({
           </label>
 
           {projectScopeMode === "filter" ? (
-            <label className="space-y-1 sm:col-span-2">
+            <label className="space-y-1 @xl:col-span-2">
               <span className="font-medium text-foreground">
                 {t("Filter Tags (CSV)", "附加过滤标签（逗号分隔）")}
               </span>
@@ -319,7 +320,7 @@ export function BotSchedulesTab({
           ) : null}
 
           {projectScopeMode === "explicit" && projects.length > 0 ? (
-            <div className="space-y-1.5 sm:col-span-2">
+            <div className="space-y-1.5 @xl:col-span-2">
               <span className="font-medium text-foreground">
                 {t(
                   `Explicit Target Projects (${targetProjectIds.length} selected)`,
@@ -342,7 +343,7 @@ export function BotSchedulesTab({
             </div>
           ) : null}
 
-          <div className="grid gap-2 sm:col-span-2 sm:grid-cols-2">
+          <div className="grid gap-2 @xl:col-span-2 @xl:grid-cols-2">
             <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-card px-2.5 py-2">
               <span className="font-medium text-foreground">
                 {t("Inherit Bot Memory", "动态继承 Bot 分层记忆")}
@@ -358,7 +359,7 @@ export function BotSchedulesTab({
             </div>
           </div>
 
-          <div className="grid gap-2 sm:col-span-2 sm:grid-cols-2">
+          <div className="grid gap-2 @xl:col-span-2 @xl:grid-cols-2">
             <label className="space-y-1">
               <span className="font-medium text-foreground">{t("Concurrency", "并发策略")}</span>
               <select
@@ -385,7 +386,7 @@ export function BotSchedulesTab({
               </select>
             </label>
 
-            <label className="space-y-1 sm:col-span-2">
+            <label className="space-y-1 @xl:col-span-2">
               <span className="font-medium text-foreground">
                 {t("Notification Mode", "提醒方式")}
               </span>
@@ -410,19 +411,16 @@ export function BotSchedulesTab({
             </label>
           </div>
 
-          <label className="space-y-1 sm:col-span-2">
-            <span className="font-medium text-foreground">
-              {t("Prompt Template", "定时指令模板")}
-            </span>
-            <Textarea
-              rows={2}
+          <div className="space-y-1 @xl:col-span-2">
+            <BotSettingsTextField
+              label={t("Prompt Template", "定时指令模板")}
               required
               value={promptTemplate}
               onChange={(e) => setPromptTemplate(e.target.value)}
             />
-          </label>
+          </div>
 
-          <div className="flex items-center justify-end gap-1.5 sm:col-span-2">
+          <div className="flex items-center justify-end gap-1.5 @xl:col-span-2">
             <Button type="button" size="xs" variant="ghost" onClick={() => setShowCreate(false)}>
               {t("Cancel", "取消")}
             </Button>
@@ -439,30 +437,32 @@ export function BotSchedulesTab({
         <div className="py-10 text-center text-muted-foreground">
           {t("Loading Bot schedules...", "正在加载定时任务...")}
         </div>
-      ) : schedules.length === 0 ? (
-        <div className="flex flex-col items-center gap-2 rounded-xl border border-border bg-background py-10 text-center text-muted-foreground">
-          <CalendarClockIcon className="size-5" />
+      ) : showCreate && schedules.length === 0 ? null : schedules.length === 0 ? (
+        <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-border bg-background px-5 py-12 text-center leading-relaxed text-muted-foreground">
+          <CalendarClockIcon className="size-10 rounded-xl bg-sky-500/10 p-2.5 text-sky-700 dark:text-sky-300" />
           <p>{t("No schedules owned by this Bot yet.", "该 Bot 还没有配置专属定时任务。")}</p>
         </div>
       ) : (
-        <div className="space-y-2.5">
-          {schedules.map((schedule) => {
+        <BotSettingsList items={schedules} className="space-y-2.5">
+          {(schedule) => {
             const selected = schedule.id === selectedScheduleId;
             return (
               <div
                 key={schedule.id}
                 onClick={() => setSelectedScheduleId(schedule.id)}
-                className={`cursor-pointer space-y-2 rounded-lg border p-3 transition-colors ${
+                className={`cursor-pointer space-y-3 rounded-xl border p-4 shadow-xs transition-colors ${
                   selected
-                    ? "border-primary bg-accent/40"
+                    ? "border-primary/40 bg-primary/5"
                     : "border-border bg-background hover:bg-accent/20"
                 }`}
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0 space-y-0.5">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <CalendarClockIcon className="size-3.5 text-muted-foreground" />
-                      <span className="text-sm font-semibold text-foreground">{schedule.name}</span>
+                      <CalendarClockIcon className="size-7 rounded-lg bg-sky-500/10 p-1.5 text-sky-700 dark:text-sky-300" />
+                      <span className="line-clamp-2 text-sm font-semibold text-foreground">
+                        {schedule.name}
+                      </span>
                       <Badge size="sm" variant={schedule.enabled ? "success" : "outline"}>
                         {schedule.enabled ? t("Enabled", "已启用") : t("Paused", "已暂停")}
                       </Badge>
@@ -510,9 +510,9 @@ export function BotSchedulesTab({
                   </div>
                 </div>
 
-                <p className="line-clamp-3 whitespace-pre-wrap break-words text-muted-foreground">
-                  {schedule.promptTemplate}
-                </p>
+                <div className="text-muted-foreground">
+                  <BotSettingsPreview text={schedule.promptTemplate} title={schedule.name} />
+                </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Badge size="sm" variant="info">
@@ -601,8 +601,8 @@ export function BotSchedulesTab({
                 ) : null}
               </div>
             );
-          })}
-        </div>
+          }}
+        </BotSettingsList>
       )}
     </div>
   );

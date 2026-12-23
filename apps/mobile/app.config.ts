@@ -259,6 +259,10 @@ const config: ExpoConfig = {
   orientation: "portrait",
   icon: variant.assets.appIcon,
   userInterfaceStyle: "automatic",
+  locales: {
+    en: "./locales/en.json",
+    "zh-Hans": "./locales/zh-Hans.json",
+  },
   updates: {
     enabled: updatesEnabled,
     ...(updatesUrl ? { url: updatesUrl } : {}),
@@ -283,6 +287,7 @@ const config: ExpoConfig = {
     },
     infoPlist: {
       // Declare shipped app locales (gt.config.json) so iOS Settings and the App Store list Simplified Chinese and all supported languages.
+      CFBundleAllowMixedLocalizations: true,
       CFBundleLocalizations: ["en", "zh-Hans", "es", "pt-BR", "fr", "de", "ja", "ko", "ru", "sv"],
       UISupportedInterfaceOrientations: [
         "UIInterfaceOrientationPortrait",

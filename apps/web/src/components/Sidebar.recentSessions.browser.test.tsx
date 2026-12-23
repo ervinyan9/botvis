@@ -3,6 +3,7 @@ import "../adaptiveSidebar/adaptiveSidebar.css";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -14,6 +15,7 @@ import { getRouter } from "~/router";
 import {
   ENVIRONMENT_ID,
   installFakeEnvironment,
+  threadWithHistory,
   threadWithQuestion,
   type FakeDriver,
 } from "../../test/fakeEnvironment";
@@ -37,11 +39,26 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
 it("keeps the recent session list open while switching between project threads in the Bot sidebar", async () => {
   const first = threadWithQuestion("alpha", "Confirm alpha?");
   const second = threadWithQuestion("beta", "Confirm beta?");
+  const unreadAt = DateTime.makeUnsafe("2026-03-17T19:15:00.000Z");
+  const makeUnread = (name: string) => {
+    const base = threadWithHistory(name, 1);
+    return {
+      ...base,
+      runs: base.runs.map((entry) => ({ ...entry, completedAt: unreadAt })),
+    };
+  };
+  const unreadOne = makeUnread("gamma");
+  const unreadTwo = makeUnread("delta");
   using _environment = installFakeEnvironment(
-    [first, second].map((thread) => ({
-      ...thread,
-      pendingRuntimeRequest: thread.runtimeRequests![0]!,
-    })),
+    [
+      ...[first, second].map((thread) => ({
+        ...thread,
+        pendingRuntimeRequest: thread.runtimeRequests![0]!,
+      })),
+      unreadOne,
+      unreadTwo,
+    ],
+    { acceptCommands: true },
   );
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
@@ -58,6 +75,17 @@ it("keeps the recent session list open while switching between project threads i
   });
   const sessions = screen.getByRole("button", { name: /Recent Sessions/ });
   await expect.element(sessions).toBeVisible();
+
+  // Header shows a compact mark-all-read icon with the unread count badge next to the title.
+  const markAllRead = screen.getByRole("button", { name: /Mark 2 unread sessions as read/ });
+  await expect.element(markAllRead).toBeVisible();
+  expect(document.querySelector("[data-botvis-recent-sessions-unread-count]")?.textContent).toBe(
+    "2",
+  );
+  await userEvent.click(markAllRead);
+  await expect.element(markAllRead).not.toBeInTheDocument();
+  await expect.element(sessions).toHaveAttribute("aria-expanded", "false");
+
   await userEvent.click(sessions);
   const beta = screen.getByRole("button", { name: /Thread beta/ }).first();
   await expect.element(beta).toBeVisible();
@@ -108,7 +136,45 @@ it("keeps the recent session list open while switching between project threads i
   await userEvent.dblClick(divider);
   await expect.poll(() => listEl!.style.height).toBe("");
 
-  await userEvent.click(screen.getByRole("button", { name: "View session history" }));
+  // "View session history" lives at the bottom inside the scrollable list, hidden below the fold until scrolled.
+  const viewHistory = screen.getByRole("button", { name: "View session history" });
+  const viewHistoryEl = viewHistory.element() as HTMLElement;
+  expect(listEl!.contains(viewHistoryEl)).toBe(true);
+  const resetRect = dividerEl.getBoundingClientRect();
+  dividerEl.dispatchEvent(
+    new PointerEvent("pointerdown", {
+      bubbles: true,
+      button: 0,
+      pointerId: 2,
+      clientY: resetRect.top,
+    }),
+  );
+  dividerEl.dispatchEvent(
+    new PointerEvent("pointermove", {
+      bubbles: true,
+      pointerId: 2,
+      clientY: resetRect.top - 300,
+    }),
+  );
+  dividerEl.dispatchEvent(
+    new PointerEvent("pointerup", {
+      bubbles: true,
+      pointerId: 2,
+      clientY: resetRect.top - 300,
+    }),
+  );
+  await expect.poll(() => Number.parseFloat(listEl!.style.height)).toBe(64);
+  expect(viewHistoryEl.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+    listEl!.getBoundingClientRect().bottom - 1,
+  );
+  listEl!.scrollTop = listEl!.scrollHeight;
+  expect(viewHistoryEl.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+    listEl!.getBoundingClientRect().bottom + 1,
+  );
+  await userEvent.dblClick(divider);
+  await expect.poll(() => listEl!.style.height).toBe("");
+
+  await userEvent.click(viewHistory);
   const history = page.getByRole("dialog", { name: "Recent Sessions" });
   await expect.element(history).toBeVisible();
   await userEvent.keyboard("{Escape}");

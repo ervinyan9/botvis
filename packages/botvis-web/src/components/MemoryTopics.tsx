@@ -18,6 +18,7 @@ export function useMemoryTopicFilter(memories: readonly BotMemoryEntry[]) {
   const paths = useMemo(() => [...groups.keys()].sort((a, b) => a.localeCompare(b)), [groups]);
   const selected = groups.get(topic);
   return {
+    topic: selected ? topic : "",
     memories: selected ?? memories,
     filter:
       paths.length > 0 ? (

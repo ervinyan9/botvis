@@ -4010,6 +4010,107 @@ it.effect("a full server takes back the slot of the longest idle agent tab nobod
   ).pipe(Effect.provide(layer)),
 );
 
+it.effect(
+  "freezes idle headless tabs, discards hidden human tabs with reload on revisit, and closes idle headless agent tabs",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const broker = yield* Broker.PreviewAutomationBroker;
+        const manager = yield* Manager.PreviewManager;
+        const browser = yield* ServerBrowser.ServerBrowser;
+        yield* Effect.yieldNow;
+        let currentMs = 1_000;
+        const now = vi.spyOn(Date, "now").mockImplementation(() => currentMs);
+        yield* Effect.addFinalizer(() => Effect.sync(() => now.mockRestore()));
+
+        // Open one human tab and one headless agent tab.
+        const humanSnapshot = yield* manager.open({
+          threadId: scope.thread.threadId,
+          url: "https://example.test/human",
+          runtime: "server",
+        });
+        yield* Effect.yieldNow;
+        const agentStatus = yield* broker.invoke<PreviewAutomationStatus>({
+          scope: asSession("agent-headless"),
+          operation: "open",
+          input: { url: "https://example.test/agent", open: false },
+        });
+        expect(agentStatus.tabId).toBeDefined();
+
+        // Wait for the human tab's context/page to be created and loaded.
+        const humanContext = contexts[0]!;
+        const agentContext = contexts[1]!;
+        const lifecycleCalls = (ctx: (typeof contexts)[number]) =>
+          ctx.sessions[0]!.send.mock.calls.filter(
+            ([method]) => method === "Page.setWebLifecycleState",
+          );
+
+        // After 2 minutes invisible, both headless tabs freeze.
+        currentMs += 2 * 60 * 1000;
+        yield* TestClock.adjust("1 minute");
+        expect(lifecycleCalls(humanContext)).toEqual([
+          ["Page.setWebLifecycleState", { state: "frozen" }],
+        ]);
+        expect(lifecycleCalls(agentContext)).toEqual([
+          ["Page.setWebLifecycleState", { state: "frozen" }],
+        ]);
+
+        // Attaching a viewer to the human tab wakes it immediately.
+        const viewerScope = yield* Scope.make();
+        const viewer = yield* browser
+          .attachViewer(viewerInput(humanSnapshot.tabId, true))
+          .pipe(Scope.provide(viewerScope));
+        expect(lifecycleCalls(humanContext).at(-1)).toEqual([
+          "Page.setWebLifecycleState",
+          { state: "active" },
+        ]);
+
+        // While visible with no interaction for 30 minutes, the viewer-attached tab freezes,
+        // and the invisible headless agent tab is closed after 15 minutes.
+        currentMs += 30 * 60 * 1000;
+        yield* TestClock.adjust("1 minute");
+        expect(agentContext.page.isClosed()).toBe(true);
+        expect(
+          (yield* manager.list({ threadId: scope.thread.threadId })).sessions.some(
+            (session) => session.tabId === agentStatus.tabId,
+          ),
+        ).toBe(false);
+        expect(lifecycleCalls(humanContext).at(-1)).toEqual([
+          "Page.setWebLifecycleState",
+          { state: "frozen" },
+        ]);
+
+        // User input unfreezes the visible tab.
+        yield* viewer.input({ type: "takeControl" });
+        expect(lifecycleCalls(humanContext).at(-1)).toEqual([
+          "Page.setWebLifecycleState",
+          { state: "active" },
+        ]);
+
+        // Disconnect viewer; after 15 minutes invisible, the human tab's page is discarded
+        // while its PreviewManager session remains intact.
+        yield* Scope.close(viewerScope, Exit.void);
+        currentMs += 15 * 60 * 1000;
+        yield* TestClock.adjust("1 minute");
+        expect(humanContext.page.isClosed()).toBe(true);
+        expect(
+          (yield* manager.list({ threadId: scope.thread.threadId })).sessions.some(
+            (session) => session.tabId === humanSnapshot.tabId,
+          ),
+        ).toBe(true);
+
+        // Revisiting the discarded human tab recreates its page and reloads the saved URL.
+        const countBefore = contexts.length;
+        yield* browser.attachViewer(viewerInput(humanSnapshot.tabId, true));
+        expect(contexts.length).toBe(countBefore + 1);
+        expect(contexts.at(-1)!.page.goto).toHaveBeenCalledWith(
+          "https://example.test/human",
+          expect.objectContaining({ waitUntil: "commit" }),
+        );
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
 const certificateError = {
   url: "https://device.local/",
   code: -202,

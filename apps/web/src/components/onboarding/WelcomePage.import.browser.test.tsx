@@ -701,6 +701,7 @@ it("checks an agent again once its install command finishes in the setup termina
   await click("Install");
   await vi.waitFor(() => expect(state.writeTerminal).toHaveBeenCalledOnce());
   const { terminalId } = state.openTerminal.mock.calls[0]![0].input;
+  expect(state.writeTerminal.mock.calls[0]![0].input.data).toMatch(/\r$/);
   const runningTerminalIds = state.runningTerminalIds as Atom.Writable<ReadonlyArray<string>>;
   const recheck = { environmentId: primaryId, input: { instanceId: readyClaude.instanceId } };
 

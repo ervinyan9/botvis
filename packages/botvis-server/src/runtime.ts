@@ -95,6 +95,7 @@ import {
   TASKS_BOT_SOURCE_TAG,
 } from "./tasksBotSync.ts";
 import { makeMemoryHistory } from "./memoryHistory.ts";
+import { BotvisFeedbackService } from "./feedbackService.ts";
 import { BotvisGatewayService } from "./gatewayAccount.ts";
 import { NotFoundError, ValidationError } from "./errors.ts";
 import {
@@ -177,6 +178,7 @@ export class BotvisControlPlane {
   private readonly stopMemoryMirror: () => void;
   readonly vault: SecretVaultService;
   readonly gateway: BotvisGatewayService;
+  readonly feedback: BotvisFeedbackService;
   readonly contextAssembler: BotContextAssembler;
   readonly artifacts: ArtifactStore;
   readonly healthMonitor: ProjectHealthMonitor;
@@ -254,6 +256,7 @@ export class BotvisControlPlane {
       fetchImpl: options.gatewayFetch,
       now: options.now,
     });
+    this.feedback = new BotvisFeedbackService(this);
     this.contextAssembler = new BotContextAssembler(this.store.governance, this.store.ontology);
     this.artifacts = new ArtifactStore({ baseDir: artifactsDir, db: this.store.database });
     this.healthMonitor = new ProjectHealthMonitor([new GitHealthAdapter()]);

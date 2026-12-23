@@ -1,0 +1,9 @@
+{
+  "ios": {
+    "NSCameraUsageDescription": "Allow Botvis to access your camera so you can scan pairing QR codes.",
+    "NSFaceIDUsageDescription": "Allow Botvis to use Face ID to unlock your workspace.",
+    "NSLocalNetworkUsageDescription": "Allow Botvis to connect to Botvis servers on your local network or tailnet.",
+    "NSMicrophoneUsageDescription": "Allow Botvis to use your microphone for voice input.",
+    "NSPhotoLibraryAddUsageDescription": "Allow Botvis to save images to your photo library."
+  }
+}

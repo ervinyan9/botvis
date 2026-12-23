@@ -23,6 +23,7 @@ export type BotvisSectionId =
   | "assets"
   | "bot-store"
   | "inbox"
+  | "feedback"
   | "portfolio"
   | "schedules"
   | "approvals"
@@ -125,7 +126,13 @@ export function BotvisShell({
             <div className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">
               {actions}
               <BotvisDocsHelpLink
-                topic={section === "assets" || section === "bot-store" ? "hub" : section}
+                topic={
+                  section === "assets" || section === "bot-store"
+                    ? "hub"
+                    : section === "feedback"
+                      ? "faq"
+                      : section
+                }
               />
               {assetHubEnabled && section !== "asset-hub" && section !== "hub" ? (
                 <Button

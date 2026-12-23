@@ -254,4 +254,56 @@ describe("ServerBrowserSurface frames", () => {
     await act(() => mocks.painted?.());
     expect(container.querySelector('[role="alert"]')).toBeNull();
   });
+
+  it("disconnects the preview stream after the document stays hidden and reconnects when visible", async () => {
+    setup();
+    const stops = vi.fn();
+    mocks.createClient.mockImplementation(() => ({
+      send: (input: PreviewStreamInput) => mocks.sent.push(input),
+      stop: stops,
+    }));
+    let visibilityState: DocumentVisibilityState = "visible";
+    using _visibility = vi
+      .spyOn(document, "visibilityState", "get")
+      .mockImplementation(() => visibilityState);
+    const setVisibility = (next: DocumentVisibilityState) => {
+      visibilityState = next;
+      document.dispatchEvent(new Event("visibilitychange"));
+    };
+
+    const container = document.createElement("div");
+    container.style.cssText = "width: 400px; height: 300px; display: flex;";
+    await using _screen = await render(
+      <ServerBrowserSurface
+        environmentId={EnvironmentId.make("environment-visibility")}
+        threadId="thread-visibility"
+        tabId="tab-visibility"
+        visible
+        followSize={false}
+        className="flex-1"
+      />,
+      { container },
+    );
+    await vi.waitFor(() => expect(mocks.createClient).toHaveBeenCalledTimes(1));
+    using _timers = fakeTimers();
+
+    // A brief hide shorter than the grace delay does not tear down the stream.
+    await act(() => setVisibility("hidden"));
+    await act(() => vi.advanceTimersByTime(15_000));
+    expect(stops).not.toHaveBeenCalled();
+    await act(() => setVisibility("visible"));
+    await act(() => vi.advanceTimersByTime(30_000));
+    expect(stops).not.toHaveBeenCalled();
+
+    // Staying hidden for the full grace period disconnects the stream.
+    await act(() => setVisibility("hidden"));
+    await act(() => vi.advanceTimersByTime(29_999));
+    expect(stops).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTime(1));
+    expect(stops).toHaveBeenCalledOnce();
+
+    // Returning to visible reconnects the stream automatically.
+    await act(() => setVisibility("visible"));
+    expect(mocks.createClient).toHaveBeenCalledTimes(2);
+  });
 });

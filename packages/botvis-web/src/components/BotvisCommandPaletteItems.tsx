@@ -7,6 +7,7 @@ import {
   FolderKanbanIcon,
   InboxIcon,
   KeyRoundIcon,
+  MessageSquareHeartIcon,
   MessageSquareIcon,
   MessagesSquareIcon,
   PlusIcon,
@@ -500,6 +501,30 @@ export function buildBotvisCommandPaletteItems(
       icon: <BrainCircuitIcon className={ICON_CLASS} />,
       run: async ({ navigate }) => {
         await navigate({ to: "/$", params: { _splat: "ontology" } });
+      },
+    },
+    {
+      id: "botvis:page:feedback",
+      groupId: "botvis:features",
+      groupLabel: t("Botvis", "Botvis 功能"),
+      title: t("Feedback & Support", "反馈与联系客服"),
+      searchTerms: [
+        "feedback",
+        "support",
+        "bug",
+        "wecom",
+        "wechat",
+        "qr",
+        "help",
+        "反馈",
+        "客服",
+        "企业微信",
+        "二维码",
+        "联系",
+      ],
+      icon: <MessageSquareHeartIcon className={ICON_CLASS} />,
+      run: async ({ navigate }) => {
+        await navigate({ to: "/$", params: { _splat: "feedback" } });
       },
     },
   );

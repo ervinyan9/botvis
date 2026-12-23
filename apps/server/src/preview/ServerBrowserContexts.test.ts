@@ -120,6 +120,91 @@ describe("ServerBrowserContexts", () => {
     }
   });
 
+  it("closes an idle persistent profile context after its last page closes and serializes relaunch", async () => {
+    vi.useFakeTimers();
+    try {
+      const makePersistentContext = () => {
+        const events = new NodeEvents.EventEmitter();
+        const openPages: Array<{
+          readonly once: (event: string, listener: () => void) => void;
+          readonly close: () => void;
+        }> = [];
+        let closed = false;
+        const closeGate = Promise.withResolvers<void>();
+        let holdClose = false;
+        const context = {
+          on: vi.fn((event: string, listener: (...args: unknown[]) => void) =>
+            events.on(event, listener),
+          ),
+          pages: vi.fn(() => [...openPages]),
+          openMockPage: () => {
+            const pageEvents = new NodeEvents.EventEmitter();
+            const page = {
+              once: (event: string, listener: () => void) => pageEvents.once(event, listener),
+              close: () => {
+                const index = openPages.indexOf(page);
+                if (index >= 0) openPages.splice(index, 1);
+                pageEvents.emit("close");
+              },
+            };
+            openPages.push(page);
+            events.emit("page", page);
+            return page;
+          },
+          holdNextClose: () => {
+            holdClose = true;
+          },
+          releaseClose: () => closeGate.resolve(),
+          close: vi.fn(async () => {
+            if (holdClose) await closeGate.promise;
+            if (!closed) {
+              closed = true;
+              events.emit("close");
+            }
+          }),
+        };
+        return context;
+      };
+      const first = makePersistentContext();
+      const second = makePersistentContext();
+      launches.persistent
+        .mockResolvedValueOnce(first as unknown as BrowserContext)
+        .mockResolvedValueOnce(second as unknown as BrowserContext);
+
+      const pool = new ServerBrowserContexts({ ...options(), idleBrowserMs: 10 });
+      await pool.contextFor("work/team");
+      const page1 = first.openMockPage();
+      await vi.advanceTimersByTimeAsync(20);
+      expect(first.close).not.toHaveBeenCalled();
+
+      page1.close();
+      await vi.advanceTimersByTimeAsync(9);
+      expect(first.close).not.toHaveBeenCalled();
+
+      // Opening a new page before the idle timer expires cancels retirement.
+      const page2 = first.openMockPage();
+      await vi.advanceTimersByTimeAsync(20);
+      expect(first.close).not.toHaveBeenCalled();
+
+      // Closing the last page retires the context; a concurrent request waits for close to settle.
+      first.holdNextClose();
+      page2.close();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(first.close).toHaveBeenCalledOnce();
+
+      const reopened = pool.contextFor("work/team");
+      await Promise.resolve();
+      expect(launches.persistent).toHaveBeenCalledTimes(1);
+
+      first.releaseClose();
+      expect(await reopened).toBe(second);
+      expect(launches.persistent).toHaveBeenCalledTimes(2);
+      await pool.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("closes a scratch context when creating its page fails", async () => {
     const browser = makeBrowser();
     launches.launch.mockResolvedValue(browser as unknown as Browser);

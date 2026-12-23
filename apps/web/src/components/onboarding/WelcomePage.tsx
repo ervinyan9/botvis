@@ -100,6 +100,10 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { getProviderSummary } from "../settings/providerStatus";
 import { AddProviderInstanceDialog } from "../settings/AddProviderInstanceDialog";
 import { useDesktopCliCommand } from "../settings/CliCommandSettingsRow";
+import {
+  formatAutoRunTerminalCommand,
+  resolveCliTerminalActivityPhase,
+} from "../settings/providerCliRuntime.logic";
 import { SetupTerminal } from "./SetupTerminal";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { ACPRegistryIcon } from "../Icons";
@@ -107,6 +111,7 @@ import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { QRCodeSvg } from "../ui/qr-code";
+import { Spinner } from "../ui/spinner";
 import { Tooltip, TooltipTrigger, TooltipPopup } from "../ui/tooltip";
 import { ScrollArea } from "../ui/scroll-area";
 import { SidebarInset } from "../ui/sidebar";
@@ -459,7 +464,9 @@ const isInstallableDriver = (driver: string): driver is OnboardingAgentDriver =>
 interface AgentTerminalSession {
   readonly environmentId: EnvironmentId;
   readonly driver: OnboardingAgentDriver;
+  readonly providerLabel: string;
   readonly providerInstanceId: ServerProvider["instanceId"];
+  readonly kind: "install" | "signIn";
   readonly cwd: string;
   readonly command: string;
   readonly keybindings: ServerConfig["keybindings"];
@@ -539,7 +546,9 @@ function AgentsSection({
     setTerminalSession({
       environmentId,
       driver: provider.driver,
+      providerLabel: agentName(provider),
       providerInstanceId: provider.instanceId,
+      kind: provider.installed ? "signIn" : "install",
       cwd: serverConfig.cwd,
       command: provider.installed
         ? (resolveProviderSignInCommand(
@@ -721,7 +730,7 @@ function AgentsSection({
           key={`${terminalSession.environmentId}:${terminalSession.providerInstanceId}:${terminalSession.driver}`}
           session={terminalSession}
           onCommandFinished={() =>
-            void refreshProviders({
+            refreshProviders({
               environmentId,
               input: { instanceId: terminalSession.providerInstanceId },
             })
@@ -1211,10 +1220,19 @@ function AgentInstallTerminal({
   onClose,
 }: {
   readonly session: AgentTerminalSession;
-  readonly onCommandFinished: () => void;
+  readonly onCommandFinished: () => void | Promise<unknown>;
   readonly onClose: () => void;
 }) {
-  const { command, cwd, driver, environmentId, keybindings, providerInstanceId } = session;
+  const {
+    command,
+    cwd,
+    driver,
+    environmentId,
+    keybindings,
+    kind,
+    providerInstanceId,
+    providerLabel,
+  } = session;
   const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
   const gt = useGT();
   const openTerminal = useAtomCommand(terminalEnvironment.open, { reportFailure: false });
@@ -1233,22 +1251,40 @@ function AgentInstallTerminal({
     environmentId,
     threadId: AGENT_ONBOARDING_THREAD_ID,
   }).includes(terminalId);
-  const commandStartedRef = useRef(false);
+  const [prevCommandRunning, setPrevCommandRunning] = useState(commandRunning);
+  const [awaitingVerification, setAwaitingVerification] = useState(false);
+  if (commandRunning !== prevCommandRunning) {
+    setPrevCommandRunning(commandRunning);
+    if (!commandRunning && prevCommandRunning) {
+      setAwaitingVerification(true);
+    } else if (commandRunning) {
+      setAwaitingVerification(false);
+    }
+  }
+  const activityPhase = resolveCliTerminalActivityPhase({
+    commandRunning,
+    isVerifying: false,
+    awaitingVerification,
+  });
   const handleCommandFinished = useEffectEvent(onCommandFinished);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the shell stays open after an install or sign-in, so its command exiting is the only signal to check the agent again
   useEffect(() => {
-    if (commandRunning) {
-      commandStartedRef.current = true;
-    } else if (commandStartedRef.current) {
-      commandStartedRef.current = false;
-      handleCommandFinished();
-    }
-  }, [commandRunning]);
+    if (!awaitingVerification) return;
+    let cancelled = false;
+    void Promise.resolve(handleCommandFinished()).finally(() => {
+      if (!cancelled) {
+        setAwaitingVerification(false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [awaitingVerification]);
 
   // StrictMode can finish a cancelled open after replacement setup; it must not close or pre-type into that
   // session.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the setup PTY, types the command into it, and closes it on cleanup
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the setup PTY, runs the command immediately, and closes it on cleanup
   useEffect(() => {
     const generation = setupGenerationRef.current + 1;
     setupGenerationRef.current = generation;
@@ -1284,7 +1320,11 @@ function AgentInstallTerminal({
 
       const wrote = await writeTerminal({
         environmentId,
-        input: { threadId: AGENT_ONBOARDING_THREAD_ID, terminalId, data: command },
+        input: {
+          threadId: AGENT_ONBOARDING_THREAD_ID,
+          terminalId,
+          data: formatAutoRunTerminalCommand(command),
+        },
       });
       if (activeSetupGenerationRef.current !== generation) return;
       setSetupState(wrote._tag === "Success" ? "ready" : "writeFailed");
@@ -1332,6 +1372,26 @@ function AgentInstallTerminal({
       status={
         !canOperateTerminal ? (
           gt("This connection cannot control terminals.")
+        ) : activityPhase === "verifying" ? (
+          <span role="status" className="inline-flex items-center gap-1.5 text-primary">
+            <Spinner size="sm" aria-hidden role={undefined} />
+            <span>
+              {kind === "install"
+                ? gt("Checking {agent} CLI status, please wait…", { agent: providerLabel })
+                : gt("Signing in and syncing account status, please wait a moment…")}
+            </span>
+          </span>
+        ) : activityPhase === "running" ? (
+          <span role="status" className="inline-flex items-center gap-1.5 text-primary">
+            <Spinner size="sm" aria-hidden role={undefined} />
+            <span>
+              {kind === "install"
+                ? gt("Installing {agent} CLI, please wait…", { agent: providerLabel })
+                : gt(
+                    "Signing in, please wait a moment… Status will update automatically once finished.",
+                  )}
+            </span>
+          </span>
         ) : setupState === "writeFailed" ? (
           <T>
             Run{" "}
@@ -1341,7 +1401,15 @@ function AgentInstallTerminal({
             in this terminal.
           </T>
         ) : setupState === "ready" ? (
-          gt("Review the command, then press Enter to run it.")
+          kind === "install" ? (
+            gt("Started installing {agent} CLI. Follow any prompts below.", {
+              agent: providerLabel,
+            })
+          ) : (
+            gt("Started signing in to {agent}. Follow any prompts below.", {
+              agent: providerLabel,
+            })
+          )
         ) : setupState === "openFailed" ? (
           gt("Could not open the setup terminal.")
         ) : (

@@ -89,3 +89,15 @@ it("enables relay-hosted OTA updates when T3CODE_RELAY_URL is configured", async
   expect(config.updates?.url).toBe("https://botvis.youidian.com/v1/mobile/updates/manifest");
   expect(config.plugins).toContain("./plugins/withDynamicUpdatesUrl.cjs");
 });
+
+it("declares Simplified Chinese and English iOS InfoPlist localizations for App Store and iOS Settings", async () => {
+  const config = await loadConfig("production");
+  expect(config.ios?.infoPlist?.CFBundleAllowMixedLocalizations).toBe(true);
+  expect(config.ios?.infoPlist?.CFBundleLocalizations).toEqual(
+    expect.arrayContaining(["en", "zh-Hans"]),
+  );
+  expect(config.locales).toEqual({
+    en: "./locales/en.json",
+    "zh-Hans": "./locales/zh-Hans.json",
+  });
+});

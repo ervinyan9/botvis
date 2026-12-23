@@ -24,6 +24,8 @@ import {
   type BotvisCapabilityInvokeRequest,
   type BotvisCapabilityInvokeResponse,
   type BotvisCapabilitySlotConfig,
+  type BotvisCliCredentialsModelOption,
+  type BotvisCliCredentialsResult,
   type BotvisOAuthStartResponse,
   type BotvisWalletSnapshot,
   type CloudBotStoreListResult,
@@ -47,6 +49,7 @@ const META_BOT_STORE_LINKS_KEY = "botvis.bot_store.links.v1";
 export const VAULT_GATEWAY_ACCESS_TOKEN_KEY = "botvis/gateway/access_token";
 export const VAULT_GATEWAY_REFRESH_TOKEN_KEY = "botvis/gateway/refresh_token";
 export const VAULT_GATEWAY_API_KEY = "botvis/gateway/api_key";
+export const VAULT_GATEWAY_CLI_KEY = "botvis/gateway/cli_api_key";
 
 export function byokVaultSecretKey(capability: BotvisCapabilityCode): string {
   return `botvis/byok/${capability}/api_key`;
@@ -443,6 +446,20 @@ export class BotvisGatewayService {
     );
   }
 
+  getFetchImpl(): typeof fetch {
+    return this.fetchImpl;
+  }
+
+  async getOptionalBearerToken(): Promise<string | null> {
+    const stored = this.readStoredSession();
+    if (!stored.connected || !stored.authType) return null;
+    try {
+      return await this.resolveGatewayBearerToken(false);
+    } catch {
+      return null;
+    }
+  }
+
   dispose(): void {
     for (const pending of this.pendingOAuth.values()) {
       if (pending.timeoutHandle) clearTimeout(pending.timeoutHandle);
@@ -742,7 +759,19 @@ export class BotvisGatewayService {
       throw new BotvisGatewayError("EXCHANGE_INCOMPLETE", "登录接口未返回完整令牌", 502);
     }
 
+    const exchangeApiKey =
+      typeof exchangePayload.api_key === "string" ? exchangePayload.api_key.trim() : "";
+
     this.deleteInternalVaultSecret(VAULT_GATEWAY_API_KEY);
+    if (exchangeApiKey) {
+      this.upsertInternalVaultSecret(
+        VAULT_GATEWAY_CLI_KEY,
+        "Botvis Gateway CLI API Key (Isolated)",
+        exchangeApiKey,
+      );
+    } else {
+      this.deleteInternalVaultSecret(VAULT_GATEWAY_CLI_KEY);
+    }
     this.upsertInternalVaultSecret(
       VAULT_GATEWAY_ACCESS_TOKEN_KEY,
       "Botvis Account Access Token (Isolated)",
@@ -817,6 +846,7 @@ export class BotvisGatewayService {
     this.deleteInternalVaultSecret(VAULT_GATEWAY_ACCESS_TOKEN_KEY);
     this.deleteInternalVaultSecret(VAULT_GATEWAY_REFRESH_TOKEN_KEY);
     this.deleteInternalVaultSecret(VAULT_GATEWAY_API_KEY);
+    this.deleteInternalVaultSecret(VAULT_GATEWAY_CLI_KEY);
     this.writeStoredSession({
       connected: false,
       authType: null,
@@ -946,6 +976,172 @@ export class BotvisGatewayService {
       attempt = await run(token);
     }
     return attempt;
+  }
+
+  async provisionCliCredentials(options?: {
+    readonly forceRotate?: boolean | undefined;
+    readonly deviceName?: string | undefined;
+  }): Promise<BotvisCliCredentialsResult> {
+    const stored = this.readStoredSession();
+    if (!stored.connected || !stored.authType) {
+      throw new BotvisGatewayError(
+        "NOT_AUTHENTICATED",
+        "尚未登录 Botvis 账号，请先完成登录。",
+        401,
+      );
+    }
+
+    const gatewayUrl = this.getGatewayUrl();
+    const defaultCodexBaseUrl = `${gatewayUrl}/v1/llm/v1`;
+    const defaultClaudeBaseUrl = `${gatewayUrl}/v1/llm`;
+    const deviceName = options?.deviceName?.trim() || `Botvis (${NodeOS.hostname()})`;
+
+    const parseModels = (raw: unknown): BotvisCliCredentialsModelOption[] => {
+      if (!Array.isArray(raw)) return [];
+      const items: BotvisCliCredentialsModelOption[] = [];
+      for (const entry of raw) {
+        if (!entry || typeof entry !== "object") continue;
+        const rec = entry as Record<string, unknown>;
+        const code = typeof rec.code === "string" ? rec.code.trim() : "";
+        if (!code) continue;
+        items.push({
+          code,
+          displayName:
+            typeof rec.displayName === "string" && rec.displayName.trim()
+              ? rec.displayName.trim()
+              : code,
+          isDefault: Boolean(rec.isDefault),
+        });
+      }
+      return items;
+    };
+
+    // Reuse cached long-lived CLI key when available unless rotation was requested.
+    if (stored.authType === "desktop_oauth" && !options?.forceRotate) {
+      const cachedCliKey = this.resolveInternalVaultSecret(VAULT_GATEWAY_CLI_KEY);
+      if (cachedCliKey) {
+        let balanceCredits = stored.wallet?.balanceCredits ?? null;
+        try {
+          const refreshed = await this.refreshWallet();
+          balanceCredits = refreshed.wallet?.balanceCredits ?? balanceCredits;
+        } catch {
+          // Best-effort balance refresh; keep cached key usable.
+        }
+        return {
+          apiKey: cachedCliKey,
+          apiKeySource: "cached_cli_key",
+          keySessionId: stored.sessionId,
+          expiresAt: stored.expiresAt,
+          codexBaseUrl: defaultCodexBaseUrl,
+          claudeBaseUrl: defaultClaudeBaseUrl,
+          openaiBaseUrl: defaultCodexBaseUrl,
+          balanceCredits,
+          models: [],
+        };
+      }
+    }
+
+    const { response, payload } = await this.fetchGatewayAuthenticated("/v1/me/cli-credentials", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ deviceName }),
+    });
+
+    if (!response.ok) {
+      // Backwards-compatible fallback when user connected with a personal API key against
+      // an older gateway build that does not yet expose /v1/me/cli-credentials.
+      if (stored.authType === "personal_api_key" && response.status === 404) {
+        const personalKey = this.resolveInternalVaultSecret(VAULT_GATEWAY_API_KEY);
+        if (personalKey) {
+          return {
+            apiKey: personalKey,
+            apiKeySource: "existing_personal_key",
+            keySessionId: stored.sessionId,
+            expiresAt: stored.expiresAt,
+            codexBaseUrl: defaultCodexBaseUrl,
+            claudeBaseUrl: defaultClaudeBaseUrl,
+            openaiBaseUrl: defaultCodexBaseUrl,
+            balanceCredits: stored.wallet?.balanceCredits ?? null,
+            models: [],
+          };
+        }
+      }
+      throw new BotvisGatewayError(
+        String(payload.code ?? "CLI_CREDENTIALS_FAILED"),
+        buildFriendlyGatewayErrorMessage({
+          status: response.status,
+          code: String(payload.code ?? ""),
+          rawMessage: String(payload.error ?? "获取 Botvis CLI 凭据失败"),
+          webUrl: this.getWebUrl(),
+        }),
+        response.status,
+      );
+    }
+
+    const codexBaseUrl =
+      typeof payload.codexBaseUrl === "string" && payload.codexBaseUrl.trim()
+        ? payload.codexBaseUrl.trim().replace(/\/+$/, "")
+        : defaultCodexBaseUrl;
+    const claudeBaseUrl =
+      typeof payload.claudeBaseUrl === "string" && payload.claudeBaseUrl.trim()
+        ? payload.claudeBaseUrl.trim().replace(/\/+$/, "")
+        : defaultClaudeBaseUrl;
+    const openaiBaseUrl =
+      typeof payload.openaiBaseUrl === "string" && payload.openaiBaseUrl.trim()
+        ? payload.openaiBaseUrl.trim().replace(/\/+$/, "")
+        : codexBaseUrl;
+    const balanceCredits =
+      typeof payload.balanceCredits === "number" && Number.isFinite(payload.balanceCredits)
+        ? payload.balanceCredits
+        : (stored.wallet?.balanceCredits ?? null);
+    const keySessionId = typeof payload.keySessionId === "string" ? payload.keySessionId : null;
+    const expiresAt = typeof payload.expiresAt === "string" ? payload.expiresAt : null;
+    const models = parseModels(payload.models);
+
+    if (stored.authType === "personal_api_key") {
+      const personalKey = this.resolveInternalVaultSecret(VAULT_GATEWAY_API_KEY);
+      if (!personalKey) {
+        throw new BotvisGatewayError("NOT_AUTHENTICATED", "未找到已保存的 Botvis API Key", 401);
+      }
+      return {
+        apiKey: personalKey,
+        apiKeySource: "existing_personal_key",
+        keySessionId,
+        expiresAt,
+        codexBaseUrl,
+        claudeBaseUrl,
+        openaiBaseUrl,
+        balanceCredits,
+        models,
+      };
+    }
+
+    const mintedKey = typeof payload.apiKey === "string" ? payload.apiKey.trim() : "";
+    if (!mintedKey) {
+      throw new BotvisGatewayError(
+        "CLI_KEY_MISSING",
+        "Botvis 网关未返回长期 CLI API Key，请升级网关或使用个人 API Key 连接。",
+        502,
+      );
+    }
+
+    this.upsertInternalVaultSecret(
+      VAULT_GATEWAY_CLI_KEY,
+      "Botvis Gateway CLI API Key (Isolated)",
+      mintedKey,
+    );
+
+    return {
+      apiKey: mintedKey,
+      apiKeySource: "minted_cli_key",
+      keySessionId,
+      expiresAt,
+      codexBaseUrl,
+      claudeBaseUrl,
+      openaiBaseUrl,
+      balanceCredits,
+      models,
+    };
   }
 
   async refreshWallet(): Promise<BotvisAccountState> {

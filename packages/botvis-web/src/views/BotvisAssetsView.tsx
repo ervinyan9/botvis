@@ -1,3 +1,4 @@
+import { BotSettingsList } from "../components/BotSettingsList.tsx";
 import { useCallback, useMemo, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -336,7 +337,13 @@ export function BotvisAssetsContent({
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-[1360px] flex-col gap-4 p-4 sm:p-5">
+    <div
+      className={
+        embedded
+          ? "flex min-w-0 flex-col gap-4"
+          : "mx-auto flex w-full max-w-[1360px] flex-col gap-4 p-4 sm:p-5"
+      }
+    >
       {/* Header & Bulk Actions */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -432,7 +439,7 @@ export function BotvisAssetsContent({
           </SelectTrigger>
           <SelectPopup align="start">
             <SelectItem value="all">{t("All Conversations", "全部会话")}</SelectItem>
-            {visibleConversations.slice(0, 40).map((c) => (
+            {visibleConversations.map((c) => (
               <SelectItem key={c.id} value={c.id}>
                 {c.title}
               </SelectItem>
@@ -509,8 +516,16 @@ export function BotvisAssetsContent({
           </p>
         </div>
       ) : (
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {assets.map((asset) => {
+        <BotSettingsList
+          items={assets}
+          key={JSON.stringify([effectiveBotId, convFilter, kindFilter, statusFilter, searchQuery])}
+          className={
+            embedded
+              ? "grid grid-cols-[repeat(auto-fill,minmax(min(100%,17rem),1fr))] gap-4"
+              : "grid gap-3 sm:grid-cols-2 lg:grid-cols-3"
+          }
+        >
+          {(asset) => {
             const Icon = kindIcon(asset.kind);
             const isSelected = selectedIds.has(asset.id);
             const isCompared = compareIds.includes(asset.id);
@@ -585,7 +600,7 @@ export function BotvisAssetsContent({
                       className="flex size-full cursor-pointer flex-col justify-start p-4 pt-9 text-left hover:bg-muted/60"
                     >
                       <Icon className="mb-1.5 size-4 text-muted-foreground" />
-                      <p className="line-clamp-5 whitespace-pre-wrap text-[11px] leading-relaxed text-muted-foreground">
+                      <p className="line-clamp-5 wrap-anywhere whitespace-pre-wrap text-[11px] leading-relaxed text-muted-foreground">
                         {asset.contentText ?? asset.previewText ?? asset.title}
                       </p>
                     </button>
@@ -732,8 +747,8 @@ export function BotvisAssetsContent({
                 </div>
               </div>
             );
-          })}
-        </div>
+          }}
+        </BotSettingsList>
       )}
 
       {/* Lightbox / Markdown Reader Dialog */}
@@ -781,7 +796,7 @@ export function BotvisAssetsContent({
                     className="w-full"
                   />
                 ) : (
-                  <pre className="whitespace-pre-wrap rounded-lg border border-border bg-muted/40 p-4 font-sans text-xs leading-relaxed text-foreground">
+                  <pre className="whitespace-pre-wrap wrap-anywhere rounded-lg border border-border bg-muted/40 p-4 font-sans text-xs leading-relaxed text-foreground">
                     {previewAsset.contentText ?? previewAsset.previewText ?? ""}
                   </pre>
                 )}
@@ -917,7 +932,7 @@ export function BotvisAssetsContent({
                 {t("Handoff Instruction (optional)", "接力指令（可选）")}
               </label>
               <Textarea
-                rows={3}
+                rows={5}
                 value={relayPrompt}
                 onChange={(e) => setRelayPrompt(e.target.value)}
                 placeholder={t(

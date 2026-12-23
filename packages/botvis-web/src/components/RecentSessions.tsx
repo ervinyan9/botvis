@@ -83,68 +83,124 @@ export function RecentSessions({
   };
   const label = t("Recent Sessions", "最近会话");
   const description = pinnedStatus.fullLabel ? `${label} · ${pinnedStatus.fullLabel}` : label;
-  const trigger = (
-    <button
-      type="button"
-      aria-label={description}
-      aria-expanded={!compact && expanded}
-      aria-controls={!compact && expanded ? panelId : undefined}
-      data-botvis-all-sessions-trigger=""
-      data-track="sidebar.botvis.all_sessions"
-      data-bot-interactive=""
-      data-bot-status={pinnedStatus.kind}
-      onClick={toggle}
-      className={cn(
-        "relative flex w-full cursor-pointer items-center gap-2 border border-sidebar-border/60 bg-sidebar-row-hover/40 text-sidebar-foreground hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-ring",
-        compact ? "h-8 justify-center rounded-lg" : "rounded-xl px-2.5 py-1.5 text-left",
-      )}
-    >
-      <MessagesSquareIcon className="size-4 shrink-0 text-sidebar-muted-foreground" />
-      {!compact && (
-        <span className="min-w-0 flex-1 truncate text-[13px] leading-snug font-semibold">
-          {label}
-        </span>
-      )}
-      {pinnedStatus.compactLabel && (
-        <span
-          aria-hidden="true"
-          className={cn(
-            "flex min-w-0 items-center gap-1 text-[11px] font-medium tabular-nums",
-            statusColors[pinnedStatus.kind],
-            compact && "absolute top-1 right-1",
-          )}
-        >
-          <span className="size-1.5 shrink-0 rounded-full bg-current" />
-          {!compact && <span className="truncate">{pinnedStatus.compactLabel}</span>}
-        </span>
-      )}
-      {!compact && (
-        <ChevronDownIcon
-          aria-hidden="true"
-          className={cn(
-            "size-3.5 shrink-0 text-sidebar-muted-foreground",
-            expanded && "rotate-180",
-          )}
-        />
-      )}
-    </button>
-  );
+  const showMarkAllRead = !compact && model.unreadOnlyCount > 0 && Boolean(onMarkAllRead);
+  const unreadBadgeText = model.unreadOnlyCount > 99 ? "99+" : String(model.unreadOnlyCount);
 
-  if (compact) return <SidebarCompactTooltip label={description}>{trigger}</SidebarCompactTooltip>;
+  if (compact) {
+    return (
+      <SidebarCompactTooltip label={description}>
+        <button
+          type="button"
+          aria-label={description}
+          aria-expanded={false}
+          data-botvis-all-sessions-trigger=""
+          data-track="sidebar.botvis.all_sessions"
+          data-bot-interactive=""
+          data-bot-status={pinnedStatus.kind}
+          onClick={toggle}
+          className="relative flex h-8 w-full cursor-pointer items-center justify-center rounded-lg border border-sidebar-border/60 bg-sidebar-row-hover/40 text-sidebar-foreground hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <MessagesSquareIcon className="size-4 shrink-0 text-sidebar-muted-foreground" />
+          {pinnedStatus.compactLabel && (
+            <span
+              aria-hidden="true"
+              className={cn(
+                "absolute top-1 right-1 flex items-center text-[11px] font-medium tabular-nums",
+                statusColors[pinnedStatus.kind],
+              )}
+            >
+              <span className="size-1.5 shrink-0 rounded-full bg-current" />
+            </span>
+          )}
+        </button>
+      </SidebarCompactTooltip>
+    );
+  }
+
   return (
     <div className="px-2.5 pt-0.5 pb-1">
-      <Tooltip disabled={!pinnedStatus.fullLabel}>
-        <TooltipTrigger render={trigger} />
-        <TooltipPopup side="right">{pinnedStatus.fullLabel}</TooltipPopup>
-      </Tooltip>
-      {expanded && (
-        <RecentSessionsPanel
-          panelId={panelId}
-          model={model}
-          onSelect={onSelect}
-          onMarkAllRead={onMarkAllRead}
-        />
-      )}
+      <div className="relative flex w-full items-center gap-1.5 rounded-xl border border-sidebar-border/60 bg-sidebar-row-hover/40 px-2.5 py-1.5 text-sidebar-foreground transition-colors hover:bg-sidebar-row-hover has-[[data-botvis-all-sessions-trigger]:focus-visible]:ring-2 has-[[data-botvis-all-sessions-trigger]:focus-visible]:ring-ring">
+        <Tooltip disabled={!pinnedStatus.fullLabel}>
+          <TooltipTrigger
+            render={
+              <button
+                type="button"
+                aria-label={description}
+                aria-expanded={expanded}
+                aria-controls={expanded ? panelId : undefined}
+                data-botvis-all-sessions-trigger=""
+                data-track="sidebar.botvis.all_sessions"
+                data-bot-interactive=""
+                data-bot-status={pinnedStatus.kind}
+                onClick={toggle}
+                className="flex min-w-0 cursor-pointer items-center gap-2 text-left outline-none after:absolute after:inset-0 after:rounded-xl after:content-['']"
+              >
+                <MessagesSquareIcon className="size-4 shrink-0 text-sidebar-muted-foreground" />
+                <span className="truncate text-[13px] leading-snug font-semibold">{label}</span>
+              </button>
+            }
+          />
+          <TooltipPopup side="right">{pinnedStatus.fullLabel}</TooltipPopup>
+        </Tooltip>
+
+        {showMarkAllRead && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  data-bot-interactive=""
+                  data-botvis-recent-sessions-mark-all-read=""
+                  aria-label={t(
+                    `Mark ${model.unreadOnlyCount} unread session${model.unreadOnlyCount === 1 ? "" : "s"} as read`,
+                    `一键已读（${model.unreadOnlyCount} 条未读）`,
+                  )}
+                  onClick={onMarkAllRead}
+                  className="relative z-10 mr-1 inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground transition-colors hover:bg-foreground/10 hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring dark:hover:bg-white/15"
+                >
+                  <CheckCheckIcon className="size-3.5" aria-hidden="true" />
+                  <span
+                    aria-hidden="true"
+                    data-botvis-recent-sessions-unread-count=""
+                    className="pointer-events-none absolute -top-1 -right-1.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-emerald-600 px-1 text-[9px] leading-none font-semibold text-white tabular-nums dark:bg-emerald-500"
+                  >
+                    {unreadBadgeText}
+                  </span>
+                </button>
+              }
+            />
+            <TooltipPopup side="top">
+              {t(
+                `Mark ${model.unreadOnlyCount} unread session${model.unreadOnlyCount === 1 ? "" : "s"} as read`,
+                `一键已读（清空 ${model.unreadOnlyCount} 条未读）`,
+              )}
+            </TooltipPopup>
+          </Tooltip>
+        )}
+
+        <div className="pointer-events-none ml-auto flex min-w-0 shrink-0 items-center gap-2">
+          {pinnedStatus.compactLabel && (
+            <span
+              aria-hidden="true"
+              className={cn(
+                "flex min-w-0 items-center gap-1 text-[11px] font-medium tabular-nums",
+                statusColors[pinnedStatus.kind],
+              )}
+            >
+              <span className="size-1.5 shrink-0 rounded-full bg-current" />
+              <span className="truncate">{pinnedStatus.compactLabel}</span>
+            </span>
+          )}
+          <ChevronDownIcon
+            aria-hidden="true"
+            className={cn(
+              "size-3.5 shrink-0 text-sidebar-muted-foreground",
+              expanded && "rotate-180",
+            )}
+          />
+        </div>
+      </div>
+      {expanded && <RecentSessionsPanel panelId={panelId} model={model} onSelect={onSelect} />}
     </div>
   );
 }
@@ -162,8 +218,7 @@ function RecentSessionsPanel({
   panelId,
   model,
   onSelect,
-  onMarkAllRead,
-}: Pick<RecentSessionsProps, "model" | "onSelect" | "onMarkAllRead"> & {
+}: Pick<RecentSessionsProps, "model" | "onSelect"> & {
   readonly panelId: string;
 }) {
   const t = useBotvisText();
@@ -341,13 +396,29 @@ function RecentSessionsPanel({
     idle: t("Read", "已读"),
   };
 
+  const viewHistoryButton = (
+    <button
+      type="button"
+      data-bot-interactive=""
+      data-botvis-recent-sessions-view-history=""
+      onClick={openBotvisAllSessionsDialog}
+      className="flex w-full cursor-pointer items-center justify-center gap-1 rounded-md py-1.5 text-xs text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+    >
+      <span className="truncate">{t("View session history", "查看会话历史")}</span>
+      <ArrowUpRightIcon className="size-3.5 shrink-0" aria-hidden="true" />
+    </button>
+  );
+
   return (
     <div id={panelId} ref={panelRef} className="mt-1">
       <div ref={listSlotRef}>
         {!rows.length ? (
-          <p className="py-3 text-center text-xs text-sidebar-muted-foreground">
-            {t("No active sessions", "暂无活跃会话")}
-          </p>
+          <>
+            <p className="py-3 text-center text-xs text-sidebar-muted-foreground">
+              {t("No active sessions", "暂无活跃会话")}
+            </p>
+            {viewHistoryButton}
+          </>
         ) : (
           <div
             data-botvis-recent-sessions-list=""
@@ -407,56 +478,10 @@ function RecentSessionsPanel({
                 </Tooltip>
               );
             })}
+            <div className="pt-0.5">{viewHistoryButton}</div>
           </div>
         )}
       </div>
-
-      {model.unreadOnlyCount > 0 && onMarkAllRead ? (
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            data-bot-interactive=""
-            onClick={openBotvisAllSessionsDialog}
-            className="flex min-w-0 flex-1 cursor-pointer items-center justify-center gap-1 rounded-md py-1.5 text-xs text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-          >
-            <span className="truncate">{t("View session history", "查看会话历史")}</span>
-            <ArrowUpRightIcon className="size-3.5 shrink-0" aria-hidden="true" />
-          </button>
-          <span aria-hidden="true" className="h-3.5 w-px shrink-0 bg-sidebar-border/60" />
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <button
-                  type="button"
-                  data-bot-interactive=""
-                  data-botvis-recent-sessions-mark-all-read=""
-                  onClick={onMarkAllRead}
-                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 py-1.5 text-xs text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-                >
-                  <CheckCheckIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span>{t("Mark all read", "一键已读")}</span>
-                </button>
-              }
-            />
-            <TooltipPopup side="right">
-              {t(
-                `Mark ${model.unreadOnlyCount} unread session${model.unreadOnlyCount === 1 ? "" : "s"} as read`,
-                `将 ${model.unreadOnlyCount} 条未读会话标为已读`,
-              )}
-            </TooltipPopup>
-          </Tooltip>
-        </div>
-      ) : (
-        <button
-          type="button"
-          data-bot-interactive=""
-          onClick={openBotvisAllSessionsDialog}
-          className="flex w-full cursor-pointer items-center justify-center gap-1 rounded-md py-1.5 text-xs text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-        >
-          {t("View session history", "查看会话历史")}
-          <ArrowUpRightIcon className="size-3.5" aria-hidden="true" />
-        </button>
-      )}
 
       {rows.length > 0 ? (
         <Tooltip disabled={resizing}>

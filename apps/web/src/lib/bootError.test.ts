@@ -4,6 +4,9 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import {
   type BootErrorEnvironment,
   buildErrorReport,
+  describeBootFailure,
+  isUnsupportedWebKitError,
+  resolveBootErrorLocale,
   resolveTriageCommand,
   updateActionFor,
 } from "./bootError";
@@ -129,5 +132,110 @@ describe("updateActionFor", () => {
       expect(updateActionFor(state(status))).toBeNull();
     }
     expect(updateActionFor(undefined)).toBeNull();
+  });
+});
+
+describe("isUnsupportedWebKitError and describeBootFailure", () => {
+  it("recognizes older WebKit regex parse failures directly and in cause chains", () => {
+    const direct = new SyntaxError("Invalid regular expression: invalid group specifier name");
+    const wrapped = new Error("Failed to load entry module", { cause: direct });
+    expect(isUnsupportedWebKitError(direct)).toBe(true);
+    expect(isUnsupportedWebKitError(wrapped)).toBe(true);
+    expect(isUnsupportedWebKitError(new SyntaxError("Unexpected token '}'"))).toBe(false);
+    expect(isUnsupportedWebKitError(null)).toBe(false);
+  });
+
+  it("shows macOS 13.5+ guidance on macOS desktop and browser guidance on web", () => {
+    const webkitError = new SyntaxError("Invalid regular expression: invalid group specifier name");
+
+    for (const desktopEnv of [
+      {
+        surface: "desktop" as const,
+        platform: "darwin",
+        userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15",
+      },
+      {
+        surface: "desktop" as const,
+        platform: "MacIntel",
+        userAgent: "Test",
+      },
+    ]) {
+      expect(describeBootFailure(webkitError, desktopEnv)).toEqual({
+        title: "macOS 13.5 or later is required",
+        description:
+          "This Mac is running an older system WebView that Botvis cannot load. Update macOS to 13.5 (Ventura) or later, then reopen Botvis.",
+      });
+    }
+
+    expect(
+      describeBootFailure(webkitError, {
+        surface: "web",
+        platform: "iPhone",
+        userAgent:
+          "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1",
+      }),
+    ).toEqual({
+      title: "This browser version is not supported",
+      description:
+        "Botvis requires Safari 16.4 (macOS 13.3 / iOS 16.4) or a newer browser. Update your browser or operating system, then reload.",
+    });
+
+    expect(describeBootFailure(new Error("boom"), environment, { offline: true })).toEqual({
+      title: "Botvis failed to start",
+      description: "This browser appears to be offline. Check the connection, then reload.",
+    });
+
+    expect(describeBootFailure(new Error("boom"), environment)).toEqual({
+      title: "Botvis failed to start",
+      description: "We are not sure why. Try a reload first.",
+    });
+
+    expect(
+      describeBootFailure(
+        webkitError,
+        {
+          surface: "desktop",
+          platform: "darwin",
+          userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15",
+        },
+        { locale: "zh" },
+      ),
+    ).toEqual({
+      title: "需要 macOS 13.5 或更高版本",
+      description:
+        "当前 Mac 的系统 WebView 版本过旧，无法加载 Botvis。请将 macOS 升级至 13.5 (Ventura) 或更高版本后重新打开。",
+    });
+
+    expect(
+      describeBootFailure(
+        webkitError,
+        {
+          surface: "web",
+          platform: "iPhone",
+          userAgent:
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1",
+        },
+        { locale: "zh" },
+      ),
+    ).toEqual({
+      title: "当前浏览器版本不受支持",
+      description:
+        "Botvis 需要 Safari 16.4 (macOS 13.3 / iOS 16.4) 或更新版本的现代浏览器。请升级浏览器或操作系统后重新加载。",
+    });
+  });
+
+  it("resolves boot error locale from saved preference first, then system languages", () => {
+    expect(resolveBootErrorLocale({ preferredLanguages: ["zh-Hans-CN", "en-US"] })).toBe("zh");
+    expect(resolveBootErrorLocale({ preferredLanguages: ["en-US", "zh-Hans-CN"] })).toBe("en");
+    expect(resolveBootErrorLocale({ preferredLanguages: ["ja-JP"] })).toBe("en");
+    expect(resolveBootErrorLocale({ savedLanguage: "zh-CN", preferredLanguages: ["en-US"] })).toBe(
+      "zh",
+    );
+    expect(
+      resolveBootErrorLocale({ savedLanguage: "en", preferredLanguages: ["zh-Hans-CN"] }),
+    ).toBe("en");
+    expect(
+      resolveBootErrorLocale({ savedLanguage: "auto", preferredLanguages: ["zh-TW", "en-US"] }),
+    ).toBe("zh");
   });
 });

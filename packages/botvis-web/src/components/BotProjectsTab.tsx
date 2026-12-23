@@ -1,3 +1,4 @@
+import { BotSettingsList } from "./BotSettingsList.tsx";
 import { useCallback, useState } from "react";
 import {
   ArrowUpRightIcon,
@@ -65,14 +66,14 @@ export function BotProjectsTab({ bot, onEditScope, onChatAboutProject }: BotProj
         : t("Explicit project list", "显式勾选项目");
 
   return (
-    <div className="space-y-4 p-4 text-xs">
+    <div className="space-y-4 wrap-anywhere text-xs">
       {error ? (
         <div className="rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-destructive-foreground">
           {error}
         </div>
       ) : null}
 
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-background p-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-accent/50 px-4 py-3">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="font-semibold text-foreground">
@@ -105,7 +106,7 @@ export function BotProjectsTab({ bot, onEditScope, onChatAboutProject }: BotProj
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <Button size="xs" variant="outline" onClick={() => setBotvisWorkspaceMode("projects")}>
             {t("All Projects", "全部项目")}
             <ArrowUpRightIcon className="size-3.5" />
@@ -131,8 +132,8 @@ export function BotProjectsTab({ bot, onEditScope, onChatAboutProject }: BotProj
           {t("Resolving managed projects...", "正在解析管辖项目...")}
         </div>
       ) : managedProjects.length === 0 ? (
-        <div className="flex flex-col items-center gap-2 rounded-xl border border-border bg-background py-10 text-center text-muted-foreground">
-          <FolderGit2Icon className="size-5" />
+        <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-border bg-background px-5 py-12 text-center leading-relaxed text-muted-foreground">
+          <FolderGit2Icon className="size-10 rounded-xl bg-amber-500/10 p-2.5 text-amber-700 dark:text-amber-300" />
           <p>
             {t(
               "No confirmed projects match this Bot's current scope yet.",
@@ -144,11 +145,14 @@ export function BotProjectsTab({ bot, onEditScope, onChatAboutProject }: BotProj
           </Button>
         </div>
       ) : (
-        <div className="grid gap-2.5 sm:grid-cols-2">
-          {managedProjects.map((project) => (
+        <BotSettingsList
+          items={managedProjects}
+          className="grid gap-3 @2xl:grid-cols-2 [&>*:only-child]:col-span-full"
+        >
+          {(project) => (
             <div
               key={project.id}
-              className="flex flex-col justify-between gap-2 rounded-lg border border-border bg-background p-3"
+              className="flex flex-col min-w-0 justify-between gap-4 rounded-xl border border-border bg-background p-4 shadow-xs transition-colors hover:border-primary/30"
             >
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center justify-between gap-1.5">
@@ -161,13 +165,13 @@ export function BotProjectsTab({ bot, onEditScope, onChatAboutProject }: BotProj
                     <HealthStatusBadge status={project.healthStatus} />
                   </div>
                 </div>
-                <div className="truncate font-mono text-[11px] text-muted-foreground">
+                <div className="line-clamp-2 font-mono text-[11px] text-muted-foreground">
                   {project.realPath}
                 </div>
                 <div className="flex flex-wrap gap-1 pt-0.5">
                   {selectCoreProjectTags(project, 3).map((tag) => (
                     <Badge key={tag} size="sm" variant="secondary">
-                      {tag}
+                      <span className="max-w-40 truncate">{tag}</span>
                     </Badge>
                   ))}
                 </div>
@@ -180,8 +184,8 @@ export function BotProjectsTab({ bot, onEditScope, onChatAboutProject }: BotProj
                 </Button>
               </div>
             </div>
-          ))}
-        </div>
+          )}
+        </BotSettingsList>
       )}
     </div>
   );

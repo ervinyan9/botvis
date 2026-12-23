@@ -21,6 +21,35 @@ export type ProviderCliActionKind =
   | "sign_in_oauth"
   | "sign_in_terminal";
 
+export type CliTerminalActivityPhase = "idle" | "running" | "verifying";
+
+/**
+ * Formats a user-initiated CLI setup or sign-in command for immediate execution in an embedded PTY
+ * by ensuring it ends with a single carriage return (`\r`), matching pressing Enter.
+ */
+export function formatAutoRunTerminalCommand(command: string): string {
+  return `${command.replace(/[\r\n]+$/, "")}\r`;
+}
+
+/**
+ * Resolves the active progress phase for an inline CLI setup or sign-in terminal.
+ * Verification takes precedence over idle the moment a running command exits so
+ * the UI never flashes back to a stale "signed out" prompt while refreshing auth.
+ */
+export function resolveCliTerminalActivityPhase(input: {
+  readonly commandRunning: boolean;
+  readonly isVerifying: boolean;
+  readonly awaitingVerification: boolean;
+}): CliTerminalActivityPhase {
+  if (input.isVerifying || input.awaitingVerification) {
+    return "verifying";
+  }
+  if (input.commandRunning) {
+    return "running";
+  }
+  return "idle";
+}
+
 export interface ProviderCliAction {
   readonly kind: ProviderCliActionKind;
   readonly command?: string | undefined;

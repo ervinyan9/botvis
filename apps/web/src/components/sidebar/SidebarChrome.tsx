@@ -360,6 +360,11 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     void navigate({ to: "/$", params: { _splat: "schedules" } });
   };
 
+  const handleFeedbackClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/$", params: { _splat: "feedback" } });
+  };
+
   const handleBackClick = () => {
     closeMobileSidebar();
     void navigateToMainApp();
@@ -381,6 +386,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
       onNavigateSchedules={handleSchedulesClick}
       onNavigateVault={handleVaultClick}
       onNavigateUsage={handleUsageClick}
+      onNavigateFeedback={handleFeedbackClick}
       onNavigatePullRequests={handlePullRequestsClick}
       onNavigateIssues={handleIssuesClick}
     />

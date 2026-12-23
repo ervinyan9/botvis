@@ -1,3 +1,4 @@
+import { BotSettingsList } from "./BotSettingsList.tsx";
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -15,6 +16,7 @@ import {
 } from "lucide-react";
 import type { Conversation, InboxTask, ProjectInstance } from "@botvis/contracts";
 
+import { Tooltip, TooltipTrigger, TooltipPopup } from "~/components/ui/tooltip";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import {
@@ -31,8 +33,8 @@ import {
   useBotvisEnvironment,
   useBotvisRefreshEffect,
 } from "../context/BotvisContext.tsx";
-import { useBotvisText } from "../i18n.ts";
-import { formatRelativeTime, sortInboxTasks } from "../sorting.ts";
+import { useBotvisLocale, useBotvisText } from "../i18n.ts";
+import { formatLocalizedRelativeTime, sortInboxTasks } from "../sorting.ts";
 import {
   filterBotTasks,
   getBotTaskProposalDisplay,
@@ -63,6 +65,7 @@ export function BotTasksTab({
 }: BotTasksTabProps) {
   const api = useBotvisApi();
   const t = useBotvisText();
+  const locale = useBotvisLocale();
   const navigate = useNavigate();
   const primaryEnvironment = useBotvisEnvironment();
 
@@ -127,9 +130,9 @@ export function BotTasksTab({
   );
 
   return (
-    <div className="space-y-4 p-4 text-xs">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-background p-3">
-        <div className="flex flex-wrap items-center gap-1.5">
+    <div className="space-y-4 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1 rounded-xl bg-muted p-1">
           {(
             [
               { id: "all", label: t(`All (${botTasks.length})`, `全部 (${botTasks.length})`) },
@@ -144,10 +147,11 @@ export function BotTasksTab({
             <button
               key={item.id}
               type="button"
+              aria-pressed={filter === item.id}
               onClick={() => setFilter(item.id)}
-              className={`rounded-md px-2.5 py-1 text-xs transition-colors ${
+              className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs tabular-nums transition-colors ${
                 filter === item.id
-                  ? "bg-accent font-medium text-foreground"
+                  ? "bg-background font-semibold text-foreground shadow-sm"
                   : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
               }`}
             >
@@ -173,9 +177,13 @@ export function BotTasksTab({
         </div>
       </div>
 
-      {filteredTasks.length === 0 ? (
+      {loading && botTasks.length === 0 ? (
+        <div className="py-10 text-center text-muted-foreground">
+          {t("Loading tasks...", "正在加载任务...")}
+        </div>
+      ) : filteredTasks.length === 0 ? (
         <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border py-12 text-center text-muted-foreground">
-          <ListTodoIcon className="size-6 opacity-60" />
+          <ListTodoIcon className="size-10 rounded-xl bg-sky-500/10 p-2.5 text-sky-700 dark:text-sky-300" />
           <p className="text-xs">
             {botTasks.length === 0
               ? t(
@@ -186,8 +194,12 @@ export function BotTasksTab({
           </p>
         </div>
       ) : (
-        <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-background">
-          {filteredTasks.map((task) => {
+        <BotSettingsList
+          items={filteredTasks}
+          key={filter}
+          className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-background"
+        >
+          {(task) => {
             const linkedProjects = task.linkedProjectIds
               .map((projectId) => projectMap.get(projectId))
               .filter((project): project is ProjectInstance => Boolean(project));
@@ -201,89 +213,95 @@ export function BotTasksTab({
             return (
               <div
                 key={task.id}
-                className="flex w-full items-start justify-between gap-3 px-4 py-3 transition-colors hover:bg-accent/40"
+                className="flex w-full flex-col @md:flex-row @md:items-center justify-between gap-2 px-4 py-3.5 transition-colors hover:bg-accent/40"
               >
-                <button
-                  type="button"
-                  onClick={() => openBotvisTaskDrawer(task.id)}
-                  className="min-w-0 flex-1 space-y-1 text-left"
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="truncate text-[13px] font-medium text-foreground">
-                      {task.title}
-                    </span>
-                    {proposalDisplay ? (
-                      <>
-                        <span
-                          className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                            proposalDisplay.kind === "finding"
-                              ? "bg-sky-500/14 text-sky-700 dark:text-sky-300"
-                              : "bg-amber-500/14 text-amber-700 dark:text-amber-300"
-                          }`}
-                        >
-                          {proposalDisplay.kind === "finding" ? (
-                            <LightbulbIcon className="size-3" />
-                          ) : (
-                            <SparklesIcon className="size-3" />
-                          )}
-                          {proposalDisplay.kind === "finding"
-                            ? t("Finding", "洞察")
-                            : t("Proposed Task", "任务提案")}
-                        </span>
-                        {proposalDisplay.pending ? (
-                          <Badge
-                            size="sm"
-                            variant={proposalDisplay.kind === "finding" ? "info" : "warning"}
+                <Tooltip>
+                  <TooltipTrigger
+                    onClick={() => openBotvisTaskDrawer(task.id)}
+                    className="min-w-0 flex-1 cursor-pointer space-y-1.5 text-left"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="line-clamp-2 min-w-0 flex-1 wrap-anywhere text-[13px] font-semibold text-foreground">
+                        {task.title}
+                      </span>
+                      {proposalDisplay ? (
+                        <>
+                          <span
+                            className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                              proposalDisplay.kind === "finding"
+                                ? "bg-sky-500/14 text-sky-700 dark:text-sky-300"
+                                : "bg-amber-500/14 text-amber-700 dark:text-amber-300"
+                            }`}
                           >
+                            {proposalDisplay.kind === "finding" ? (
+                              <LightbulbIcon className="size-3" />
+                            ) : (
+                              <SparklesIcon className="size-3" />
+                            )}
                             {proposalDisplay.kind === "finding"
-                              ? t("Needs Review", "待查看")
-                              : t("Action Needed", "待确认")}
-                          </Badge>
-                        ) : proposalDisplay.resolution ? (
-                          <Badge size="sm" variant="secondary">
-                            {proposalDisplay.resolution === "acknowledged"
-                              ? t("Acknowledged", "已知悉")
-                              : proposalDisplay.resolution === "accepted"
-                                ? t("Accepted", "已接受")
-                                : t("Dismissed", "已忽略")}
-                          </Badge>
-                        ) : null}
-                      </>
-                    ) : (
-                      <>
-                        <TaskStatusBadge status={task.status} />
-                        {task.needsAction ? (
-                          <Badge size="sm" variant="warning">
-                            {t("Action Needed", "待确认")}
-                          </Badge>
-                        ) : null}
-                      </>
-                    )}
-                  </div>
-                  {task.description ? (
-                    <p className="line-clamp-1 text-[11px] text-muted-foreground">
-                      {task.description}
-                    </p>
-                  ) : null}
-                  <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-muted-foreground">
-                    <span>{task.id}</span>
-                    {linkedProjects.map((proj) => (
-                      <BotvisProjectIdentity
-                        key={proj.id}
-                        project={proj}
-                        maxTags={2}
-                        iconClassName="size-3 shrink-0"
-                        nameClassName="text-[11px] text-muted-foreground"
-                      />
-                    ))}
-                    <span>· {formatRelativeTime(task.updatedAt)}</span>
-                  </div>
-                </button>
+                              ? t("Finding", "洞察")
+                              : t("Proposed Task", "任务提案")}
+                          </span>
+                          {proposalDisplay.pending ? (
+                            <Badge
+                              size="sm"
+                              variant={proposalDisplay.kind === "finding" ? "info" : "warning"}
+                            >
+                              {proposalDisplay.kind === "finding"
+                                ? t("Needs Review", "待查看")
+                                : t("Action Needed", "待确认")}
+                            </Badge>
+                          ) : proposalDisplay.resolution ? (
+                            <Badge size="sm" variant="secondary">
+                              {proposalDisplay.resolution === "acknowledged"
+                                ? t("Acknowledged", "已知悉")
+                                : proposalDisplay.resolution === "accepted"
+                                  ? t("Accepted", "已接受")
+                                  : t("Dismissed", "已忽略")}
+                            </Badge>
+                          ) : null}
+                        </>
+                      ) : (
+                        <>
+                          <TaskStatusBadge status={task.status} />
+                          {task.needsAction ? (
+                            <Badge size="sm" variant="warning">
+                              {t("Action Needed", "待确认")}
+                            </Badge>
+                          ) : null}
+                        </>
+                      )}
+                    </div>
+                    {task.description ? (
+                      <p className="line-clamp-1 wrap-anywhere text-[11px] text-muted-foreground">
+                        {task.description}
+                      </p>
+                    ) : null}
+                    <div className="flex max-h-20 flex-wrap items-center gap-2 overflow-y-auto text-[11px] text-muted-foreground">
+                      {linkedProjects.map((proj) => (
+                        <BotvisProjectIdentity
+                          key={proj.id}
+                          project={proj}
+                          maxTags={2}
+                          iconClassName="size-3 shrink-0"
+                          nameClassName="text-[11px] text-muted-foreground"
+                        />
+                      ))}
+                      <time dateTime={task.updatedAt} className="tabular-nums">
+                        {formatLocalizedRelativeTime(task.updatedAt, locale)}
+                      </time>
+                    </div>
+                  </TooltipTrigger>
+                  <TooltipPopup>
+                    <div className="line-clamp-5 wrap-anywhere">{task.title}</div>
+                    <div className="font-mono text-[11px]">{task.id}</div>
+                  </TooltipPopup>
+                </Tooltip>
                 {canOpenSession && sessionTarget ? (
                   <Button
                     type="button"
                     size="xs"
-                    variant="outline"
+                    variant="ghost"
                     onClick={() => {
                       const origin = {
                         kind: "bot" as const,
@@ -327,8 +345,8 @@ export function BotTasksTab({
                 ) : null}
               </div>
             );
-          })}
-        </div>
+          }}
+        </BotSettingsList>
       )}
     </div>
   );

@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
 import { CheckCircle2Icon } from "lucide-react";
 import { T, useGT, useMessages } from "gt-react";
+import { useState } from "react";
 
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { useEnvironmentQuery } from "../../state/query";
@@ -11,6 +12,7 @@ import { Spinner } from "../ui/spinner";
 import { WizardFooter, WizardPanel } from "../ui/wizard";
 import { ProviderAuthenticationSection } from "./ProviderAuthenticationSection";
 import { ProviderCliSetupSection } from "./ProviderCliRuntimeControl";
+import type { CliTerminalActivityPhase } from "./providerCliRuntime.logic";
 import { providerClients } from "./providerDriverMeta";
 import { ProviderSetupSection, readAntigravityAuthMethod } from "./ProviderSetupSection";
 import { SettingsGroup } from "./SettingsGroup";
@@ -50,12 +52,15 @@ export function ProviderWizardAuthenticationStep({
     serverEnvironment.providerAuthState({ environmentId, input: { instanceId } }),
     useMessages(),
   );
+  const [cliSignInPhase, setCliSignInPhase] = useState<CliTerminalActivityPhase>("idle");
   const auth = query.data;
   const active =
     auth?.phase === "starting" || auth?.phase === "waiting" || auth?.phase === "verifying";
   const signedIn =
     provider?.auth.status === "authenticated" ||
     (provider?.auth.status === "unknown" && auth?.phase === "succeeded");
+  const isVerifyingSignIn = auth?.phase === "verifying" || cliSignInPhase === "verifying";
+  const isSigningIn = !signedIn && (active || cliSignInPhase !== "idle");
   const isPreparingProvider =
     (provider === undefined || (provider.statusPending === true && !signedIn)) && !query.error;
   const isDiscovering =
@@ -84,6 +89,25 @@ export function ProviderWizardAuthenticationStep({
                 : gt("{provider} is connected and ready to use.", {
                     provider: providerLabel,
                   })}
+            </span>
+          </div>
+        ) : isSigningIn ? (
+          <div
+            role="status"
+            className="mb-3 flex items-center gap-2.5 rounded-lg border border-primary/25 bg-primary/8 px-3.5 py-2.5 text-xs text-foreground"
+          >
+            <span className="inline-flex shrink-0 text-primary">
+              <Spinner size="sm" aria-hidden role={undefined} />
+            </span>
+            <span className="min-w-0 flex-1 font-medium">
+              {isVerifyingSignIn
+                ? gt("Signing in to {provider} and syncing account status, please wait a moment…", {
+                    provider: providerLabel,
+                  })
+                : gt(
+                    "Signing in to {provider}, please wait a moment… Status will update automatically once finished.",
+                    { provider: providerLabel },
+                  )}
             </span>
           </div>
         ) : null}
@@ -117,6 +141,7 @@ export function ProviderWizardAuthenticationStep({
               readOnly={false}
               autoStartSignIn
               showCodexQuickAuth={false}
+              onSignInPhaseChange={setCliSignInPhase}
             />
           ) : !isPreparingProvider && provider && (canAuthenticate || signedIn) ? (
             <ProviderAuthenticationSection
@@ -173,10 +198,25 @@ export function ProviderWizardAuthenticationStep({
         <Button
           size="sm"
           variant={signedIn ? "default" : "outline"}
-          disabled={active}
+          disabled={isSigningIn}
+          aria-busy={isSigningIn}
           onClick={onFinish}
         >
-          {signedIn ? gt("Done") : gt("Skip for now")}
+          {signedIn ? (
+            gt("Done")
+          ) : isVerifyingSignIn ? (
+            <>
+              <Spinner size="sm" aria-hidden role={undefined} />
+              {gt("Checking sign-in…")}
+            </>
+          ) : isSigningIn ? (
+            <>
+              <Spinner size="sm" aria-hidden role={undefined} />
+              {gt("Signing in…")}
+            </>
+          ) : (
+            gt("Skip for now")
+          )}
         </Button>
       </WizardFooter>
     </>

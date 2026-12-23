@@ -27,7 +27,7 @@ import {
   useBotvisStore,
 } from "../context/BotvisContext.tsx";
 import { useBotvisLocale, useBotvisText } from "../i18n.ts";
-import { formatRelativeTime } from "../sorting.ts";
+import { formatLocalizedRelativeTime } from "../sorting.ts";
 import {
   ALL_SESSIONS_READ_LIMIT,
   type AllBotSessionItem,
@@ -76,23 +76,6 @@ function formatCreatedTimestamp(iso: string | null | undefined, locale: "en" | "
     hour: "2-digit",
     minute: "2-digit",
   });
-}
-
-function formatLocalizedRelativeTime(iso: string | null | undefined, locale: "en" | "zh"): string {
-  if (!iso) return "";
-  if (locale !== "zh") {
-    return formatRelativeTime(iso);
-  }
-  const ms = Date.parse(iso);
-  if (Number.isNaN(ms)) return "";
-  const diffSec = Math.floor((Date.now() - ms) / 1000);
-  if (diffSec < 60) return "刚刚";
-  const mins = Math.floor(diffSec / 60);
-  if (mins < 60) return `${mins} 分钟前`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs} 小时前`;
-  const days = Math.floor(hrs / 24);
-  return `${days} 天前`;
 }
 
 function SessionStatusBadge({

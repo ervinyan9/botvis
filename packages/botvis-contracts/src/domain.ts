@@ -2023,6 +2023,24 @@ export interface BotvisOAuthStartResponse {
   expiresAt: string;
 }
 
+export interface BotvisCliCredentialsModelOption {
+  code: string;
+  displayName: string;
+  isDefault: boolean;
+}
+
+export interface BotvisCliCredentialsResult {
+  apiKey: string;
+  apiKeySource: "minted_cli_key" | "cached_cli_key" | "existing_personal_key";
+  keySessionId: string | null;
+  expiresAt: string | null;
+  codexBaseUrl: string;
+  claudeBaseUrl: string;
+  openaiBaseUrl: string;
+  balanceCredits: number | null;
+  models: BotvisCliCredentialsModelOption[];
+}
+
 export interface BotvisCapabilityModelOption {
   code: string;
   displayName: string;
@@ -2265,4 +2283,68 @@ export interface BotAssetRelayResult {
   conversation: Conversation;
   message: ConversationMessage;
   threadId: string;
+}
+
+export type BotvisFeedbackCategory = "bug" | "feature" | "question" | "general";
+export type BotvisFeedbackStatus = "new" | "reviewed" | "resolved" | "archived";
+export type BotvisFeedbackReplyRole = "admin" | "user";
+
+export interface BotvisFeedbackReply {
+  id: string;
+  feedbackId: string;
+  authorRole: BotvisFeedbackReplyRole;
+  authorUserId: string | null;
+  authorName: string | null;
+  message: string;
+  createdAt: string;
+}
+
+export interface BotvisFeedbackEnvironment {
+  os: string | null;
+  osRelease: string | null;
+  arch: string | null;
+  mode: string | null;
+  systemLabel: string | null;
+  providers: string[];
+}
+
+export interface BotvisFeedbackItem {
+  id: string;
+  installId: string | null;
+  title: string | null;
+  userId: string | null;
+  userName: string | null;
+  message: string;
+  contactEmail: string | null;
+  category: string;
+  appVersion: string | null;
+  environment: BotvisFeedbackEnvironment | null;
+  status: BotvisFeedbackStatus;
+  lastReplyAt: string | null;
+  lastReplyRole: BotvisFeedbackReplyRole | null;
+  replies: BotvisFeedbackReply[];
+  unreadReplyCount: number;
+  hasUnreadReply: boolean;
+  submittedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BotvisFeedbackListResult {
+  items: BotvisFeedbackItem[];
+  unreadReplyCount: number;
+  backendUrl: string;
+  syncedAt: string | null;
+  syncError: string | null;
+}
+
+export interface BotvisFeedbackCreateInput {
+  category?: BotvisFeedbackCategory | undefined;
+  title?: string | undefined;
+  message: string;
+  contact?: string | undefined;
+  includeSystemInfo?: boolean | undefined;
+  appVersion?: string | undefined;
+  systemLabel?: string | undefined;
+  providers?: string[] | undefined;
 }

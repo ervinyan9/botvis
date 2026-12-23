@@ -457,12 +457,8 @@ const layerResourceCleanupTest = ResourceCleanupService.layer.pipe(
       DeviceService.makeWithHosts(new Map([[bootedSimulatorHost.id, bootedSimulatorHost]])),
     ),
   ),
-  Layer.provide(
-    Layer.mergeAll(
-      Layer.mock(PreviewManager.PreviewManager)({ close: () => Effect.void }),
-      Layer.mock(TerminalManager.TerminalManager)({ close: () => Effect.void }),
-    ),
-  ),
+  Layer.provideMerge(PreviewManager.layer),
+  Layer.provide(Layer.mock(TerminalManager.TerminalManager)({ close: () => Effect.void })),
 );
 
 const layerProjectDeletionTest = Layer.mergeAll(
@@ -642,6 +638,7 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
         const devices = yield* DeviceService.DeviceService;
+        const previews = yield* PreviewManager.PreviewManager;
         yield* devices.configure({ enabled: true, agentAccessEnabled: true });
         const projectId = ProjectId.make(`device-cleanup-project:${lifecycle}`);
         const threadId = ThreadId.make(`device-cleanup-thread:${lifecycle}`);
@@ -668,8 +665,14 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
             worktreePath: null,
           });
           yield* devices.open({ threadId: id, deviceId: "phone", platform: "ios" });
+          yield* previews.open({
+            threadId: id,
+            url: `https://preview.test/${id}`,
+            runtime: "server",
+          });
         }
         const otherSessions = yield* devices.sessionsForThread(otherThreadId);
+        const otherPreviews = (yield* previews.list({ threadId: otherThreadId })).sessions;
 
         const commandId = CommandId.make(`device-cleanup:${lifecycle}`);
         if (lifecycle === "project delete") {
@@ -685,6 +688,11 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
 
         assert.deepEqual(yield* devices.sessionsForThread(threadId), []);
         assert.deepEqual(yield* devices.sessionsForThread(otherThreadId), otherSessions);
+        assert.deepEqual((yield* previews.list({ threadId })).sessions, []);
+        assert.deepEqual(
+          (yield* previews.list({ threadId: otherThreadId })).sessions,
+          otherPreviews,
+        );
         assert.isTrue((yield* devices.state).devices[0]?.booted);
       }),
   );

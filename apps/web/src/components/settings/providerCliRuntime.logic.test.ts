@@ -8,8 +8,10 @@ import {
 } from "@t3tools/contracts";
 
 import {
+  formatAutoRunTerminalCommand,
   hasManagedCliUpdate,
   resolveCategoryCliBarAction,
+  resolveCliTerminalActivityPhase,
   resolveProviderCliAction,
   resolveProviderGroupCliAction,
   supportsManagedCliInstall,
@@ -371,5 +373,61 @@ describe("resolveCategoryCliBarAction", () => {
         hasRunUpdate: true,
       }),
     ).toBe("run_update");
+  });
+});
+
+describe("formatAutoRunTerminalCommand", () => {
+  it("appends a single carriage return so setup commands execute immediately", () => {
+    expect(
+      formatAutoRunTerminalCommand(
+        "curl -fsSL https://downloads.botvis.dev/cli/claude/install.sh | bash",
+      ),
+    ).toBe("curl -fsSL https://downloads.botvis.dev/cli/claude/install.sh | bash\r");
+    expect(formatAutoRunTerminalCommand("codex login\r")).toBe("codex login\r");
+    expect(formatAutoRunTerminalCommand("claude auth login\r\n")).toBe("claude auth login\r");
+  });
+});
+
+describe("resolveCliTerminalActivityPhase", () => {
+  it("prioritizes verifying over idle and running so post-login refresh never flickers", () => {
+    expect(
+      resolveCliTerminalActivityPhase({
+        commandRunning: false,
+        isVerifying: false,
+        awaitingVerification: false,
+      }),
+    ).toBe("idle");
+
+    expect(
+      resolveCliTerminalActivityPhase({
+        commandRunning: true,
+        isVerifying: false,
+        awaitingVerification: false,
+      }),
+    ).toBe("running");
+
+    expect(
+      resolveCliTerminalActivityPhase({
+        commandRunning: false,
+        isVerifying: false,
+        awaitingVerification: true,
+      }),
+    ).toBe("verifying");
+
+    expect(
+      resolveCliTerminalActivityPhase({
+        commandRunning: false,
+        isVerifying: true,
+        awaitingVerification: false,
+      }),
+    ).toBe("verifying");
+
+    expect(
+      resolveCliTerminalActivityPhase({
+        commandRunning: true,
+        isVerifying: true,
+        awaitingVerification: false,
+      }),
+    ).toBe("verifying");
   });
 });

@@ -1,10 +1,17 @@
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { useGT } from "gt-react";
 import {
+  ActivityIcon,
   ArrowUpRightIcon,
   CalendarClockIcon,
   ChevronDownIcon,
   ChevronUpIcon,
+  CircleCheckIcon,
+  CircleDotDashedIcon,
+  CircleAlertIcon,
+  ClockIcon,
+  HistoryIcon,
+  MessageSquareIcon,
   ExternalLinkIcon,
   FileDiffIcon,
   FolderOpenIcon,
@@ -70,7 +77,11 @@ import {
   type HostScheduledTaskLike,
   type HostScheduledTaskRunStatus,
 } from "../scheduledTasksAdapter.ts";
-import { formatRelativeTime, formatShortTimestamp } from "../sorting.ts";
+import {
+  formatLocalizedRelativeTime,
+  formatRelativeTime,
+  formatShortTimestamp,
+} from "../sorting.ts";
 import { canAbandonTask, canDismissTaskAttention } from "../taskActions.ts";
 import { BotQuickCommandsPane } from "./BotQuickCommandsPane.tsx";
 import { BotvisProjectIdentity } from "./BotvisProjectIdentity.tsx";
@@ -81,7 +92,7 @@ import {
   hostModelSelectionToSelection,
 } from "./scheduleExecutor.logic.ts";
 import type { SessionBackgroundTaskItem } from "./sessionBackgroundTasks.logic.ts";
-import { OccurrenceStatusBadge, TaskStatusBadge } from "./StatusBadges.tsx";
+import { OccurrenceStatusBadge, resolveTaskStatusBadge } from "./StatusBadges.tsx";
 
 import {
   BOT_QUICK_COMMANDS_SURFACE_ID,
@@ -195,6 +206,21 @@ function mapHostRunStatusToBadge(
   }
 }
 
+const TASK_RUNNING = { icon: CircleDotDashedIcon, color: "text-sky-700 dark:text-sky-300" };
+const TASK_PENDING = { icon: ClockIcon, color: "text-amber-700 dark:text-amber-300" };
+const TASK_DONE = { icon: CircleCheckIcon, color: "text-emerald-700 dark:text-emerald-300" };
+const TASK_NEUTRAL = { icon: ClockIcon, color: "text-muted-foreground" };
+const TASK_STATUS_STYLES = {
+  active: TASK_RUNNING,
+  success: TASK_DONE,
+  signal: TASK_PENDING,
+  warning: TASK_PENDING,
+  info: { icon: CircleAlertIcon, color: TASK_RUNNING.color },
+  error: { icon: CircleAlertIcon, color: "text-destructive" },
+  neutral: TASK_NEUTRAL,
+  role: TASK_NEUTRAL,
+};
+
 export interface BotTasksPanelContentProps {
   readonly botTasks: ReadonlyArray<InboxTask>;
   readonly projectsById: ReadonlyMap<string, ProjectInstance>;
@@ -236,6 +262,7 @@ export function BotTasksPanelContent({
 }: BotTasksPanelContentProps) {
   const gt = useGT();
   const t = useBotvisText();
+  const locale = useBotvisLocale();
   const [statusFilter, setStatusFilter] = useState<BotTaskStatusBarFilter>("all");
   const [inProgressLimit, setInProgressLimit] = useState(INITIAL_IN_PROGRESS_TASKS_LIMIT);
 
@@ -271,6 +298,30 @@ export function BotTasksPanelContent({
     setInProgressLimit(INITIAL_IN_PROGRESS_TASKS_LIMIT);
   };
 
+  const filters = [
+    {
+      key: "running",
+      label: gt("Running"),
+      count: summary.runningCount,
+      ...TASK_RUNNING,
+      surface: "bg-sky-500/8 hover:bg-sky-500/14 aria-pressed:bg-sky-500/16",
+    },
+    {
+      key: "pending",
+      label: gt("Pending"),
+      count: summary.needsConfirmCount,
+      ...TASK_PENDING,
+      surface: "bg-amber-500/9 hover:bg-amber-500/15 aria-pressed:bg-amber-500/18",
+    },
+    {
+      key: "done",
+      label: gt("Done"),
+      count: summary.finishedCount,
+      ...TASK_DONE,
+      surface: "bg-emerald-500/8 hover:bg-emerald-500/14 aria-pressed:bg-emerald-500/16",
+    },
+  ] as const;
+
   const renderTaskCard = (task: InboxTask) => {
     const pendingProposal = isPendingInboxProposal(task);
     const sessionTarget = extractTaskSessionTarget(task);
@@ -288,112 +339,136 @@ export function BotTasksPanelContent({
         ? t(`${rawTargetCount} projects`, `${rawTargetCount} 个项目`)
         : task.scope);
 
+    const badge = resolveTaskStatusBadge(task.status, task);
+    const { color: statusColor, icon: StatusIcon } = TASK_STATUS_STYLES[badge.tone];
+
     return (
       <div
         key={task.id}
-        className="space-y-1.5 rounded-lg border border-border/70 bg-background/80 p-2.5 text-xs"
+        className="min-w-0 space-y-1.5 px-3 py-2.5 transition-colors hover:bg-muted/35 focus-within:bg-muted/35 @lg:px-4"
       >
-        <div className="flex items-start justify-between gap-1.5">
-          <span className="line-clamp-2 min-w-0 flex-1 font-medium leading-snug text-foreground">
-            {task.title}
+        <div className="flex items-start justify-between gap-3">
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <span className="line-clamp-2 min-w-0 flex-1 text-[13px] font-medium leading-5 text-pretty text-foreground wrap-anywhere" />
+              }
+            >
+              {task.title}
+            </TooltipTrigger>
+            <TooltipPopup>{task.title}</TooltipPopup>
+          </Tooltip>
+          <span
+            className={`inline-flex shrink-0 items-center gap-1 text-[11px] font-medium leading-5 ${statusColor}`}
+          >
+            <StatusIcon aria-hidden="true" className="size-3.5" />
+            {locale === "zh" ? badge.labelZh : badge.labelEn}
           </span>
-          <TaskStatusBadge status={task.status} task={task} />
         </div>
 
-        <div className="flex items-center justify-between gap-2 font-mono text-[10.5px] text-muted-foreground">
-          {primaryProject ? (
-            <BotvisProjectIdentity
-              project={primaryProject}
-              maxTags={2}
-              iconClassName="size-3 shrink-0"
-              nameClassName="text-[10.5px] text-muted-foreground"
+        <div className="flex flex-col gap-1.5 @lg:flex-row @lg:items-center @lg:justify-between">
+          <div className="flex min-w-0 items-center gap-2 text-[11px] text-muted-foreground">
+            {primaryProject ? (
+              <BotvisProjectIdentity
+                project={primaryProject}
+                className="overflow-hidden"
+                maxTags={2}
+                iconClassName="size-3.5 shrink-0"
+                nameClassName="text-muted-foreground"
+              />
+            ) : (
+              <span className="truncate">{scopeLabel}</span>
+            )}
+            <span
+              aria-hidden="true"
+              className="size-0.5 shrink-0 rounded-full bg-muted-foreground/60"
             />
-          ) : (
-            <span className="truncate">{scopeLabel}</span>
-          )}
-          <span className="shrink-0 tabular-nums">{formatRelativeTime(task.updatedAt)}</span>
-        </div>
+            <time dateTime={task.updatedAt} className="shrink-0 tabular-nums">
+              {formatLocalizedRelativeTime(task.updatedAt, locale)}
+            </time>
+          </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-          {pendingProposal ? (
-            <>
-              <Button
-                type="button"
-                size="xs"
-                variant="default"
-                onClick={() => onOpenTaskDetail(task.id)}
-              >
-                {t("Review", "去处理")}
-              </Button>
-              {sessionTarget && !isCurrentConversation ? (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  onClick={() => onOpenSession(sessionTarget)}
-                >
-                  <ExternalLinkIcon className="size-3" />
-                  {t("Source Session", "来源会话")}
-                </Button>
-              ) : null}
-            </>
-          ) : (
-            <>
-              {sessionTarget && !isCurrentConversation ? (
+          <div className="flex flex-wrap items-center gap-1 @lg:shrink-0">
+            {pendingProposal ? (
+              <>
                 <Button
                   type="button"
                   size="xs"
                   variant="default"
+                  onClick={() => onOpenTaskDetail(task.id)}
+                >
+                  {t("Review", "去处理")}
+                </Button>
+                {sessionTarget && !isCurrentConversation ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost-muted"
+                    onClick={() => onOpenSession(sessionTarget)}
+                  >
+                    <ExternalLinkIcon className="size-3" />
+                    {t("Source Session", "来源会话")}
+                  </Button>
+                ) : null}
+              </>
+            ) : (
+              <>
+                {sessionTarget && !isCurrentConversation ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="secondary"
+                    onClick={() => {
+                      if (task.status === "failed" && canDismissTaskAttention(task)) {
+                        onDismissAttention?.([task.id]);
+                      }
+                      onOpenSession(sessionTarget);
+                    }}
+                  >
+                    <MessageSquareIcon className="size-3" />
+                    {gt("Open Session")}
+                  </Button>
+                ) : null}
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost-muted"
                   onClick={() => {
                     if (task.status === "failed" && canDismissTaskAttention(task)) {
                       onDismissAttention?.([task.id]);
                     }
-                    onOpenSession(sessionTarget);
+                    onOpenTaskDetail(task.id);
                   }}
                 >
-                  <ExternalLinkIcon className="size-3" />
-                  {gt("Open Session")}
+                  {gt("Details")}
                 </Button>
-              ) : null}
+              </>
+            )}
+            {onAbandonTask && canAbandonTask(task) ? (
               <Button
                 type="button"
                 size="xs"
-                variant="outline"
-                onClick={() => {
-                  if (task.status === "failed" && canDismissTaskAttention(task)) {
-                    onDismissAttention?.([task.id]);
-                  }
-                  onOpenTaskDetail(task.id);
-                }}
+                variant="ghost-destructive"
+                disabled={abandoningTaskId === task.id}
+                onClick={() => onAbandonTask(task.id)}
               >
-                {gt("Details")}
+                <XCircleIcon className="size-3" />
+                {gt("Abandon")}
               </Button>
-            </>
-          )}
-          {onAbandonTask && canAbandonTask(task) ? (
-            <Button
-              type="button"
-              size="xs"
-              variant="ghost"
-              disabled={abandoningTaskId === task.id}
-              onClick={() => onAbandonTask(task.id)}
-            >
-              <XCircleIcon className="size-3" />
-              {gt("Abandon")}
-            </Button>
-          ) : null}
+            ) : null}
+          </div>
         </div>
       </div>
     );
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col" data-botvis-bot-tasks-pane="">
-      <div className="shrink-0 space-y-2.5 border-b border-border/70 p-2.5">
+    <div className="@container flex min-h-0 flex-1 flex-col" data-botvis-bot-tasks-pane="">
+      <div className="shrink-0 space-y-2.5 px-3 pt-3 pb-2 @lg:px-4">
         {showHeader ? (
           <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 flex-1 items-center gap-1.5 text-xs font-semibold text-foreground">
-              <ListTodoIcon className="size-3.5 shrink-0 text-muted-foreground" />
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 text-sm font-semibold text-foreground">
+              <ListTodoIcon className="size-4 shrink-0 text-primary" />
               <span className="truncate">{gt("Bot Tasks")}</span>
             </div>
             {onOpenAllTasks ? (
@@ -405,101 +480,44 @@ export function BotTasksPanelContent({
           </div>
         ) : null}
 
-        <div className="grid grid-cols-3 gap-1.5">
-          <button
-            type="button"
-            aria-pressed={statusFilter === "running"}
-            onClick={() => handleToggleFilter("running")}
-            className={`cursor-pointer rounded-lg border px-2 py-1.5 text-left transition-colors ${
-              statusFilter === "running"
-                ? "border-primary bg-primary/12 ring-1 ring-primary/30"
-                : summary.runningCount > 0
-                  ? "border-primary/35 bg-primary/8 hover:border-primary/55"
-                  : "border-border/70 bg-background/60 hover:border-border"
-            }`}
-          >
-            <div className="flex items-center gap-1 text-[10.5px] text-muted-foreground">
-              {summary.runningCount > 0 ? (
-                <Loader2Icon className="size-2.5 animate-spin text-primary" />
-              ) : null}
-              <span>{gt("Running")}</span>
-            </div>
-            <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-foreground">
-              {summary.runningCount}
-            </div>
-          </button>
-
-          <button
-            type="button"
-            aria-pressed={statusFilter === "pending"}
-            onClick={() => handleToggleFilter("pending")}
-            className={`cursor-pointer rounded-lg border px-2 py-1.5 text-left transition-colors ${
-              statusFilter === "pending"
-                ? "border-warning bg-warning/20 ring-1 ring-warning/40"
-                : summary.needsConfirmCount > 0
-                  ? "border-warning/40 bg-warning/10 hover:border-warning/60"
-                  : "border-border/70 bg-background/60 hover:border-border"
-            }`}
-          >
-            <div className="text-[10.5px] text-muted-foreground">{gt("Pending")}</div>
-            <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-foreground">
-              {summary.needsConfirmCount}
-            </div>
-          </button>
-
-          <button
-            type="button"
-            aria-pressed={statusFilter === "done"}
-            onClick={() => handleToggleFilter("done")}
-            className={`cursor-pointer rounded-lg border px-2 py-1.5 text-left transition-colors ${
-              statusFilter === "done"
-                ? "border-foreground/40 bg-muted/70 ring-1 ring-foreground/20"
-                : "border-border/70 bg-background/60 hover:border-border"
-            }`}
-          >
-            <div className="text-[10.5px] text-muted-foreground">{gt("Done")}</div>
-            <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-foreground">
-              {summary.finishedCount}
-            </div>
-          </button>
+        <div className="grid grid-cols-3 gap-1.5 @lg:gap-2.5">
+          {filters.map(({ key, label, count, icon: Icon, color, surface }) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={statusFilter === key}
+              onClick={() => handleToggleFilter(key)}
+              className={`flex min-w-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-1.5 py-2 outline-offset-2 transition-colors focus-visible:outline-2 focus-visible:outline-ring aria-pressed:ring-1 aria-pressed:ring-inset aria-pressed:ring-current @lg:gap-2 @lg:px-3 @lg:py-2.5 ${color} ${surface}`}
+            >
+              <Icon aria-hidden="true" className="hidden size-4 shrink-0 @md:block" />
+              <span className="truncate text-xs font-medium">{label}</span>
+              <span className="text-sm font-semibold tabular-nums @lg:ml-auto @lg:text-lg">
+                {count}
+              </span>
+            </button>
+          ))}
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-3">
+      <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-3 pt-2 pb-4 @lg:px-4">
         {statusFilter !== "done" && activeSectionTotalCount > 0 ? (
           <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-muted-foreground">
-              <span className="truncate">
-                {statusFilter === "running"
-                  ? activeTaskSlice.hiddenCount > 0
-                    ? t(
-                        `Running (${activeTaskSlice.visible.length} / ${activeTaskSource.length})`,
-                        `运行中（显示 ${activeTaskSlice.visible.length} / ${activeTaskSource.length}）`,
-                      )
-                    : t(
-                        `Running (${activeTaskSource.length})`,
-                        `运行中（${activeTaskSource.length}）`,
-                      )
-                  : statusFilter === "pending"
-                    ? activeTaskSlice.hiddenCount > 0
-                      ? t(
-                          `Pending (${activeSectionVisibleCount} / ${activeSectionTotalCount})`,
-                          `待确认（显示 ${activeSectionVisibleCount} / ${activeSectionTotalCount}）`,
-                        )
-                      : t(
-                          `Pending (${activeSectionTotalCount})`,
-                          `待确认（${activeSectionTotalCount}）`,
-                        )
-                    : activeTaskSlice.hiddenCount > 0
-                      ? t(
-                          `In Progress & Pending (${activeSectionVisibleCount} / ${activeSectionTotalCount})`,
-                          `处理中与待确认（显示 ${activeSectionVisibleCount} / ${activeSectionTotalCount}）`,
-                        )
-                      : t(
-                          `In Progress & Pending (${activeSectionTotalCount})`,
-                          `处理中与待确认（${activeSectionTotalCount}）`,
-                        )}
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-foreground">
+              <div className="flex items-center gap-1.5">
+                <ActivityIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                <span>
+                  {statusFilter === "running"
+                    ? gt("Running")
+                    : statusFilter === "pending"
+                      ? gt("Pending")
+                      : t("In Progress & Pending", "处理中与待确认")}
+                </span>
+                <span className="rounded-full bg-muted px-1.5 text-[11px] font-medium leading-4 text-muted-foreground tabular-nums">
+                  {activeTaskSlice.hiddenCount > 0
+                    ? `${activeSectionVisibleCount} / ${activeSectionTotalCount}`
+                    : activeSectionTotalCount}
+                </span>
+              </div>
               <div className="flex shrink-0 items-center gap-2">
                 {onDismissAttention &&
                 statusFilter !== "running" &&
@@ -515,7 +533,7 @@ export function BotTasksPanelContent({
                       : t("Clear alerts", "一键消除提醒")}
                   </button>
                 ) : null}
-                {onOpenAllTasks ? (
+                {!showHeader && onOpenAllTasks ? (
                   <button
                     type="button"
                     onClick={onOpenAllTasks}
@@ -527,11 +545,11 @@ export function BotTasksPanelContent({
               </div>
             </div>
 
-            <div className="space-y-1.5">
+            <div className="divide-y divide-border/60 overflow-clip rounded-xl border border-border/80">
               {visibleChatProposalCount > 0 ? (
                 <div
                   data-botvis-pending-chat-proposals=""
-                  className="space-y-2 rounded-lg border border-warning/40 bg-warning/10 p-2.5 text-xs"
+                  className="space-y-2 bg-warning/10 p-3 text-xs"
                 >
                   <div className="flex items-start gap-2">
                     <ShieldAlertIcon className="mt-0.5 size-3.5 shrink-0 text-warning-foreground" />
@@ -651,18 +669,16 @@ export function BotTasksPanelContent({
         {(statusFilter === "all" || statusFilter === "done") &&
         summary.recentFinishedTasks.length > 0 ? (
           <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-muted-foreground">
-              <span>
+            <div className="flex items-center justify-between gap-2 text-xs font-semibold text-foreground">
+              <div className="flex items-center gap-1.5">
+                <HistoryIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
                 {summary.finishedCount > summary.completedCount
-                  ? t(
-                      `Recent Finished (${summary.recentFinishedTasks.length})`,
-                      `最近已结束（${summary.recentFinishedTasks.length}）`,
-                    )
-                  : t(
-                      `Recent Finished (${summary.recentFinishedTasks.length})`,
-                      `最近已完成（${summary.recentFinishedTasks.length}）`,
-                    )}
-              </span>
+                  ? t("Recent Finished", "最近已结束")
+                  : t("Recent Finished", "最近已完成")}
+                <span className="rounded-full bg-muted px-1.5 text-[11px] font-medium leading-4 text-muted-foreground tabular-nums">
+                  {summary.recentFinishedTasks.length}
+                </span>
+              </div>
               {summary.hiddenFinishedCount > 0 && onOpenAllTasks ? (
                 <button
                   type="button"
@@ -676,7 +692,9 @@ export function BotTasksPanelContent({
                 </button>
               ) : null}
             </div>
-            <div className="space-y-1.5">{summary.recentFinishedTasks.map(renderTaskCard)}</div>
+            <div className="divide-y divide-border/60 overflow-clip rounded-xl border border-border/80">
+              {summary.recentFinishedTasks.map(renderTaskCard)}
+            </div>
           </div>
         ) : null}
 

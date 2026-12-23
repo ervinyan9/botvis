@@ -213,6 +213,7 @@ export function BotvisProjectPicker({
         }}
         className={cn(
           "flex flex-wrap items-center gap-1 rounded-lg border border-input bg-background transition-colors focus-within:border-ring focus-within:ring-1 focus-within:ring-ring/40",
+          suggestionsPlacement === "inline" && "max-h-36 overflow-y-auto",
           compact ? "min-h-7 px-2 py-0.5 text-xs" : "min-h-8 px-2.5 py-1 text-xs",
           disabled && "cursor-not-allowed opacity-60",
         )}

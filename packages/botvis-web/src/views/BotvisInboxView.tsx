@@ -18,7 +18,9 @@ import {
   InboxIcon,
   LightbulbIcon,
   ListTodoIcon,
+  MessageSquareHeartIcon,
   MessageSquarePlusIcon,
+  MessageSquareReplyIcon,
   PlusIcon,
   RefreshCwIcon,
   RotateCcwIcon,
@@ -32,6 +34,7 @@ import type {
   ApprovalRequest,
   BatchTaskAction,
   BatchTaskResult,
+  BotvisFeedbackItem,
   InboxProposalDecision,
   InboxTask,
   InboxTaskPriority,
@@ -68,8 +71,10 @@ import {
   openBotvisTaskDrawer,
   selectBotvisBot,
   selectBotvisConversation,
+  setBotvisActiveFeedbackId,
   setBotvisDraftConversation,
   setBotvisWorkspaceMode,
+  syncBotvisFeedbackSnapshot,
   syncBotvisInboxSnapshot,
   useBotvisApi,
   useBotvisEnvironmentId,
@@ -118,12 +123,16 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
   const api = useBotvisApi();
   const navigate = useNavigate();
   const activeEnvironmentId = useBotvisEnvironmentId();
-  const { bots, chatReturnTarget, conversations } = useBotvisStore();
+  const { bots, chatReturnTarget, conversations, feedbackItems: storeFeedbackItems } =
+    useBotvisStore();
   const t = useBotvisText();
 
   const [viewTab, setViewTab] = useState<InboxViewTab>("decision");
   const [tasks, setTasks] = useState<InboxTask[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
+  const [feedbackItems, setFeedbackItems] = useState<BotvisFeedbackItem[]>(() => [
+    ...storeFeedbackItems,
+  ]);
   const [projects, setProjects] = useState<ProjectInstance[]>([]);
   const [readFilter, setReadFilter] = useState<"all" | "unread" | "needs_action">("all");
   const [statusFilter, setStatusFilter] = useState<TaskStatus | "">("");
@@ -151,7 +160,7 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
     setLoading(true);
     setError(null);
     try {
-      const [inboxList, approvalList, projectList] = await Promise.all([
+      const [inboxList, approvalList, projectList, feedbackResult] = await Promise.all([
         api.listInboxTasks({
           filter: "all",
           status: viewTab === "all" ? statusFilter : undefined,
@@ -159,13 +168,26 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
         }),
         api.listApprovals("pending").catch(() => [] as ApprovalRequest[]),
         api.searchProjects().catch(() => [] as ProjectInstance[]),
+        api.listFeedback({ sync: true }).catch(() => null),
       ]);
       const sorted = sortInboxTasks(inboxList);
       setTasks(sorted);
       setApprovals(approvalList);
       setProjects(projectList);
+      if (feedbackResult) {
+        setFeedbackItems(feedbackResult.items);
+      }
       if (viewTab === "decision") {
-        syncBotvisInboxSnapshot({ inboxTasks: sorted, pendingApprovals: approvalList });
+        syncBotvisInboxSnapshot({
+          inboxTasks: sorted,
+          pendingApprovals: approvalList,
+          ...(feedbackResult
+            ? {
+                feedbackItems: feedbackResult.items,
+                unreadFeedbackReplies: feedbackResult.unreadReplyCount,
+              }
+            : {}),
+        });
       }
     } catch (err) {
       setError(
@@ -206,6 +228,43 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
         silentOccurrenceIds,
       }),
     [approvals, silentOccurrenceIds, silentTaskIds, tasks],
+  );
+
+  const unreadFeedbackReplies = useMemo(
+    () => feedbackItems.filter((item) => item.hasUnreadReply),
+    [feedbackItems],
+  );
+
+  const readFeedbackReplies = useMemo(
+    () =>
+      feedbackItems.filter(
+        (item) =>
+          !item.hasUnreadReply && item.replies.some((reply) => reply.authorRole === "admin"),
+      ),
+    [feedbackItems],
+  );
+
+  const totalPendingInboxCount = decision.totalPendingDecisions + unreadFeedbackReplies.length;
+
+  const openFeedbackReplyDetail = useCallback(
+    async (item: BotvisFeedbackItem) => {
+      setBotvisActiveFeedbackId(item.id);
+      if (item.hasUnreadReply) {
+        void api
+          .markFeedbackRead(item.id)
+          .then((updated) => {
+            setFeedbackItems(updated.items);
+            syncBotvisFeedbackSnapshot(updated);
+          })
+          .catch(() => {});
+      }
+      await navigate({
+        to: "/$",
+        params: { _splat: "feedback" },
+        search: { id: item.id } as never,
+      });
+    },
+    [api, navigate],
   );
 
   const visibleTasks = useMemo(() => {
@@ -480,9 +539,9 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
         >
           <InboxIcon className="size-3.5" />
           <span>{t("Inbox", "决策收件箱")}</span>
-          {decision.totalPendingDecisions > 0 ? (
+          {totalPendingInboxCount > 0 ? (
             <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500/18 px-1 font-mono text-[10px] font-semibold tabular-nums text-amber-700 dark:text-amber-300">
-              {decision.totalPendingDecisions}
+              {totalPendingInboxCount}
             </span>
           ) : null}
         </button>
@@ -502,6 +561,17 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
           <span>{t("All Tasks", "全部任务")}</span>
         </button>
       </div>
+      <Button
+        size="xs"
+        variant="ghost"
+        onClick={() => {
+          setBotvisActiveFeedbackId(null);
+          void navigate({ to: "/$", params: { _splat: "feedback" } });
+        }}
+      >
+        <MessageSquareHeartIcon className="size-3.5" />
+        <span className="hidden sm:inline">{t("Feedback", "反馈客服")}</span>
+      </Button>
       <Button size="xs" variant="outline" onClick={() => setShowCreate((prev) => !prev)}>
         <PlusIcon className="size-3.5" />
         {t("New Task", "新建任务")}
@@ -686,24 +756,27 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
                 <h3 className="text-xs font-semibold tracking-wide text-foreground">
                   {t("To do's", "待你拍板")}
                 </h3>
-                {decision.totalPendingDecisions > 0 ? (
+                {totalPendingInboxCount > 0 ? (
                   <span className="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-amber-500/15 px-1.5 font-mono text-[10px] font-semibold tabular-nums text-amber-700 dark:text-amber-300">
-                    {decision.totalPendingDecisions}
+                    {totalPendingInboxCount}
                   </span>
                 ) : null}
               </div>
-              {decision.totalPendingDecisions > 0 ? (
+              {totalPendingInboxCount > 0 ? (
                 <span className="text-[11px] text-muted-foreground">
                   {t("Decide once, Bots handle the rest", "拍板即可，执行交给 Bot")}
                 </span>
               ) : null}
             </div>
 
-            {loading && tasks.length === 0 && approvals.length === 0 ? (
+            {loading &&
+            tasks.length === 0 &&
+            approvals.length === 0 &&
+            unreadFeedbackReplies.length === 0 ? (
               <div className="workspace-card px-4 py-8 text-center text-xs text-muted-foreground">
                 {t("Loading inbox...", "正在加载收件箱...")}
               </div>
-            ) : decision.totalPendingDecisions === 0 ? (
+            ) : totalPendingInboxCount === 0 ? (
               <div
                 data-testid="botvis-inbox-quiet-empty"
                 className="flex items-center justify-between gap-3 rounded-xl border border-dashed border-border bg-card/50 px-4 py-4"
@@ -721,8 +794,8 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
                     </p>
                     <p className="text-[11px] text-muted-foreground">
                       {t(
-                        "When Bots or scheduled routines submit findings, proposals, or approvals, they will surface here.",
-                        "当 Bot 或定时巡检提交洞察（Finding）、任务提案或待审批操作时，会集中出现在这里。",
+                        "When Bots submit findings, proposals, approvals, or when Botvis support replies to your feedback, they will surface here.",
+                        "当 Bot 提交洞察、任务提案、待审批操作，或官方回复了你的问题反馈时，会集中出现在这里。",
                       )}
                     </p>
                   </div>
@@ -730,6 +803,70 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
               </div>
             ) : (
               <div className="grid gap-2.5">
+                {/* Unread Official Feedback Replies */}
+                {unreadFeedbackReplies.map((item) => {
+                  const latestAdminReply = [...item.replies]
+                    .reverse()
+                    .find((reply) => reply.authorRole === "admin");
+                  const headline =
+                    item.title?.trim() ||
+                    (item.message.split(/\r?\n/u)[0]?.trim() ?? "").slice(0, 72) ||
+                    item.id;
+                  return (
+                    <div
+                      key={`feedback-reply-${item.id}`}
+                      data-testid={`inbox-feedback-reply-card-${item.id}`}
+                      className="rounded-xl border border-emerald-500/40 bg-emerald-500/[0.04] p-3.5 transition-colors hover:border-emerald-500/65"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <button
+                          type="button"
+                          onClick={() => void openFeedbackReplyDetail(item)}
+                          className="min-w-0 flex-1 cursor-pointer space-y-1.5 text-left"
+                        >
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                              <MessageSquareReplyIcon className="size-3" />
+                              {t("Support Reply", "官方反馈回复")}
+                            </span>
+                            <span className="rounded-full bg-primary/15 px-2 py-0.5 text-[10px] font-semibold text-primary">
+                              {t(
+                                `${item.unreadReplyCount} new`,
+                                `${item.unreadReplyCount} 条新回复`,
+                              )}
+                            </span>
+                            {latestAdminReply?.authorName ? (
+                              <span className="text-[11px] text-muted-foreground">
+                                {latestAdminReply.authorName}
+                              </span>
+                            ) : null}
+                            <span className="font-mono text-[11px] text-muted-foreground">
+                              {formatRelativeTime(
+                                latestAdminReply?.createdAt ?? item.lastReplyAt ?? item.updatedAt,
+                              )}
+                            </span>
+                          </div>
+                          <p className="text-[13px] font-medium text-foreground">{headline}</p>
+                          {latestAdminReply ? (
+                            <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
+                              {latestAdminReply.message}
+                            </p>
+                          ) : null}
+                        </button>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <Button
+                            size="xs"
+                            onClick={() => void openFeedbackReplyDetail(item)}
+                          >
+                            <ArrowUpRightIcon className="size-3.5" />
+                            {t("View reply", "查看详细回复")}
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+
                 {/* Pending Approvals */}
                 {decision.todoApprovals.map((approval) => {
                   const busy = busyApprovalId === approval.id;
@@ -1118,7 +1255,74 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
             )}
           </section>
 
-          {/* Section 2: Updates (Background progress & recent outcomes) */}
+          {/* Section 2: Recent Support Replies (Already read) */}
+          {readFeedbackReplies.length > 0 ? (
+            <section className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <h3 className="text-xs font-semibold tracking-wide text-foreground">
+                    {t("Support Replies", "历史反馈回复")}
+                  </h3>
+                  <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                    {readFeedbackReplies.length}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBotvisActiveFeedbackId(null);
+                    void navigate({ to: "/$", params: { _splat: "feedback" } });
+                  }}
+                  className="cursor-pointer text-[11px] text-muted-foreground hover:text-foreground"
+                >
+                  {t("Open Feedback Center", "进入反馈中心")}
+                </button>
+              </div>
+              <div className="divide-y divide-border overflow-hidden workspace-card">
+                {readFeedbackReplies.slice(0, 5).map((item) => {
+                  const latestAdminReply = [...item.replies]
+                    .reverse()
+                    .find((reply) => reply.authorRole === "admin");
+                  const headline =
+                    item.title?.trim() ||
+                    (item.message.split(/\r?\n/u)[0]?.trim() ?? "").slice(0, 72) ||
+                    item.id;
+                  return (
+                    <button
+                      key={`read-feedback-${item.id}`}
+                      type="button"
+                      onClick={() => void openFeedbackReplyDetail(item)}
+                      className="flex w-full cursor-pointer items-start justify-between gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-muted/35"
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/12 px-2 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
+                            <MessageSquareReplyIcon className="size-3" />
+                            {t("Replied", "已回复")}
+                          </span>
+                          <span className="truncate text-xs font-medium text-foreground">
+                            {headline}
+                          </span>
+                        </div>
+                        {latestAdminReply ? (
+                          <p className="line-clamp-1 text-[11px] text-muted-foreground">
+                            {latestAdminReply.message}
+                          </p>
+                        ) : null}
+                      </div>
+                      <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
+                        {formatRelativeTime(
+                          latestAdminReply?.createdAt ?? item.lastReplyAt ?? item.updatedAt,
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          ) : null}
+
+          {/* Section 3: Updates (Background progress & recent outcomes) */}
           <section className="flex flex-col gap-2">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">

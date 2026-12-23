@@ -25,6 +25,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { Spinner } from "../ui/spinner";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SettingsRow } from "./settingsLayout";
 import { RedactedSensitiveText } from "./RedactedSensitiveText";
@@ -211,6 +212,11 @@ export function ProviderAuthenticationSection({
                 className="max-w-full truncate"
               />
             </T>
+          </span>
+        ) : active ? (
+          <span role="status" className="inline-flex items-center gap-1.5 text-primary">
+            <Spinner size="sm" aria-hidden role={undefined} />
+            <span>{accountDescription}</span>
           </span>
         ) : (
           <span role="status">{accountDescription}</span>

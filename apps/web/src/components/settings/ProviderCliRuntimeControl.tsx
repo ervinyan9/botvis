@@ -53,10 +53,13 @@ import {
 } from "./CodexInstanceQuickAuthPanel";
 import { SettingsRow } from "./settingsLayout";
 import {
+  type CliTerminalActivityPhase,
+  formatAutoRunTerminalCommand,
   hasManagedCliUpdate,
   isManagedCliInstallActive,
   resolveCategoryCliBarAction,
   resolveCliInstallCommand,
+  resolveCliTerminalActivityPhase,
   supportsManagedCliInstall,
 } from "./providerCliRuntime.logic";
 import { getProviderVersionLabel } from "./providerStatus";
@@ -103,6 +106,8 @@ export function ProviderInlineSetupTerminal({
   command,
   kind,
   autoFocus = false,
+  isVerifying = false,
+  onActivityPhaseChange,
   onCommandFinished,
   onClose,
 }: {
@@ -114,7 +119,9 @@ export function ProviderInlineSetupTerminal({
   readonly command: string;
   readonly kind: "install" | "signIn";
   readonly autoFocus?: boolean;
-  readonly onCommandFinished: () => void;
+  readonly isVerifying?: boolean;
+  readonly onActivityPhaseChange?: ((phase: CliTerminalActivityPhase) => void) | undefined;
+  readonly onCommandFinished: () => void | Promise<unknown>;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
@@ -134,20 +141,54 @@ export function ProviderInlineSetupTerminal({
     environmentId,
     threadId: SETTINGS_CLI_TERMINAL_THREAD_ID,
   }).includes(terminalId);
-  const commandStartedRef = useRef(false);
+  const [prevCommandRunning, setPrevCommandRunning] = useState(commandRunning);
+  const [awaitingVerification, setAwaitingVerification] = useState(false);
+  const [manualVerifying, setManualVerifying] = useState(false);
+  if (commandRunning !== prevCommandRunning) {
+    setPrevCommandRunning(commandRunning);
+    if (!commandRunning && prevCommandRunning) {
+      setAwaitingVerification(true);
+    } else if (commandRunning) {
+      setAwaitingVerification(false);
+    }
+  }
+  const activityPhase = resolveCliTerminalActivityPhase({
+    commandRunning,
+    isVerifying: isVerifying || manualVerifying,
+    awaitingVerification,
+  });
   const handleCommandFinished = useEffectEvent(onCommandFinished);
+  const notifyActivityPhase = useEffectEvent((phase: CliTerminalActivityPhase) => {
+    onActivityPhaseChange?.(phase);
+  });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes provider status once the interactive setup command finishes in the PTY
   useEffect(() => {
-    if (commandRunning) {
-      commandStartedRef.current = true;
-    } else if (commandStartedRef.current) {
-      commandStartedRef.current = false;
-      handleCommandFinished();
-    }
-  }, [commandRunning]);
+    if (!awaitingVerification) return;
+    let cancelled = false;
+    void Promise.resolve(handleCommandFinished()).finally(() => {
+      if (!cancelled) {
+        setAwaitingVerification(false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [awaitingVerification]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the setup PTY, pre-types the install/sign-in command, and closes it on unmount
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- surfaces terminal sign-in/install progress to the parent settings section and wizard
+  useEffect(() => {
+    notifyActivityPhase(activityPhase);
+  }, [activityPhase]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resets parent sign-in activity phase when the terminal unmounts
+  useEffect(() => {
+    return () => {
+      notifyActivityPhase("idle");
+    };
+  }, []);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the setup PTY, runs the install/sign-in command immediately, and closes it on unmount
   useEffect(() => {
     const generation = setupGenerationRef.current + 1;
     setupGenerationRef.current = generation;
@@ -181,7 +222,11 @@ export function ProviderInlineSetupTerminal({
       }
       const wrote = await writeTerminal({
         environmentId,
-        input: { threadId: SETTINGS_CLI_TERMINAL_THREAD_ID, terminalId, data: command },
+        input: {
+          threadId: SETTINGS_CLI_TERMINAL_THREAD_ID,
+          terminalId,
+          data: formatAutoRunTerminalCommand(command),
+        },
       });
       if (activeSetupGenerationRef.current !== generation) return;
       setSetupState(wrote._tag === "Success" ? "ready" : "writeFailed");
@@ -212,18 +257,48 @@ export function ProviderInlineSetupTerminal({
     writeTerminal,
   ]);
 
-  const statusText =
-    setupState === "preparing"
-      ? gt("Opening terminal for {agent}…", { agent: providerLabel })
-      : setupState === "openFailed"
-        ? gt("Could not open terminal for {agent}.", { agent: providerLabel })
-        : setupState === "writeFailed"
-          ? gt("Run `{command}` below, then click Refresh status.", { command })
-          : kind === "install"
-            ? gt("Press Enter to install {agent} CLI, then wait for completion.", {
+  const runManualRefresh = () => {
+    if (activityPhase === "verifying") return;
+    setManualVerifying(true);
+    void Promise.resolve(onCommandFinished()).finally(() => {
+      setManualVerifying(false);
+    });
+  };
+
+  const statusContent =
+    setupState === "preparing" ? (
+      gt("Opening terminal for {agent}…", { agent: providerLabel })
+    ) : setupState === "openFailed" ? (
+      gt("Could not open terminal for {agent}.", { agent: providerLabel })
+    ) : activityPhase === "verifying" ? (
+      <span role="status" className="inline-flex items-center gap-1.5 text-primary">
+        <Spinner size="sm" aria-hidden role={undefined} />
+        <span>
+          {kind === "install"
+            ? gt("Checking {agent} CLI status, please wait…", { agent: providerLabel })
+            : gt("Signing in to {agent} and syncing status, please wait a moment…", {
                 agent: providerLabel,
-              })
-            : gt("Press Enter to sign in to {agent}.", { agent: providerLabel });
+              })}
+        </span>
+      </span>
+    ) : activityPhase === "running" ? (
+      <span role="status" className="inline-flex items-center gap-1.5 text-primary">
+        <Spinner size="sm" aria-hidden role={undefined} />
+        <span>
+          {kind === "install"
+            ? gt("Installing {agent} CLI, please wait…", { agent: providerLabel })
+            : gt("Signing in to {agent}, please wait a moment…", { agent: providerLabel })}
+        </span>
+      </span>
+    ) : setupState === "writeFailed" ? (
+      gt("Run `{command}` below, then click Refresh status.", { command })
+    ) : kind === "install" ? (
+      gt("Started installing {agent} CLI. Follow any prompts below.", {
+        agent: providerLabel,
+      })
+    ) : (
+      gt("Started signing in to {agent}. Follow any prompts below.", { agent: providerLabel })
+    );
 
   return (
     <SetupTerminal
@@ -239,7 +314,7 @@ export function ProviderInlineSetupTerminal({
             : gt("Sign in to {agent}", { agent: providerLabel }),
         keybindings: serverConfig.keybindings,
       }}
-      status={statusText}
+      status={statusContent}
       actions={
         <>
           {setupState === "openFailed" ? (
@@ -251,8 +326,20 @@ export function ProviderInlineSetupTerminal({
               <T>Retry</T>
             </Button>
           ) : (
-            <Button size="xs" variant="ghost-muted" onClick={onCommandFinished}>
-              <T>Refresh status</T>
+            <Button
+              size="xs"
+              variant="ghost-muted"
+              disabled={activityPhase === "verifying"}
+              onClick={runManualRefresh}
+            >
+              {activityPhase === "verifying" ? (
+                <>
+                  <Spinner size="sm" aria-hidden role={undefined} />
+                  <T>Checking…</T>
+                </>
+              ) : (
+                <T>Refresh status</T>
+              )}
             </Button>
           )}
           <Button
@@ -266,7 +353,7 @@ export function ProviderInlineSetupTerminal({
         </>
       }
       showTerminal={terminalReady}
-      onSessionExited={onCommandFinished}
+      onSessionExited={runManualRefresh}
       autoFocus={autoFocus}
     />
   );
@@ -414,6 +501,7 @@ export function ProviderCliSetupSection({
   showSignInRow = true,
   autoStartSignIn = false,
   showCodexQuickAuth = true,
+  onSignInPhaseChange,
 }: {
   readonly environmentId: EnvironmentId;
   readonly instanceId: ProviderInstanceId;
@@ -428,6 +516,7 @@ export function ProviderCliSetupSection({
   readonly showSignInRow?: boolean;
   readonly autoStartSignIn?: boolean;
   readonly showCodexQuickAuth?: boolean;
+  readonly onSignInPhaseChange?: ((phase: CliTerminalActivityPhase) => void) | undefined;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -458,6 +547,9 @@ export function ProviderCliSetupSection({
   const [terminalSession, setTerminalSession] = useState<CliTerminalSession | null>(null);
   const [dismissedAutoSignIn, setDismissedAutoSignIn] = useState(false);
   const [codexAuthMode, setCodexAuthMode] = useState<CodexInstanceQuickAuthMode | null>(null);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [terminalActivityPhase, setTerminalActivityPhase] =
+    useState<CliTerminalActivityPhase>("idle");
 
   const platformOs = serverConfig?.environment.platform.os ?? "darwin";
   const installation = managedSupported ? installQuery.data : null;
@@ -487,6 +579,52 @@ export function ProviderCliSetupSection({
         }
       : null;
   const activeTerminalSession = terminalSession ?? autoTerminalSession;
+  const signInTerminalActive = activeTerminalSession?.kind === "signIn";
+  const signInPhase: CliTerminalActivityPhase =
+    isRefreshing && (signInTerminalActive || !isAuthenticated)
+      ? "verifying"
+      : signInTerminalActive
+        ? terminalActivityPhase
+        : "idle";
+  const isSignInBusy = signInPhase === "running" || signInPhase === "verifying";
+
+  const notifySignInPhase = useEffectEvent((phase: CliTerminalActivityPhase) => {
+    onSignInPhaseChange?.(phase);
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- surfaces CLI sign-in progress to the enclosing authentication wizard
+  useEffect(() => {
+    notifySignInPhase(signInPhase);
+  }, [signInPhase]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears parent sign-in phase on unmount
+  useEffect(() => {
+    return () => {
+      notifySignInPhase("idle");
+    };
+  }, []);
+
+  async function refreshInstanceStatus(options?: { readonly closeTerminalOnAuth?: boolean }) {
+    setIsRefreshing(true);
+    const settled = await settlePromise(() =>
+      refreshProviders({
+        environmentId,
+        input: { instanceId, fresh: true },
+      }),
+    );
+    setIsRefreshing(false);
+    if (
+      options?.closeTerminalOnAuth &&
+      settled._tag === "Success" &&
+      settled.value._tag === "Success" &&
+      settled.value.value.providers.some(
+        (candidate) =>
+          candidate.instanceId === instanceId && candidate.auth.status === "authenticated",
+      )
+    ) {
+      setTerminalSession(null);
+    }
+  }
 
   const prevPhaseRef = useRef<ProviderInstallState["phase"] | undefined>(undefined);
   const handleInstallCompleted = useEffectEvent(() => {
@@ -689,19 +827,37 @@ export function ProviderCliSetupSection({
         <SettingsRow
           title={gt("Account login")}
           description={
-            !installed
-              ? gt("Install the {provider} CLI first to sign in or refresh credentials.", {
-                  provider: providerLabel,
-                })
-              : isUnauthenticated
-                ? gt(
-                    "This account is signed out or its session expired. Sign in again to continue.",
-                  )
-                : isAuthenticated
-                  ? gt(
-                      "Signed in. Re-run login if your credentials expire or you want to switch accounts.",
-                    )
-                  : gt("Run CLI login to connect or refresh this account.")
+            !installed ? (
+              gt("Install the {provider} CLI first to sign in or refresh credentials.", {
+                provider: providerLabel,
+              })
+            ) : signInPhase === "verifying" ? (
+              <span role="status" className="inline-flex items-start gap-1.5 text-primary">
+                <span className="mt-0.5 inline-flex shrink-0">
+                  <Spinner size="sm" aria-hidden role={undefined} />
+                </span>
+                <span>{gt("Signing in and syncing account status, please wait a moment…")}</span>
+              </span>
+            ) : signInPhase === "running" ? (
+              <span role="status" className="inline-flex items-start gap-1.5 text-primary">
+                <span className="mt-0.5 inline-flex shrink-0">
+                  <Spinner size="sm" aria-hidden role={undefined} />
+                </span>
+                <span>
+                  {gt(
+                    "Signing in, please wait a moment… Status will update automatically once finished.",
+                  )}
+                </span>
+              </span>
+            ) : isUnauthenticated ? (
+              gt("This account is signed out or its session expired. Sign in again to continue.")
+            ) : isAuthenticated ? (
+              gt(
+                "Signed in. Re-run login if your credentials expire or you want to switch accounts.",
+              )
+            ) : (
+              gt("Run CLI login to connect or refresh this account.")
+            )
           }
           status={
             configuredHomePath ? (
@@ -715,8 +871,9 @@ export function ProviderCliSetupSection({
                   <Button
                     type="button"
                     size="sm"
-                    variant={isUnauthenticated ? "default" : "outline"}
-                    disabled={readOnly || !installed}
+                    variant={isUnauthenticated && !isSignInBusy ? "default" : "outline"}
+                    disabled={readOnly || !installed || isSignInBusy}
+                    aria-busy={isSignInBusy}
                     onClick={() => {
                       setCodexAuthMode(null);
                       setDismissedAutoSignIn(false);
@@ -727,8 +884,17 @@ export function ProviderCliSetupSection({
                       });
                     }}
                   >
-                    <LogInIcon aria-hidden />
-                    {isAuthenticated ? gt("Re-sign in") : gt("Sign in")}
+                    {isSignInBusy ? (
+                      <>
+                        <Spinner size="sm" aria-hidden role={undefined} />
+                        {gt("Signing in…")}
+                      </>
+                    ) : (
+                      <>
+                        <LogInIcon aria-hidden />
+                        {isAuthenticated ? gt("Re-sign in") : gt("Sign in")}
+                      </>
+                    )}
                   </Button>
                 ) : (
                   <Button
@@ -775,10 +941,20 @@ export function ProviderCliSetupSection({
                 type="button"
                 size="sm"
                 variant="ghost-muted"
-                onClick={() => void refreshProviders({ environmentId, input: { instanceId } })}
+                disabled={isRefreshing}
+                aria-busy={isRefreshing}
+                onClick={() =>
+                  void refreshInstanceStatus({
+                    closeTerminalOnAuth: activeTerminalSession?.kind === "signIn",
+                  })
+                }
               >
-                <RefreshCwIcon aria-hidden />
-                <T>Refresh</T>
+                {isRefreshing ? (
+                  <Spinner size="sm" aria-hidden role={undefined} />
+                ) : (
+                  <RefreshCwIcon aria-hidden />
+                )}
+                {isRefreshing ? gt("Refreshing…") : gt("Refresh")}
               </Button>
             </div>
           }
@@ -811,13 +987,18 @@ export function ProviderCliSetupSection({
             command={activeTerminalSession.command}
             kind={activeTerminalSession.kind}
             autoFocus={autoStartSignIn}
-            onCommandFinished={() => {
-              void refreshProviders({ environmentId, input: { instanceId } });
-            }}
+            isVerifying={isRefreshing}
+            onActivityPhaseChange={setTerminalActivityPhase}
+            onCommandFinished={() =>
+              refreshInstanceStatus({
+                closeTerminalOnAuth: activeTerminalSession.kind === "signIn",
+              })
+            }
             onClose={() => {
               setTerminalSession(null);
               setDismissedAutoSignIn(true);
-              void refreshProviders({ environmentId, input: { instanceId } });
+              setTerminalActivityPhase("idle");
+              void refreshInstanceStatus();
             }}
           />
         </div>
@@ -978,10 +1159,10 @@ export function ProviderCategoryCliBar({
           serverConfig={serverConfig}
           command={nativeInstallCommand}
           kind="install"
-          onCommandFinished={() => void refreshProviders({ environmentId, input: {} })}
+          onCommandFinished={() => refreshProviders({ environmentId, input: { fresh: true } })}
           onClose={() => {
             setTerminalOpen(false);
-            void refreshProviders({ environmentId, input: {} });
+            void refreshProviders({ environmentId, input: { fresh: true } });
           }}
         />
       ) : null}
