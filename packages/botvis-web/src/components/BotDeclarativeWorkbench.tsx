@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
 import {
+  AlertTriangleIcon,
   CheckCircle2Icon,
   CoinsIcon,
   ImageIcon,
@@ -14,17 +15,20 @@ import type {
   BotAssetRecord,
   BotDeclarativeWorkbenchSchema,
   BotFormUploadedFileValue,
+  BotvisCapabilityInvokeResponse,
 } from "@botvis/contracts";
 
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import {
   bumpBotvisEventVersion,
   useBotvisApi,
   useBotvisRefreshEffect,
 } from "../context/BotvisContext.tsx";
-import { useBotvisText } from "../i18n.ts";
+import { useBotvisLocale, useBotvisText } from "../i18n.ts";
+import { formatCapabilityModelSourceLabel } from "./capabilityModelDisplay.logic.ts";
 import {
   buildInitialTabValues,
   buildWorkbenchExecutionPrompt,
@@ -49,6 +53,7 @@ export function BotDeclarativeWorkbench({
   onOpenChatDrawer,
 }: BotDeclarativeWorkbenchProps) {
   const t = useBotvisText();
+  const locale = useBotvisLocale();
   const api = useBotvisApi();
 
   const [activeTabId, setActiveTabId] = useState<string>(() => schema.tabs[0]?.id ?? "");
@@ -76,6 +81,9 @@ export function BotDeclarativeWorkbench({
 
   const [submitting, setSubmitting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [lastInvokeResult, setLastInvokeResult] = useState<BotvisCapabilityInvokeResponse | null>(
+    null,
+  );
   const [error, setError] = useState<string | null>(null);
   const [assets, setAssets] = useState<BotAssetRecord[]>([]);
   const [loadingAssets, setLoadingAssets] = useState(false);
@@ -149,6 +157,7 @@ export function BotDeclarativeWorkbench({
     }
 
     setSubmitting(true);
+    setLastInvokeResult(null);
     try {
       const finalPrompt = buildWorkbenchExecutionPrompt(activeTab, currentValues, selectedStyle);
       if (activeTab.mcpTarget) {
@@ -185,7 +194,7 @@ export function BotDeclarativeWorkbench({
           typeof currentValues.duration === "string" || typeof currentValues.duration === "number"
             ? Number(currentValues.duration)
             : undefined;
-        await api.invokeCapability({
+        const invoked = await api.invokeCapability({
           capability: activeTab.capabilityCode,
           model,
           resolution,
@@ -199,10 +208,12 @@ export function BotDeclarativeWorkbench({
           conversationId,
           autoRegisterAsset: true,
         });
+        setLastInvokeResult(invoked);
+        const modelLabel = invoked.modelDisplayName || invoked.model;
         setNotice(
           t(
-            `Generated via ${activeTab.capabilityCode} and archived to Asset Center below.`,
-            `已调用官方能力 ${activeTab.capabilityCode} 出图并自动归集至下方资产瀑布流。`,
+            `Generated via ${modelLabel} (${invoked.mode === "byok" ? "BYOK · 0 credits" : `${invoked.chargedCredits} credits`}) and archived to Asset Center below.`,
+            `已通过「${modelLabel}」生成并自动归集至下方资产瀑布流（${invoked.mode === "byok" ? "自定义 BYOK · 0 积分" : `消耗 ${invoked.chargedCredits} 积分`}）。`,
           ),
         );
       } else if (onSendToAi) {
@@ -267,6 +278,7 @@ export function BotDeclarativeWorkbench({
                   setActiveTabId(tab.id);
                   setError(null);
                   setNotice(null);
+                  setLastInvokeResult(null);
                 }}
               >
                 {tab.label}
@@ -418,9 +430,52 @@ export function BotDeclarativeWorkbench({
             </div>
           ) : null}
           {notice ? (
-            <div className="mt-3 flex items-center gap-1.5 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300">
-              <CheckCircle2Icon className="size-3.5 shrink-0" />
-              <span>{notice}</span>
+            <div
+              data-botvis-workbench-result-banner=""
+              className="mt-3 space-y-1.5 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300"
+            >
+              <div className="flex items-center gap-1.5">
+                <CheckCircle2Icon className="size-3.5 shrink-0" />
+                <span>{notice}</span>
+              </div>
+              {lastInvokeResult ? (
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px]">
+                  <Badge variant="outline" size="sm" className="font-mono">
+                    {lastInvokeResult.modelDisplayName || lastInvokeResult.model}
+                  </Badge>
+                  {lastInvokeResult.modelSource ? (
+                    <Badge variant="secondary" size="sm">
+                      {formatCapabilityModelSourceLabel(lastInvokeResult.modelSource, locale)}
+                    </Badge>
+                  ) : null}
+                  <Badge variant="outline" size="sm" className="gap-1 font-mono">
+                    <CoinsIcon className="size-2.5" />
+                    {lastInvokeResult.mode === "byok"
+                      ? t("BYOK · 0 cr", "BYOK · 0 积分")
+                      : t(
+                          `${lastInvokeResult.chargedCredits} credits`,
+                          `消耗 ${lastInvokeResult.chargedCredits} 积分`,
+                        )}
+                  </Badge>
+                  {lastInvokeResult.remainingCredits !== null ? (
+                    <span className="text-[10px] opacity-80">
+                      {t(
+                        `Balance: ${lastInvokeResult.remainingCredits} cr`,
+                        `剩余 ${lastInvokeResult.remainingCredits} 积分`,
+                      )}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+              {lastInvokeResult?.pricingNotice ? (
+                <div
+                  data-botvis-workbench-pricing-notice=""
+                  className="flex items-start gap-1.5 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-800 dark:text-amber-300"
+                >
+                  <AlertTriangleIcon className="mt-0.5 size-3 shrink-0" />
+                  <span>{lastInvokeResult.pricingNotice}</span>
+                </div>
+              ) : null}
             </div>
           ) : null}
 
@@ -489,6 +544,20 @@ export function BotDeclarativeWorkbench({
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                 {visibleAssets.map((asset) => {
                   const contentUrl = api.assetContentUrl(asset.id);
+                  const metaModelDisplay =
+                    typeof asset.metadata?.modelDisplayName === "string" &&
+                    asset.metadata.modelDisplayName.trim()
+                      ? asset.metadata.modelDisplayName.trim()
+                      : asset.modelCode;
+                  const metaCredits =
+                    typeof asset.metadata?.chargedCredits === "number"
+                      ? asset.metadata.chargedCredits
+                      : null;
+                  const metaPricingNotice =
+                    typeof asset.metadata?.pricingNotice === "string" &&
+                    asset.metadata.pricingNotice.trim()
+                      ? asset.metadata.pricingNotice.trim()
+                      : null;
                   return (
                     <div
                       key={asset.id}
@@ -512,46 +581,73 @@ export function BotDeclarativeWorkbench({
                             {asset.previewText ?? asset.contentText ?? asset.title}
                           </div>
                         )}
+                        {metaCredits !== null && metaCredits > 0 ? (
+                          <span className="absolute right-1.5 bottom-1.5 rounded bg-background/85 px-1.5 py-0.5 font-mono text-[10px] font-medium text-foreground shadow-xs backdrop-blur-xs">
+                            {metaCredits} {t("cr", "积分")}
+                          </span>
+                        ) : null}
                       </div>
-                      <div className="flex items-center justify-between gap-1 px-2.5 py-1.5">
-                        <span className="truncate text-[11px] font-medium text-foreground">
-                          {asset.title}
-                        </span>
-                        <div className="flex shrink-0 items-center gap-0.5">
-                          <Button
-                            type="button"
-                            size="icon-xs"
-                            variant="ghost"
-                            title={t("Star asset", "标星定稿")}
-                            onClick={() => {
-                              const nextStatus = asset.status === "starred" ? "draft" : "starred";
-                              void api
-                                .updateAsset(asset.id, { status: nextStatus })
-                                .then(() => loadAssets());
-                            }}
-                          >
-                            <StarIcon
-                              className={`size-3 ${asset.status === "starred" ? "fill-amber-400 text-amber-500" : ""}`}
-                            />
-                          </Button>
-                          {onSendToAi ? (
+                      <div className="space-y-0.5 px-2.5 py-1.5">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="truncate text-[11px] font-medium text-foreground">
+                            {asset.title}
+                          </span>
+                          <div className="flex shrink-0 items-center gap-0.5">
                             <Button
                               type="button"
                               size="icon-xs"
                               variant="ghost"
-                              title={t("Send to AI chat", "发给 AI 对话精修")}
+                              title={t("Star asset", "标星定稿")}
                               onClick={() => {
-                                onSendToAi(
-                                  `请基于资产「${asset.title}」(Asset #${asset.id}) 继续局部精修或延伸生成。`,
-                                  false,
-                                );
-                                onOpenChatDrawer?.();
+                                const nextStatus = asset.status === "starred" ? "draft" : "starred";
+                                void api
+                                  .updateAsset(asset.id, { status: nextStatus })
+                                  .then(() => loadAssets());
                               }}
                             >
-                              <MessageSquareIcon className="size-3" />
+                              <StarIcon
+                                className={`size-3 ${asset.status === "starred" ? "fill-amber-400 text-amber-500" : ""}`}
+                              />
                             </Button>
-                          ) : null}
+                            {onSendToAi ? (
+                              <Button
+                                type="button"
+                                size="icon-xs"
+                                variant="ghost"
+                                title={t("Send to AI chat", "发给 AI 对话精修")}
+                                onClick={() => {
+                                  onSendToAi(
+                                    `请基于资产「${asset.title}」(Asset #${asset.id}) 继续局部精修或延伸生成。`,
+                                    false,
+                                  );
+                                  onOpenChatDrawer?.();
+                                }}
+                              >
+                                <MessageSquareIcon className="size-3" />
+                              </Button>
+                            ) : null}
+                          </div>
                         </div>
+                        {metaModelDisplay || metaPricingNotice ? (
+                          <div className="flex flex-wrap items-center gap-1 text-[10px] text-muted-foreground">
+                            {metaModelDisplay ? (
+                              <span className="truncate">{metaModelDisplay}</span>
+                            ) : null}
+                            {metaPricingNotice ? (
+                              <Tooltip>
+                                <TooltipTrigger
+                                  render={
+                                    <span className="inline-flex items-center gap-0.5 rounded bg-amber-500/15 px-1 text-amber-700 dark:text-amber-300">
+                                      <AlertTriangleIcon className="size-2.5" />
+                                      {t("Official Fallback", "官方兜底")}
+                                    </span>
+                                  }
+                                />
+                                <TooltipPopup>{metaPricingNotice}</TooltipPopup>
+                              </Tooltip>
+                            ) : null}
+                          </div>
+                        ) : null}
                       </div>
                     </div>
                   );

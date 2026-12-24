@@ -23,6 +23,7 @@ import type {
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import {
   ArrowDownUpIcon,
+  ArrowLeftIcon,
   AtSignIcon,
   CalendarArrowDownIcon,
   CircleCheckIcon,
@@ -56,8 +57,18 @@ import {
 import { m, type MessageResolver } from "~/i18n/messages";
 import { resolveFilterOptions } from "../pullRequest/pullRequestListOptions";
 import { IssueFiltersMenu } from "./IssueListFilterPickers";
-import { issueFilterProjects, issueListTargets, issueProjectKeys } from "./issuesSearch.logic";
+import {
+  issueFilterProjects,
+  issueListTargets,
+  issueProjectKeys,
+  issueTrackerProjectChips,
+  toggleSoloIssueProjectFilter,
+} from "./issuesSearch.logic";
 import { ISSUE_SAVED_VIEWS } from "./issueSavedViews";
+import { ProjectFavicon } from "~/components/ProjectFavicon";
+import { useNavigateToMainApp } from "~/components/sidebar/mainAppLocation";
+import { cn } from "~/lib/utils";
+import { hasBotvisFeature } from "~/product/ProductSlots";
 import { SavedViewsMenu } from "~/components/SavedViewsMenu";
 import { PullRequestCompactFilterMenu } from "../pullRequest/PullRequestCompactFilterMenu";
 import { PullRequestsUnavailableState } from "~/components/pullRequest/PullRequestsUnavailableState";
@@ -192,6 +203,7 @@ export function IssuesPage() {
   const gt = useGT();
   const resolve = useMessages();
   const navigate = useNavigate({ from: "/issues" });
+  const navigateToMainApp = useNavigateToMainApp();
   const search = useSearch({ from: "/_chat/issues" });
   const { environments } = useEnvironments();
   const projects = useProjects();
@@ -318,6 +330,15 @@ export function IssuesPage() {
         )
       : held;
   const groups = groupIssues(shown, debouncedQuery, projects, search.order ?? "updated");
+  const rawProjectsByKey = new Map(
+    projects.map((project) => [pullRequestProjectKey(project), project] as const),
+  );
+  const trackerProjectChips = issueTrackerProjectChips(
+    filterProjects,
+    rawProjectsByKey,
+    held,
+    hiddenProjects,
+  );
   const filterScopes = issueFilterScopes(
     shown,
     projects.filter((project) => !hiddenProjects.has(pullRequestProjectKey(project))),
@@ -604,6 +625,9 @@ export function IssuesPage() {
             ) : null}
             {group.rows.map((row) => {
               const key = issueEntryKey(row);
+              const project = rawProjectsByKey.get(
+                pullRequestProjectKey({ environmentId: row.environmentId, id: row.projectId }),
+              );
               const selected =
                 renderedSurface?.kind === "issue" &&
                 renderedSurface.environmentId === row.environmentId &&
@@ -616,6 +640,7 @@ export function IssuesPage() {
                 <IssueRow
                   key={`${row.environmentId}:${key}`}
                   entry={row}
+                  project={project}
                   selected={selected}
                   showScope={showScope}
                   showTracker={showTracker}
@@ -666,6 +691,18 @@ export function IssuesPage() {
             reserveNativeControls={!rightPanelState.isOpen}
             className="relative bg-background"
           >
+            {hasBotvisFeature ? (
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label={gt("Back")}
+                data-track="issues.back"
+                className="-ml-1.5 shrink-0 [-webkit-app-region:no-drag]"
+                onClick={() => void navigateToMainApp()}
+              >
+                <ArrowLeftIcon className="size-4" />
+              </Button>
+            ) : null}
             <WorkspaceBreadcrumb ariaLabel={gt("Issues breadcrumb")}>
               <WorkspaceBreadcrumbItem current>
                 <h1 className="truncate">
@@ -776,6 +813,64 @@ export function IssuesPage() {
                   <RefreshIcon size="md" refreshing={list.isPending} />
                 </Button>
               </div>
+              {trackerProjectChips.length > 0 ? (
+                <div
+                  data-issue-project-chips=""
+                  aria-label={gt("Projects")}
+                  className="flex flex-wrap items-center gap-1.5"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={hiddenProjects.size === 0}
+                    onClick={() => updateSearch({ hideProjects: undefined })}
+                    className={cn(
+                      "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                      hiddenProjects.size === 0
+                        ? "border-primary/40 bg-primary/10 font-medium text-foreground"
+                        : "border-border/70 bg-background text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+                    )}
+                  >
+                    <LayersIcon aria-hidden className="size-3.5 shrink-0" />
+                    <span>{gt("All projects")}</span>
+                    <span className="font-mono text-2xs tabular-nums opacity-70">
+                      {trackerProjectChips.length}
+                    </span>
+                  </button>
+                  {trackerProjectChips.map((chip) => {
+                    const active = hiddenProjects.size > 0 && chip.visible;
+                    return (
+                      <button
+                        key={chip.key}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() =>
+                          updateSearch({
+                            hideProjects: toggleSoloIssueProjectFilter(
+                              filterProjects,
+                              hiddenProjects,
+                              chip.key,
+                            ),
+                          })
+                        }
+                        className={cn(
+                          "inline-flex h-7 max-w-52 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                          active
+                            ? "border-primary/40 bg-primary/10 font-medium text-foreground"
+                            : "border-border/70 bg-background text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+                        )}
+                      >
+                        <ProjectFavicon project={chip.project} className="size-3.5 shrink-0" />
+                        <span className="truncate">{chip.project.title}</span>
+                        {chip.rowCount > 0 ? (
+                          <span className="shrink-0 font-mono text-2xs tabular-nums opacity-70">
+                            {chip.rowCount}
+                          </span>
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
               {listBody}
             </WorkspacePageContainer>
           </div>

@@ -12,7 +12,12 @@ import type {
 import type { EnvironmentId } from "@t3tools/contracts";
 
 import { useOptionalSettingsScope } from "~/components/settings/SettingsScopeContext";
+import {
+  setSidebarFeedbackUnreadCount,
+  setSidebarInboxPendingCount,
+} from "~/sidebarViewMode/sidebarViewMode";
 import { useResolvedActiveHostEnvironmentId } from "~/state/activeHost";
+import { publishBotvisAccountBalance } from "~/state/botvisAccountBalance";
 import { createEnvironmentFetch } from "~/state/environmentFetch";
 import {
   useEnvironment,
@@ -182,6 +187,11 @@ export interface BotvisBadgeCounts {
   readonly runningTasks: number;
 }
 
+export interface BotvisCreditTopupModalOptions {
+  readonly onRetryAfterTopup?: (() => void) | undefined;
+  readonly reason?: "insufficient_balance" | undefined;
+}
+
 interface BotvisUiStoreState {
   readonly activeEnvironmentId: EnvironmentId | null;
   readonly sseStatus: BotvisSseStatus;
@@ -207,6 +217,8 @@ interface BotvisUiStoreState {
   readonly allSessionsDialogOpen: boolean;
   readonly welcomeOnboardingOpen: boolean;
   readonly creditTopupModalOpen: boolean;
+  readonly creditTopupModalOpenCount: number;
+  readonly creditTopupModalOptions: BotvisCreditTopupModalOptions | null;
   readonly accountSummary: BotvisAccountState | null;
   readonly onboardingState: BotvisOnboardingState | null;
   readonly badges: BotvisBadgeCounts;
@@ -247,6 +259,8 @@ let storeState: BotvisUiStoreState = {
   allSessionsDialogOpen: false,
   welcomeOnboardingOpen: false,
   creditTopupModalOpen: false,
+  creditTopupModalOpenCount: 0,
+  creditTopupModalOptions: null,
   accountSummary: null,
   onboardingState: null,
   badges: {
@@ -309,11 +323,18 @@ function emitRefresh(environmentKey?: string | null) {
 }
 
 function setStoreState(updater: (prev: BotvisUiStoreState) => BotvisUiStoreState) {
-  const next = updater(storeState);
-  if (next === storeState) {
+  const prev = storeState;
+  const next = updater(prev);
+  if (next === prev) {
     return;
   }
   storeState = next;
+  if (next.badges.pendingInboxDecisions !== prev.badges.pendingInboxDecisions) {
+    setSidebarInboxPendingCount(next.badges.pendingInboxDecisions);
+  }
+  if (next.badges.unreadFeedbackReplies !== prev.badges.unreadFeedbackReplies) {
+    setSidebarFeedbackUnreadCount(next.badges.unreadFeedbackReplies);
+  }
   emitChange();
 }
 
@@ -820,6 +841,14 @@ export function setBotvisWorkspaceMode(workspaceMode: BotvisWorkspaceMode) {
   );
 }
 
+function countUnreadFeedbackItems(items: ReadonlyArray<BotvisFeedbackItem>): number {
+  let count = 0;
+  for (const item of items) {
+    if (item.hasUnreadReply) count += 1;
+  }
+  return count;
+}
+
 export function syncBotvisInboxSnapshot(input: {
   readonly inboxTasks?: ReadonlyArray<InboxTask> | undefined;
   readonly pendingApprovals?: ReadonlyArray<ApprovalRequest> | undefined;
@@ -832,12 +861,11 @@ export function syncBotvisInboxSnapshot(input: {
       ? input.pendingApprovals.filter((item) => item.status === "pending")
       : prev.pendingApprovalsList;
     const nextFeedback = input.feedbackItems ? [...input.feedbackItems] : prev.feedbackItems;
-    const unreadFeedbackReplies =
-      input.unreadFeedbackReplies !== undefined
+    const unreadFeedbackReplies = input.feedbackItems
+      ? countUnreadFeedbackItems(nextFeedback)
+      : input.unreadFeedbackReplies !== undefined
         ? Math.max(0, input.unreadFeedbackReplies)
-        : input.feedbackItems
-          ? nextFeedback.reduce((sum, item) => sum + item.unreadReplyCount, 0)
-          : prev.badges.unreadFeedbackReplies;
+        : prev.badges.unreadFeedbackReplies;
     const pendingInboxDecisions =
       countPendingInboxDecisions(nextTasks, nextApprovals) + unreadFeedbackReplies;
     return {
@@ -857,7 +885,7 @@ export function syncBotvisInboxSnapshot(input: {
 export function syncBotvisFeedbackSnapshot(result: BotvisFeedbackListResult) {
   syncBotvisInboxSnapshot({
     feedbackItems: result.items,
-    unreadFeedbackReplies: result.unreadReplyCount,
+    unreadFeedbackReplies: countUnreadFeedbackItems(result.items),
   });
 }
 
@@ -919,20 +947,26 @@ export function closeBotvisWelcomeOnboarding() {
   );
 }
 
-export function openBotvisCreditTopupModal() {
-  setStoreState((prev) =>
-    prev.creditTopupModalOpen ? prev : { ...prev, creditTopupModalOpen: true },
-  );
+export function openBotvisCreditTopupModal(options?: BotvisCreditTopupModalOptions) {
+  setStoreState((prev) => ({
+    ...prev,
+    creditTopupModalOpen: true,
+    creditTopupModalOpenCount: prev.creditTopupModalOpenCount + 1,
+    creditTopupModalOptions: options ?? null,
+  }));
 }
 
 export function closeBotvisCreditTopupModal() {
   setStoreState((prev) =>
-    prev.creditTopupModalOpen ? { ...prev, creditTopupModalOpen: false } : prev,
+    prev.creditTopupModalOpen || prev.creditTopupModalOptions !== null
+      ? { ...prev, creditTopupModalOpen: false, creditTopupModalOptions: null }
+      : prev,
   );
 }
 
 export function syncBotvisAccountSummary(account: BotvisAccountState | null) {
   setStoreState((prev) => ({ ...prev, accountSummary: account }));
+  publishBotvisAccountBalance(storeState.activeEnvironmentId, account);
 }
 
 export function syncBotvisOnboardingState(onboarding: BotvisOnboardingState | null) {
@@ -1199,6 +1233,10 @@ function startBadgeSync(api: BotvisApiClient, environmentId: EnvironmentId | nul
       if (conversations !== null) {
         syncBotvisConversations(conversations.conversations);
       }
+      const nextUnreadFeedbackReplies =
+        feedbackResult !== null
+          ? countUnreadFeedbackItems(feedbackResult.items)
+          : getStoreSnapshot().badges.unreadFeedbackReplies;
       if (inbox !== null || approvals !== null || feedbackResult !== null) {
         syncBotvisInboxSnapshot({
           ...(inbox !== null ? { inboxTasks: inbox } : {}),
@@ -1206,15 +1244,13 @@ function startBadgeSync(api: BotvisApiClient, environmentId: EnvironmentId | nul
           ...(feedbackResult !== null
             ? {
                 feedbackItems: feedbackResult.items,
-                unreadFeedbackReplies: feedbackResult.unreadReplyCount,
+                unreadFeedbackReplies: nextUnreadFeedbackReplies,
               }
             : {}),
         });
       }
       const nextTasksForBadges = inbox ?? getStoreSnapshot().inboxTasks;
       const nextApprovalsForBadges = approvals ?? getStoreSnapshot().pendingApprovalsList;
-      const nextUnreadFeedbackReplies =
-        feedbackResult?.unreadReplyCount ?? getStoreSnapshot().badges.unreadFeedbackReplies;
       updateBotvisBadges({
         ...(inbox
           ? {

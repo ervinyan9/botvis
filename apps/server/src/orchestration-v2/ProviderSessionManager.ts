@@ -1,3 +1,5 @@
+import { memoryPressure } from "@t3tools/shared/memoryPressure";
+import { HostResources } from "../resourceTelemetry/HostResources.ts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -71,7 +73,7 @@ import {
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
-const DEFAULT_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
 const DEFAULT_MAX_IDLE_PIN_MS = 4 * 60 * 60 * 1000;
 const RELEASE_SCOPE_CLOSE_TIMEOUT_MS = 30 * 1000;
 /** Past adapters' own 10 s stop fallbacks, so they settle first when the provider answers at all. */
@@ -554,6 +556,7 @@ export const layerWithOptions = (
         readonly providerSessionId: ProviderSessionId;
         readonly threadId: ThreadId;
       }) => `${input.providerSessionId}\u0000${input.threadId}`;
+      const resources = yield* Effect.serviceOption(HostResources);
       const idleTimeoutMs = Math.max(1, options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS);
       const maxIdlePinMs = Math.max(0, options.maxIdlePinMs ?? DEFAULT_MAX_IDLE_PIN_MS);
       interface PreparedMcpCredential {
@@ -1504,10 +1507,39 @@ export const layerWithOptions = (
           ),
         );
 
+      // Checked under the request permit so a runless request mid-persist is not cancelled.
+      const hasUnfinishedRecords = (
+        entry: LiveSessionEntry,
+        providerSessionId: ProviderSessionId,
+      ) =>
+        Effect.forEach(entry.attachedThreadIds, (threadId) =>
+          projectionStore.getThreadRecords(threadId, ["runtimeRequests", "providerThreads"], {
+            runtimeRequestStatuses: ["pending"],
+          }),
+        ).pipe(
+          Effect.map((projections) =>
+            projections.some(
+              (projection) =>
+                projection.runtimeRequests.some(
+                  (request) =>
+                    request.responseCapability.type === "live" &&
+                    request.responseCapability.providerSessionId === providerSessionId,
+                ) ||
+                projection.providerThreads.some(
+                  (providerThread) =>
+                    providerThread.providerSessionId === providerSessionId &&
+                    (providerThread.pendingBackgroundTasks ?? []).length > 0,
+                ),
+            ),
+          ),
+          Effect.orElseSucceed(() => true),
+        );
+
       const releaseIfStillIdle = Effect.fn("ProviderSessionManager.releaseIfStillIdle")(
         function* (input: {
           readonly providerSessionId: ProviderSessionId;
           readonly generation: number;
+          readonly underPressure?: boolean;
         }): Effect.fn.Return<void> {
           const current = yield* Ref.get(sessions);
           const key = sessionKey(input.providerSessionId);
@@ -1525,7 +1557,7 @@ export const layerWithOptions = (
             (probedRuntime.hasPendingBackgroundWork === undefined
               ? false
               : yield* probedRuntime.hasPendingBackgroundWork.pipe(
-                  Effect.catchCause(() => Effect.succeed(false)),
+                  Effect.catchCause(() => Effect.succeed(input.underPressure === true)),
                 )) ||
             // Closing now would skip the archive of a child whose parent has not taken its result.
             Option.isSome(
@@ -1536,6 +1568,8 @@ export const layerWithOptions = (
               ),
             );
           if (hasPendingWork) {
+            // An early probe must not start the ordinary idle pin expiry clock.
+            if (input.underPressure) return;
             const now = yield* Clock.currentTimeMillis;
             const pinnedSinceMs = entry.pinnedSinceMs ?? now;
             if (now - pinnedSinceMs < maxIdlePinMs) {
@@ -1587,6 +1621,9 @@ export const layerWithOptions = (
             reason: "idle_timeout",
             cancelIdleFiber: false,
             onlyIfIdleGeneration: input.generation,
+            ...(input.underPressure
+              ? { keepIf: hasUnfinishedRecords(entry, input.providerSessionId) }
+              : {}),
           }).pipe(
             Effect.catchCause((cause) =>
               Effect.logWarning("orchestration-v2.driver-session.idle-release-failed", {
@@ -1630,10 +1667,33 @@ export const layerWithOptions = (
 
         yield* cancelIdleFiber(entry.idleFiber);
         const generation = entry.idleGeneration + 1;
-        const idleFiber = yield* Effect.sleep(Duration.millis(idleTimeoutMs)).pipe(
-          Effect.andThen(releaseIfStillIdle({ providerSessionId, generation })),
-          Effect.forkIn(layerScope),
-        );
+        const runtime = entry.runtime;
+        const idleFiber = yield* Effect.gen(function* () {
+          const started = yield* Clock.currentTimeMillis;
+          const probeMs = 30_000;
+          // Only sample while a resumable idle runtime exists. HostResources coalesces
+          // simultaneous reads. Activity interrupts this fiber and invalidates its generation.
+          if (Option.isSome(resources) && runtime.canResumeAfterRestart !== false) {
+            for (let elapsed = 0; elapsed + probeMs < idleTimeoutMs;) {
+              yield* Effect.sleep(Duration.millis(probeMs));
+              const pressure = yield* resources.value.read.pipe(
+                Effect.map((sample) => memoryPressure(sample)),
+                Effect.catchCause(() => Effect.succeed("normal" as const)),
+              );
+              elapsed = (yield* Clock.currentTimeMillis) - started;
+              if (pressure === "critical" || (pressure === "low" && elapsed >= 90_000)) {
+                yield* releaseIfStillIdle({ providerSessionId, generation, underPressure: true });
+                const latest = (yield* Ref.get(sessions)).get(key);
+                if (latest?.runtime !== runtime || latest.idleGeneration !== generation) return;
+                // Pending work, an approval or a failed probe: keep the original deadline.
+                break;
+              }
+            }
+          }
+          const remaining = idleTimeoutMs - ((yield* Clock.currentTimeMillis) - started);
+          if (remaining > 0) yield* Effect.sleep(Duration.millis(remaining));
+          yield* releaseIfStillIdle({ providerSessionId, generation });
+        }).pipe(Effect.forkIn(layerScope));
         yield* Ref.update(sessions, (latest) => {
           const latestEntry = latest.get(key);
           if (latestEntry === undefined || latestEntry.busyTurns.size > 0) {
@@ -2264,35 +2324,12 @@ export const layerWithOptions = (
                 Effect.catchCause(() => Effect.succeed(true)),
               );
         if (hasPendingWork) return;
-        // Checked under the request permit so a runless request mid-persist is not cancelled.
-        const hasUnfinishedRecords = Effect.forEach(entry.attachedThreadIds, (threadId) =>
-          projectionStore.getThreadRecords(threadId, ["runtimeRequests", "providerThreads"], {
-            runtimeRequestStatuses: ["pending"],
-          }),
-        ).pipe(
-          Effect.map((projections) =>
-            projections.some(
-              (projection) =>
-                projection.runtimeRequests.some(
-                  (request) =>
-                    request.responseCapability.type === "live" &&
-                    request.responseCapability.providerSessionId === providerSessionId,
-                ) ||
-                projection.providerThreads.some(
-                  (providerThread) =>
-                    providerThread.providerSessionId === providerSessionId &&
-                    (providerThread.pendingBackgroundTasks ?? []).length > 0,
-                ),
-            ),
-          ),
-          Effect.orElseSucceed(() => true),
-        );
         yield* releaseEntry({
           providerSessionId,
           reason: "idle_timeout",
           detail: "Linked environments changed; reopening the provider session.",
           onlyIfIdleGeneration: generation,
-          keepIf: hasUnfinishedRecords,
+          keepIf: hasUnfinishedRecords(entry, providerSessionId),
         }).pipe(logReleaseFailure(providerSessionId));
       });
 

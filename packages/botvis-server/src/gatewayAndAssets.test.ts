@@ -5,13 +5,17 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { SecretAccessDeniedError } from "@botvis/execution";
-import { collectAssetsFromAssistantText } from "./assetAutoCollect.ts";
+import { collectAssetsFromAssistantText, syncSavedBotAssetToHub } from "./assetAutoCollect.ts";
 import {
   VAULT_GATEWAY_ACCESS_TOKEN_KEY,
   VAULT_GATEWAY_CLI_KEY,
   VAULT_GATEWAY_REFRESH_TOKEN_KEY,
   byokVaultSecretKey,
+  resolveCapabilityInvocationParams,
 } from "./gatewayAccount.ts";
+import { buildMcpConnectorsInventory } from "./mcpConnectors.ts";
+import { buildSanitizedBotPack } from "./botPackSanitizer.ts";
+import { installBotPack } from "./botPackEngine.ts";
 import { listBotvisSecrets, resolveBotvisSecret, saveBotvisSecret } from "./mcpTools.ts";
 import { BotvisControlPlane } from "./runtime.ts";
 import { resolveRuntimeBotBlueprint } from "./botPackProtection.ts";
@@ -341,10 +345,150 @@ describe("Botvis Gateway Account, BYOK Dual Mode & Security Isolation", () => {
       cp.close();
     }
   });
+
+  it("fetches recent 7-day credit usage from botvis.dev and falls back to gateway /v1/me/usage on 404", async () => {
+    const requestedUrls: string[] = [];
+    const mockFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.endsWith("/api/v1/account/wallet") || url.endsWith("/v1/me/wallet")) {
+        return new Response(
+          JSON.stringify({
+            wallet: {
+              balanceCredits: 942,
+              frozenCredits: 0,
+              lifetimeRecharged: 1000,
+              lifetimeSpent: 58,
+              dailyLimitCredits: 50000,
+              spentTodayCredits: 12,
+              updatedAt: "2026-12-24T02:00:00Z",
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/v1/account/usage")) {
+        if (url.includes("category=video")) {
+          return new Response(JSON.stringify({ error: "Not implemented" }), { status: 404 });
+        }
+        return new Response(
+          JSON.stringify({
+            userId: "u_1",
+            since: "2026-12-18T00:00:00Z",
+            until: "2026-12-24T02:00:00Z",
+            summary: {
+              days: 7,
+              category: "all",
+              totalCreditsSpent: 57.15,
+              totalRequests: 2,
+              totalInputTokens: 1200,
+              totalOutputTokens: 480,
+              totalCacheTokens: 300,
+              totalTokens: 1980,
+              daily: [{ date: "2026-12-24", requests: 2, creditsSpent: 57.15, totalTokens: 1980 }],
+            },
+            items: [
+              {
+                id: 101,
+                requestId: "req_llm_101",
+                category: "llm",
+                model: "gpt-5.4-mini",
+                billingMode: "token",
+                creditsCost: 0.15,
+                inputTokens: 1200,
+                outputTokens: 480,
+                cacheReadTokens: 300,
+                cacheCreationTokens: 0,
+                totalTokens: 1980,
+                imageCount: 0,
+                videoCount: 0,
+                durationMs: 850,
+                createdAt: "2026-12-24T01:55:00Z",
+              },
+            ],
+            pagination: { page: 1, pageSize: 20, total: 2, hasMore: false },
+            orders: [
+              {
+                id: "ord_1",
+                productCode: "botvis_credits_10",
+                creditsGranted: 1000,
+                amountMinor: 1000,
+                currency: "CNY",
+                status: "paid",
+                createdAt: "2026-12-20T01:00:00Z",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/v1/me/usage")) {
+        return new Response(
+          JSON.stringify({
+            userId: "u_1",
+            since: "2026-12-18T00:00:00Z",
+            until: "2026-12-24T02:00:00Z",
+            summary: {
+              days: 7,
+              category: "video",
+              totalCreditsSpent: 250,
+              totalRequests: 1,
+              totalInputTokens: 0,
+              totalOutputTokens: 0,
+              totalCacheTokens: 0,
+              totalTokens: 0,
+              daily: [{ date: "2026-12-24", requests: 1, creditsSpent: 250, totalTokens: 0 }],
+            },
+            items: [
+              {
+                id: 202,
+                requestId: "req_vid_202",
+                category: "video",
+                model: "seedance_2.0_fast",
+                capabilityCode: "video.generate",
+                billingMode: "video",
+                creditsCost: 250,
+                inputTokens: 0,
+                outputTokens: 0,
+                cacheReadTokens: 0,
+                cacheCreationTokens: 0,
+                totalTokens: 0,
+                imageCount: 0,
+                videoCount: 1,
+                videoResolution: "1080p",
+                videoDurationSeconds: 5,
+                durationMs: 14000,
+                createdAt: "2026-12-24T01:40:00Z",
+              },
+            ],
+            pagination: { page: 1, pageSize: 20, total: 1, hasMore: false },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const cp = createTempControlPlane({ gatewayFetch: mockFetch });
+    try {
+      await cp.gateway.connectPersonalApiKey("sk-test-usage-token");
+      const usage = await cp.gateway.getAccountUsage({ days: 7 });
+      expect(usage.summary.totalCreditsSpent).toBe(57.15);
+      expect(usage.items[0]?.creditsCost).toBe(0.15);
+      expect(usage.orders[0]?.productCode).toBe("botvis_credits_10");
+
+      const fallback = await cp.gateway.getAccountUsage({ days: 7, category: "video" });
+      expect(fallback.summary.totalCreditsSpent).toBe(250);
+      expect(fallback.items[0]?.capabilityCode).toBe("video.generate");
+      expect(requestedUrls.some((u) => u.includes("/v1/me/usage?"))).toBe(true);
+    } finally {
+      cp.close();
+    }
+  });
 });
 
-describe("Asset Hub Auto-Collection, Filtering, ZIP Bundle & E-Commerce Templates", () => {
-  it("auto-collects Markdown copywriting & media, supports filtering, ZIP export, and includes e-commerce templates", () => {
+describe("Asset Hub Auto-Collection, Staging Lifecycle, Filtering, ZIP Bundle & E-Commerce Templates", () => {
+  it("stages tangible media & office documents for 14 days, skips plain Markdown replies, and supports save/demote/purge lifecycle", () => {
     const cp = createTempControlPlane();
     try {
       // Check built-in China e-commerce cold-start templates
@@ -354,16 +498,27 @@ describe("Asset Hub Auto-Collection, Filtering, ZIP Bundle & E-Commerce Template
       expect(ids).toContain("tpl-ecom-copy");
       expect(ids).toContain("tpl-ecom-media");
 
-      // Auto-collect from assistant Markdown message with image + copywriting deliverable
-      const longCopy = [
-        "# 316不锈钢便携保温杯详情页卖点文案",
+      // Default staging retention is 14 days
+      expect(cp.assetHub.getSettings().stagingRetentionDays).toBe(14);
+
+      // Prepare real local office document files (PDF + Excel)
+      const docDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-doc-collect-"));
+      tempDirs.push(docDir);
+      const pdfPath = NodePath.join(docDir, "audit-summary.pdf");
+      const xlsxPath = NodePath.join(docDir, "budget-q4.xlsx");
+      NodeFS.writeFileSync(pdfPath, Buffer.from("%PDF-1.4 fake pdf bytes"));
+      NodeFS.writeFileSync(xlsxPath, Buffer.from("PK\x03\x04 fake xlsx bytes"));
+
+      // Assistant message with structured Markdown conclusion + image URL + PDF + Excel
+      const assistantReply = [
+        "# 一、最需要修复的问题",
         "",
-        "## 首屏痛点钩子",
-        "告别沉重铁疙瘩，轻至 185g 随手装进通勤小包，6 小时锁温依旧滚烫。",
+        "## 首屏结论",
+        "这是一段普通的会话结论总结，带有多个标题和长文本内容，用于验证不会再被自动归集为 Markdown 资产文件，避免污染资产中心。",
         "",
-        "## 核心 FABE 卖点矩阵",
-        "- 316 医用级不锈钢内胆，泡茶、咖啡不串味不留垢。",
-        "- 一键弹盖单手开合，开车/通勤随手饮用不漏水。",
+        "## 附带产物文件",
+        `- [审计报告 PDF](${pdfPath})`,
+        `- [Q4 预算表](${xlsxPath})`,
         "",
         "![主图方案](https://cdn.botvis.dev/demo/cup-hero.png)",
       ].join("\n");
@@ -372,35 +527,84 @@ describe("Asset Hub Auto-Collection, Filtering, ZIP Bundle & E-Commerce Template
         botId: "bot-default",
         conversationId: "conv-default",
         messageId: "msg-copy-1",
-        text: longCopy,
+        text: assistantReply,
       });
-      expect(collected.length).toBe(2);
-      const copyAsset = collected.find((a) => a.kind === "copy");
+
+      // Only the image + 2 office documents should be collected; the plain Markdown conclusion is skipped.
+      expect(collected.length).toBe(3);
+      expect(collected.find((a) => a.kind === "markdown" || a.kind === "copy")).toBeUndefined();
       const imgAsset = collected.find((a) => a.kind === "image");
-      expect(copyAsset).toBeDefined();
+      const docAssets = collected.filter((a) => a.kind === "document");
       expect(imgAsset).toBeDefined();
+      expect(docAssets).toHaveLength(2);
+      for (const item of collected) {
+        expect(item.lifecycle).toBe("staging");
+        expect(item.expiresAt).toBeTruthy();
+      }
+      const pdfAsset = docAssets.find((a) => a.mimeType === "application/pdf")!;
+      expect(pdfAsset.relativePath).toMatch(/^staging\//);
+      expect(pdfAsset.localPath && NodeFS.existsSync(pdfAsset.localPath)).toBe(true);
 
       // Deduplication on repeat call for same message
       const repeat = collectAssetsFromAssistantText(cp, {
         botId: "bot-default",
         conversationId: "conv-default",
         messageId: "msg-copy-1",
-        text: longCopy,
+        text: assistantReply,
       });
       expect(repeat).toHaveLength(0);
 
-      // Star & approve workflow + multi-dimensional filtering
-      const updated = cp.store.assets.updateAsset(copyAsset!.id, { status: "approved" });
-      expect(updated?.status).toBe("approved");
+      // Promote PDF from staging -> permanent saved asset (moves staging/ -> hub/, clears expiresAt)
+      const promoted = cp.store.assets.promoteAssetToSaved(cp.dataDirLayout.assetsDir, pdfAsset.id);
+      expect(promoted?.lifecycle).toBe("saved");
+      expect(promoted?.expiresAt).toBeNull();
+      expect(promoted?.savedAt).toBeTruthy();
+      expect(promoted?.relativePath).toMatch(/^hub\//);
+      expect(promoted?.localPath && NodeFS.existsSync(promoted.localPath)).toBe(true);
 
-      const approvedOnly = cp.store.assets.listAssets({
+      // Syncing saved asset mirrors it into the unified Local Asset Hub store
+      const synced = syncSavedBotAssetToHub(cp, promoted!);
+      expect(synced.hubAssetId).toBeTruthy();
+      expect(cp.assetHub.getStore()?.getAsset(synced.hubAssetId!)?.media_type).toBe("document");
+
+      // Starring or approving a staging asset automatically promotes it to saved
+      const starred = cp.store.assets.updateAsset(
+        docAssets[1]!.id,
+        { status: "approved" },
+        { assetsDir: cp.dataDirLayout.assetsDir },
+      );
+      expect(starred?.status).toBe("approved");
+      expect(starred?.lifecycle).toBe("saved");
+      expect(starred?.expiresAt).toBeNull();
+
+      // Lifecycle filtering works cleanly
+      const savedList = cp.store.assets.listAssets({ botId: "bot-default", lifecycle: "saved" });
+      const stagingList = cp.store.assets.listAssets({
         botId: "bot-default",
-        status: "approved",
+        lifecycle: "staging",
       });
-      expect(approvedOnly.map((a) => a.id)).toEqual([copyAsset!.id]);
+      expect(savedList.map((a) => a.id).sort()).toEqual([pdfAsset.id, docAssets[1]!.id].sort());
+      expect(stagingList.map((a) => a.id)).toEqual([imgAsset!.id]);
 
-      // Batch ZIP bundle export
-      const bundle = cp.store.assets.buildAssetsZipBundle([copyAsset!.id]);
+      // Reverse state: demote back to staging restores TTL
+      const demoted = cp.store.assets.demoteAssetToStaging(
+        cp.dataDirLayout.assetsDir,
+        docAssets[1]!.id,
+        14,
+      );
+      expect(demoted?.lifecycle).toBe("staging");
+      expect(demoted?.expiresAt).toBeTruthy();
+      expect(demoted?.relativePath).toMatch(/^staging\//);
+
+      // Purging expired staging removes expired items while preserving permanently saved assets
+      const futureIso = new Date(Date.parse(imgAsset!.expiresAt!) + 86_400_000).toISOString();
+      const purgeRes = cp.store.assets.purgeExpiredStagingAssets(futureIso);
+      expect(purgeRes.purgedCount).toBe(2);
+      expect(cp.store.assets.getAsset(pdfAsset.id)?.lifecycle).toBe("saved");
+      expect(cp.store.assets.getAsset(imgAsset!.id)).toBeNull();
+
+      // Batch ZIP bundle export for saved asset
+      const bundle = cp.store.assets.buildAssetsZipBundle([pdfAsset.id]);
       expect(bundle.includedCount).toBe(1);
       // ZIP magic bytes "PK\x03\x04"
       expect(bundle.buffer.subarray(0, 4).toString("hex")).toBe("504b0304");
@@ -1075,7 +1279,12 @@ describe("Botvis Non-Blocking Onboarding, In-App Billing Proxy & FEFO Wallet Syn
             refresh_token: "bvr_wx_refresh",
             expires_in: 1800,
             session_id: "sess_wx_1",
-            user: { id: "usr_wx_1", name: "微信商家小李", email: null, avatarUrl: null },
+            user: {
+              id: "usr_wx_1",
+              name: "微信商家小李",
+              email: null,
+              headimgurl: "https://thirdwx.qlogo.cn/mmopen/wx_avatar_132",
+            },
           }),
           { status: 200 },
         );
@@ -1123,6 +1332,7 @@ describe("Botvis Non-Blocking Onboarding, In-App Billing Proxy & FEFO Wallet Syn
       expect(poll2.status).toBe("success");
       expect(poll2.account?.connected).toBe(true);
       expect(poll2.account?.user?.name).toBe("微信商家小李");
+      expect(poll2.account?.user?.avatarUrl).toBe("https://thirdwx.qlogo.cn/mmopen/wx_avatar_132");
       expect(poll2.account?.wallet?.balanceCredits).toBe(500);
       expect(cp.gateway.getOnboardingState().status).toBe("completed");
 
@@ -1477,6 +1687,570 @@ describe("Botvis Non-Blocking Onboarding, In-App Billing Proxy & FEFO Wallet Syn
       expect(seenUrls.some((u) => u.startsWith("https://cn-gateway.botvis.dev/v1/bot-store"))).toBe(
         false,
       );
+    } finally {
+      cp.close();
+    }
+  });
+
+  it("persists billing, capability, and model pricing catalogs in SQLite and only re-fetches remotely on force refresh", async () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-gw-cache-test-"));
+    tempDirs.push(dir);
+
+    let billingFetches = 0;
+    let capabilityFetches = 0;
+    let modelPricingFetches = 0;
+    let failRemote = false;
+
+    const mockFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (failRemote) {
+        return new Response(JSON.stringify({ error: "upstream unavailable" }), { status: 503 });
+      }
+      if (url === "https://botvis.dev/api/v1/billing/catalog") {
+        billingFetches += 1;
+        return new Response(
+          JSON.stringify({
+            fixedCreditsPerCny: 100,
+            freeTrial: { credits: 500, validityDays: 30, valueCny: 5 },
+            packs: [
+              {
+                code: "botvis_credits_10",
+                nameZh: "轻量体验包",
+                credits: billingFetches === 1 ? 1000 : 1200,
+                bonusPercent: billingFetches === 1 ? 0 : 20,
+                priceCnyMinor: 1000,
+                priceUsdMinor: 150,
+                validityDays: 365,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "https://gateway.botvis.dev/v1/capabilities") {
+        capabilityFetches += 1;
+        return new Response(
+          JSON.stringify({
+            baseCreditsPerCny: 100,
+            capabilities: [
+              {
+                code: "image.generate",
+                name: "Image Generate",
+                category: "media_tool",
+                defaultModelCode: "img-v1",
+                models: [
+                  {
+                    code: "img-v1",
+                    displayName: capabilityFetches === 1 ? "Image V1" : "Image V2",
+                    isDefault: true,
+                    estimatedCredits: capabilityFetches === 1 ? 8 : 10,
+                    availableChannels: 1,
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/v1/model-pricing")) {
+        modelPricingFetches += 1;
+        return new Response(
+          JSON.stringify({
+            catalogVersion: modelPricingFetches === 1 ? "v1" : "v2",
+            generatedAt: "2026-12-24T01:00:00.000Z",
+            baseCreditsPerCny: 100,
+            baselineModelCode: "gpt-5.4",
+            inputWeight: 0.75,
+            outputWeight: 0.25,
+            models: [
+              {
+                modelCode: "gpt-5.4",
+                displayName: "GPT-5.4",
+                vendor: "openai",
+                channelSource: "official",
+                billingMode: "token",
+                inputCreditsPer1M: modelPricingFetches === 1 ? 250 : 300,
+                outputCreditsPer1M: 1000,
+                cacheReadCreditsPer1M: 25,
+                cacheWriteCreditsPer1M: 312.5,
+                peak_rate_enabled: true,
+                peak_start: "19:00",
+                peak_end: "23:00",
+                peak_rate_multiplier: 1.5,
+                time_pricing: {
+                  timezone: "Asia/Shanghai",
+                  weekdays_only: true,
+                  periods: [{ start_time: "09:00", end_time: "12:00", multiplier: 1.25 }],
+                },
+                intervals: [
+                  {
+                    min_tokens: 0,
+                    max_tokens: 200000,
+                    input_credits_per_1m: 250,
+                    output_credits_per_1m: 1000,
+                  },
+                ],
+                blendedCreditsPer1M: 438,
+                isBaseline: true,
+                consumptionSpeed: 1,
+                rateDescription: "1×",
+                sortOrder: 1,
+                enabled: true,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const cp1 = new BotvisControlPlane({
+      dataDir: dir,
+      gatewayWebUrl: "https://botvis.dev",
+      gatewayUrl: "https://gateway.botvis.dev",
+      gatewayFetch: mockFetch,
+    });
+    try {
+      const b1 = await cp1.gateway.fetchBillingCatalog();
+      const c1 = await cp1.gateway.fetchCapabilitiesCatalog();
+      const m1 = await cp1.gateway.fetchModelPricingTable();
+      expect(b1.packages[0]?.credits).toBe(1000);
+      expect(c1.capabilities[0]?.models[0]?.estimatedCredits).toBe(8);
+      expect(m1.catalogVersion).toBe("v1");
+      expect(m1.models[0]?.inputCreditsPer1M).toBe(250);
+      expect(m1.models[0]?.cacheReadCreditsPer1M).toBe(25);
+      expect(m1.models[0]?.cacheWriteCreditsPer1M).toBe(312.5);
+      expect(m1.models[0]?.peakRate).toMatchObject({
+        enabled: true,
+        start: "19:00",
+        end: "23:00",
+        multiplier: 1.5,
+      });
+      expect(m1.models[0]?.timePricing).toMatchObject({
+        timezone: "Asia/Shanghai",
+        weekdaysOnly: true,
+        periods: [{ startTime: "09:00", endTime: "12:00", multiplier: 1.25 }],
+      });
+      expect(m1.models[0]?.longContextTiers?.[0]?.inputCreditsPer1M).toBe(250);
+      expect(billingFetches).toBe(1);
+      expect(capabilityFetches).toBe(1);
+      expect(modelPricingFetches).toBe(1);
+
+      // Subsequent reads hit SQLite cache without remote calls.
+      await cp1.gateway.fetchBillingCatalog();
+      await cp1.gateway.fetchCapabilitiesCatalog();
+      await cp1.gateway.fetchModelPricingTable();
+      expect(billingFetches).toBe(1);
+      expect(capabilityFetches).toBe(1);
+      expect(modelPricingFetches).toBe(1);
+    } finally {
+      cp1.close();
+    }
+
+    // Reopening a fresh control plane against the same SQLite DB still serves cached pricing with zero remote calls.
+    const cp2 = new BotvisControlPlane({
+      dataDir: dir,
+      gatewayWebUrl: "https://botvis.dev",
+      gatewayUrl: "https://gateway.botvis.dev",
+      gatewayFetch: mockFetch,
+    });
+    try {
+      const bCached = await cp2.gateway.fetchBillingCatalog();
+      const cCached = await cp2.gateway.fetchCapabilitiesCatalog();
+      const mCached = await cp2.gateway.fetchModelPricingTable();
+      expect(bCached.packages[0]?.credits).toBe(1000);
+      expect(cCached.capabilities[0]?.models[0]?.estimatedCredits).toBe(8);
+      expect(mCached.catalogVersion).toBe("v1");
+      expect(mCached.models[0]?.cacheWriteCreditsPer1M).toBe(312.5);
+      expect(mCached.models[0]?.peakRate?.multiplier).toBe(1.5);
+      expect(mCached.models[0]?.timePricing?.periods[0]?.startTime).toBe("09:00");
+      expect(billingFetches).toBe(1);
+      expect(capabilityFetches).toBe(1);
+      expect(modelPricingFetches).toBe(1);
+
+      // Explicit force refresh fetches fresh data from remote and updates SQLite cache.
+      const bFresh = await cp2.gateway.fetchBillingCatalog({ force: true });
+      const cFresh = await cp2.gateway.fetchCapabilitiesCatalog({ force: true });
+      const mFresh = await cp2.gateway.fetchModelPricingTable({ force: true });
+      expect(bFresh.packages[0]?.credits).toBe(1200);
+      expect(cFresh.capabilities[0]?.models[0]?.estimatedCredits).toBe(10);
+      expect(mFresh.catalogVersion).toBe("v2");
+      expect(mFresh.models[0]?.inputCreditsPer1M).toBe(300);
+      expect(billingFetches).toBe(2);
+      expect(capabilityFetches).toBe(2);
+      expect(modelPricingFetches).toBe(2);
+
+      // Failed force refresh keeps cached entries intact and surfaces error.
+      failRemote = true;
+      const bErr = await cp2.gateway.fetchBillingCatalog({ force: true });
+      const cErr = await cp2.gateway.fetchCapabilitiesCatalog({ force: true });
+      const mErr = await cp2.gateway.fetchModelPricingTable({ force: true });
+      expect(bErr.packages[0]?.credits).toBe(1200);
+      expect(bErr.error).toContain("upstream unavailable");
+      expect(cErr.capabilities[0]?.models[0]?.estimatedCredits).toBe(10);
+      expect(cErr.error).toContain("upstream unavailable");
+      expect(mErr.catalogVersion).toBe("v2");
+      expect(mErr.error).toContain("upstream unavailable");
+    } finally {
+      cp2.close();
+    }
+  });
+
+  it("enforces the 4-level capability model/resolution/duration priority chain and enriches transparent invocation results", async () => {
+    const invokedBodies: Array<{
+      capability?: string;
+      model?: string;
+      resolution?: string;
+      duration?: number;
+    }> = [];
+
+    const mockFetch = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/v1/me/wallet")) {
+        return new Response(
+          JSON.stringify({
+            balanceCredits: 1000,
+            frozenCredits: 0,
+            lifetimeRecharged: 1000,
+            lifetimeSpent: 0,
+            dailyLimitCredits: 50000,
+            spentTodayCredits: 0,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/v1/capabilities")) {
+        return new Response(
+          JSON.stringify({
+            baseCreditsPerCny: 100,
+            capabilities: [
+              {
+                code: "image.generate",
+                name: "图片生成",
+                category: "image",
+                defaultModelCode: "nano-banana-2-ext",
+                models: [
+                  {
+                    code: "nano-banana-2-ext",
+                    displayName: "Nano Banana 2（高性价比特惠通道 · 默认主力）",
+                    isDefault: true,
+                    supportedResolutions: ["1024x1024", "2K", "4K"],
+                    defaultResolution: "1024x1024",
+                    supportedDurations: [],
+                    defaultDuration: null,
+                    estimatedCredits: 12,
+                    availableChannels: 1,
+                    billingUnit: "per_image",
+                    pricingTiers: [
+                      { resolution: "1024x1024", credits: 12 },
+                      { resolution: "2K", credits: 14 },
+                      { resolution: "4K", credits: 18 },
+                    ],
+                  },
+                  {
+                    code: "gpt-image-2.6-flare",
+                    displayName: "GPT Image 2.6 Flare（高清稳定主力）",
+                    isDefault: false,
+                    supportedResolutions: ["1024x1024", "2048x2048"],
+                    defaultResolution: "1024x1024",
+                    supportedDurations: [],
+                    defaultDuration: null,
+                    estimatedCredits: 57,
+                    availableChannels: 2,
+                    billingUnit: "per_image",
+                  },
+                  {
+                    code: "nano-banana-pro-official",
+                    displayName: "Nano Banana Pro（官方直连渠道兜底 · 价格更高）",
+                    isDefault: false,
+                    supportedResolutions: ["1024x1024", "2K"],
+                    defaultResolution: "1024x1024",
+                    supportedDurations: [],
+                    defaultDuration: null,
+                    estimatedCredits: 105,
+                    availableChannels: 1,
+                    billingUnit: "per_image",
+                    defaultParams: {
+                      pricingNotice: "官方直连通道单价较高，仅在主通道波动时兜底使用。",
+                    },
+                  },
+                ],
+              },
+              {
+                code: "video.generate",
+                name: "视频生成",
+                category: "video",
+                defaultModelCode: "seedance_2.0_mini",
+                models: [
+                  {
+                    code: "seedance_2.0_mini",
+                    displayName: "Seedance 2.0 Mini",
+                    isDefault: true,
+                    supportedResolutions: ["720p"],
+                    defaultResolution: "720p",
+                    supportedDurations: [5, 10],
+                    defaultDuration: 5,
+                    estimatedCredits: 282,
+                    availableChannels: 1,
+                    billingUnit: "per_second",
+                  },
+                  {
+                    code: "seedance_2.0",
+                    displayName: "Seedance 2.0",
+                    isDefault: false,
+                    supportedResolutions: ["720p", "1080p"],
+                    defaultResolution: "720p",
+                    supportedDurations: [5, 8, 10],
+                    defaultDuration: 5,
+                    estimatedCredits: 557,
+                    availableChannels: 1,
+                    billingUnit: "per_second",
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/v1/invoke")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          capability?: string;
+          model?: string;
+          resolution?: string;
+          duration?: number;
+        };
+        invokedBodies.push(body);
+        const resolvedModel =
+          body.model ??
+          (body.capability === "video.generate" ? "seedance_2.0_mini" : "nano-banana-2-ext");
+        return new Response(
+          JSON.stringify({
+            requestId: `req_${invokedBodies.length}`,
+            capability: body.capability,
+            model: resolvedModel,
+            resolution: body.resolution ?? "1024x1024",
+            duration: body.duration ?? null,
+            channelCode: resolvedModel === "nano-banana-pro-official" ? "official-direct" : "ext",
+            chargedCredits: resolvedModel === "nano-banana-pro-official" ? 105 : 12,
+            remainingCredits: 880,
+            data: {
+              images: [{ b64_json: Buffer.from("png-bytes").toString("base64") }],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    // Unit-level pure priority checks
+    const pureL1 = resolveCapabilityInvocationParams({
+      request: {
+        capability: "video.generate",
+        model: "explicit-m",
+        resolution: "1080p",
+        duration: 10,
+      },
+      slot: { gatewayModel: "slot-m", gatewayResolution: "480p", gatewayDuration: 4 },
+      botOverride: { model: "bot-m", resolution: "720p", duration: 8 },
+    });
+    expect(pureL1).toEqual({
+      model: "explicit-m",
+      resolution: "1080p",
+      duration: 10,
+      modelSource: "request",
+      resolutionSource: "request",
+      durationSource: "request",
+    });
+
+    const pureL2 = resolveCapabilityInvocationParams({
+      request: { capability: "video.generate" },
+      slot: { gatewayModel: "slot-m", gatewayResolution: "480p", gatewayDuration: 4 },
+      botOverride: { model: "bot-m", resolution: "720p", duration: 8 },
+    });
+    expect(pureL2).toEqual({
+      model: "bot-m",
+      resolution: "720p",
+      duration: 8,
+      modelSource: "bot_override",
+      resolutionSource: "bot_override",
+      durationSource: "bot_override",
+    });
+
+    const pureL3 = resolveCapabilityInvocationParams({
+      request: { capability: "video.generate" },
+      slot: { gatewayModel: "slot-m", gatewayResolution: "480p", gatewayDuration: 4 },
+      botOverride: { model: "bot-m" },
+    });
+    expect(pureL3).toEqual({
+      model: "bot-m",
+      resolution: "480p",
+      duration: 4,
+      modelSource: "bot_override",
+      resolutionSource: "global_slot",
+      durationSource: "global_slot",
+    });
+
+    const pureL4 = resolveCapabilityInvocationParams({
+      request: { capability: "image.generate" },
+      slot: { gatewayModel: null, gatewayResolution: null, gatewayDuration: null },
+      botOverride: null,
+    });
+    expect(pureL4).toEqual({
+      model: undefined,
+      resolution: undefined,
+      duration: undefined,
+      modelSource: "gateway_default",
+      resolutionSource: "gateway_default",
+      durationSource: "gateway_default",
+    });
+
+    const cp = createTempControlPlane({ gatewayFetch: mockFetch });
+    try {
+      await cp.gateway.connectPersonalApiKey("bvk_live_priority_test");
+      const catalog = await cp.gateway.fetchCapabilitiesCatalog({ force: true });
+
+      // Bot with no overrides (legacy/default behavior) -> Level 4 (gateway default)
+      const legacyBot = cp.createBot({ name: "Legacy Bot", autoOnboard: false });
+      expect(legacyBot.capabilityModelOverrides).toBeUndefined();
+
+      const resL4 = await cp.gateway.invokeCapability({
+        capability: "image.generate",
+        botId: legacyBot.id,
+        params: { prompt: "L4 default" },
+      });
+      expect(invokedBodies[0]?.model).toBeUndefined();
+      expect(resL4.model).toBe("nano-banana-2-ext");
+      expect(resL4.modelSource).toBe("gateway_default");
+      expect(resL4.modelDisplayName).toContain("Nano Banana 2");
+      expect(resL4.pricingNotice).toBeNull();
+      expect(resL4.registeredAssets[0]?.metadata?.chargedCredits).toBe(12);
+
+      // Level 3: set global slot default
+      cp.gateway.updateCapabilitySlotConfig({
+        capability: "image.generate",
+        gatewayModel: "gpt-image-2.6-flare",
+        gatewayResolution: "2048x2048",
+      });
+      cp.gateway.updateCapabilitySlotConfig({
+        capability: "video.generate",
+        gatewayModel: "seedance_2.0_mini",
+        gatewayResolution: "720p",
+        gatewayDuration: 5,
+      });
+
+      const resL3 = await cp.gateway.invokeCapability({
+        capability: "image.generate",
+        botId: legacyBot.id,
+        params: { prompt: "L3 global slot" },
+      });
+      expect(invokedBodies[1]?.model).toBe("gpt-image-2.6-flare");
+      expect(invokedBodies[1]?.resolution).toBe("2048x2048");
+      expect(resL3.modelSource).toBe("global_slot");
+
+      // Level 2: Bot override beats global slot (and inherits resolution/duration selectively)
+      const posterBot = cp.createBot({
+        name: "Poster Bot",
+        autoOnboard: false,
+        capabilityModelOverrides: {
+          "image.generate": { model: "  nano-banana-pro-official  ", resolution: "2K" },
+          "video.generate": { model: "seedance_2.0", duration: 8 },
+          "audio.tts": { model: "   ", resolution: null, duration: 0 },
+        },
+      });
+      // Empty audio.tts entry must be stripped during sanitization
+      expect(posterBot.capabilityModelOverrides).toEqual({
+        "image.generate": { model: "nano-banana-pro-official", resolution: "2K" },
+        "video.generate": { model: "seedance_2.0", duration: 8 },
+      });
+
+      const effectiveForPoster = cp.gateway.resolveEffectiveDefaultModel("image.generate", {
+        botId: posterBot.id,
+        catalog,
+      });
+      expect(effectiveForPoster.source).toBe("bot_override");
+      expect(effectiveForPoster.modelCode).toBe("nano-banana-pro-official");
+      expect(effectiveForPoster.resolution).toBe("2K");
+      expect(effectiveForPoster.pricingNotice).toContain("官方直连");
+
+      const resL2Img = await cp.gateway.invokeCapability({
+        capability: "image.generate",
+        botId: posterBot.id,
+        params: { prompt: "L2 bot override" },
+      });
+      expect(invokedBodies[2]?.model).toBe("nano-banana-pro-official");
+      expect(invokedBodies[2]?.resolution).toBe("2K");
+      expect(resL2Img.modelSource).toBe("bot_override");
+      expect(resL2Img.chargedCredits).toBe(105);
+      expect(resL2Img.pricingNotice).toContain("官方直连通道单价较高");
+      expect(resL2Img.registeredAssets[0]?.metadata?.pricingNotice).toContain("官方直连");
+      expect(resL2Img.registeredAssets[0]?.metadata?.modelSource).toBe("bot_override");
+
+      // Video call omits resolution -> inherits 720p from global slot while model/duration come from Bot override!
+      await cp.gateway.invokeCapability({
+        capability: "video.generate",
+        botId: posterBot.id,
+        params: { prompt: "L2 video partial inheritance" },
+      });
+      expect(invokedBodies[3]?.model).toBe("seedance_2.0");
+      expect(invokedBodies[3]?.resolution).toBe("720p");
+      expect(invokedBodies[3]?.duration).toBe(8);
+
+      // Level 1: Explicit request argument overrides Bot override
+      const resL1 = await cp.gateway.invokeCapability({
+        capability: "image.generate",
+        botId: posterBot.id,
+        model: "nano-banana-2-ext",
+        resolution: "4K",
+        params: { prompt: "L1 explicit override" },
+      });
+      expect(invokedBodies[4]?.model).toBe("nano-banana-2-ext");
+      expect(invokedBodies[4]?.resolution).toBe("4K");
+      expect(resL1.modelSource).toBe("request");
+
+      // Connector inventory exposes global default model & credits clearly
+      const inv = buildMcpConnectorsInventory(cp);
+      const imgConnector = inv.connectors.find((c) => c.capabilityCode === "image.generate");
+      expect(imgConnector?.modelDisplayName).toContain("GPT Image 2.6 Flare");
+      expect(imgConnector?.estimatedCredits).toBe(57);
+      expect(imgConnector?.modelSummary).toContain("57 积分/张");
+
+      // Bot CRUD update preserves overrides when omitted, updates when changed, clears when empty
+      const unchangedUpdate = cp.updateBot(posterBot.id, { description: "Updated desc" });
+      expect(unchangedUpdate.capabilityModelOverrides).toEqual({
+        "image.generate": { model: "nano-banana-pro-official", resolution: "2K" },
+        "video.generate": { model: "seedance_2.0", duration: 8 },
+      });
+      const clearedUpdate = cp.updateBot(posterBot.id, { capabilityModelOverrides: {} });
+      expect(clearedUpdate.capabilityModelOverrides).toBeUndefined();
+      expect(cp.store.getBot(posterBot.id)?.capabilityModelOverrides).toBeUndefined();
+
+      // BotPack export & install round-trips capabilityModelOverrides
+      const packedBot = cp.createBot({
+        name: "Packable Design Bot",
+        instructions: "Create posters with botvis_generate_image",
+        autoOnboard: false,
+        capabilityModelOverrides: {
+          "image.generate": { model: "gpt-image-2.6-flare", resolution: "2048x2048" },
+        },
+      });
+      const preview = buildSanitizedBotPack(cp, {
+        botIds: [packedBot.id],
+        name: "Poster Pack",
+        slug: "poster-pack",
+        version: "1.0.0",
+        description: "Test pack with capabilityModelOverrides",
+      });
+      expect(preview.manifest.bots[0]?.capabilityModelOverrides).toEqual({
+        "image.generate": { model: "gpt-image-2.6-flare", resolution: "2048x2048" },
+      });
+      const installed = installBotPack(cp, preview.manifest);
+      expect(installed.bots[0]?.capabilityModelOverrides).toEqual({
+        "image.generate": { model: "gpt-image-2.6-flare", resolution: "2048x2048" },
+      });
     } finally {
       cp.close();
     }

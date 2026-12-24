@@ -2,6 +2,7 @@ package shell
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"fmt"
@@ -20,12 +21,18 @@ import (
 )
 
 const (
-	maxVisibleTrayUnreadItems = 5
-	maxTrayItemLabelRunes     = 56
-	maxTrayItemTooltipRunes   = 240
-	maxTrayIconBytes          = 256 * 1024
+	maxVisibleTrayUnreadItems      = 5
+	maxTrayItemLabelRunes          = 56
+	maxTrayItemTooltipRunes        = 240
+	maxTrayIconBytes               = 256 * 1024
+	maxDecodedTrayIconCacheEntries = 128
 	// 144 DPI in pixels per meter (5669 px/m) so macOS NSImage renders a 32x32 PNG as crisp 16x16pt @2x.
 	trayIconRetinaPixelsPerMeter = 5669
+)
+
+var (
+	decodedTrayIconCacheMu sync.RWMutex
+	decodedTrayIconCache   = make(map[string][]byte)
 )
 
 var pngSignature = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
@@ -503,6 +510,13 @@ func decodeTrayIconBitmap(dataURL string) []byte {
 	if trimmed == "" {
 		return nil
 	}
+	decodedTrayIconCacheMu.RLock()
+	if cached, ok := decodedTrayIconCache[trimmed]; ok {
+		decodedTrayIconCacheMu.RUnlock()
+		return cached
+	}
+	decodedTrayIconCacheMu.RUnlock()
+
 	const pngPrefix = "data:image/png;base64,"
 	if !strings.HasPrefix(trimmed, pngPrefix) {
 		return nil
@@ -518,7 +532,15 @@ func decodeTrayIconBitmap(dataURL string) []byte {
 	if !bytes.Equal(decoded[:8], pngSignature) {
 		return nil
 	}
-	return withRetinaPNGScale(decoded)
+	scaled := withRetinaPNGScale(decoded)
+
+	decodedTrayIconCacheMu.Lock()
+	if len(decodedTrayIconCache) >= maxDecodedTrayIconCacheEntries {
+		clear(decodedTrayIconCache)
+	}
+	decodedTrayIconCache[trimmed] = scaled
+	decodedTrayIconCacheMu.Unlock()
+	return scaled
 }
 
 type trayMenuBuilder interface {
@@ -716,7 +738,131 @@ func buildTrayMenu(
 	return menu
 }
 
-func applyTrayUnreadState(
+func trayMenuDigest(state TrayUnreadState, updates *trayUpdateMenuSection) [32]byte {
+	h := sha256.New()
+	writeField := func(s string) {
+		var lenBuf [4]byte
+		binary.BigEndian.PutUint32(lenBuf[:], uint32(len(s)))
+		_, _ = h.Write(lenBuf[:])
+		_, _ = h.Write([]byte(s))
+	}
+	writeItems := func(tag string, items []TrayUnreadItem) {
+		writeField(tag)
+		writeField(fmt.Sprintf("%d", len(items)))
+		for _, item := range items {
+			writeField(item.ID)
+			writeField(item.Kind)
+			writeField(item.BotID)
+			writeField(item.ConversationID)
+			writeField(item.EnvironmentID)
+			writeField(item.ThreadID)
+			writeField(formatTrayUnreadItemLabel(item))
+			writeField(formatTrayUnreadItemTooltip(item))
+			writeField(strings.TrimSpace(item.IconDataURL))
+		}
+	}
+
+	totalCount := resolveTrayUnreadCount(state)
+	overflowCount := 0
+	if len(state.Items) > maxVisibleTrayUnreadItems {
+		overflowCount = len(state.Items) - maxVisibleTrayUnreadItems
+	}
+	runningCount := resolveTrayRunningCount(state)
+	runningOverflowCount := 0
+	if len(state.RunningItems) > maxVisibleTrayUnreadItems {
+		runningOverflowCount = len(state.RunningItems) - maxVisibleTrayUnreadItems
+	}
+	labels := resolveTrayLabels(state, totalCount, overflowCount, runningCount, runningOverflowCount)
+
+	writeField(labels.ShowApp)
+	writeField(labels.QuitApp)
+	writeField(labels.RunningHeader)
+	writeField(labels.MoreRunning)
+	writeField(labels.UnreadHeader)
+	writeField(labels.NoUnread)
+	writeField(labels.MoreUnread)
+	writeField(labels.RecentHeader)
+	writeItems("running", state.RunningItems)
+	writeItems("unread", state.Items)
+	writeItems("recent", state.RecentItems)
+
+	if updates != nil {
+		writeField("updates")
+		writeField(strings.TrimSpace(updates.VersionLabel))
+		writeField(fmt.Sprintf("%t", updates.OnVersion != nil))
+		writeField(strings.TrimSpace(updates.UpdateLabel))
+		writeField(fmt.Sprintf("%t", updates.UpdateEnabled))
+	} else {
+		writeField("no-updates")
+	}
+
+	var sum [32]byte
+	h.Sum(sum[:0])
+	return sum
+}
+
+// trayMenuController owns a single persistent Wails *application.Menu for the system tray.
+// Reusing the same NSMenu and calling Destroy() before repopulating + Update() ensures Wails
+// releases every previous native NSMenuItem, NSImage, NSData, PNGReadPlugin, and Go menuItemMap
+// entry instead of leaking them on every unread/running update.
+type trayMenuController struct {
+	mu          sync.Mutex
+	menu        *application.Menu
+	attached    bool
+	hasDigest   bool
+	lastDigest  [32]byte
+	lastBadge   string
+	lastTooltip string
+}
+
+func (c *trayMenuController) syncMenuLocked(
+	app *application.App,
+	tray *application.SystemTray,
+	state TrayUnreadState,
+	updates *trayUpdateMenuSection,
+	onShow func(),
+	onOpenItem func(TrayUnreadItem),
+	onQuit func(),
+) {
+	if app == nil || tray == nil {
+		return
+	}
+	digest := trayMenuDigest(state, updates)
+	if c.attached && c.hasDigest && digest == c.lastDigest {
+		return
+	}
+	if c.menu == nil {
+		c.menu = app.Menu.New()
+		populateTrayMenuWithUpdates(&wailsTrayMenuBuilder{menu: c.menu}, state, updates, onShow, onOpenItem, onQuit)
+		tray.SetMenu(c.menu)
+		c.attached = true
+	} else {
+		// Release the previous menu items' native handles and menuItemMap entries while
+		// NSMenu still retains them, then clearNSMenu inside Update() drops NSMenu's retain
+		// on the main thread so every old NSMenuItem/NSImage/NSData deallocates cleanly.
+		c.menu.Destroy()
+		populateTrayMenuWithUpdates(&wailsTrayMenuBuilder{menu: c.menu}, state, updates, onShow, onOpenItem, onQuit)
+		c.menu.Update()
+	}
+	c.lastDigest = digest
+	c.hasDigest = true
+}
+
+func (c *trayMenuController) SyncMenu(
+	app *application.App,
+	tray *application.SystemTray,
+	state TrayUnreadState,
+	updates *trayUpdateMenuSection,
+	onShow func(),
+	onOpenItem func(TrayUnreadItem),
+	onQuit func(),
+) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.syncMenuLocked(app, tray, state, updates, onShow, onOpenItem, onQuit)
+}
+
+func (c *trayMenuController) ApplyUnreadState(
 	app *application.App,
 	tray *application.SystemTray,
 	state TrayUnreadState,
@@ -741,8 +887,31 @@ func applyTrayUnreadState(
 	failedCount := resolveTrayFailedCount(state)
 	status := resolveTrayStatus(state, totalCount, runningCount, failedCount)
 	labels := resolveTrayLabels(state, totalCount, overflowCount, runningCount, runningOverflowCount)
-	tray.SetLabel(resolveTrayBadgeLabel(labels, totalCount, runningCount, failedCount))
-	tray.SetTooltip(labels.Tooltip)
-	tray.SetMenu(buildTrayMenu(app, state, updates, onShow, onOpenItem, onQuit))
+	badgeLabel := resolveTrayBadgeLabel(labels, totalCount, runningCount, failedCount)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.attached || badgeLabel != c.lastBadge {
+		tray.SetLabel(badgeLabel)
+		c.lastBadge = badgeLabel
+	}
+	if !c.attached || labels.Tooltip != c.lastTooltip {
+		tray.SetTooltip(labels.Tooltip)
+		c.lastTooltip = labels.Tooltip
+	}
+	c.syncMenuLocked(app, tray, state, updates, onShow, onOpenItem, onQuit)
 	return status
+}
+
+func applyTrayUnreadState(
+	app *application.App,
+	tray *application.SystemTray,
+	state TrayUnreadState,
+	updates *trayUpdateMenuSection,
+	onShow func(),
+	onOpenItem func(TrayUnreadItem),
+	onQuit func(),
+) trayIconStatus {
+	var controller trayMenuController
+	return controller.ApplyUnreadState(app, tray, state, updates, onShow, onOpenItem, onQuit)
 }

@@ -6,6 +6,7 @@ import type { DesktopTrayUnreadItem, EnvironmentId, ThreadId } from "@t3tools/co
 import { useClaimedSidebarThreadKeys } from "~/product/sidebarThreadClaims";
 import {
   requestSidebarProjectLocate,
+  setSidebarFeedbackUnreadCount,
   setSidebarInboxPendingCount,
   setSidebarViewMode,
   setSidebarViewUnreadCounts,
@@ -35,8 +36,11 @@ import {
 import { setSilentScheduleTargets } from "@t3tools/client-runtime/state/task-run-badges";
 import {
   buildSidebarCategoryBadgeCounts,
+  buildTrayStructuralSignature,
   buildTrayUnreadState,
   resolveTrayThreadProjectRef,
+  TRAY_PREVIEW_THROTTLE_MS,
+  TRAY_STRUCTURAL_DEBOUNCE_MS,
 } from "./BotvisTrayUnreadCoordinator.logic.ts";
 import {
   registerClearTaskRunAlertsHandler,
@@ -186,10 +190,11 @@ function BotvisTrayUnreadCoordinatorActive() {
     [localRunReadState, taskRunsModel.allRuns, threadLastVisitedAtById],
   );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pushes live decision inbox count to the global titlebar Inbox icon
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pushes live decision inbox and unread feedback counts to the sidebar badges
   useEffect(() => {
     setSidebarInboxPendingCount(badges.pendingInboxDecisions);
-  }, [badges.pendingInboxDecisions]);
+    setSidebarFeedbackUnreadCount(badges.unreadFeedbackReplies);
+  }, [badges.pendingInboxDecisions, badges.unreadFeedbackReplies]);
 
   const { clearAllAlerts: clearAllTaskAlerts } = useClearTaskRunAlerts({
     allRuns: taskRunsModel.allRuns,
@@ -236,64 +241,122 @@ function BotvisTrayUnreadCoordinatorActive() {
   }, [sidebarUnreadCounts]);
 
   const lastSentRef = useRef<string | null>(null);
+  const lastSentStructuralRef = useRef<string | null>(null);
+  const lastSentAtRef = useRef<number>(0);
+  const flushTimerRef = useRef<number | null>(null);
+  const flushScheduledAtRef = useRef<number>(Number.POSITIVE_INFINITY);
+  const flushGenRef = useRef<number>(0);
+  const unmountedRef = useRef<boolean>(false);
+  const latestTrayInputsRef = useRef({ bots, projects, threads, trayState });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pushes running, unread, and recent session summaries (with rasterized icons) to the native desktop tray icon and menu
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pushes running, unread, and recent session summaries (with rasterized icons) to the native desktop tray icon and menu, throttling streaming preview churn
   useEffect(() => {
+    latestTrayInputsRef.current = { bots, projects, threads, trayState };
     const setTrayUnreadState = window.desktopBridge?.setTrayUnreadState;
     if (!setTrayUnreadState) return;
-    let cancelled = false;
 
-    const botsById = new Map(bots.map((bot) => [bot.id, bot] as const));
-    const threadsByKey = new Map<string, (typeof threads)[number]>(
-      threads.map((thread) => [`${thread.environmentId}:${thread.id}`, thread] as const),
-    );
-    const projectsByKey = new Map<string, (typeof projects)[number]>(
-      projects.map((project) => [`${project.environmentId}:${project.id}`, project] as const),
-    );
+    const structuralSig = buildTrayStructuralSignature(trayState);
+    const isFirstSync = lastSentRef.current === null;
+    const isStructuralChange = isFirstSync || structuralSig !== lastSentStructuralRef.current;
 
-    const attachIcons = (items: ReadonlyArray<DesktopTrayUnreadItem>) =>
-      Promise.all(
-        items.map(async (item): Promise<DesktopTrayUnreadItem> => {
-          let iconDataUrl: string | undefined;
-          if (item.kind === "bot" && item.botId) {
-            const bot = botsById.get(item.botId);
-            if (bot) {
-              iconDataUrl = await resolveBotTrayIconDataUrl(bot);
-            }
-          } else if (item.kind === "thread" && item.environmentId && item.threadId) {
-            const thread = threadsByKey.get(`${item.environmentId}:${item.threadId}`);
-            const project = thread
-              ? projectsByKey.get(`${thread.environmentId}:${thread.projectId}`)
-              : undefined;
-            iconDataUrl = await resolveProjectTrayIconDataUrl(project, item.title);
-          }
-          return iconDataUrl ? { ...item, iconDataUrl } : item;
-        }),
+    const now = Date.now();
+    const minInterval = isFirstSync
+      ? 0
+      : isStructuralChange
+        ? TRAY_STRUCTURAL_DEBOUNCE_MS
+        : TRAY_PREVIEW_THROTTLE_MS;
+    const elapsed = now - lastSentAtRef.current;
+    const delayMs = Math.max(0, minInterval - elapsed);
+    const desiredRunAt = now + delayMs;
+
+    const flushTrayState = () => {
+      flushTimerRef.current = null;
+      flushScheduledAtRef.current = Number.POSITIVE_INFINITY;
+      const gen = (flushGenRef.current += 1);
+      const current = latestTrayInputsRef.current;
+      const botsById = new Map(current.bots.map((bot) => [bot.id, bot] as const));
+      const threadsByKey = new Map<string, (typeof current.threads)[number]>(
+        current.threads.map((thread) => [`${thread.environmentId}:${thread.id}`, thread] as const),
+      );
+      const projectsByKey = new Map<string, (typeof current.projects)[number]>(
+        current.projects.map(
+          (project) => [`${project.environmentId}:${project.id}`, project] as const,
+        ),
       );
 
-    void (async () => {
-      const [itemsWithIcons, runningItemsWithIcons, recentItemsWithIcons] = await Promise.all([
-        attachIcons(trayState.items),
-        attachIcons(trayState.runningItems ?? []),
-        attachIcons(trayState.recentItems ?? []),
-      ]);
-      if (cancelled) return;
-      const nextState = {
-        ...trayState,
-        items: itemsWithIcons,
-        runningItems: runningItemsWithIcons,
-        recentItems: recentItemsWithIcons,
-      };
-      const serialized = JSON.stringify(nextState);
-      if (lastSentRef.current === serialized) return;
-      lastSentRef.current = serialized;
-      await setTrayUnreadState(nextState);
-    })().catch(() => undefined);
+      const attachIcons = (items: ReadonlyArray<DesktopTrayUnreadItem>) =>
+        Promise.all(
+          items.map(async (item): Promise<DesktopTrayUnreadItem> => {
+            let iconDataUrl: string | undefined;
+            if (item.kind === "bot" && item.botId) {
+              const bot = botsById.get(item.botId);
+              if (bot) {
+                iconDataUrl = await resolveBotTrayIconDataUrl(bot);
+              }
+            } else if (item.kind === "thread" && item.environmentId && item.threadId) {
+              const thread = threadsByKey.get(`${item.environmentId}:${item.threadId}`);
+              const project = thread
+                ? projectsByKey.get(`${thread.environmentId}:${thread.projectId}`)
+                : undefined;
+              iconDataUrl = await resolveProjectTrayIconDataUrl(project, item.title);
+            }
+            return iconDataUrl ? { ...item, iconDataUrl } : item;
+          }),
+        );
 
-    return () => {
-      cancelled = true;
+      const snapshotState = current.trayState;
+      const snapshotStructuralSig = buildTrayStructuralSignature(snapshotState);
+
+      void (async () => {
+        const [itemsWithIcons, runningItemsWithIcons, recentItemsWithIcons] = await Promise.all([
+          attachIcons(snapshotState.items),
+          attachIcons(snapshotState.runningItems ?? []),
+          attachIcons(snapshotState.recentItems ?? []),
+        ]);
+        if (unmountedRef.current || gen !== flushGenRef.current) return;
+        const nextState = {
+          ...snapshotState,
+          items: itemsWithIcons,
+          runningItems: runningItemsWithIcons,
+          recentItems: recentItemsWithIcons,
+        };
+        const serialized = JSON.stringify(nextState);
+        if (lastSentRef.current === serialized) return;
+        lastSentRef.current = serialized;
+        lastSentStructuralRef.current = snapshotStructuralSig;
+        lastSentAtRef.current = Date.now();
+        await setTrayUnreadState(nextState);
+      })().catch(() => undefined);
     };
+
+    if (flushTimerRef.current !== null && flushScheduledAtRef.current <= desiredRunAt) {
+      return;
+    }
+    if (flushTimerRef.current !== null) {
+      window.clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+      flushScheduledAtRef.current = Number.POSITIVE_INFINITY;
+    }
+    if (delayMs === 0) {
+      flushTrayState();
+    } else {
+      flushScheduledAtRef.current = desiredRunAt;
+      flushTimerRef.current = window.setTimeout(flushTrayState, delayMs);
+    }
   }, [bots, projects, threads, trayState]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pending tray sync timer on unmount
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      if (flushTimerRef.current !== null) {
+        window.clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = null;
+        flushScheduledAtRef.current = Number.POSITIVE_INFINITY;
+      }
+    };
+  }, []);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to native desktop tray item clicks and navigates to the selected bot conversation or project thread
   useEffect(() => {

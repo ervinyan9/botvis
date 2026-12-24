@@ -338,7 +338,7 @@ export default function AgentSetupGuideDialog({
         <DialogHeader>
           <div className="flex items-center gap-2">
             <DialogTitle>
-              <T>Complete your agent setup</T>
+              <T>Complete your model setup</T>
             </DialogTitle>
             <Badge variant="warning" size="sm">
               <T>No usable agent</T>
@@ -710,7 +710,7 @@ export default function AgentSetupGuideDialog({
                 onClick={() => openProviderSettings()}
               >
                 <Settings2Icon aria-hidden />
-                <T>Agent settings</T>
+                <T>Model setup</T>
               </Button>
             </div>
           </div>

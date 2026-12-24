@@ -216,8 +216,7 @@ function ScheduleHealthDot({ group }: { readonly group: SidebarScheduleGroup }) 
         aria-hidden="true"
         className="relative inline-flex size-2.5 shrink-0 items-center justify-center"
       >
-        <span className="absolute inline-flex size-full rounded-full bg-amber-400/75 opacity-75 motion-safe:animate-ping" />
-        <span className="relative inline-flex size-1.5 rounded-full bg-amber-500" />
+        <span className="relative inline-flex size-1.5 rounded-full bg-amber-500 ring-2 ring-amber-400/35 motion-safe:animate-pulse" />
       </span>
     );
   }
@@ -227,8 +226,7 @@ function ScheduleHealthDot({ group }: { readonly group: SidebarScheduleGroup }) 
         aria-hidden="true"
         className="relative inline-flex size-2.5 shrink-0 items-center justify-center"
       >
-        <span className="absolute inline-flex size-full rounded-full bg-sky-400/75 opacity-75 motion-safe:animate-ping" />
-        <span className="relative inline-flex size-1.5 rounded-full bg-sky-500" />
+        <span className="relative inline-flex size-1.5 rounded-full bg-sky-500 ring-2 ring-sky-400/35 motion-safe:animate-pulse" />
       </span>
     );
   }

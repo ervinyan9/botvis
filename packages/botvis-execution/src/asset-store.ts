@@ -6,11 +6,13 @@ import type {
   BotAssetCreateInput,
   BotAssetFeishuSyncState,
   BotAssetKind,
+  BotAssetLifecycle,
   BotAssetListFilter,
   BotAssetRecord,
   BotAssetStatus,
   BotAssetUpdatePatch,
 } from "@botvis/contracts";
+import { DEFAULT_STAGING_RETENTION_DAYS } from "./asset-hub-storage.ts";
 import { id } from "./id.ts";
 import { parseJson, type BotvisDatabase } from "./projection-db.ts";
 
@@ -18,6 +20,7 @@ const DEFAULT_MIME_BY_KIND: Readonly<Record<BotAssetKind, string>> = {
   image: "image/png",
   video: "video/mp4",
   audio: "audio/mpeg",
+  document: "application/pdf",
   copy: "text/plain; charset=utf-8",
   markdown: "text/markdown; charset=utf-8",
   file: "application/octet-stream",
@@ -38,6 +41,14 @@ const EXT_BY_MIME: Readonly<Record<string, string>> = {
   "audio/ogg": "ogg",
   "audio/flac": "flac",
   "audio/mp4": "m4a",
+  "application/pdf": "pdf",
+  "application/msword": "doc",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+  "application/vnd.ms-excel": "xls",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+  "application/vnd.ms-powerpoint": "ppt",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
+  "text/csv": "csv",
   "text/markdown": "md",
   "text/plain": "txt",
   "application/json": "json",
@@ -67,6 +78,8 @@ export function extensionForAsset(
       return "mp4";
     case "audio":
       return "mp3";
+    case "document":
+      return "pdf";
     case "markdown":
       return "md";
     case "copy":
@@ -94,11 +107,23 @@ function normalizeFeishuSync(raw: unknown): BotAssetFeishuSyncState {
 }
 
 function rowToAsset(row: Record<string, unknown>): BotAssetRecord {
+  const status = String(row.status) as BotAssetStatus;
+  const rawLifecycle = row.lifecycle ? String(row.lifecycle) : null;
+  const lifecycle: BotAssetLifecycle =
+    rawLifecycle === "staging" || rawLifecycle === "saved"
+      ? rawLifecycle
+      : status === "starred" || status === "approved"
+        ? "saved"
+        : "staging";
   return {
     id: String(row.id),
     title: String(row.title),
     kind: String(row.kind) as BotAssetKind,
-    status: String(row.status) as BotAssetStatus,
+    status,
+    lifecycle,
+    expiresAt: row.expires_at ? String(row.expires_at) : null,
+    savedAt: row.saved_at ? String(row.saved_at) : null,
+    hubAssetId: row.hub_asset_id ? String(row.hub_asset_id) : null,
     mimeType: String(row.mime_type || "application/octet-stream"),
     botId: row.bot_id ? String(row.bot_id) : null,
     conversationId: row.conversation_id ? String(row.conversation_id) : null,
@@ -225,6 +250,7 @@ export interface SaveManagedAssetFileInput {
   readonly mimeType: string;
   readonly data: Buffer;
   readonly originalFilename?: string | undefined;
+  readonly lifecycle?: BotAssetLifecycle | undefined;
 }
 
 export interface SaveManagedAssetFileResult {
@@ -232,6 +258,23 @@ export interface SaveManagedAssetFileResult {
   readonly relativePath: string;
   readonly byteSize: number;
   readonly sha256: string;
+}
+
+export interface PurgeStagingAssetsResult {
+  readonly purgedCount: number;
+  readonly purgedIds: string[];
+  readonly reclaimedBytes: number;
+}
+
+function isManagedRelativePath(relativePath: string | null | undefined): boolean {
+  return Boolean(
+    relativePath && (relativePath.startsWith("hub/") || relativePath.startsWith("staging/")),
+  );
+}
+
+function addDaysIso(baseDate: Date, days: number): string {
+  const clamped = Math.max(1, Math.trunc(days));
+  return new Date(baseDate.getTime() + clamped * 86_400_000).toISOString();
 }
 
 export class BotAssetStore {
@@ -244,23 +287,57 @@ export class BotAssetStore {
   }
 
   saveManagedFile(assetsDir: string, input: SaveManagedAssetFileInput): SaveManagedAssetFileResult {
-    const hubDir = NodePath.join(assetsDir, "hub");
-    NodeFS.mkdirSync(hubDir, { recursive: true });
+    const bucket = input.lifecycle === "staging" ? "staging" : "hub";
+    const bucketDir = NodePath.join(assetsDir, bucket);
+    NodeFS.mkdirSync(bucketDir, { recursive: true });
     const ext = extensionForAsset(input.mimeType, input.kind, input.originalFilename);
     const filename = `${input.assetId}.${ext}`;
-    const localPath = NodePath.join(hubDir, filename);
+    const localPath = NodePath.join(bucketDir, filename);
     NodeFS.writeFileSync(localPath, input.data);
     const sha256 = NodeCrypto.createHash("sha256").update(input.data).digest("hex");
     return {
       localPath,
-      relativePath: `hub/${filename}`,
+      relativePath: `${bucket}/${filename}`,
       byteSize: input.data.length,
       sha256,
     };
   }
 
+  private moveManagedFileBetweenBuckets(
+    assetsDir: string,
+    existing: BotAssetRecord,
+    targetBucket: "staging" | "hub",
+  ): { readonly localPath: string | null; readonly relativePath: string | null } {
+    if (!existing.localPath || !NodeFS.existsSync(existing.localPath)) {
+      return { localPath: existing.localPath, relativePath: existing.relativePath };
+    }
+    if (!isManagedRelativePath(existing.relativePath)) {
+      return { localPath: existing.localPath, relativePath: existing.relativePath };
+    }
+    const filename = NodePath.basename(existing.localPath);
+    const nextRelativePath = `${targetBucket}/${filename}`;
+    if (existing.relativePath === nextRelativePath) {
+      return { localPath: existing.localPath, relativePath: existing.relativePath };
+    }
+    const targetDir = NodePath.join(assetsDir, targetBucket);
+    NodeFS.mkdirSync(targetDir, { recursive: true });
+    const nextLocalPath = NodePath.join(targetDir, filename);
+    try {
+      NodeFS.renameSync(existing.localPath, nextLocalPath);
+    } catch {
+      NodeFS.copyFileSync(existing.localPath, nextLocalPath);
+      try {
+        NodeFS.unlinkSync(existing.localPath);
+      } catch {
+        // Ignore cleanup failure after copy.
+      }
+    }
+    return { localPath: nextLocalPath, relativePath: nextRelativePath };
+  }
+
   createAsset(input: BotAssetCreateInput): BotAssetRecord {
-    const nowIso = this.now().toISOString();
+    const nowDate = this.now();
+    const nowIso = nowDate.toISOString();
     const assetId = input.id?.trim() || id("asset");
     const mimeType = normalizeMimeType(input.mimeType, input.kind);
     const contentText = input.contentText ?? null;
@@ -279,6 +356,17 @@ export class BotAssetStore {
         ? NodeCrypto.createHash("sha256").update(contentText, "utf8").digest("hex")
         : null);
     const status: BotAssetStatus = input.status ?? "draft";
+    const lifecycle: BotAssetLifecycle =
+      input.lifecycle ?? (status === "starred" || status === "approved" ? "saved" : "staging");
+    const expiresAt =
+      lifecycle === "saved"
+        ? null
+        : input.expiresAt !== undefined
+          ? input.expiresAt
+          : addDaysIso(nowDate, DEFAULT_STAGING_RETENTION_DAYS);
+    const savedAt =
+      lifecycle === "saved" ? (input.savedAt !== undefined ? input.savedAt : nowIso) : null;
+    const hubAssetId = input.hubAssetId ?? null;
     const tags = Array.from(
       new Set((input.tags ?? []).map((t) => t.trim()).filter((t) => t.length > 0)),
     );
@@ -288,17 +376,22 @@ export class BotAssetStore {
     this.database.handle
       .prepare(
         `INSERT INTO bot_assets (
-          id, title, kind, status, mime_type, bot_id, conversation_id, message_id, run_id,
+          id, title, kind, status, lifecycle, expires_at, saved_at, hub_asset_id,
+          mime_type, bot_id, conversation_id, message_id, run_id,
           parent_asset_id, capability_code, model_code, source_url, local_path, relative_path,
           byte_size, sha256, preview_text, content_text, tags_json, metadata_json, feishu_sync_json,
           created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         assetId,
         input.title.trim() || `Asset ${assetId.slice(-6)}`,
         input.kind,
         status,
+        lifecycle,
+        expiresAt,
+        savedAt,
+        hubAssetId,
         mimeType,
         input.botId ?? null,
         input.conversationId ?? null,
@@ -378,6 +471,10 @@ export class BotAssetStore {
       clauses.push("status = ?");
       params.push(filter.status);
     }
+    if (filter.lifecycle && filter.lifecycle !== "all") {
+      clauses.push("lifecycle = ?");
+      params.push(filter.lifecycle);
+    }
     if (filter.parentAssetId?.trim()) {
       clauses.push("parent_asset_id = ?");
       params.push(filter.parentAssetId.trim());
@@ -398,12 +495,58 @@ export class BotAssetStore {
     return rows.map(rowToAsset);
   }
 
-  updateAsset(assetId: string, patch: BotAssetUpdatePatch): BotAssetRecord | null {
+  updateAsset(
+    assetId: string,
+    patch: BotAssetUpdatePatch,
+    options?: {
+      readonly assetsDir?: string | undefined;
+      readonly retentionDays?: number | undefined;
+    },
+  ): BotAssetRecord | null {
     const existing = this.getAsset(assetId);
     if (!existing) return null;
-    const nowIso = this.now().toISOString();
+    const nowDate = this.now();
+    const nowIso = nowDate.toISOString();
     const title = patch.title !== undefined ? patch.title.trim() || existing.title : existing.title;
     const status = patch.status ?? existing.status;
+    // Starring or approving a staging asset automatically promotes it to saved so it is never auto-purged.
+    let lifecycle: BotAssetLifecycle = patch.lifecycle ?? existing.lifecycle;
+    if (
+      patch.lifecycle === undefined &&
+      existing.lifecycle === "staging" &&
+      (status === "starred" || status === "approved")
+    ) {
+      lifecycle = "saved";
+    }
+    const expiresAt =
+      lifecycle === "saved"
+        ? null
+        : patch.expiresAt !== undefined
+          ? patch.expiresAt
+          : existing.lifecycle === "saved"
+            ? addDaysIso(nowDate, options?.retentionDays ?? DEFAULT_STAGING_RETENTION_DAYS)
+            : (existing.expiresAt ??
+              addDaysIso(nowDate, options?.retentionDays ?? DEFAULT_STAGING_RETENTION_DAYS));
+    const savedAt =
+      lifecycle === "saved"
+        ? patch.savedAt !== undefined
+          ? patch.savedAt
+          : (existing.savedAt ?? nowIso)
+        : null;
+    const hubAssetId = patch.hubAssetId !== undefined ? patch.hubAssetId : existing.hubAssetId;
+
+    let localPath = existing.localPath;
+    let relativePath = existing.relativePath;
+    if (options?.assetsDir && lifecycle !== existing.lifecycle) {
+      const moved = this.moveManagedFileBetweenBuckets(
+        options.assetsDir,
+        existing,
+        lifecycle === "saved" ? "hub" : "staging",
+      );
+      localPath = moved.localPath;
+      relativePath = moved.relativePath;
+    }
+
     const tags =
       patch.tags !== undefined
         ? Array.from(new Set(patch.tags.map((t) => t.trim()).filter((t) => t.length > 0)))
@@ -417,12 +560,19 @@ export class BotAssetStore {
     this.database.handle
       .prepare(
         `UPDATE bot_assets
-         SET title = ?, status = ?, tags_json = ?, metadata_json = ?, feishu_sync_json = ?, updated_at = ?
+         SET title = ?, status = ?, lifecycle = ?, expires_at = ?, saved_at = ?, hub_asset_id = ?,
+             local_path = ?, relative_path = ?, tags_json = ?, metadata_json = ?, feishu_sync_json = ?, updated_at = ?
          WHERE id = ?`,
       )
       .run(
         title,
         status,
+        lifecycle,
+        expiresAt,
+        savedAt,
+        hubAssetId,
+        localPath,
+        relativePath,
         JSON.stringify(tags),
         JSON.stringify(metadata),
         JSON.stringify(feishuSync),
@@ -432,20 +582,135 @@ export class BotAssetStore {
     return this.getAsset(assetId);
   }
 
-  deleteAsset(assetId: string): boolean {
-    const existing = this.getAsset(assetId);
-    if (!existing) return false;
-    this.database.handle.prepare("DELETE FROM bot_assets WHERE id = ?").run(assetId);
-    if (existing.localPath && existing.relativePath?.startsWith("hub/")) {
+  promoteAssetToSaved(
+    assetsDir: string,
+    assetId: string,
+    options?: {
+      readonly hubAssetId?: string | null | undefined;
+      readonly title?: string | undefined;
+    },
+  ): BotAssetRecord | null {
+    return this.updateAsset(
+      assetId,
+      {
+        lifecycle: "saved",
+        expiresAt: null,
+        ...(options?.hubAssetId !== undefined ? { hubAssetId: options.hubAssetId } : {}),
+        ...(options?.title !== undefined ? { title: options.title } : {}),
+      },
+      { assetsDir },
+    );
+  }
+
+  demoteAssetToStaging(
+    assetsDir: string,
+    assetId: string,
+    retentionDays = DEFAULT_STAGING_RETENTION_DAYS,
+  ): BotAssetRecord | null {
+    return this.updateAsset(
+      assetId,
+      {
+        lifecycle: "staging",
+        status: "draft",
+        expiresAt: addDaysIso(this.now(), retentionDays),
+        savedAt: null,
+      },
+      { assetsDir, retentionDays },
+    );
+  }
+
+  private unlinkManagedFile(existing: BotAssetRecord): number {
+    if (existing.localPath && isManagedRelativePath(existing.relativePath)) {
       try {
         if (NodeFS.existsSync(existing.localPath)) {
+          const stat = NodeFS.statSync(existing.localPath);
           NodeFS.unlinkSync(existing.localPath);
+          return stat.size;
         }
       } catch {
         // Ignore best-effort file cleanup errors.
       }
     }
+    return 0;
+  }
+
+  deleteAsset(assetId: string): boolean {
+    const existing = this.getAsset(assetId);
+    if (!existing) return false;
+    this.database.handle.prepare("DELETE FROM bot_assets WHERE id = ?").run(assetId);
+    this.unlinkManagedFile(existing);
     return true;
+  }
+
+  purgeExpiredStagingAssets(nowIso?: string): PurgeStagingAssetsResult {
+    const cutoff = nowIso ?? this.now().toISOString();
+    const rows = this.database.handle
+      .prepare(
+        `SELECT * FROM bot_assets
+         WHERE lifecycle = 'staging' AND expires_at IS NOT NULL AND expires_at <= ?`,
+      )
+      .all(cutoff) as Array<Record<string, unknown>>;
+    return this.purgeRows(rows);
+  }
+
+  purgeStagingAssetsForConversations(
+    conversationIds: ReadonlyArray<string>,
+  ): PurgeStagingAssetsResult {
+    const unique = Array.from(new Set(conversationIds.map((c) => c.trim()).filter(Boolean)));
+    if (unique.length === 0) {
+      return { purgedCount: 0, purgedIds: [], reclaimedBytes: 0 };
+    }
+    const placeholders = unique.map(() => "?").join(", ");
+    const rows = this.database.handle
+      .prepare(
+        `SELECT * FROM bot_assets
+         WHERE lifecycle = 'staging' AND conversation_id IN (${placeholders})`,
+      )
+      .all(...unique) as Array<Record<string, unknown>>;
+    return this.purgeRows(rows);
+  }
+
+  purgeStagingAssets(options?: {
+    readonly mode?: "expired" | "all" | undefined;
+    readonly botId?: string | undefined;
+    readonly nowIso?: string | undefined;
+  }): PurgeStagingAssetsResult {
+    const mode = options?.mode ?? "expired";
+    const clauses = ["lifecycle = 'staging'"];
+    const params: Array<string> = [];
+    if (mode === "expired") {
+      clauses.push("expires_at IS NOT NULL AND expires_at <= ?");
+      params.push(options?.nowIso ?? this.now().toISOString());
+    }
+    if (options?.botId?.trim()) {
+      clauses.push("bot_id = ?");
+      params.push(options.botId.trim());
+    }
+    const rows = this.database.handle
+      .prepare(`SELECT * FROM bot_assets WHERE ${clauses.join(" AND ")}`)
+      .all(...params) as Array<Record<string, unknown>>;
+    return this.purgeRows(rows);
+  }
+
+  private purgeRows(rows: Array<Record<string, unknown>>): PurgeStagingAssetsResult {
+    if (rows.length === 0) {
+      return { purgedCount: 0, purgedIds: [], reclaimedBytes: 0 };
+    }
+    const assets = rows.map(rowToAsset);
+    const ids = assets.map((a) => a.id);
+    const placeholders = ids.map(() => "?").join(", ");
+    this.database.handle
+      .prepare(`DELETE FROM bot_assets WHERE id IN (${placeholders})`)
+      .run(...ids);
+    let reclaimedBytes = 0;
+    for (const asset of assets) {
+      reclaimedBytes += this.unlinkManagedFile(asset);
+    }
+    return {
+      purgedCount: assets.length,
+      purgedIds: ids,
+      reclaimedBytes,
+    };
   }
 
   readAssetBytes(

@@ -56,6 +56,7 @@ import {
   parseBotPackBundle,
   serializeBotPackBundle,
 } from "./botPackSanitizer.ts";
+import { getOfficialCapabilityCustomKeyPolicy } from "./mcpConnectors.ts";
 import { NotFoundError, ValidationError, mapErrorToHttp } from "./errors.ts";
 import {
   buildFeishuOAuthStartUrl,
@@ -599,8 +600,10 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
     "gateway.billing.catalog",
     "GET",
     BOTVIS_HTTP_ROUTES.billingCatalog,
-    async ({ cp }) => {
-      const catalog = await cp.gateway.fetchBillingCatalog();
+    async (ctx) => {
+      const catalog = await ctx.cp.gateway.fetchBillingCatalog({
+        force: ctx.query.get("refresh") === "true",
+      });
       return jsonResponse({ catalog }, 200);
     },
   ),
@@ -727,6 +730,29 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
   ),
 
   defineBotvisRoute(
+    "gateway.account.usage",
+    "GET",
+    BOTVIS_HTTP_ROUTES.accountUsage,
+    async (ctx) => {
+      const daysRaw = Number(ctx.query.get("days") ?? 7);
+      const pageRaw = Number(ctx.query.get("page") ?? 1);
+      const pageSizeRaw = Number(ctx.query.get("pageSize") ?? ctx.query.get("page_size") ?? 20);
+      const catRaw = (ctx.query.get("category") ?? "all").trim().toLowerCase();
+      const category =
+        catRaw === "llm" || catRaw === "image" || catRaw === "video" || catRaw === "other"
+          ? catRaw
+          : "all";
+      const usage = await ctx.cp.gateway.getAccountUsage({
+        days: Number.isFinite(daysRaw) ? daysRaw : 7,
+        page: Number.isFinite(pageRaw) ? pageRaw : 1,
+        pageSize: Number.isFinite(pageSizeRaw) ? pageSizeRaw : 20,
+        category,
+      });
+      return jsonResponse({ usage }, 200);
+    },
+  ),
+
+  defineBotvisRoute(
     "gateway.account.cli-credentials",
     "POST",
     BOTVIS_HTTP_ROUTES.accountCliCredentials,
@@ -753,9 +779,37 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
     "GET",
     BOTVIS_HTTP_ROUTES.capabilitiesCatalog,
     async (ctx) => {
-      const catalog = await ctx.cp.gateway.fetchCapabilitiesCatalog();
+      const catalog = await ctx.cp.gateway.fetchCapabilitiesCatalog({
+        force: ctx.query.get("refresh") === "true",
+      });
       const config = ctx.cp.gateway.getCapabilitiesConfig();
       return jsonResponse({ catalog, config }, 200);
+    },
+  ),
+
+  defineBotvisRoute(
+    "gateway.model-pricing.catalog",
+    "GET",
+    BOTVIS_HTTP_ROUTES.modelPricingCatalog,
+    async (ctx) => {
+      const table = await ctx.cp.gateway.fetchModelPricingTable({
+        force: ctx.query.get("refresh") === "true",
+      });
+      return jsonResponse({ table }, 200);
+    },
+  ),
+
+  defineBotvisRoute(
+    "gateway.model-pricing.relations",
+    "GET",
+    BOTVIS_HTTP_ROUTES.modelPricingRelations,
+    async (ctx) => {
+      const table = await ctx.cp.gateway.fetchModelPricingRelations({
+        model: ctx.query.get("model") ?? undefined,
+        vendor: ctx.query.get("vendor") ?? undefined,
+        channelSource: ctx.query.get("channel_source") ?? undefined,
+      });
+      return jsonResponse({ table }, 200);
     },
   ),
 
@@ -786,6 +840,16 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       }>();
       if (!body.capability) {
         throw new ValidationError("Field 'capability' is required");
+      }
+      if (body.mode === "byok") {
+        const policy = getOfficialCapabilityCustomKeyPolicy(body.capability);
+        if (!policy.allowCustomKey) {
+          throw new ValidationError(
+            policy.reasonZh ||
+              policy.reasonEn ||
+              `Connector "${body.capability}" does not support custom API keys.`,
+          );
+        }
       }
       const config = ctx.cp.gateway.updateCapabilitySlotConfig({
         capability: body.capability,
@@ -894,6 +958,7 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         slug: body.slug,
         name: body.name,
         customRoleLabel: body.customRoleLabel,
+        avatar: body.avatar,
         category: body.category,
         description: body.description,
         overview: body.overview,
@@ -901,6 +966,8 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         changelog: body.changelog,
         highlights: body.highlights,
         linkedCapabilities: body.linkedCapabilities,
+        demoVideo: body.demoVideo,
+        i18n: body.i18n,
       });
       return jsonResponse(result, 201);
     },

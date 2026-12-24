@@ -33,6 +33,16 @@ export const OPEN_THREAD_WINDOW: ThreadOpenWindowPolicy = {
   keep: { maxRows: 600, maxBytes: 1_200_000 },
 } as const;
 
+/**
+ * Tighter window for threads kept alive in the background with no mounted view (such as
+ * running tabs switched away from). Trimming on settled runs keeps background heap bounded
+ * while older turns page back in seamlessly when the user returns.
+ */
+export const BACKGROUND_OPEN_THREAD_WINDOW: ThreadOpenWindowPolicy = {
+  trimAbove: { maxRows: 400, maxBytes: 1024 * 1024 },
+  keep: { maxRows: 200, maxBytes: 512 * 1024 },
+} as const;
+
 /** The tail the thread cache saves: small enough to write after every settled run. */
 export const CACHED_THREAD_WINDOW: ThreadWindowBudget = { maxRows: 300, maxBytes: 1024 * 1024 };
 
@@ -81,6 +91,11 @@ export function holdThreadWindowView(key: string, following: boolean): () => voi
     views[field] -= 1;
     if (views.following === 0 && views.reading === 0) threadWindowViews.delete(key);
   };
+}
+
+/** Returns true when at least one UI view is currently mounted on the thread at `key`. */
+export function threadWindowHasMountedView(key: string): boolean {
+  return threadWindowViews.has(key);
 }
 
 /** A trim waits until a view follows the live end and no view shows older rows. */

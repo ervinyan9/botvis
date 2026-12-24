@@ -36,6 +36,7 @@ import {
   reconcileInterruptedTasks,
   type RecoverableInterruptedTask,
 } from "./InterruptedTasksCoordinator.logic.ts";
+import { isFrontendHotReloadInProgress } from "./UiBundleUpdateBanner.logic.ts";
 
 export function InterruptedTasksCoordinator() {
   const navigate = useNavigate();
@@ -86,6 +87,9 @@ export function InterruptedTasksCoordinator() {
       return;
     }
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (isFrontendHotReloadInProgress()) {
+        return;
+      }
       event.preventDefault();
       event.returnValue = "";
     };
@@ -167,8 +171,7 @@ export function InterruptedTasksCoordinator() {
     });
   };
 
-  const allSelected =
-    recoverableTasks.length > 0 && selectedKeys.size === recoverableTasks.length;
+  const allSelected = recoverableTasks.length > 0 && selectedKeys.size === recoverableTasks.length;
 
   const toggleAll = () => {
     if (allSelected) {
@@ -184,7 +187,7 @@ export function InterruptedTasksCoordinator() {
     const resolvedBotId =
       task.botId ??
       (conversationId
-        ? conversations.find((conv) => conv.id === conversationId)?.botId ?? undefined
+        ? (conversations.find((conv) => conv.id === conversationId)?.botId ?? undefined)
         : undefined);
     if (task.kind === "bot" && resolvedBotId) {
       selectBotvisBot(resolvedBotId);
@@ -409,10 +412,7 @@ export function InterruptedTasksCoordinator() {
           >
             {restarting
               ? t("Restarting...", "正在重启...")
-              : t(
-                  `Restart selected (${selectedCount})`,
-                  `重启所选任务 (${selectedCount})`,
-                )}
+              : t(`Restart selected (${selectedCount})`, `重启所选任务 (${selectedCount})`)}
           </Button>
         </DialogFooter>
       </DialogPopup>

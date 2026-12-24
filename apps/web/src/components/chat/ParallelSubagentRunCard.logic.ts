@@ -3,6 +3,7 @@ import {
   type EnvironmentId,
   type NodeId,
   type OrchestrationV2RemoteTaskChild,
+  type OrchestrationV2Run,
   type OrchestrationV2Subagent,
   type OrchestrationV2SubagentStep,
   type OrchestrationV2TurnItemStatus,
@@ -29,6 +30,12 @@ export type ParallelBranchPhase =
   | "stopped"
   | "queued";
 
+export interface ParallelBranchBotContext {
+  readonly botId: string;
+  readonly conversationId: string | null;
+  readonly botName: string;
+}
+
 export interface ParallelBranchModel {
   readonly id: string;
   readonly subagentId: NodeId;
@@ -42,6 +49,7 @@ export interface ParallelBranchModel {
   readonly modelLabel?: string | undefined;
   readonly targetLabel?: string | undefined;
   readonly targetKind?: "bot" | "project" | undefined;
+  readonly botContext?: ParallelBranchBotContext | undefined;
   readonly status: OrchestrationV2TurnItemStatus;
   readonly startedAt: DateTime.Utc | string | null;
   readonly completedAt: DateTime.Utc | string | null;
@@ -309,4 +317,98 @@ export function canOpenParallelBranch(
     return { threadId: branch.remote.threadId, environmentId: branch.remote.environmentId };
   }
   return null;
+}
+
+export interface EmbeddedBranchThreadTarget {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+}
+
+export function resolveBranchEmbeddedTarget(
+  branch: Pick<ParallelBranchModel, "childThreadId" | "remote">,
+  environmentId: EnvironmentId | undefined,
+): EmbeddedBranchThreadTarget | null {
+  if (branch.remote !== undefined) {
+    return {
+      environmentId: branch.remote.environmentId,
+      threadId: branch.remote.threadId,
+    };
+  }
+  if (branch.childThreadId !== null && environmentId !== undefined) {
+    return {
+      environmentId,
+      threadId: branch.childThreadId,
+    };
+  }
+  return null;
+}
+
+export function mapOrchestrationRunStatusToBranchStatus(
+  status: OrchestrationV2Run["status"] | undefined,
+): OrchestrationV2TurnItemStatus | null {
+  switch (status) {
+    case "queued":
+      return "pending";
+    case "preparing":
+    case "starting":
+    case "running":
+      return "running";
+    case "waiting":
+      return "waiting";
+    case "completed":
+      return "completed";
+    case "failed":
+      return "failed";
+    case "cancelled":
+      return "cancelled";
+    case "interrupted":
+      return "interrupted";
+    default:
+      return null;
+  }
+}
+
+export function resolveBranchDialogLiveState(input: {
+  readonly resolved: ResolvedParallelBranch;
+  readonly latestRunStatus?: OrchestrationV2Run["status"] | undefined;
+  readonly latestRunStartedAt?: DateTime.Utc | null | undefined;
+  readonly latestRunCompletedAt?: DateTime.Utc | null | undefined;
+  readonly liveActivity?: ExtractedSubagentActivity | undefined;
+}): {
+  readonly phase: ParallelBranchPhase;
+  readonly timing: ReturnType<typeof branchTiming>;
+  readonly actionCount: number;
+  readonly tokenCount: number;
+} {
+  const { resolved, latestRunStatus, latestRunStartedAt, latestRunCompletedAt, liveActivity } =
+    input;
+  const mappedStatus = mapOrchestrationRunStatusToBranchStatus(latestRunStatus);
+  if (mappedStatus === null && liveActivity === undefined) {
+    return {
+      phase: resolved.phase,
+      timing: branchTiming(resolved.branch),
+      actionCount: resolved.actionCount,
+      tokenCount: resolved.tokenCount,
+    };
+  }
+  const effectiveStatus = mappedStatus ?? resolved.branch.status;
+  const active = isOrchestrationV2WorkActive(effectiveStatus);
+  const merged = resolveParallelBranch(
+    {
+      ...resolved.branch,
+      status: effectiveStatus,
+      startedAt:
+        active && latestRunStartedAt
+          ? latestRunStartedAt
+          : (resolved.branch.startedAt ?? latestRunStartedAt ?? null),
+      completedAt: active ? null : (latestRunCompletedAt ?? resolved.branch.completedAt),
+    },
+    liveActivity,
+  );
+  return {
+    phase: merged.phase,
+    timing: branchTiming(merged.branch),
+    actionCount: Math.max(resolved.actionCount, merged.actionCount),
+    tokenCount: Math.max(resolved.tokenCount, merged.tokenCount),
+  };
 }

@@ -102,8 +102,35 @@ func TestWebOTACheckApplyAndShellVersionGuard(t *testing.T) {
 		t.Fatalf("expected idempotent no-op on recheck, got applied=%v err=%v", appliedAgain, err)
 	}
 
+	activeMeta := ResolveActiveWebOTA(baseDir, "1.1.3")
+	if activeMeta == nil || activeMeta.Version != "1.1.3-ota.1" || activeMeta.Dir != activeDir {
+		t.Fatalf("unexpected ResolveActiveWebOTA result: %+v", activeMeta)
+	}
+
 	// Upgrading the native shell invalidates the older shell's staged OTA automatically.
 	if got := ResolveActiveWebOTADir(baseDir, "1.2.0"); got != "" {
 		t.Fatalf("expected empty OTA dir for upgraded shell 1.2.0, got %q", got)
+	}
+	if got := ResolveActiveWebOTA(baseDir, "1.2.0"); got != nil {
+		t.Fatalf("expected nil ResolveActiveWebOTA for upgraded shell 1.2.0, got %+v", got)
+	}
+
+	// A newer native shell must not downgrade its bundled UI to an OTA from an older base release.
+	newerMgr := &WebOTAManager{
+		BaseDir:      baseDir,
+		ShellVersion: "1.2.0",
+		Channel:      "latest",
+		ManifestURL:  ts.URL + "/manifest.json",
+		HTTPClient:   ts.Client(),
+	}
+	downgraded, downgradedVer, err := newerMgr.CheckAndApply(context.Background())
+	if err != nil {
+		t.Fatalf("newer shell CheckAndApply failed: %v", err)
+	}
+	if downgraded || downgradedVer != "" {
+		t.Fatalf("expected newer shell 1.2.0 to skip older OTA 1.1.3-ota.1, got applied=%v ver=%q", downgraded, downgradedVer)
+	}
+	if got := ResolveActiveWebOTADir(baseDir, "1.2.0"); got != "" {
+		t.Fatalf("expected no staged OTA dir for shell 1.2.0 after skipping older manifest, got %q", got)
 	}
 }

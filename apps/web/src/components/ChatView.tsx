@@ -50,6 +50,7 @@ import { usageLimitRecoveryBannerItem } from "./chat/UsageLimitRecoveryBanner";
 import { mcpStatusBannerItems } from "./chat/McpStatusBanner";
 import { APP_BASE_NAME } from "../branding";
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerContextReferences";
+import { openBotvisCreditTopupModal } from "@botvis/web";
 import type { ProviderFailureAction } from "@t3tools/client-runtime/state/turn-item-presentation";
 import {
   isThreadEnvironmentLocked,
@@ -3279,27 +3280,7 @@ export default function ChatView(props: ChatViewProps) {
     setPendingServerThreadStartFromOriginByThreadId,
     scheduleComposerFocus: scheduleComposerFocusStable,
   });
-  const onProviderFailureAction = (action: ProviderFailureAction, runId: RunId | null) => {
-    const run =
-      runId === null ? undefined : serverProjection?.runs.find((entry) => entry.id === runId);
-    if (action === "switch_model") {
-      composerRef.current?.openModelPicker();
-      return;
-    }
-    if (action === "open_bot_settings") {
-      // The bots page opens the bot whose chat this thread is.
-      if (activeThread)
-        void navigate({
-          to: "/bots",
-          search: { environment: activeThread.environmentId, thread: activeThread.id },
-        } as never);
-      return;
-    }
-    if (action === "open_settings") {
-      if (run !== undefined) openProviderSetupStable(run.providerInstanceId);
-      else void navigate({ to: "/settings/providers" });
-      return;
-    }
+  const retryFailedProviderRun = (runId: RunId | null) => {
     const failedMessage =
       runId === null
         ? undefined
@@ -3322,6 +3303,39 @@ export default function ChatView(props: ChatViewProps) {
         ...(failedMessage.context ? { context: failedMessage.context } : {}),
       },
     );
+  };
+  const retryFailedProviderRunStable = useStableCallback(retryFailedProviderRun);
+  const onProviderFailureAction = (action: ProviderFailureAction, runId: RunId | null) => {
+    const run =
+      runId === null ? undefined : serverProjection?.runs.find((entry) => entry.id === runId);
+    if (action === "top_up_credits") {
+      openBotvisCreditTopupModal({
+        reason: "insufficient_balance",
+        ...(runId !== null && runId === (serverLatestRun?.runId ?? null)
+          ? { onRetryAfterTopup: () => retryFailedProviderRunStable(runId) }
+          : {}),
+      });
+      return;
+    }
+    if (action === "switch_model") {
+      composerRef.current?.openModelPicker();
+      return;
+    }
+    if (action === "open_bot_settings") {
+      // The bots page opens the bot whose chat this thread is.
+      if (activeThread)
+        void navigate({
+          to: "/bots",
+          search: { environment: activeThread.environmentId, thread: activeThread.id },
+        } as never);
+      return;
+    }
+    if (action === "open_settings") {
+      if (run !== undefined) openProviderSetupStable(run.providerInstanceId);
+      else void navigate({ to: "/settings/providers" });
+      return;
+    }
+    retryFailedProviderRun(runId);
   };
   const onProviderFailureActionStable = useStableCallback(onProviderFailureAction);
   const { onResume, isResuming } = useComposerResume({

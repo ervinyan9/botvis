@@ -9,6 +9,9 @@ export interface ParsedGetTokenChannelModel {
   readonly routeKey?: string | undefined;
   readonly isDefaultChannel: boolean;
   readonly platform: string;
+  readonly vendor?: string | undefined;
+  readonly rateMultiplier?: number | undefined;
+  readonly rateDescription?: string | undefined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -19,6 +22,21 @@ function nonEmptyString(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function nonNegativeFiniteNumber(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+    return value;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed.length === 0) return undefined;
+    const parsed = Number(trimmed);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return parsed;
+    }
+  }
+  return undefined;
 }
 
 export function stripModelChannelPrefix(slug: string): string {
@@ -92,6 +110,8 @@ export function parseGetTokenModelChannelsPayload(
     readonly routedModel: string;
     readonly channel: string | undefined;
     readonly platform: string;
+    readonly rateMultiplier: number | undefined;
+    readonly rateDescription: string | undefined;
     readonly isDefault: boolean;
   }
 
@@ -105,6 +125,11 @@ export function parseGetTokenModelChannelsPayload(
       nonEmptyString(item.routed_model) ?? (routeKey ? `${routeKey}/${model}` : model);
     const channel = nonEmptyString(item.channel);
     const platform = nonEmptyString(item.platform)?.toLowerCase() ?? "";
+    const rateMultiplier =
+      nonNegativeFiniteNumber(item.multiplier) ?? nonNegativeFiniteNumber(item.rate_multiplier);
+    const rateDescription =
+      nonEmptyString(item.billing_multiplier_description) ??
+      nonEmptyString(item.rate_multiplier_description);
     const isDefault = item.default === true || routeKey === undefined;
     rows.push({
       model,
@@ -112,6 +137,8 @@ export function parseGetTokenModelChannelsPayload(
       routedModel,
       channel,
       platform,
+      rateMultiplier,
+      rateDescription,
       isDefault,
     });
   }
@@ -142,6 +169,9 @@ export function parseGetTokenModelChannelsPayload(
       name: formatRelayBaseModelName(row.model),
       ...(row.channel ? { channel: row.channel } : {}),
       ...(row.routeKey ? { routeKey: row.routeKey } : {}),
+      ...(row.platform ? { vendor: row.platform } : {}),
+      ...(row.rateMultiplier !== undefined ? { rateMultiplier: row.rateMultiplier } : {}),
+      ...(row.rateDescription ? { rateDescription: row.rateDescription } : {}),
       isDefaultChannel: true,
       platform: row.platform,
     });
@@ -166,12 +196,205 @@ export function parseGetTokenModelChannelsPayload(
       name: `${baseName} · ${channelLabel}`,
       ...(row.channel ? { channel: row.channel } : {}),
       routeKey: row.routeKey,
+      ...(row.platform ? { vendor: row.platform } : {}),
+      ...(row.rateMultiplier !== undefined ? { rateMultiplier: row.rateMultiplier } : {}),
+      ...(row.rateDescription ? { rateDescription: row.rateDescription } : {}),
       isDefaultChannel: false,
       platform: row.platform,
     });
   }
 
   return result.length > 0 ? result : undefined;
+}
+
+export function resolveModelPlazaUrl(baseUrl: string | undefined): string | undefined {
+  const trimmed = nonEmptyString(baseUrl);
+  if (!trimmed) return undefined;
+  const parsed = URL.parse(trimmed);
+  if (!parsed || !/^https?:$/.test(parsed.protocol)) return undefined;
+  const url = new URL(parsed.toString());
+  const normalizedPath = url.pathname
+    .replace(/\/+$/, "")
+    .replace(/\/v1\/llm(\/v1)?$/i, "")
+    .replace(/\/v\d+$/i, "");
+  url.pathname = `${normalizedPath}/api/v1/model-plaza`;
+  url.search = "";
+  url.hash = "";
+  return url.toString();
+}
+
+export function resolveModelPricingUrl(baseUrl: string | undefined): string | undefined {
+  const trimmed = nonEmptyString(baseUrl);
+  if (!trimmed) return undefined;
+  const parsed = URL.parse(trimmed);
+  if (!parsed || !/^https?:$/.test(parsed.protocol)) return undefined;
+  const url = new URL(parsed.toString());
+  const normalizedPath = url.pathname
+    .replace(/\/+$/, "")
+    .replace(/\/v1\/llm(\/v1)?$/i, "")
+    .replace(/\/v\d+$/i, "");
+  url.pathname = `${normalizedPath}/v1/model-pricing`;
+  url.search = "";
+  url.hash = "";
+  return url.toString();
+}
+
+export function parseModelPricingTableMetadata(
+  payload: unknown,
+): ReadonlyMap<string, ModelPlazaMetadataEntry> | undefined {
+  if (!isRecord(payload)) return undefined;
+  const root = isRecord(payload.data) ? payload.data : payload;
+  const rawModels = Array.isArray(root.models) ? root.models : undefined;
+  if (!rawModels) return undefined;
+
+  const byModel = new Map<string, ModelPlazaMetadataEntry>();
+  for (const item of rawModels) {
+    if (!isRecord(item)) continue;
+    const code = nonEmptyString(item.modelCode) ?? nonEmptyString(item.model_code);
+    if (!code) continue;
+    const vendor = nonEmptyString(item.vendor)?.toLowerCase();
+    const rateMultiplier =
+      nonNegativeFiniteNumber(item.consumptionSpeed) ??
+      nonNegativeFiniteNumber(item.consumption_speed);
+    const rateDescription =
+      nonEmptyString(item.rateDescription) ?? nonEmptyString(item.rate_multiplier_description);
+    const channelLabel = nonEmptyString(item.channelSource) ?? nonEmptyString(item.channel_source);
+    byModel.set(code.toLowerCase(), {
+      ...(vendor ? { vendor } : {}),
+      ...(rateMultiplier !== undefined ? { rateMultiplier } : {}),
+      ...(rateDescription ? { rateDescription } : {}),
+      ...(channelLabel ? { channelLabel } : {}),
+    });
+  }
+  return byModel.size > 0 ? byModel : undefined;
+}
+
+export interface ModelPlazaMetadataEntry {
+  readonly vendor?: string | undefined;
+  readonly rateMultiplier?: number | undefined;
+  readonly rateDescription?: string | undefined;
+  readonly channelLabel?: string | undefined;
+}
+
+/**
+ * Extracts best-effort vendor and lowest effective rate multiplier per model name
+ * from a Sub2API `/api/v1/model-plaza` response payload.
+ */
+export function parseModelPlazaMetadata(
+  payload: unknown,
+): ReadonlyMap<string, ModelPlazaMetadataEntry> | undefined {
+  if (!isRecord(payload)) return undefined;
+  const root = isRecord(payload.data) ? payload.data : payload;
+  const rawGroups = Array.isArray(root.groups) ? root.groups : undefined;
+  if (!rawGroups) return undefined;
+
+  const byModel = new Map<string, ModelPlazaMetadataEntry>();
+  for (const group of rawGroups) {
+    if (!isRecord(group)) continue;
+    const groupPlatform = nonEmptyString(group.platform)?.toLowerCase();
+    const groupName = nonEmptyString(group.name);
+    const groupRate =
+      nonNegativeFiniteNumber(group.user_rate_multiplier) ??
+      nonNegativeFiniteNumber(group.rate_multiplier);
+    const rawModels = Array.isArray(group.models) ? group.models : [];
+    for (const model of rawModels) {
+      if (!isRecord(model)) continue;
+      const name = nonEmptyString(model.name) ?? nonEmptyString(model.id);
+      if (!name) continue;
+      const key = name.toLowerCase();
+      const vendor = nonEmptyString(model.platform)?.toLowerCase() ?? groupPlatform;
+      const pricing = isRecord(model.pricing) ? model.pricing : undefined;
+      const rateMultiplier =
+        nonNegativeFiniteNumber(model.effective_rate_multiplier) ??
+        nonNegativeFiniteNumber(pricing?.rate_multiplier) ??
+        groupRate;
+      const prev = byModel.get(key);
+      if (
+        !prev ||
+        (rateMultiplier !== undefined &&
+          (prev.rateMultiplier === undefined || rateMultiplier < prev.rateMultiplier))
+      ) {
+        byModel.set(key, {
+          ...(vendor ? { vendor } : prev?.vendor ? { vendor: prev.vendor } : {}),
+          ...(rateMultiplier !== undefined
+            ? { rateMultiplier }
+            : prev?.rateMultiplier !== undefined
+              ? { rateMultiplier: prev.rateMultiplier }
+              : {}),
+          ...(groupName
+            ? { channelLabel: groupName }
+            : prev?.channelLabel
+              ? { channelLabel: prev.channelLabel }
+              : {}),
+        });
+      }
+    }
+  }
+  return byModel.size > 0 ? byModel : undefined;
+}
+
+export function extractCustomModelPricingMetadata(item: Record<string, unknown>): {
+  readonly vendor?: string | undefined;
+  readonly rateMultiplier?: number | undefined;
+  readonly rateDescription?: string | undefined;
+  readonly channelLabel?: string | undefined;
+} {
+  const pricing = isRecord(item.pricing) ? item.pricing : undefined;
+  const vendor =
+    nonEmptyString(item.platform)?.toLowerCase() ??
+    nonEmptyString(item.vendor)?.toLowerCase() ??
+    nonEmptyString(item.owned_by)?.toLowerCase();
+  const rateMultiplier =
+    nonNegativeFiniteNumber(item.multiplier) ??
+    nonNegativeFiniteNumber(item.rate_multiplier) ??
+    nonNegativeFiniteNumber(item.effective_rate_multiplier) ??
+    nonNegativeFiniteNumber(pricing?.rate_multiplier);
+  const rateDescription =
+    nonEmptyString(item.billing_multiplier_description) ??
+    nonEmptyString(item.rate_multiplier_description) ??
+    nonEmptyString(pricing?.rate_multiplier_description);
+  const channelLabel = nonEmptyString(item.channel);
+  return {
+    ...(vendor ? { vendor } : {}),
+    ...(rateMultiplier !== undefined ? { rateMultiplier } : {}),
+    ...(rateDescription ? { rateDescription } : {}),
+    ...(channelLabel ? { channelLabel } : {}),
+  };
+}
+
+export function applyModelPlazaMetadata<
+  T extends {
+    readonly slug: string;
+    readonly name: string;
+    readonly vendor?: string | undefined;
+    readonly rateMultiplier?: number | undefined;
+    readonly rateDescription?: string | undefined;
+    readonly channelLabel?: string | undefined;
+  },
+>(
+  models: ReadonlyArray<T>,
+  metadata: ReadonlyMap<string, ModelPlazaMetadataEntry>,
+): Array<T & ModelPlazaMetadataEntry> {
+  return models.map((model) => {
+    const baseSlug = stripModelChannelPrefix(model.slug).toLowerCase();
+    const meta = metadata.get(model.slug.toLowerCase()) ?? metadata.get(baseSlug);
+    if (!meta) return model;
+    return {
+      ...model,
+      ...(model.vendor ? {} : meta.vendor ? { vendor: meta.vendor } : {}),
+      ...(model.rateMultiplier !== undefined
+        ? {}
+        : meta.rateMultiplier !== undefined
+          ? { rateMultiplier: meta.rateMultiplier }
+          : {}),
+      ...(model.rateDescription
+        ? {}
+        : meta.rateDescription
+          ? { rateDescription: meta.rateDescription }
+          : {}),
+      ...(model.channelLabel ? {} : meta.channelLabel ? { channelLabel: meta.channelLabel } : {}),
+    };
+  });
 }
 
 export function splitGetTokenModelsForProviders(

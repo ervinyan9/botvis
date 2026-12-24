@@ -5,6 +5,7 @@ import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts";
 import {
   ArrowLeftIcon,
   BugIcon,
+  CheckCheckIcon,
   CheckCircle2Icon,
   ClockIcon,
   HelpCircleIcon,
@@ -147,9 +148,10 @@ export default function BotvisFeedbackView() {
   const t = useBotvisText();
 
   const [items, setItems] = useState<BotvisFeedbackItem[]>(() => [...storeItems]);
-  const [selectedId, setSelectedId] = useState<string | null>(
-    () => activeFeedbackId ?? readFeedbackIdFromUrl(),
+  const [localSelectedId, setLocalSelectedId] = useState<string | null>(() =>
+    readFeedbackIdFromUrl(),
   );
+  const selectedId = activeFeedbackId ?? localSelectedId;
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -172,7 +174,8 @@ export default function BotvisFeedbackView() {
   const threadBottomRef = useRef<HTMLDivElement | null>(null);
 
   const systemInfo = useMemo(() => {
-    const platform = environmentId === null ? null : configs.get(environmentId)?.environment.platform;
+    const platform =
+      environmentId === null ? null : configs.get(environmentId)?.environment.platform;
     const providers =
       environmentId === null ? [] : (providersByEnvironment.get(environmentId) ?? []);
     const connected = providers
@@ -213,6 +216,7 @@ export default function BotvisFeedbackView() {
   useBotvisRefreshEffect(() => loadFeedback(true));
 
   // Pre-fill contact email from signed-in Botvis account if user hasn't typed anything yet
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads signed-in account email from control plane on mount
   useEffect(() => {
     let cancelled = false;
     void api
@@ -230,14 +234,13 @@ export default function BotvisFeedbackView() {
     };
   }, [api]);
 
-  // Sync URL query / store target into selectedId
+  // Clear store navigation target when leaving the page so revisiting opens the list view
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resets external navigation target store on unmount
   useEffect(() => {
-    const urlId = readFeedbackIdFromUrl();
-    const desired = activeFeedbackId ?? urlId;
-    if (desired) {
-      setSelectedId(desired);
-    }
-  }, [activeFeedbackId]);
+    return () => {
+      setBotvisActiveFeedbackId(null);
+    };
+  }, []);
 
   const selectedItem = useMemo(
     () => (selectedId ? (items.find((item) => item.id === selectedId) ?? null) : null),
@@ -245,6 +248,7 @@ export default function BotvisFeedbackView() {
   );
 
   // Automatically mark unread admin replies read when user views the feedback detail
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- persists read receipt to server when viewing an unread feedback detail
   useEffect(() => {
     if (!selectedItem || !selectedItem.hasUnreadReply) return;
     let cancelled = false;
@@ -262,7 +266,7 @@ export default function BotvisFeedbackView() {
   }, [api, selectedItem]);
 
   const openDetail = (feedbackId: string) => {
-    setSelectedId(feedbackId);
+    setLocalSelectedId(feedbackId);
     setBotvisActiveFeedbackId(feedbackId);
     setReplyText("");
     setReplyError(null);
@@ -273,7 +277,7 @@ export default function BotvisFeedbackView() {
   };
 
   const closeDetail = () => {
-    setSelectedId(null);
+    setLocalSelectedId(null);
     setBotvisActiveFeedbackId(null);
     setReplyText("");
     setReplyError(null);
@@ -287,7 +291,10 @@ export default function BotvisFeedbackView() {
     const trimmed = message.trim();
     if (trimmed.length < 5) {
       setSubmitError(
-        t("Please enter at least 5 characters describing the issue.", "请至少输入 5 个字描述问题或建议。"),
+        t(
+          "Please enter at least 5 characters describing the issue.",
+          "请至少输入 5 个字描述问题或建议。",
+        ),
       );
       return;
     }
@@ -349,17 +356,29 @@ export default function BotvisFeedbackView() {
       });
     } catch (err) {
       setReplyError(
-        err instanceof Error ? err.message : t("Failed to send follow-up reply", "发送补充回复失败"),
+        err instanceof Error
+          ? err.message
+          : t("Failed to send follow-up reply", "发送补充回复失败"),
       );
     } finally {
       setReplySubmitting(false);
     }
   };
 
-  const unreadCount = useMemo(
-    () => items.reduce((sum, item) => sum + item.unreadReplyCount, 0),
+  const sortedItems = useMemo(
+    () =>
+      [...items].toSorted((a, b) => {
+        if (a.hasUnreadReply !== b.hasUnreadReply) {
+          return a.hasUnreadReply ? -1 : 1;
+        }
+        const aActivity = a.lastReplyAt ?? a.updatedAt;
+        const bActivity = b.lastReplyAt ?? b.updatedAt;
+        return bActivity.localeCompare(aActivity) || b.id.localeCompare(a.id);
+      }),
     [items],
   );
+
+  const unreadCount = useMemo(() => items.filter((item) => item.hasUnreadReply).length, [items]);
 
   return (
     <BotvisShell
@@ -539,11 +558,7 @@ export default function BotvisFeedbackView() {
                 />
                 {replyError ? <p className="text-xs text-destructive">{replyError}</p> : null}
                 <div className="flex items-center justify-end gap-2">
-                  <Button
-                    type="submit"
-                    size="sm"
-                    disabled={replySubmitting || !replyText.trim()}
-                  >
+                  <Button type="submit" size="sm" disabled={replySubmitting || !replyText.trim()}>
                     <SendIcon className="size-3.5" />
                     <span>
                       {replySubmitting
@@ -569,8 +584,8 @@ export default function BotvisFeedbackView() {
                     </h2>
                     <p className="mt-1 text-xs text-muted-foreground">
                       {t(
-                        "Report bugs, suggest features, or ask for help. Official replies will land right in your Botvis Inbox.",
-                        "遇到任何问题或有功能建议，可直接提交到官方后台；开发者回复后会自动推送到你的收件箱。",
+                        "Report bugs, suggest features, or ask for help. Official replies will notify you and appear in your history below.",
+                        "遇到任何问题或有功能建议，可直接提交到官方后台；开发者回复后会自动提醒并同步到下方反馈记录。",
                       )}
                     </p>
                   </div>
@@ -672,7 +687,9 @@ export default function BotvisFeedbackView() {
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
                         <ShieldCheckIcon className="size-3.5 text-emerald-600 dark:text-emerald-400" />
-                        <span>{t("Include app version & system info", "附带应用版本与系统环境信息")}</span>
+                        <span>
+                          {t("Include app version & system info", "附带应用版本与系统环境信息")}
+                        </span>
                       </div>
                       <p className="mt-0.5 text-[11px] text-muted-foreground">
                         {t(
@@ -701,8 +718,8 @@ export default function BotvisFeedbackView() {
                       <span className="flex items-center gap-1.5">
                         <CheckCircle2Icon className="size-4 shrink-0" />
                         {t(
-                          "Feedback submitted! You'll see our reply in your Inbox.",
-                          "反馈已提交到官方后台！开发者回复后会出现在你的收件箱中。",
+                          "Feedback submitted! You'll see an unread badge when we reply.",
+                          "反馈已提交到官方后台！开发者回复后会通过未读角标提醒并同步到下方记录。",
                         )}
                       </span>
                       <button
@@ -747,8 +764,11 @@ export default function BotvisFeedbackView() {
                       {items.length}
                     </span>
                     {unreadCount > 0 ? (
-                      <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
-                        {t(`${unreadCount} unread`, `${unreadCount} 条未读回复`)}
+                      <span
+                        data-testid="feedback-list-unread-count"
+                        className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300"
+                      >
+                        {t(`${unreadCount} unread`, `${unreadCount} 条未读`)}
                       </span>
                     ) : null}
                   </div>
@@ -772,30 +792,77 @@ export default function BotvisFeedbackView() {
                   </div>
                 ) : (
                   <div className="flex flex-col gap-2.5">
-                    {items.map((item) => {
+                    {sortedItems.map((item) => {
                       const status = statusMeta(item, t);
                       const latestAdminReply = [...item.replies]
                         .reverse()
                         .find((reply) => reply.authorRole === "admin");
+                      const hasOfficialReply =
+                        Boolean(latestAdminReply) ||
+                        item.status === "reviewed" ||
+                        item.status === "resolved";
                       return (
                         <button
                           key={item.id}
                           type="button"
                           data-testid={`feedback-list-item-${item.id}`}
+                          data-read-state={
+                            item.hasUnreadReply ? "unread" : hasOfficialReply ? "read" : "pending"
+                          }
                           onClick={() => openDetail(item.id)}
                           className={`group flex w-full cursor-pointer flex-col gap-2 rounded-xl border p-3.5 text-left transition-colors ${
                             item.hasUnreadReply
-                              ? "border-emerald-500/40 bg-emerald-500/[0.04] hover:border-emerald-500/60"
+                              ? "border-emerald-500/45 bg-emerald-500/[0.05] hover:border-emerald-500/65"
                               : "border-border bg-background/60 hover:border-foreground/20 hover:bg-muted/35"
                           }`}
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <span
-                                className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] ${status.className}`}
-                              >
-                                {status.label}
-                              </span>
+                              {item.hasUnreadReply ? (
+                                <>
+                                  <span
+                                    data-testid={`feedback-read-state-${item.id}`}
+                                    data-read-state="unread"
+                                    className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300"
+                                  >
+                                    <span
+                                      className="size-1.5 rounded-full bg-emerald-500"
+                                      aria-hidden="true"
+                                    />
+                                    {t(
+                                      `Unread · ${item.unreadReplyCount} new`,
+                                      `未读 · ${item.unreadReplyCount} 条新回复`,
+                                    )}
+                                  </span>
+                                  {item.status === "resolved" ? (
+                                    <span className="inline-flex items-center rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-[10px] text-emerald-700 dark:text-emerald-300">
+                                      {t("Resolved", "已解决")}
+                                    </span>
+                                  ) : null}
+                                </>
+                              ) : hasOfficialReply ? (
+                                <>
+                                  <span
+                                    data-testid={`feedback-read-state-${item.id}`}
+                                    data-read-state="read"
+                                    className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/70 px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                                  >
+                                    <CheckCheckIcon className="size-3" />
+                                    {t("Read", "已读")}
+                                  </span>
+                                  <span
+                                    className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] ${status.className}`}
+                                  >
+                                    {status.label}
+                                  </span>
+                                </>
+                              ) : (
+                                <span
+                                  className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] ${status.className}`}
+                                >
+                                  {status.label}
+                                </span>
+                              )}
                               <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
                                 {categoryLabel(item.category, t)}
                               </span>
@@ -883,21 +950,13 @@ export default function BotvisFeedbackView() {
 
             <div className="mt-3.5 flex items-center justify-center gap-1.5 rounded-xl border border-border/70 bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground">
               <ClockIcon className="size-3.5 shrink-0 text-primary" />
-              <span>{t("Support hours: 09:00–12:00 · 14:00–18:00", "在线时间：09:00–12:00 · 14:00–18:00")}</span>
+              <span>
+                {t(
+                  "Support hours: 09:00–12:00 · 14:00–18:00",
+                  "在线时间：09:00–12:00 · 14:00–18:00",
+                )}
+              </span>
             </div>
-          </div>
-
-          <div className="rounded-2xl border border-border/80 bg-card/60 p-4 text-xs leading-relaxed text-muted-foreground">
-            <div className="flex items-center gap-1.5 font-medium text-foreground">
-              <InboxIcon className="size-3.5 text-primary" />
-              <span>{t("Inbox Reply Notifications", "收件箱实时回复提醒")}</span>
-            </div>
-            <p className="mt-1.5 text-[11px] leading-relaxed">
-              {t(
-                "When we reply to your feedback in the website admin panel, an unread card will appear in your Botvis Inbox. Click it anytime to view the full reply.",
-                "提交反馈后，当我们在官网后台回复你时，Botvis 收件箱会自动显示未读回复卡片，点击即可直接进入查看完整回复。",
-              )}
-            </p>
           </div>
         </aside>
       </div>

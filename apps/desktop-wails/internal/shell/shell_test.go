@@ -1,10 +1,14 @@
 package shell
 
 import (
+	"archive/tar"
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"image/png"
@@ -22,6 +26,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/yaakua/botvis/apps/desktop-wails/assets"
 	"github.com/yaakua/botvis/apps/desktop-wails/internal/config"
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/updater"
 )
 
 func setupTestWebDist(t *testing.T, html string) string {
@@ -1368,5 +1373,117 @@ func TestIPCSaveMedia(t *testing.T) {
 	hNoHook.ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotImplemented {
 		t.Fatalf("missing SaveFile hook expected 501, got %d", rec.Code)
+	}
+}
+
+func TestWebOTAHotSwapsServedDistAndBroadcastsVersion(t *testing.T) {
+	baseDir := t.TempDir()
+	initialWebDir := setupTestWebDist(t, "<!doctype html><html><head><title>Initial</title></head><body>v1.2.0</body></html>")
+
+	// Build a tar.gz Web OTA archive representing frontend 1.2.1.
+	var archiveBuf bytes.Buffer
+	gz := gzip.NewWriter(&archiveBuf)
+	tw := tar.NewWriter(gz)
+	otaFiles := map[string]string{
+		"index.html":    "<!doctype html><html><head><title>OTA</title></head><body>v1.2.1-ota</body></html>",
+		"assets/app.js": "console.log('ota-1.2.1');",
+	}
+	for name, content := range otaFiles {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(content))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	archiveBytes := archiveBuf.Bytes()
+	archiveSum := sha256.Sum256(archiveBytes)
+	archiveSHA := hex.EncodeToString(archiveSum[:])
+
+	var otaServer *httptest.Server
+	otaServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/manifest.json":
+			_ = json.NewEncoder(w).Encode(updater.WebOTAManifest{
+				Version:         "1.2.1",
+				Channel:         "latest",
+				MinShellVersion: "1.2.0",
+				URL:             otaServer.URL + "/web-dist.tar.gz",
+				SHA256:          archiveSHA,
+			})
+		case "/web-dist.tar.gz":
+			w.Header().Set("Content-Type", "application/gzip")
+			_, _ = w.Write(archiveBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer otaServer.Close()
+
+	h, err := NewAssetHandler(AssetHandlerOptions{
+		BaseDir:            baseDir,
+		DesktopStateDir:    filepath.Join(baseDir, "desktop-state"),
+		WebDistDir:         initialWebDir,
+		AppVersion:         "1.2.0",
+		BridgeNonce:        "ota-nonce",
+		WebOTAInitialDelay: time.Hour,
+		WebOTAManager: &updater.WebOTAManager{
+			BaseDir:      baseDir,
+			ShellVersion: "1.2.0",
+			Channel:      "latest",
+			ManifestURL:  otaServer.URL + "/manifest.json",
+			HTTPClient:   otaServer.Client(),
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewAssetHandler: %v", err)
+	}
+	defer h.Close()
+
+	// Before OTA: serves initial bundle and no webBundleVersion in bridge init.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if !strings.Contains(rec.Body.String(), "v1.2.0") {
+		t.Fatalf("expected initial HTML body, got: %s", rec.Body.String())
+	}
+
+	subCh, unsub := h.Updater().Subscribe()
+	defer unsub()
+
+	// Trigger Web OTA check -> downloads, stages, hot-swaps webDistDir, and broadcasts version.
+	applied, ver, err := h.CheckWebOTA(context.Background())
+	if err != nil {
+		t.Fatalf("CheckWebOTA: %v", err)
+	}
+	if !applied || ver != "1.2.1" {
+		t.Fatalf("expected applied=true ver=1.2.1, got applied=%v ver=%q", applied, ver)
+	}
+
+	select {
+	case snap := <-subCh:
+		if snap.WebOTAVersion == nil || *snap.WebOTAVersion != "1.2.1" {
+			t.Fatalf("expected broadcast WebOTAVersion=1.2.1, got %+v", snap.WebOTAVersion)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for WebOTAVersion update broadcast")
+	}
+
+	// Next request immediately serves the hot-swapped OTA index.html and updated bridge init payload.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if !strings.Contains(rec.Body.String(), "v1.2.1-ota") {
+		t.Fatalf("expected hot-swapped OTA HTML body, got: %s", rec.Body.String())
+	}
+
+	bridgeRec := httptest.NewRecorder()
+	h.ServeHTTP(bridgeRec, httptest.NewRequest(http.MethodGet, BridgePath, nil))
+	if !strings.Contains(bridgeRec.Body.String(), `"webBundleVersion":"1.2.1"`) {
+		t.Fatalf("expected bridge init to contain webBundleVersion 1.2.1, got: %s", bridgeRec.Body.String())
 	}
 }

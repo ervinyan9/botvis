@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import {
-  AlertTriangleIcon,
   ArrowRightIcon,
   ArrowUpCircleIcon,
   BoxesIcon,
@@ -20,26 +19,19 @@ import {
   RefreshCwIcon,
   RotateCcwIcon,
   SearchIcon,
-  Settings2Icon,
-  ShieldCheckIcon,
   ShoppingBagIcon,
   StoreIcon,
-  TerminalIcon,
   Trash2Icon,
   UnlinkIcon,
   WrenchIcon,
   XIcon,
 } from "lucide-react";
 import type {
-  BotPackCapabilitySlotBinding,
   BotPackLockRecord,
-  BotPackPreflightReport,
   BotPackSmokeTestResult,
   BotPackUninstallPlan,
   BotPackUpdatePlan,
   BotTemplate,
-  BotTemplateDependencyCheckResult,
-  BotTemplateDependencyInstallResult,
   BotvisAccountState,
   BotvisCapabilityConfigMap,
   CloudBotStoreListing,
@@ -71,16 +63,18 @@ import {
   BotPackUninstallModal,
   BotPackUpdateMergeModal,
 } from "./BotPackModals.tsx";
+import { BotStoreDetailPageView } from "./BotStoreDetailPageView.tsx";
 import {
   type BotStoreDeployOptions,
   buildBotPackInstallPayload,
-  buildDefaultSlotBindings,
-  buildSlotBindingOptions,
-  canConfirmBotPackInstall,
   findMatchingInstalledPack,
   resolveBotStoreCardAction,
-  resolveSelectedSlotOptionValue,
 } from "./botStoreInstall.logic.ts";
+import {
+  type StoreCategoryFilter,
+  cloudListingToBotTemplate,
+  resolveStoreTemplateCategory,
+} from "./botStoreCatalog.logic.ts";
 import {
   type StorePublisherFilter,
   buildStorePublishSuccessNotice,
@@ -91,74 +85,6 @@ import {
   resolveTemplateProtectionMode,
   resolveTemplatePublisherType,
 } from "./botStoreRoles.logic.ts";
-
-type StoreCategoryFilter =
-  | "all"
-  | "community"
-  | "clusters"
-  | "ecommerce"
-  | "engineering"
-  | "general";
-
-function cloudListingToBotTemplate(listing: CloudBotStoreListing): BotTemplate {
-  const payload = listing.templatePayload ?? {};
-  return {
-    id: `cloud:${listing.slug}`,
-    kind: listing.kind === "cluster" ? "cluster" : "bot",
-    name: listing.name,
-    customRoleLabel: listing.customRoleLabel || "Cloud Bot",
-    avatar: listing.avatar || "sparkles",
-    description: listing.description,
-    overview: listing.overview || listing.description,
-    highlights: Array.isArray(payload.highlights)
-      ? payload.highlights.filter((item): item is string => typeof item === "string")
-      : [],
-    instructions:
-      typeof payload.instructions === "string" ? payload.instructions : listing.description,
-    chatIntro: typeof payload.chatIntro === "string" ? payload.chatIntro : undefined,
-    category:
-      listing.category === "ecommerce" ||
-      listing.category === "engineering" ||
-      listing.category === "media"
-        ? listing.category
-        : "general",
-    linkedCapabilities: Array.isArray(payload.linkedCapabilities)
-      ? (payload.linkedCapabilities as BotTemplate["linkedCapabilities"])
-      : undefined,
-    projectScope: { mode: "all" },
-    defaultProvider:
-      typeof payload.defaultProvider === "string" ? payload.defaultProvider : "codex",
-    defaultModel: typeof payload.defaultModel === "string" ? payload.defaultModel : "",
-    permissionMode: "approval_required",
-    memoryPolicy: {
-      autoRecordRoutineFacts: true,
-      confirmOnConflictUpdate: true,
-      confirmOnForget: true,
-      confirmOnCrossProjectPromote: true,
-    },
-    toolWhitelist: Array.isArray(payload.toolWhitelist)
-      ? payload.toolWhitelist.filter((item): item is string => typeof item === "string")
-      : [],
-    suggestedTags: Array.isArray(payload.suggestedTags)
-      ? payload.suggestedTags.filter((item): item is string => typeof item === "string")
-      : [],
-    source: "cloud",
-    storeListingId: listing.id,
-    storeSlug: listing.slug,
-    version: listing.latestVersion,
-    authorName: listing.authorName,
-    isOwner: listing.isOwner,
-    installCount: listing.installCount,
-    updatedAt: listing.updatedAt,
-    publisherType: listing.publisherType,
-    protectionMode: listing.protectionMode ?? "store_protected",
-    licenseType: listing.licenseType,
-    listingStatus: listing.status,
-    reviewStatus: listing.reviewStatus,
-    reviewNote: listing.reviewNote,
-    pendingVersion: listing.pendingVersion,
-  };
-}
 
 function nextPatchVersion(version: string): string {
   const parts = version.replace(/^v/i, "").split(".");
@@ -206,1054 +132,12 @@ const CAPABILITY_META: Readonly<
     zh: "模特换姿",
     descZh: "商品穿戴与模特姿势多角度生成",
   },
-};
-
-const TEMPLATE_ZH_FALLBACK: Readonly<
-  Record<string, { readonly name: string; readonly role: string; readonly description: string }>
-> = {
-  "tpl-general-assistant": {
-    name: "全能开发 Bot",
-    role: "通用助手",
-    description: "覆盖全部已确认项目的个人开发与项目协作 Bot，支持对话讨论、记忆管理与任务派发。",
-  },
-  "tpl-web-fleet": {
-    name: "前端站点 Bot",
-    role: "前端维护",
-    description: "专注 Web 与前端项目（Next.js、Vite、Astro、React）的质量巡检、性能与 UI 检查。",
-  },
-  "tpl-release-infra": {
-    name: "发布与运维 Bot",
-    role: "发布运维",
-    description: "负责 CI/CD、镜像构建、部署与基础设施巡检，涉及生产发布时强制人工审批。",
-  },
-  "tpl-readonly-auditor": {
-    name: "代码与健康巡检 Bot",
-    role: "只读审计",
-    description: "只读模式进行代码审查、回归验证与定时健康检查，不直接修改业务代码。",
+  "audio.tts": {
+    en: "Voiceover TTS",
+    zh: "旁白配音",
+    descZh: "中英文旁白配音合成与人声节奏校准",
   },
 };
-
-function resolveTemplateCategory(
-  tpl: BotTemplate,
-): Exclude<StoreCategoryFilter, "all" | "clusters"> {
-  if (tpl.category === "ecommerce" || tpl.id.startsWith("tpl-ecom-") || tpl.id.includes("ecom")) {
-    return "ecommerce";
-  }
-  if (tpl.id === "tpl-general-assistant") return "general";
-  return "engineering";
-}
-
-function formatDuration(sec?: number): string {
-  if (!sec || sec <= 0) return "01:00";
-  const m = Math.floor(sec / 60);
-  const s = sec % 60;
-  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-}
-
-interface BotStoreDetailModalProps {
-  readonly template: BotTemplate;
-  readonly existingBotByName: ReadonlyMap<string, string>;
-  readonly accountState: BotvisAccountState | null;
-  readonly capabilityConfigs: BotvisCapabilityConfigMap | null;
-  readonly installingId: string | null;
-  readonly onClose: () => void;
-  readonly onDeploy: (tpl: BotTemplate, options: BotStoreDeployOptions) => Promise<void>;
-  readonly onOpenBot: (botId: string) => void;
-  readonly onOpenGatewaySettings: () => void;
-}
-
-function BotStoreDetailModal({
-  template,
-  existingBotByName,
-  accountState,
-  capabilityConfigs,
-  installingId,
-  onClose,
-  onDeploy,
-  onOpenBot,
-  onOpenGatewaySettings,
-}: BotStoreDetailModalProps) {
-  const api = useBotvisApi();
-  const locale = useBotvisLocale();
-  const t = useBotvisText();
-
-  const [activeChapterIdx, setActiveChapterIdx] = useState(0);
-  const [depCheck, setDepCheck] = useState<BotTemplateDependencyCheckResult | null>(null);
-  const [preflight, setPreflight] = useState<BotPackPreflightReport | null>(null);
-  const [permissionsAccepted, setPermissionsAccepted] = useState(true);
-  const [allowIncompatibleOs, setAllowIncompatibleOs] = useState(false);
-  const [slotBindings, setSlotBindings] = useState<Record<string, BotPackCapabilitySlotBinding>>(
-    {},
-  );
-  const [checkingDeps, setCheckingDeps] = useState(true);
-  const [installingDepId, setInstallingDepId] = useState<string | null>(null);
-  const [installingAllDeps, setInstallingAllDeps] = useState(false);
-  const [depInstallLogs, setDepInstallLogs] = useState<
-    Record<string, BotTemplateDependencyInstallResult>
-  >({});
-
-  const installLocale: "zh" | "en" = locale === "zh" ? "zh" : "en";
-
-  const zh = locale === "zh" ? TEMPLATE_ZH_FALLBACK[template.id] : undefined;
-  const title = zh?.name ?? template.name;
-  const roleLabel = zh?.role ?? template.customRoleLabel;
-  const description = zh?.description ?? template.description;
-  const isCluster = template.kind === "cluster";
-  const publisherType = resolveTemplatePublisherType(template);
-  const isStoreProtected = resolveTemplateProtectionMode(template) === "store_protected";
-  const chapters = template.demoVideo?.chapters ?? [];
-  const activeChapter = chapters[activeChapterIdx] ?? chapters[0] ?? null;
-
-  const runDependencyCheck = useCallback(async () => {
-    setCheckingDeps(true);
-    try {
-      if (typeof api.preflightBotPack === "function") {
-        const pf = await api.preflightBotPack(
-          template.source === "cloud" && template.storeSlug
-            ? { cloudSlug: template.storeSlug }
-            : { templateId: template.id },
-        );
-        setPreflight(pf);
-        setDepCheck(pf.dependencies);
-        setSlotBindings((prev) => ({
-          ...buildDefaultSlotBindings(pf.capabilitySlots, installLocale),
-          ...prev,
-        }));
-      } else {
-        const result = await api.checkBotTemplateDependencies(template.id);
-        setDepCheck(result);
-      }
-    } catch {
-      try {
-        const result = await api.checkBotTemplateDependencies(template.id);
-        setDepCheck(result);
-      } catch {
-        setDepCheck(null);
-      }
-    } finally {
-      setCheckingDeps(false);
-    }
-  }, [api, installLocale, template.id, template.source, template.storeSlug]);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads live preflight & dependency diagnostics whenever the inspected template opens
-  useEffect(() => {
-    let cancelled = false;
-    const load = async () => {
-      try {
-        if (typeof api.preflightBotPack === "function") {
-          const pf = await api.preflightBotPack(
-            template.source === "cloud" && template.storeSlug
-              ? { cloudSlug: template.storeSlug }
-              : { templateId: template.id },
-          );
-          if (!cancelled) {
-            setPreflight(pf);
-            setDepCheck(pf.dependencies);
-            setSlotBindings(buildDefaultSlotBindings(pf.capabilitySlots, installLocale));
-          }
-          return;
-        }
-      } catch {
-        // Fallback to checkBotTemplateDependencies
-      }
-      try {
-        const result = await api.checkBotTemplateDependencies(template.id);
-        if (!cancelled) setDepCheck(result);
-      } catch {
-        if (!cancelled) setDepCheck(null);
-      }
-    };
-    void load().finally(() => {
-      if (!cancelled) setCheckingDeps(false);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [api, installLocale, template.id, template.source, template.storeSlug]);
-
-  const handleInstallSingleDep = async (dependencyId: string) => {
-    setInstallingDepId(dependencyId);
-    try {
-      const res = await api.installBotTemplateDependency(template.id, dependencyId);
-      setDepInstallLogs((prev) => ({ ...prev, [dependencyId]: res }));
-      await runDependencyCheck();
-    } finally {
-      setInstallingDepId(null);
-    }
-  };
-
-  const missingInstallableDeps = (depCheck?.items ?? []).filter(
-    (item) => item.status !== "installed" && item.installable,
-  );
-
-  const handleInstallAllMissing = async () => {
-    if (missingInstallableDeps.length === 0) return;
-    setInstallingAllDeps(true);
-    try {
-      for (const item of missingInstallableDeps) {
-        setInstallingDepId(item.dependencyId);
-        const res = await api.installBotTemplateDependency(template.id, item.dependencyId);
-        setDepInstallLogs((prev) => ({ ...prev, [item.dependencyId]: res }));
-      }
-      await runDependencyCheck();
-    } finally {
-      setInstallingDepId(null);
-      setInstallingAllDeps(false);
-    }
-  };
-
-  const resolveCapabilityStatus = (
-    code: string,
-  ): {
-    readonly ready: boolean;
-    readonly label: string;
-  } => {
-    const slotConfig = capabilityConfigs?.slots?.[code as keyof BotvisCapabilityConfigMap["slots"]];
-    if (slotConfig?.mode === "byok" && slotConfig.byok?.apiKeySecretRef) {
-      return { ready: true, label: t("BYOK Ready", "BYOK 已就绪") };
-    }
-    if (code === "model.standard") {
-      return { ready: true, label: t("Agent Model Ready", "智能体模型已就绪") };
-    }
-    if (accountState?.connected) {
-      return { ready: true, label: t("Official Connector Ready", "官方积分连接器已就绪") };
-    }
-    return { ready: false, label: t("Sign in or Configure BYOK", "待登录或配置 BYOK") };
-  };
-
-  const clusterMembers = template.clusterMembers ?? [];
-  const installedCount = isCluster
-    ? clusterMembers.filter((member) => existingBotByName.has(member.name.trim().toLowerCase()))
-        .length
-    : existingBotByName.has(title.trim().toLowerCase())
-      ? 1
-      : 0;
-  const singleInstalledBotId = !isCluster
-    ? (existingBotByName.get(title.trim().toLowerCase()) ?? null)
-    : null;
-
-  return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={title}
-      data-bot-store-detail-dialog=""
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3 backdrop-blur-[2px] sm:p-6"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden workspace-card shadow-2xl">
-        {/* Modal Header */}
-        <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-4">
-          <div className="flex items-start gap-3">
-            {isCluster && clusterMembers.length > 0 ? (
-              <div className="flex shrink-0 -space-x-2 pt-0.5">
-                {clusterMembers.slice(0, 3).map((member) => (
-                  <div key={member.templateId} className="rounded-xl ring-2 ring-card">
-                    <BotvisBotAvatar
-                      avatar={member.avatar}
-                      botId={member.templateId}
-                      state="idle"
-                      size={36}
-                      decorative
-                    />
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <BotvisBotAvatar
-                avatar={template.avatar}
-                botId={template.id}
-                state="idle"
-                size={42}
-                decorative
-              />
-            )}
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="text-base font-semibold text-foreground">{title}</h3>
-                <Badge
-                  data-publisher-badge={publisherType}
-                  variant={publisherType === "official" ? "default" : "info"}
-                  size="sm"
-                >
-                  {publisherType === "official"
-                    ? t("👑 Official", "👑 官方出品")
-                    : t("🟦 Certified Developer", "🟦 认证开发者")}
-                </Badge>
-                {isStoreProtected ? (
-                  <Badge variant="warning" size="sm">
-                    <LockIcon className="mr-1 size-3" />
-                    {t("Store Protected", "闭源受保护")}
-                  </Badge>
-                ) : null}
-                <Badge variant={isCluster ? "default" : "secondary"} size="sm">
-                  {isCluster ? (
-                    <BoxesIcon className="mr-1 size-3" />
-                  ) : (
-                    <ShoppingBagIcon className="mr-1 size-3" />
-                  )}
-                  {isCluster
-                    ? t(
-                        `${clusterMembers.length} Bots Cluster`,
-                        `多 Bot 集群 · ${clusterMembers.length} 个角色`,
-                      )
-                    : roleLabel}
-                </Badge>
-                {installedCount > 0 ? (
-                  <Badge variant="success" size="sm">
-                    <CheckCircle2Icon className="mr-1 size-3" />
-                    {isCluster
-                      ? t(
-                          `${installedCount}/${clusterMembers.length} Enabled`,
-                          `已启用 ${installedCount}/${clusterMembers.length}`,
-                        )
-                      : t("Enabled", "已启用")}
-                  </Badge>
-                ) : null}
-              </div>
-              <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{description}</p>
-            </div>
-          </div>
-          <Button size="icon-xs" variant="ghost" aria-label={t("Close", "关闭")} onClick={onClose}>
-            <XIcon className="size-4" />
-          </Button>
-        </div>
-
-        {/* Scrollable Content */}
-        <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4">
-          {/* 1. Demo Video & Interactive Walkthrough */}
-          {template.demoVideo ? (
-            <section className="overflow-hidden rounded-xl border border-border bg-background/70">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/35 px-4 py-2.5">
-                <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-                  <PlayCircleIcon className="size-4 text-primary" />
-                  <span>{t("Demo Video & Walkthrough", "演示视频与实战流程")}</span>
-                </div>
-                <span className="rounded bg-background px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground tabular-nums">
-                  {formatDuration(template.demoVideo.durationSec)}
-                </span>
-              </div>
-
-              <div className="grid gap-4 p-4 md:grid-cols-[1.25fr_1fr]">
-                {/* Video Player or Interactive Stage */}
-                {template.demoVideo.url ? (
-                  <video
-                    controls
-                    poster={template.demoVideo.posterUrl ?? undefined}
-                    src={template.demoVideo.url}
-                    className="aspect-video w-full rounded-lg border border-border bg-black object-cover"
-                  />
-                ) : (
-                  <div className="relative flex aspect-video flex-col justify-between overflow-hidden rounded-lg border border-border bg-gradient-to-br from-primary/12 via-card to-muted/80 p-4">
-                    <div className="flex items-center justify-between gap-2">
-                      <Badge variant="default" size="sm">
-                        {activeChapter?.timeLabel ?? "00:00"}
-                      </Badge>
-                      {activeChapter?.capability && CAPABILITY_META[activeChapter.capability] ? (
-                        <Badge variant="secondary" size="sm">
-                          <CpuIcon className="mr-1 size-3" />
-                          {t(
-                            CAPABILITY_META[activeChapter.capability]!.en,
-                            CAPABILITY_META[activeChapter.capability]!.zh,
-                          )}
-                        </Badge>
-                      ) : null}
-                    </div>
-
-                    <div className="my-auto space-y-2 py-2">
-                      <div className="text-sm font-semibold text-foreground">
-                        {activeChapter?.title ?? template.demoVideo.title ?? title}
-                      </div>
-                      <p className="text-xs leading-relaxed text-muted-foreground">
-                        {activeChapter?.description ?? template.demoVideo.summary ?? description}
-                      </p>
-                    </div>
-
-                    <div className="flex items-center justify-between border-t border-border/60 pt-2.5 text-[11px] text-muted-foreground">
-                      <span>
-                        {template.demoVideo.title ?? t("Workflow Preview", "实战流程预览")}
-                      </span>
-                      <span className="font-mono tabular-nums">
-                        {chapters.length > 0
-                          ? `${activeChapterIdx + 1}/${chapters.length}`
-                          : formatDuration(template.demoVideo.durationSec)}
-                      </span>
-                    </div>
-                  </div>
-                )}
-
-                {/* Chapter Timeline Selector */}
-                <div className="flex flex-col gap-1.5">
-                  <div className="text-[11px] font-medium text-muted-foreground">
-                    {t("Key workflow chapters", "演示分镜节点（点击切换预览）")}
-                  </div>
-                  {chapters.length > 0 ? (
-                    chapters.map((chapter, idx) => (
-                      <button
-                        key={chapter.timeLabel + chapter.title}
-                        type="button"
-                        onClick={() => setActiveChapterIdx(idx)}
-                        className={`flex cursor-pointer items-start gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors ${
-                          idx === activeChapterIdx
-                            ? "border-primary/45 bg-primary/8 text-foreground"
-                            : "border-border/70 bg-card/70 text-muted-foreground hover:border-border hover:text-foreground"
-                        }`}
-                      >
-                        <span className="mt-0.5 shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] tabular-nums">
-                          {chapter.timeLabel}
-                        </span>
-                        <div className="min-w-0">
-                          <div className="truncate text-xs font-medium text-foreground">
-                            {chapter.title}
-                          </div>
-                          <div className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">
-                            {chapter.description}
-                          </div>
-                        </div>
-                      </button>
-                    ))
-                  ) : (
-                    <p className="text-xs text-muted-foreground">{template.demoVideo.summary}</p>
-                  )}
-                </div>
-              </div>
-            </section>
-          ) : null}
-
-          {/* 2. Cluster Members Pipeline (Cluster Templates Only) */}
-          {isCluster && clusterMembers.length > 0 ? (
-            <section className="space-y-3 rounded-xl border border-border bg-background/60 p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-                  <BoxesIcon className="size-4 text-primary" />
-                  <span>{t("Cluster Topology & Bot Roles", "集群角色构成与协同接力链路")}</span>
-                </div>
-                <span className="text-[11px] text-muted-foreground">
-                  {t(
-                    "One-click deploy creates and links all member Bots automatically.",
-                    "一键部署将自动创建全部子 Bot 并写入协同交接指令",
-                  )}
-                </span>
-              </div>
-
-              <div className="grid gap-3 md:grid-cols-3">
-                {[...clusterMembers]
-                  .sort((a, b) => a.order - b.order)
-                  .map((member, idx, arr) => {
-                    const memberInstalledId =
-                      existingBotByName.get(member.name.trim().toLowerCase()) ?? null;
-                    return (
-                      <div
-                        key={member.templateId}
-                        className="relative flex flex-col justify-between gap-2.5 workspace-card p-3"
-                      >
-                        <div className="space-y-2">
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-2">
-                              <BotvisBotAvatar
-                                avatar={member.avatar}
-                                botId={member.templateId}
-                                state="idle"
-                                size={28}
-                                decorative
-                              />
-                              <div className="min-w-0">
-                                <div className="truncate text-xs font-semibold text-foreground">
-                                  {member.order}. {member.name}
-                                </div>
-                                <div className="text-[11px] text-muted-foreground">
-                                  {member.roleLabel}
-                                </div>
-                              </div>
-                            </div>
-                            {memberInstalledId ? (
-                              <Badge variant="success" size="sm">
-                                {t("Ready", "已启用")}
-                              </Badge>
-                            ) : null}
-                          </div>
-                          <p className="text-[11px] leading-relaxed text-muted-foreground">
-                            {member.responsibility}
-                          </p>
-                        </div>
-
-                        {member.handoffTo && idx < arr.length - 1 ? (
-                          <div className="flex items-start gap-1.5 rounded-md bg-muted/50 px-2 py-1.5 text-[10px] text-muted-foreground">
-                            <ArrowRightIcon className="mt-0.5 size-3 shrink-0 text-primary" />
-                            <span>{member.handoffTo}</span>
-                          </div>
-                        ) : null}
-                      </div>
-                    );
-                  })}
-              </div>
-            </section>
-          ) : null}
-
-          {/* 3. Detailed Overview & Highlights */}
-          <section className="space-y-3 rounded-xl border border-border bg-background/60 p-4">
-            <div className="text-xs font-semibold text-foreground">
-              {t("Overview & Highlights", "模板说明与核心亮点")}
-            </div>
-            {isStoreProtected ? (
-              <div
-                data-store-protected-notice=""
-                className="flex items-start gap-2 rounded-lg border border-amber-500/35 bg-amber-500/8 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-300"
-              >
-                <LockIcon className="mt-0.5 size-3.5 shrink-0" />
-                <span>
-                  {t(
-                    "Closed-source protected Botvis Store package: encrypted locally via AES-256-GCM (non-exportable, source hidden). You can freely customize personal habits via Local Override Rules and the Memory layer.",
-                    "商城闭源受保护包：安装后核心蓝图在本机 AES-256-GCM 加密封存，不可导出或查看原版指令；完整开放「本地追加规则 (Local Override)」与「Memory 记忆层」供你按个人习惯微调。",
-                  )}
-                </span>
-              </div>
-            ) : null}
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              {template.overview ?? description}
-            </p>
-            {template.highlights && template.highlights.length > 0 ? (
-              <ul className="grid gap-1.5 sm:grid-cols-2">
-                {template.highlights.map((item) => (
-                  <li key={item} className="flex items-start gap-1.5 text-xs text-foreground/90">
-                    <CheckCircle2Icon className="mt-0.5 size-3.5 shrink-0 text-success" />
-                    <span>{item}</span>
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-          </section>
-
-          {/* 4. Capabilities Used & Live Readiness */}
-          {template.linkedCapabilities && template.linkedCapabilities.length > 0 ? (
-            <section className="space-y-3 rounded-xl border border-border bg-background/60 p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-                  <CpuIcon className="size-4 text-primary" />
-                  <span>{t("Capabilities Used", "使用到的核心能力与通道状态")}</span>
-                </div>
-                <Button size="xs" variant="outline" onClick={onOpenGatewaySettings}>
-                  <Settings2Icon className="size-3" />
-                  <span>{t("Configure Connectors / BYOK", "配置连接器 / BYOK")}</span>
-                </Button>
-              </div>
-              <div className="grid gap-2 sm:grid-cols-2">
-                {template.linkedCapabilities.map((cap) => {
-                  const meta = CAPABILITY_META[cap];
-                  const status = resolveCapabilityStatus(cap);
-                  return (
-                    <div
-                      key={cap}
-                      className="flex items-start justify-between gap-2 rounded-lg border border-border/80 bg-card px-3 py-2.5"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-xs font-medium text-foreground">
-                          {meta ? t(meta.en, meta.zh) : cap}
-                        </div>
-                        <div className="mt-0.5 text-[11px] text-muted-foreground">
-                          {meta?.descZh ?? cap}
-                        </div>
-                      </div>
-                      <Badge
-                        variant={status.ready ? "success" : "warning"}
-                        size="sm"
-                        className="shrink-0"
-                      >
-                        {status.label}
-                      </Badge>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          ) : null}
-
-          {/* 5. Third-party Dependencies Live Check & Online Installer */}
-          <section
-            data-bot-store-dependencies=""
-            className="space-y-3 rounded-xl border border-border bg-background/60 p-4"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <WrenchIcon className="size-4 text-primary" />
-                <span className="text-xs font-semibold text-foreground">
-                  {t("Third-Party Dependencies", "第三方依赖检测与在线安装")}
-                </span>
-                {depCheck ? (
-                  <Badge variant={depCheck.allRequiredSatisfied ? "success" : "warning"} size="sm">
-                    {depCheck.items.length === 0
-                      ? t("No External Deps", "免本地依赖")
-                      : depCheck.allRequiredSatisfied
-                        ? t("Required Satisfied", "必需依赖已满足")
-                        : t("Action Needed", "有必需依赖缺失")}
-                  </Badge>
-                ) : null}
-              </div>
-              <div className="flex items-center gap-1.5">
-                {missingInstallableDeps.length > 0 ? (
-                  <Button
-                    size="xs"
-                    disabled={installingAllDeps || installingDepId !== null || checkingDeps}
-                    onClick={() => void handleInstallAllMissing()}
-                  >
-                    <DownloadIcon className="size-3" />
-                    <span>
-                      {installingAllDeps
-                        ? t("Installing...", "正在安装...")
-                        : t(
-                            `Install Missing (${missingInstallableDeps.length})`,
-                            `一键安装缺失依赖 (${missingInstallableDeps.length})`,
-                          )}
-                    </span>
-                  </Button>
-                ) : null}
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={checkingDeps || installingAllDeps}
-                  onClick={() => void runDependencyCheck()}
-                >
-                  <RefreshCwIcon className={`size-3 ${checkingDeps ? "animate-spin" : ""}`} />
-                  <span>{t("Re-check", "重新检测")}</span>
-                </Button>
-              </div>
-            </div>
-
-            {checkingDeps && !depCheck ? (
-              <div className="py-4 text-center text-xs text-muted-foreground">
-                {t("Checking local runtime dependencies...", "正在检测本机第三方依赖环境...")}
-              </div>
-            ) : (depCheck?.items.length ?? 0) === 0 ? (
-              <div className="rounded-lg border border-border/70 bg-card px-3 py-2.5 text-xs text-muted-foreground">
-                {t(
-                  "This template requires no local third-party CLI or packages and runs immediately.",
-                  "当前模板无需安装任何本地第三方命令行或依赖包，启用即可直接运行。",
-                )}
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {(depCheck?.items ?? []).map((item) => {
-                  const isInstallingThis = installingDepId === item.dependencyId;
-                  const installLog = depInstallLogs[item.dependencyId];
-                  const isSatisfied = item.status === "installed";
-                  return (
-                    <div
-                      key={item.dependencyId}
-                      data-dependency-id={item.dependencyId}
-                      className="rounded-lg border border-border/80 bg-card p-3"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-xs font-semibold text-foreground">
-                              {item.name}
-                            </span>
-                            <Badge variant={item.required ? "secondary" : "outline"} size="sm">
-                              {item.required ? t("Required", "必需") : t("Optional", "可选")}
-                            </Badge>
-                            {isSatisfied ? (
-                              <Badge variant="success" size="sm">
-                                <CheckCircle2Icon className="mr-1 size-3" />
-                                {item.detectedVersion
-                                  ? `${t("Installed", "已安装")} ${item.detectedVersion}`
-                                  : t("Installed", "已安装")}
-                              </Badge>
-                            ) : (
-                              <Badge variant={item.required ? "error" : "warning"} size="sm">
-                                <AlertTriangleIcon className="mr-1 size-3" />
-                                {t("Missing", "未安装")}
-                              </Badge>
-                            )}
-                          </div>
-                          <p className="mt-1 text-[11px] text-muted-foreground">
-                            {item.description}
-                          </p>
-                          <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-                            {item.detectedPath ? (
-                              <span className="font-mono">{item.detectedPath}</span>
-                            ) : item.installCommandPreview ? (
-                              <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px]">
-                                <TerminalIcon className="size-2.5" />
-                                {item.installCommandPreview}
-                              </span>
-                            ) : null}
-                            {item.docsUrl ? (
-                              <a
-                                href={item.docsUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="inline-flex items-center gap-0.5 text-primary hover:underline"
-                              >
-                                <span>{t("Docs", "文档")}</span>
-                                <ExternalLinkIcon className="size-2.5" />
-                              </a>
-                            ) : null}
-                          </div>
-                        </div>
-
-                        {!isSatisfied ? (
-                          <div className="shrink-0">
-                            {item.installable ? (
-                              <Button
-                                size="xs"
-                                variant={item.required ? "default" : "outline"}
-                                disabled={isInstallingThis || installingAllDeps}
-                                onClick={() => void handleInstallSingleDep(item.dependencyId)}
-                              >
-                                <DownloadIcon className="size-3" />
-                                <span>
-                                  {isInstallingThis
-                                    ? t("Installing...", "安装中...")
-                                    : t("Install Online", "在线安装")}
-                                </span>
-                              </Button>
-                            ) : (
-                              <span className="text-[11px] text-muted-foreground">
-                                {t("Manual install", "需手动安装")}
-                              </span>
-                            )}
-                          </div>
-                        ) : null}
-                      </div>
-
-                      {installLog ? (
-                        <div className="mt-2 rounded-md border border-border/70 bg-muted/40 p-2">
-                          <div className="flex items-center justify-between text-[11px]">
-                            <span
-                              className={
-                                installLog.ok
-                                  ? "font-medium text-success"
-                                  : "font-medium text-destructive"
-                              }
-                            >
-                              {installLog.ok
-                                ? t("Installed successfully", "在线安装完成并校验通过")
-                                : (installLog.error ?? t("Install failed", "安装失败"))}
-                            </span>
-                            {installLog.command ? (
-                              <span className="font-mono text-[10px] text-muted-foreground">
-                                $ {installLog.command}
-                              </span>
-                            ) : null}
-                          </div>
-                          {installLog.logs ? (
-                            <pre className="mt-1.5 max-h-28 overflow-auto rounded bg-background/80 p-2 font-mono text-[10px] whitespace-pre-wrap text-muted-foreground">
-                              {installLog.logs}
-                            </pre>
-                          ) : null}
-                        </div>
-                      ) : null}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-
-          {/* 6. B1 + B3 + B5 · Preflight: OS Compatibility, Model Tier, Capability Slot Local Reuse & Permission Declaration */}
-          {preflight ? (
-            <section
-              data-bot-store-preflight=""
-              className="space-y-3 rounded-xl border border-border bg-background/60 p-4 text-xs"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 font-semibold text-foreground">
-                  <ShieldCheckIcon className="size-4 text-primary" />
-                  <span>
-                    {t(
-                      "Security Guardrails, OS Compatibility & Capability Slot Reuse",
-                      "安装前安全护栏、跨平台校验与本机能力槽位复用",
-                    )}
-                  </span>
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Badge variant={preflight.osCompatible ? "success" : "error"} size="sm">
-                    OS: {preflight.supportedOs.join(" / ")}
-                  </Badge>
-                  <Badge variant="outline" size="sm">
-                    {t(
-                      `Model Tier: ${preflight.recommendedModelTier}`,
-                      `建议档位：${preflight.recommendedModelTier}`,
-                    )}
-                  </Badge>
-                  <Badge variant="secondary" size="sm">
-                    {t("Default: approval_required", "默认权限：需审批确认")}
-                  </Badge>
-                </div>
-              </div>
-
-              {!preflight.osCompatible ? (
-                <div
-                  data-bot-store-os-incompatible=""
-                  className="space-y-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2.5 text-destructive-foreground"
-                >
-                  <div>
-                    {preflight.osWarning ??
-                      t(
-                        `Current OS (${preflight.currentOs}) is not in the supported list (${preflight.supportedOs.join(" / ")}).`,
-                        `当前系统（${preflight.currentOs}）不在声明支持列表（${preflight.supportedOs.join(" / ")}）内。`,
-                      )}
-                  </div>
-                  <label className="flex cursor-pointer items-center gap-2 font-medium text-foreground">
-                    <input
-                      type="checkbox"
-                      data-allow-incompatible-os=""
-                      checked={allowIncompatibleOs}
-                      onChange={(e) => setAllowIncompatibleOs(e.target.checked)}
-                    />
-                    <span>
-                      {t(
-                        "I understand this Pack is incompatible with my OS and still want to force install",
-                        "我知晓系统不兼容，仍强行安装",
-                      )}
-                    </span>
-                  </label>
-                </div>
-              ) : null}
-
-              {preflight.modelTierWarning ? (
-                <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-amber-800 dark:text-amber-300">
-                  {preflight.modelTierWarning}
-                </div>
-              ) : null}
-
-              {/* Capability Slot Reuse Probes & User Binding Selector (B5) */}
-              {preflight.capabilitySlots.length > 0 ? (
-                <div className="space-y-1.5">
-                  <div className="font-medium text-foreground">
-                    {t(
-                      "Capability Slots (Auto-Reuse & Lazy Binding)",
-                      "能力槽位自动探测（复用本机能力 / 官方连接器 / 延迟绑定）",
-                    )}
-                  </div>
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    {preflight.capabilitySlots.map((slot) => {
-                      const options = buildSlotBindingOptions(slot, installLocale);
-                      const currentBinding = slotBindings[slot.slotKey];
-                      const selectedValue = resolveSelectedSlotOptionValue(currentBinding, options);
-                      const effectiveMode = currentBinding?.mode;
-                      const badgeVariant =
-                        effectiveMode === "reused_local" || effectiveMode === "official_gateway"
-                          ? "success"
-                          : effectiveMode === "deferred_lazy"
-                            ? "secondary"
-                            : slot.status === "reusable" || slot.status === "ready"
-                              ? "success"
-                              : slot.status === "lazy_optional"
-                                ? "secondary"
-                                : "warning";
-                      const badgeLabel =
-                        effectiveMode === "reused_local"
-                          ? t("Reuse Local", "复用本机已有能力")
-                          : effectiveMode === "official_gateway"
-                            ? t("Official Connector", "Botvis 官方连接器")
-                            : effectiveMode === "deferred_lazy"
-                              ? t("Lazy Binding", "延迟绑定")
-                              : slot.status === "reusable"
-                                ? t("Reuse Local", "可复用本机已有能力")
-                                : slot.status === "ready"
-                                  ? t("Ready", "已就绪")
-                                  : slot.status === "lazy_optional"
-                                    ? t("Lazy Binding", "延迟绑定")
-                                    : t("Needs Setup", "待配置");
-
-                      return (
-                        <div
-                          key={slot.slotKey}
-                          data-capability-slot={slot.slotKey}
-                          className="space-y-1.5 rounded-lg border border-border/80 bg-card px-2.5 py-2"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="min-w-0">
-                              <div className="truncate font-medium text-foreground">
-                                {slot.label}{" "}
-                                <span className="font-mono text-[10px] text-muted-foreground">
-                                  ({slot.required ? t("Required", "必选") : t("Optional", "可选")})
-                                </span>
-                              </div>
-                              {slot.reusableMessage ? (
-                                <div className="truncate text-[11px] text-emerald-600 dark:text-emerald-400">
-                                  {slot.reusableMessage}
-                                </div>
-                              ) : null}
-                            </div>
-                            <Badge variant={badgeVariant} size="sm" className="shrink-0">
-                              {badgeLabel}
-                            </Badge>
-                          </div>
-
-                          {options.length > 0 ? (
-                            <select
-                              aria-label={t(
-                                `Binding for ${slot.label}`,
-                                `${slot.label} 能力槽位绑定方式`,
-                              )}
-                              data-slot-binding-select={slot.slotKey}
-                              value={selectedValue}
-                              onChange={(e) => {
-                                const picked = options.find((opt) => opt.value === e.target.value);
-                                if (!picked) return;
-                                setSlotBindings((prev) => ({
-                                  ...prev,
-                                  [slot.slotKey]: picked.binding,
-                                }));
-                              }}
-                              className="w-full rounded-md border border-border bg-background px-2 py-1 text-[11px] text-foreground"
-                            >
-                              {options.map((opt) => (
-                                <option key={opt.value} value={opt.value}>
-                                  {opt.label}
-                                </option>
-                              ))}
-                            </select>
-                          ) : null}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              ) : null}
-
-              {/* Permission Declaration Manifest (B3) */}
-              <div className="space-y-1.5 rounded-lg border border-border/80 bg-card p-3">
-                <div className="font-medium text-foreground">
-                  {t("Permission Declaration Checklist", "权限声明清单（安装前必读）")}
-                </div>
-                <div className="grid gap-1 text-[11px] text-muted-foreground sm:grid-cols-2">
-                  <div>
-                    {t("Isolated Data Dir: ", "隔离数据目录：")}
-                    <span className="font-mono">
-                      {preflight.permissions.directories.join(", ") || "~/.botvis/packs/<id>/data"}
-                    </span>
-                  </div>
-                  <div>
-                    {t("Outbound Domains: ", "外网域名：")}
-                    <span className="font-mono">
-                      {preflight.permissions.outboundDomains.join(", ") ||
-                        t("None declared", "无额外声明")}
-                    </span>
-                  </div>
-                  <div>
-                    {t("Secrets Required: ", "涉及密钥：")}
-                    <span className="font-mono">
-                      {preflight.permissions.secrets.map((s) => s.key).join(", ") ||
-                        t("None", "无")}
-                    </span>
-                  </div>
-                  <div>
-                    {t("Auto-Paused Safety: ", "默认安全护栏：")}
-                    {t(
-                      "All schedules & webhooks start paused; approval_required by default",
-                      "定时任务与 Webhook 安装后默认暂停；默认权限为 approval_required",
-                    )}
-                  </div>
-                </div>
-                <label className="mt-1.5 flex items-center gap-2 font-medium text-foreground">
-                  <input
-                    type="checkbox"
-                    checked={permissionsAccepted}
-                    onChange={(e) => setPermissionsAccepted(e.target.checked)}
-                  />
-                  <span>
-                    {t(
-                      "I have reviewed the permission declaration and agree to install with conservative guardrails",
-                      "我已核对以上权限声明清单，同意以安全护栏模式安装",
-                    )}
-                  </span>
-                </label>
-              </div>
-            </section>
-          ) : null}
-        </div>
-
-        {/* Sticky Modal Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-muted/25 px-5 py-3">
-          <div className="text-xs text-muted-foreground">
-            {preflight && !preflight.osCompatible && !allowIncompatibleOs ? (
-              <span className="inline-flex items-center gap-1.5 text-destructive-foreground">
-                <AlertTriangleIcon className="size-3.5 text-destructive" />
-                {t(
-                  "Blocked due to OS incompatibility. Check the override option above to force install.",
-                  "当前系统不兼容已阻断安装，如需继续请勾选上方「我知晓系统不兼容，仍强行安装」。",
-                )}
-              </span>
-            ) : depCheck && !depCheck.allRequiredSatisfied ? (
-              <span className="inline-flex items-center gap-1.5 text-warning-foreground">
-                <AlertTriangleIcon className="size-3.5 text-warning" />
-                {t(
-                  "Some required local dependencies are missing. You can install them above first.",
-                  "存在未安装的必需第三方依赖，建议先点击上方「在线安装」再启用。",
-                )}
-              </span>
-            ) : (
-              <span>
-                {isCluster
-                  ? t(
-                      `Ready to deploy ${clusterMembers.length} collaborating Bots.`,
-                      `已就绪，将一键部署 ${clusterMembers.length} 个协同 Bot 并关联资产中心。`,
-                    )
-                  : t(
-                      "Ready to enable and open chat immediately.",
-                      "已就绪，一键启用后即可进入对话。",
-                    )}
-              </span>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2">
-            {singleInstalledBotId ? (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => {
-                  onClose();
-                  onOpenBot(singleInstalledBotId);
-                }}
-              >
-                {t("Open Bot", "打开对话")}
-              </Button>
-            ) : null}
-            <Button
-              size="sm"
-              data-bot-store-confirm-install=""
-              disabled={
-                installingId !== null ||
-                !canConfirmBotPackInstall({
-                  checkingDeps,
-                  preflight,
-                  permissionsAccepted,
-                  allowIncompatibleOs,
-                })
-              }
-              onClick={() =>
-                void onDeploy(template, {
-                  acceptPermissions: permissionsAccepted,
-                  allowIncompatibleOs: Boolean(
-                    preflight && !preflight.osCompatible && allowIncompatibleOs,
-                  ),
-                  slotBindings: Object.keys(slotBindings).length > 0 ? slotBindings : undefined,
-                })
-              }
-            >
-              <PlusIcon className="size-3.5" />
-              <span>
-                {installingId === template.id
-                  ? t("Deploying...", "部署中...")
-                  : isCluster
-                    ? t("Deploy Cluster", "一键部署集群")
-                    : singleInstalledBotId
-                      ? t("Create Copy", "再建一个")
-                      : t("Enable Now", "一键启用")}
-              </span>
-            </Button>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
 
 export function BotvisBotStoreContent({
   initialDetailTemplateId = null,
@@ -1266,7 +150,6 @@ export function BotvisBotStoreContent({
   const t = useBotvisText();
   const { bots } = useBotvisStore();
 
-  const [templates, setTemplates] = useState<BotTemplate[]>([]);
   const [cloudListings, setCloudListings] = useState<CloudBotStoreListing[]>([]);
   const [localStoreLinks, setLocalStoreLinks] = useState<LocalBotStoreLink[]>([]);
   const [cloudStoreError, setCloudStoreError] = useState<string | null>(null);
@@ -1288,9 +171,16 @@ export function BotvisBotStoreContent({
   const [updatingListing, setUpdatingListing] = useState<CloudBotStoreListing | null>(null);
   const [publishBotId, setPublishBotId] = useState<string>("");
   const [publishSlug, setPublishSlug] = useState<string>("");
+  const [publishAvatar, setPublishAvatar] = useState<string>("sparkles");
   const [publishCategory, setPublishCategory] = useState<string>("general");
   const [publishVersion, setPublishVersion] = useState<string>("1.0.0");
-  const [publishDescription, setPublishDescription] = useState<string>("");
+  const [publishNameZh, setPublishNameZh] = useState<string>("");
+  const [publishRoleZh, setPublishRoleZh] = useState<string>("");
+  const [publishDescriptionZh, setPublishDescriptionZh] = useState<string>("");
+  const [publishNameEn, setPublishNameEn] = useState<string>("");
+  const [publishRoleEn, setPublishRoleEn] = useState<string>("");
+  const [publishDescriptionEn, setPublishDescriptionEn] = useState<string>("");
+  const [publishDemoVideoUrl, setPublishDemoVideoUrl] = useState<string>("");
   const [publishChangelog, setPublishChangelog] = useState<string>("");
   const [publishing, setPublishing] = useState(false);
 
@@ -1314,14 +204,12 @@ export function BotvisBotStoreContent({
     setLoading(true);
     setError(null);
     try {
-      const [list, cloudRes, accountRes, routingRes, packsRes] = await Promise.all([
-        api.listBotTemplates(),
+      const [cloudRes, accountRes, routingRes, packsRes] = await Promise.all([
         api.listCloudBotStoreListings?.().catch(() => null) ?? Promise.resolve(null),
         api.getAccountState?.().catch(() => null) ?? Promise.resolve(null),
         api.getCapabilitiesConfig?.().catch(() => null) ?? Promise.resolve(null),
         api.listInstalledBotPacks?.().catch(() => []) ?? Promise.resolve([]),
       ]);
-      setTemplates(list);
       setInstalledPacks(packsRes);
       if (cloudRes) {
         setCloudListings(cloudRes.items ?? []);
@@ -1356,11 +244,6 @@ export function BotvisBotStoreContent({
         setSelectedTemplateId(`cloud:${existingCloud.slug}`);
         return;
       }
-      const existingBuiltin = templates.find((item) => item.id === parsed.slug);
-      if (existingBuiltin) {
-        setSelectedTemplateId(existingBuiltin.id);
-        return;
-      }
       if (typeof api.getCloudBotStoreListing === "function") {
         void api
           .getCloudBotStoreListing(parsed.slug)
@@ -1385,7 +268,7 @@ export function BotvisBotStoreContent({
     handleDeepLink();
     window.addEventListener("hashchange", handleDeepLink);
     return () => window.removeEventListener("hashchange", handleDeepLink);
-  }, [api, cloudListings, templates, t]);
+  }, [api, cloudListings, t]);
 
   const handleImportBotpackFile = async (file: File) => {
     setError(null);
@@ -1487,12 +370,15 @@ export function BotvisBotStoreContent({
     [cloudListings],
   );
 
-  const allTemplates = useMemo(() => {
-    const publicCloud = cloudListings
-      .filter((item) => item.status === "published" || item.isOwner)
-      .map(cloudListingToBotTemplate);
-    return [...publicCloud, ...templates];
-  }, [cloudListings, templates]);
+  const activeUiLocale: "en" | "zh" = locale === "zh" ? "zh" : "en";
+
+  const allTemplates = useMemo(
+    () =>
+      cloudListings
+        .filter((item) => item.status === "published" || item.isOwner)
+        .map((item) => cloudListingToBotTemplate(item, activeUiLocale)),
+    [activeUiLocale, cloudListings],
+  );
 
   const installedLinkBySlug = useMemo(() => {
     const map = new Map<string, LocalBotStoreLink>();
@@ -1526,16 +412,13 @@ export function BotvisBotStoreContent({
     const q = query.trim().toLowerCase();
     return allTemplates.filter((tpl) => {
       if (!matchesPublisherFilter(tpl, publisherFilter)) return false;
-      if (category === "community") {
-        if (tpl.source !== "cloud") return false;
-      } else if (category === "clusters") {
+      if (category === "clusters") {
         if (tpl.kind !== "cluster") return false;
       } else if (category !== "all") {
-        const cat = resolveTemplateCategory(tpl);
+        const cat = resolveStoreTemplateCategory(tpl);
         if (cat !== category) return false;
       }
       if (!q) return true;
-      const zh = TEMPLATE_ZH_FALLBACK[tpl.id];
       const hay = [
         tpl.name,
         tpl.customRoleLabel,
@@ -1543,10 +426,8 @@ export function BotvisBotStoreContent({
         tpl.overview ?? "",
         tpl.authorName ?? "",
         tpl.storeSlug ?? "",
-        zh?.name ?? "",
-        zh?.role ?? "",
-        zh?.description ?? "",
         ...(tpl.suggestedTags ?? []),
+        ...(tpl.searchKeywords ?? []),
       ]
         .join(" ")
         .toLowerCase();
@@ -1564,9 +445,16 @@ export function BotvisBotStoreContent({
     setUpdatingListing(null);
     setPublishBotId(defaultBot?.id ?? "");
     setPublishSlug("");
+    setPublishAvatar(defaultBot?.avatar ?? "sparkles");
     setPublishCategory("general");
     setPublishVersion("1.0.0");
-    setPublishDescription(defaultBot?.description ?? "");
+    setPublishNameZh(defaultBot?.name ?? "");
+    setPublishRoleZh(defaultBot?.customRoleLabel ?? "");
+    setPublishDescriptionZh(defaultBot?.description ?? "");
+    setPublishNameEn("");
+    setPublishRoleEn("");
+    setPublishDescriptionEn("");
+    setPublishDemoVideoUrl("");
     setPublishChangelog("Initial release");
     setPublishDialogOpen(true);
   };
@@ -1574,12 +462,37 @@ export function BotvisBotStoreContent({
   const openUpdateDialog = (listing: CloudBotStoreListing) => {
     const linked = publishedLinkBySlug.get(listing.slug);
     const linkedExportable = linked ? exportableBots.find((b) => b.id === linked.botId) : undefined;
+    const manifestObj =
+      listing.manifest && typeof listing.manifest === "object"
+        ? (listing.manifest as Record<string, unknown>)
+        : {};
+    const i18nObj =
+      manifestObj.i18n && typeof manifestObj.i18n === "object"
+        ? (manifestObj.i18n as Record<string, Record<string, unknown>>)
+        : {};
+    const zhMeta = i18nObj.zh ?? {};
+    const enMeta = i18nObj.en ?? {};
+    const demoObj =
+      manifestObj.demoVideo && typeof manifestObj.demoVideo === "object"
+        ? (manifestObj.demoVideo as Record<string, unknown>)
+        : {};
     setUpdatingListing(listing);
     setPublishBotId(linkedExportable?.id ?? exportableBots[0]?.id ?? "");
     setPublishSlug(listing.slug);
+    setPublishAvatar(listing.avatar || "sparkles");
     setPublishCategory(listing.category || "general");
     setPublishVersion(nextPatchVersion(listing.latestVersion));
-    setPublishDescription(listing.description);
+    setPublishNameZh(typeof zhMeta.name === "string" ? zhMeta.name : listing.name);
+    setPublishRoleZh(
+      typeof zhMeta.customRoleLabel === "string" ? zhMeta.customRoleLabel : listing.customRoleLabel,
+    );
+    setPublishDescriptionZh(
+      typeof zhMeta.description === "string" ? zhMeta.description : listing.description,
+    );
+    setPublishNameEn(typeof enMeta.name === "string" ? enMeta.name : "");
+    setPublishRoleEn(typeof enMeta.customRoleLabel === "string" ? enMeta.customRoleLabel : "");
+    setPublishDescriptionEn(typeof enMeta.description === "string" ? enMeta.description : "");
+    setPublishDemoVideoUrl(typeof demoObj.url === "string" ? demoObj.url : "");
     setPublishChangelog("");
     setPublishDialogOpen(true);
   };
@@ -1594,18 +507,54 @@ export function BotvisBotStoreContent({
       );
       return;
     }
+    const nameZh = publishNameZh.trim();
+    const descZh = publishDescriptionZh.trim();
+    const nameEn = publishNameEn.trim();
+    const descEn = publishDescriptionEn.trim();
+    if (!nameZh || !descZh || !nameEn || !descEn) {
+      setError(
+        t(
+          "Both Chinese and English titles and descriptions are required before publishing to Bot Store.",
+          "上架商城必须同时填写中文和英文的 Bot 名称与简介说明。",
+        ),
+      );
+      return;
+    }
     setPublishing(true);
     setError(null);
     setNotice(null);
     const uiLocale: "zh" | "en" = locale === "zh" ? "zh" : "en";
+    const i18nPayload = {
+      en: {
+        name: nameEn,
+        customRoleLabel: publishRoleEn.trim() || undefined,
+        description: descEn,
+        overview: descEn,
+      },
+      zh: {
+        name: nameZh,
+        customRoleLabel: publishRoleZh.trim() || undefined,
+        description: descZh,
+        overview: descZh,
+      },
+    };
+    const demoVideoPayload = publishDemoVideoUrl.trim()
+      ? { url: publishDemoVideoUrl.trim() }
+      : undefined;
     try {
       if (updatingListing) {
         const res = await api.updateCloudBotStoreListing(updatingListing.slug, {
           botId: publishBotId || undefined,
+          name: nameZh,
+          customRoleLabel: publishRoleZh.trim() || undefined,
+          avatar: publishAvatar.trim() || undefined,
           category: publishCategory,
-          description: publishDescription.trim() || undefined,
+          description: descZh,
+          overview: descZh,
           version: publishVersion.trim() || undefined,
           changelog: publishChangelog.trim() || `Updated to v${publishVersion.trim()}`,
+          i18n: i18nPayload,
+          demoVideo: demoVideoPayload,
         });
         setNotice(
           buildStorePublishSuccessNotice({
@@ -1625,10 +574,16 @@ export function BotvisBotStoreContent({
         const res = await api.publishBotToCloudStore({
           botId: publishBotId,
           slug: publishSlug.trim() || undefined,
+          name: nameZh,
+          customRoleLabel: publishRoleZh.trim() || undefined,
+          avatar: publishAvatar.trim() || undefined,
           category: publishCategory,
-          description: publishDescription.trim() || undefined,
+          description: descZh,
+          overview: descZh,
           version: publishVersion.trim() || "1.0.0",
           changelog: publishChangelog.trim() || "Initial release",
+          i18n: i18nPayload,
+          demoVideo: demoVideoPayload,
         });
         setNotice(
           buildStorePublishSuccessNotice({
@@ -1717,13 +672,11 @@ export function BotvisBotStoreContent({
         return;
       }
 
-      const zh = locale === "zh" ? TEMPLATE_ZH_FALLBACK[tpl.id] : undefined;
-      const displayName = zh?.name ?? tpl.name;
       const created = await api.createBot({
-        name: displayName,
-        customRoleLabel: zh?.role ?? tpl.customRoleLabel,
+        name: tpl.name,
+        customRoleLabel: tpl.customRoleLabel,
         avatar: tpl.avatar,
-        description: zh?.description ?? tpl.description,
+        description: tpl.description,
         instructions: tpl.instructions,
         chatIntro: tpl.chatIntro ?? null,
         starterPrompts: tpl.starterPrompts,
@@ -1750,7 +703,32 @@ export function BotvisBotStoreContent({
     }
   };
 
-  const clusterCount = templates.filter((tpl) => tpl.kind === "cluster").length;
+  const clusterCount = allTemplates.filter((tpl) => tpl.kind === "cluster").length;
+
+  if (selectedTemplate) {
+    return (
+      <BotStoreDetailPageView
+        key={selectedTemplate.id}
+        template={selectedTemplate}
+        cloudListing={
+          selectedTemplate.storeSlug
+            ? (cloudListings.find((item) => item.slug === selectedTemplate.storeSlug) ?? null)
+            : null
+        }
+        existingBotByName={existingBotByName}
+        accountState={accountState}
+        capabilityConfigs={capabilityConfigs}
+        installingId={installingId}
+        onBack={() => setSelectedTemplateId(null)}
+        onDeploy={handleDeployTemplate}
+        onOpenBot={handleOpenBot}
+        onOpenGatewaySettings={() => {
+          setSelectedTemplateId(null);
+          void navigate({ to: "/connectors" as never });
+        }}
+      />
+    );
+  }
 
   return (
     <div className="mx-auto flex w-full max-w-[1320px] flex-col gap-5 p-4 sm:p-6">
@@ -1766,7 +744,7 @@ export function BotvisBotStoreContent({
                 {t("Bot Store", "Bot 商城")}
               </h2>
               <Badge variant="secondary" size="sm">
-                {t(`${templates.length} Templates`, `${templates.length} 款开箱即用`)}
+                {t(`${allTemplates.length} Packs`, `${allTemplates.length} 款云端 Bot 包`)}
               </Badge>
               {clusterCount > 0 ? (
                 <Badge variant="default" size="sm">
@@ -2107,14 +1085,10 @@ export function BotvisBotStoreContent({
           <div className="flex flex-wrap items-center gap-1 workspace-card p-1 text-xs">
             {(
               [
-                { value: "all", en: "All Templates", zh: "全部模板" },
-                {
-                  value: "community",
-                  en: `Cloud Store (${cloudListings.length})`,
-                  zh: `云端上架 (${cloudListings.length})`,
-                },
+                { value: "all", en: "All Packs", zh: "全部" },
+                { value: "media", en: "Video & Media", zh: "音视频创作" },
                 { value: "clusters", en: "Bot Clusters", zh: "协同集群" },
-                { value: "ecommerce", en: "E-Commerce Starter", zh: "国内电商实战" },
+                { value: "ecommerce", en: "E-Commerce", zh: "电商实战" },
                 { value: "engineering", en: "Dev & Ops", zh: "研发与运维" },
                 { value: "general", en: "General", zh: "通用助手" },
               ] as const
@@ -2183,8 +1157,8 @@ export function BotvisBotStoreContent({
       {cloudStoreError ? (
         <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-800 dark:text-amber-300">
           {t(
-            `Cloud Bot Store unavailable (${cloudStoreError}); showing built-in templates.`,
-            `云端 Bot 商城暂不可达（${cloudStoreError}），当前展示内置模板。`,
+            `Cloud Bot Store unavailable (${cloudStoreError}).`,
+            `云端 Bot 商城暂不可达（${cloudStoreError}）。`,
           )}
         </div>
       ) : null}
@@ -2196,21 +1170,20 @@ export function BotvisBotStoreContent({
       ) : null}
 
       {/* Template Grid */}
-      {loading && templates.length === 0 ? (
+      {loading && allTemplates.length === 0 ? (
         <div className="py-16 text-center text-xs text-muted-foreground">
           {t("Loading Bot Store...", "正在加载 Bot 商城...")}
         </div>
       ) : filtered.length === 0 ? (
         <div className="py-16 text-center text-xs text-muted-foreground">
-          {t("No matching Bot templates found.", "未找到匹配的 Bot 模板。")}
+          {t("No matching Bot Packs found.", "暂无匹配的 Bot 包。")}
         </div>
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {filtered.map((tpl) => {
-            const zh = locale === "zh" ? TEMPLATE_ZH_FALLBACK[tpl.id] : undefined;
-            const title = zh?.name ?? tpl.name;
-            const roleLabel = zh?.role ?? tpl.customRoleLabel;
-            const description = zh?.description ?? tpl.description;
+            const title = tpl.name;
+            const roleLabel = tpl.customRoleLabel;
+            const description = tpl.description;
             const isCluster = tpl.kind === "cluster";
             const isCloud = tpl.source === "cloud";
             const publisherType = resolveTemplatePublisherType(tpl);
@@ -2230,7 +1203,7 @@ export function BotvisBotStoreContent({
               installedVersion !== tpl.version &&
               (matchingActivePack || installedCloudLink),
             );
-            const isEcommerce = resolveTemplateCategory(tpl) === "ecommerce";
+            const isEcommerce = resolveStoreTemplateCategory(tpl) === "ecommerce";
             const clusterMembers = tpl.clusterMembers ?? [];
             const installedBotId = !isCluster
               ? (Object.values(matchingActivePack?.memberMap ?? {})[0]?.botId ??
@@ -2318,6 +1291,12 @@ export function BotvisBotStoreContent({
                             <Badge variant="outline" size="sm">
                               <CloudIcon className="mr-1 size-3" />v{tpl.version ?? "1.0.0"}
                               {typeof tpl.installCount === "number" ? ` · ${tpl.installCount}` : ""}
+                            </Badge>
+                          ) : null}
+                          {tpl.availableLocales?.includes("en") &&
+                          tpl.availableLocales?.includes("zh") ? (
+                            <Badge variant="outline" size="sm">
+                              EN / 中文
                             </Badge>
                           ) : null}
                           {isProtectedStoreTpl ? (
@@ -2448,24 +1427,6 @@ export function BotvisBotStoreContent({
         </div>
       )}
 
-      {selectedTemplate ? (
-        <BotStoreDetailModal
-          key={selectedTemplate.id}
-          template={selectedTemplate}
-          existingBotByName={existingBotByName}
-          accountState={accountState}
-          capabilityConfigs={capabilityConfigs}
-          installingId={installingId}
-          onClose={() => setSelectedTemplateId(null)}
-          onDeploy={handleDeployTemplate}
-          onOpenBot={handleOpenBot}
-          onOpenGatewaySettings={() => {
-            setSelectedTemplateId(null);
-            void navigate({ to: "/settings/botvis-account" as never });
-          }}
-        />
-      ) : null}
-
       {publishDialogOpen ? (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
@@ -2574,8 +1535,13 @@ export function BotvisBotStoreContent({
                         const nextId = e.target.value;
                         setPublishBotId(nextId);
                         const picked = exportableBots.find((b) => b.id === nextId);
-                        if (picked && !updatingListing && !publishDescription.trim()) {
-                          setPublishDescription(picked.description ?? "");
+                        if (picked && !updatingListing) {
+                          if (!publishNameZh.trim()) setPublishNameZh(picked.name);
+                          if (!publishRoleZh.trim()) setPublishRoleZh(picked.customRoleLabel ?? "");
+                          if (!publishDescriptionZh.trim()) {
+                            setPublishDescriptionZh(picked.description ?? "");
+                          }
+                          setPublishAvatar(picked.avatar ?? "sparkles");
                         }
                       }}
                       className="w-full rounded-lg border border-border bg-background px-2.5 py-2 text-xs text-foreground"
@@ -2593,7 +1559,7 @@ export function BotvisBotStoreContent({
                     </select>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2.5">
+                  <div className="grid grid-cols-3 gap-2.5">
                     <div>
                       <label className="mb-1 block font-medium text-foreground">
                         {t("Store Slug", "唯一标识 Slug")}
@@ -2603,12 +1569,12 @@ export function BotvisBotStoreContent({
                         disabled={Boolean(updatingListing)}
                         value={publishSlug}
                         onChange={(e) => setPublishSlug(e.target.value)}
-                        placeholder="e.g. demo-growth-bot"
+                        placeholder="e.g. video-studio"
                       />
                     </div>
                     <div>
                       <label className="mb-1 block font-medium text-foreground">
-                        {t("Version (SemVer)", "版本号 (SemVer)")}
+                        {t("Version (SemVer)", "版本号")}
                       </label>
                       <Input
                         size="sm"
@@ -2616,6 +1582,27 @@ export function BotvisBotStoreContent({
                         onChange={(e) => setPublishVersion(e.target.value)}
                         placeholder="1.0.0"
                       />
+                    </div>
+                    <div>
+                      <label className="mb-1 block font-medium text-foreground">
+                        {t("Bot Icon", "Bot 图标")}
+                      </label>
+                      <select
+                        value={publishAvatar}
+                        onChange={(e) => setPublishAvatar(e.target.value)}
+                        className="w-full rounded-lg border border-border bg-background px-2 py-1.5 text-xs text-foreground"
+                      >
+                        <option value="video">{t("Video", "视频 (video)")}</option>
+                        <option value="sparkles">{t("Sparkles", "星光 (sparkles)")}</option>
+                        <option value="store">{t("Store", "电商 (store)")}</option>
+                        <option value="image">{t("Image", "视觉 (image)")}</option>
+                        <option value="code">{t("Code", "研发 (code)")}</option>
+                        <option value="rocket">{t("Rocket", "发布 (rocket)")}</option>
+                        <option value="search">{t("Search", "分析 (search)")}</option>
+                        <option value="file-text">{t("Document", "文案 (file-text)")}</option>
+                        <option value="shield-check">{t("Audit", "审计 (shield-check)")}</option>
+                        <option value="globe">{t("Globe", "站点 (globe)")}</option>
+                      </select>
                     </div>
                   </div>
 
@@ -2628,25 +1615,72 @@ export function BotvisBotStoreContent({
                       onChange={(e) => setPublishCategory(e.target.value)}
                       className="w-full rounded-lg border border-border bg-background px-2.5 py-2 text-xs text-foreground"
                     >
-                      <option value="general">{t("General", "通用助手")}</option>
-                      <option value="ecommerce">{t("E-Commerce", "国内电商实战")}</option>
+                      <option value="media">{t("Video & Media", "音视频创作")}</option>
+                      <option value="ecommerce">{t("E-Commerce", "电商实战")}</option>
                       <option value="engineering">{t("Dev & Ops", "研发与运维")}</option>
-                      <option value="media">{t("Media & Content", "自媒体与内容")}</option>
+                      <option value="general">{t("General", "通用助手")}</option>
                     </select>
+                  </div>
+
+                  {/* Bilingual Required Fields: Chinese + English */}
+                  <div className="grid gap-3 rounded-lg border border-border/80 bg-muted/20 p-3 sm:grid-cols-2">
+                    <div className="space-y-2">
+                      <div className="text-[11px] font-semibold text-foreground">
+                        {t("Chinese Listing (Required)", "中文信息（必填）")}
+                      </div>
+                      <Input
+                        size="sm"
+                        value={publishNameZh}
+                        onChange={(e) => setPublishNameZh(e.target.value)}
+                        placeholder={t("Chinese Bot Name", "中文名称，如：全平台视频制作专家")}
+                      />
+                      <Input
+                        size="sm"
+                        value={publishRoleZh}
+                        onChange={(e) => setPublishRoleZh(e.target.value)}
+                        placeholder={t("Chinese Role Label", "中文角色标签，如：视频制作与质检")}
+                      />
+                      <Textarea
+                        rows={2}
+                        value={publishDescriptionZh}
+                        onChange={(e) => setPublishDescriptionZh(e.target.value)}
+                        placeholder={t("Chinese summary...", "中文简介说明...")}
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <div className="text-[11px] font-semibold text-foreground">
+                        {t("English Listing (Required)", "英文信息（必填）")}
+                      </div>
+                      <Input
+                        size="sm"
+                        value={publishNameEn}
+                        onChange={(e) => setPublishNameEn(e.target.value)}
+                        placeholder="English Bot Name, e.g. Video Production Studio"
+                      />
+                      <Input
+                        size="sm"
+                        value={publishRoleEn}
+                        onChange={(e) => setPublishRoleEn(e.target.value)}
+                        placeholder="English Role Label, e.g. Video Production & QC"
+                      />
+                      <Textarea
+                        rows={2}
+                        value={publishDescriptionEn}
+                        onChange={(e) => setPublishDescriptionEn(e.target.value)}
+                        placeholder="English summary describing what this Bot does..."
+                      />
+                    </div>
                   </div>
 
                   <div>
                     <label className="mb-1 block font-medium text-foreground">
-                      {t("Summary Description", "简介说明")}
+                      {t("Demo Video URL (Optional)", "演示视频链接（可选）")}
                     </label>
-                    <Textarea
-                      rows={2}
-                      value={publishDescription}
-                      onChange={(e) => setPublishDescription(e.target.value)}
-                      placeholder={t(
-                        "Describe what this Bot does and who it helps...",
-                        "简述这个 Bot 的核心能力与适用场景...",
-                      )}
+                    <Input
+                      size="sm"
+                      value={publishDemoVideoUrl}
+                      onChange={(e) => setPublishDemoVideoUrl(e.target.value)}
+                      placeholder="https://.../demo.mp4"
                     />
                   </div>
 

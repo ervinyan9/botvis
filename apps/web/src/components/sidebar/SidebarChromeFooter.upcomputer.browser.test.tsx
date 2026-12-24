@@ -2,7 +2,10 @@ import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../../test/render";
-import { resetSidebarViewModeForTest } from "../../sidebarViewMode/sidebarViewMode";
+import {
+  resetSidebarViewModeForTest,
+  setSidebarFeedbackUnreadCount,
+} from "../../sidebarViewMode/sidebarViewMode";
 import {
   COMPACT_FOOTER_STATES,
   FULL_FOOTER_STATES,
@@ -91,17 +94,16 @@ it.each(STATES.map((state) => [state.name, state] as const))(
         }
         expect(views.closest('[data-sidebar="menu"]')).toBe(row.nextElementSibling);
       }
-      // On utility pages Back is the labelled button; otherwise More actions is the
-      // primary labelled button (clipped to icon-only via CSS in compact mode) ahead of host switcher.
+      // Botvis keeps the unified footer across all pages (including utility pages like
+      // /issues and /pull-requests): More actions ahead of the inline host switcher, plus
+      // the 3-tab view switcher below.
       const buttons = [...row.querySelectorAll('[data-sidebar="menu-button"]')];
       expect(row.querySelectorAll(':scope > [data-sidebar="menu-item"]')).toHaveLength(
         buttons.length + (host ? 1 : 0),
       );
       const labelled = buttons.filter((button) => button.getAttribute("data-size") !== "icon");
-      expect(labelled.map((button) => button.textContent)).toEqual(
-        state.options.pathname ? ["Back"] : ["More actions"],
-      );
-      if (host && !state.options.pathname) {
+      expect(labelled.map((button) => button.textContent)).toEqual(["More actions"]);
+      if (host) {
         const moreBtn = row.querySelector("[data-sidebar-more-actions]");
         expect(moreBtn).not.toBeNull();
         expect(
@@ -158,7 +160,7 @@ it("footer More actions opens the full secondary menu across Bot, Projects, Task
       const tab = screen.container.querySelector(`[data-testid="sidebar-view-mode-${mode}"]`);
       expect(tab?.getAttribute("aria-selected")).toBe("true");
       await userEvent.click(screen.getByRole("button", { name: "More actions" }));
-      await expect.element(page.getByText("Agent Settings")).toBeVisible();
+      await expect.element(page.getByText("Model Setup")).toBeVisible();
       await expect.element(page.getByText("Asset Hub")).toBeVisible();
       await expect.element(page.getByText("Bot Store")).toBeVisible();
       await expect.element(page.getByText("Connectors")).toBeVisible();
@@ -173,10 +175,27 @@ it("footer More actions opens the full secondary menu across Bot, Projects, Task
   try {
     await using screen = await render(utilityState.render());
     await utilityState.settle?.(screen.container);
-    await userEvent.click(screen.getByRole("button", { name: "More" }));
+    expect(screen.container.querySelector("[data-sidebar-view-switcher]")).not.toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
     await expect.element(page.getByText("Connectors")).toBeVisible();
     await expect.element(page.getByText("Settings")).toBeVisible();
   } finally {
     if (undoUtility) await act(undoUtility);
+  }
+
+  resetSidebarViewModeForTest("bots");
+  setSidebarFeedbackUnreadCount(3);
+  const undoUnread = defaultState.setup?.();
+  try {
+    await using screen = await render(defaultState.render());
+    await defaultState.settle?.(screen.container);
+    await expect
+      .element(screen.getByTestId("sidebar-more-actions-feedback-badge"))
+      .toHaveTextContent("3");
+    await userEvent.click(screen.getByRole("button", { name: "More actions (3)" }));
+    await expect.element(page.getByTestId("sidebar-more-feedback-badge")).toHaveTextContent("3");
+  } finally {
+    setSidebarFeedbackUnreadCount(0);
+    if (undoUnread) await act(undoUnread);
   }
 });

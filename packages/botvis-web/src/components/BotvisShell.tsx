@@ -22,6 +22,7 @@ export type BotvisSectionId =
   | "hub"
   | "assets"
   | "bot-store"
+  | "connectors"
   | "inbox"
   | "feedback"
   | "portfolio"
@@ -127,23 +128,26 @@ export function BotvisShell({
               {actions}
               <BotvisDocsHelpLink
                 topic={
-                  section === "assets" || section === "bot-store"
+                  section === "assets" || section === "bot-store" || section === "connectors"
                     ? "hub"
                     : section === "feedback"
                       ? "faq"
                       : section
                 }
               />
-              {assetHubEnabled && section !== "asset-hub" && section !== "hub" ? (
+              {assetHubEnabled &&
+              section !== "asset-hub" &&
+              section !== "assets" &&
+              section !== "hub" ? (
                 <Button
                   size="xs"
                   variant="ghost"
                   onClick={() => {
-                    void navigate({ to: "/$", params: { _splat: "asset-hub" } });
+                    void navigate({ to: "/$", params: { _splat: "assets" } });
                   }}
                 >
                   <FolderArchiveIcon className="size-3.5" />
-                  <span className="hidden sm:inline">{t("Asset Hub", "资产库")}</span>
+                  <span className="hidden sm:inline">{t("Asset Center", "资产中心")}</span>
                 </Button>
               ) : null}
               {section !== "ontology" && section !== "hub" ? (

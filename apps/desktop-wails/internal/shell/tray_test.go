@@ -471,3 +471,64 @@ func TestTintedTrayIconsPreserveAlphaAndApplyStatusColors(t *testing.T) {
 		}
 	}
 }
+
+func TestTrayMenuDigestDeduplicatesIdenticalStatesAndDetectsChanges(t *testing.T) {
+	icon := makeTestPNGDataURL(t, 32)
+	base := TrayUnreadState{
+		Status:           "running",
+		RunningCount:     1,
+		TotalUnreadCount: 1,
+		RunningItems: []TrayUnreadItem{
+			{ID: "run:1", Kind: "bot", BotID: "b1", Title: "Planner", Preview: "Step 1", IconDataURL: icon},
+		},
+		Items: []TrayUnreadItem{
+			{ID: "unread:1", Kind: "bot", BotID: "b2", Title: "Docs", Preview: "Done", IconDataURL: icon},
+		},
+	}
+	updates := &trayUpdateMenuSection{
+		VersionLabel:  "Version 2.0.0",
+		UpdateLabel:   "Check for Updates...",
+		UpdateEnabled: true,
+	}
+
+	d1 := trayMenuDigest(base, updates)
+	d2 := trayMenuDigest(base, updates)
+	if d1 != d2 {
+		t.Fatal("expected identical tray states to produce identical menu digests")
+	}
+
+	// Whitespace-only preview change renders identically after sanitizeSingleLine.
+	whitespaceOnly := base
+	whitespaceOnly.RunningItems = []TrayUnreadItem{
+		{ID: "run:1", Kind: "bot", BotID: "b1", Title: "Planner", Preview: "  Step   1\n", IconDataURL: icon},
+	}
+	if trayMenuDigest(whitespaceOnly, updates) != d1 {
+		t.Fatal("expected whitespace-equivalent preview to produce identical menu digest")
+	}
+
+	changedPreview := base
+	changedPreview.RunningItems = []TrayUnreadItem{
+		{ID: "run:1", Kind: "bot", BotID: "b1", Title: "Planner", Preview: "Step 2", IconDataURL: icon},
+	}
+	if trayMenuDigest(changedPreview, updates) == d1 {
+		t.Fatal("expected changed preview text to produce a different menu digest")
+	}
+
+	changedUpdate := *updates
+	changedUpdate.UpdateLabel = "Download Update"
+	if trayMenuDigest(base, &changedUpdate) == d1 {
+		t.Fatal("expected changed update section to produce a different menu digest")
+	}
+}
+
+func TestDecodeTrayIconBitmapReusesCachedSlice(t *testing.T) {
+	dataURL := makeTestPNGDataURL(t, 32)
+	first := decodeTrayIconBitmap(dataURL)
+	second := decodeTrayIconBitmap(dataURL)
+	if len(first) == 0 || len(second) == 0 {
+		t.Fatal("expected decoded PNG bitmap")
+	}
+	if &first[0] != &second[0] {
+		t.Fatal("expected repeated decodeTrayIconBitmap calls for the same data URL to reuse cached slice")
+	}
+}

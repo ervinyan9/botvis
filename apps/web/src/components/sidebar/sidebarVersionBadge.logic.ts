@@ -62,7 +62,9 @@ export function resolveVersionBadgePresentation(input: {
   readonly checking: boolean;
 }): VersionBadgePresentation {
   const fullVersion = normalizeVersionString(
-    input.state?.currentVersion?.trim() || input.currentVersion,
+    input.state?.webOtaVersion?.trim() ||
+      input.state?.currentVersion?.trim() ||
+      input.currentVersion,
   );
   const compactVersion = formatCompactVersionLabel(fullVersion);
   const rawTarget = input.state ? getDesktopUpdateDownloadedVersion(input.state) : null;

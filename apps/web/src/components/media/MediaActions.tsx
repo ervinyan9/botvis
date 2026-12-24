@@ -49,6 +49,7 @@ import {
 } from "../preview/fileExplorerLabel";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { inferSaveAssetKind, saveToBotvisAsset } from "../../lib/saveToBotvisAsset";
 import { downloadFile, downloadMedia, readMediaPng } from "./mediaContent";
 
 export interface MediaActionSource {
@@ -229,6 +230,13 @@ export function MediaActions({
             : m(msg("Save file")),
         disabled: unavailable,
       });
+      if (reference?.kind === "file" || reference?.kind === "url") {
+        items.push({
+          id: "save-to-assets",
+          label: m(msg("Save to Assets")),
+          disabled: unavailable,
+        });
+      }
       if (source.kind === "image") {
         items.push({
           id: "copy-image",
@@ -256,9 +264,11 @@ export function MediaActions({
                       : isVideo
                         ? m(msg("Could not save video"))
                         : m(msg("Could not save file"))
-                    : action === "copy-image"
-                      ? m(msg("Could not copy image"))
-                      : m(msg("Could not complete media action"));
+                    : action === "save-to-assets"
+                      ? m(msg("Could not save to Assets"))
+                      : action === "copy-image"
+                        ? m(msg("Could not copy image"))
+                        : m(msg("Could not complete media action"));
       const text =
         action === "copy-full-path" && reference?.kind === "file"
           ? reference.path
@@ -301,6 +311,24 @@ export function MediaActions({
         if (AsyncResult.isFailure(revealResult) && !isAtomCommandInterrupted(revealResult)) {
           throw squashAtomCommandFailure(revealResult);
         }
+      } else if (action === "save-to-assets") {
+        const localPath = reference?.kind === "file" ? reference.path : null;
+        const sourceUrl = reference?.kind === "url" ? reference.url : null;
+        const fileName = mediaFileName(source);
+        const saved = await saveToBotvisAsset({
+          environmentId: revealEnvironmentId,
+          title: fileName,
+          kind: inferSaveAssetKind(source.kind, localPath ?? sourceUrl ?? fileName),
+          localPath,
+          sourceUrl,
+        });
+        toastManager.add(
+          stackedThreadToast({
+            type: "success",
+            title: m(msg("Saved to Assets")),
+            description: saved.title,
+          }),
+        );
       } else if (action === "save" || action === "copy-image") {
         progressToast = toastManager.add({
           type: "loading",

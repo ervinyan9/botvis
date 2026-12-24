@@ -64,11 +64,20 @@ export const layer = Layer.unwrap(
                 resource,
               }).pipe(Effect.provide(OtlpExportFailures.layer("traces")));
 
+        // In routine Info-level runs without an external OTLP collector, skip writing
+        // sub-50ms successful spans (like routine SQLite queries and stdout line splits)
+        // to server.trace.ndjson while always keeping errors, slow spans, events, and heap spikes.
+        const verboseLocalTrace =
+          config.otlpTracesUrl !== undefined ||
+          config.traceMinLevel === "Debug" ||
+          config.traceMinLevel === "Trace" ||
+          config.traceMinLevel === "All";
         const tracer = yield* makeLocalFileTracer({
           filePath: config.serverTracePath,
           maxBytes: config.traceMaxBytes,
           maxFiles: config.traceMaxFiles,
           batchWindowMs: config.traceBatchWindowMs,
+          minDurationMs: verboseLocalTrace ? 0 : 50,
           sink,
           ...(delegate ? { delegate } : {}),
         });

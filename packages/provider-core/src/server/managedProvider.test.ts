@@ -18,7 +18,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ProviderHost from "./ProviderHost.ts";
-import { makeManagedServerProvider } from "./managedProvider.ts";
+import { AwaitingFreshUsage, makeManagedServerProvider } from "./managedProvider.ts";
 
 const emptyCapabilities = createModelCapabilities({ optionDescriptors: [] });
 const fastModeCapabilities = createModelCapabilities({
@@ -200,6 +200,58 @@ describe("makeManagedServerProvider", () => {
         yield* Fiber.join(queued);
         assert.strictEqual(yield* Ref.get(calls), 3);
         assert.strictEqual((yield* provider.getSnapshot).usageLimits?.windows[0]?.usedPercent, 100);
+      }),
+    ).pipe(Effect.provide(layerAlwaysRunTest)),
+  );
+  it.effect("invalidates cached usage during refresh when AwaitingFreshUsage is enabled", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const calls = yield* Ref.make(0);
+        const cache = yield* Cache.make({
+          capacity: 1,
+          timeToLive: "5 minutes",
+          lookup: () =>
+            Effect.gen(function* () {
+              const count = yield* Ref.updateAndGet(calls, (current) => current + 1);
+              return {
+                ...refreshedSnapshot,
+                usageLimits: {
+                  checkedAt: `2026-01-01T00:00:0${count}.000Z`,
+                  windows: [
+                    {
+                      id: "5h",
+                      kind: "session",
+                      label: "5-hour",
+                      usedPercent: count === 1 ? 10 : 55,
+                    },
+                  ],
+                },
+              } satisfies ServerProvider;
+            }),
+        });
+        const warmed = yield* Cache.get(cache, "claude");
+        const provider = yield* makeManagedServerProvider<TestSettings>({
+          resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+          getSettings: Effect.succeed({ enabled: true }),
+          streamSettings: Stream.empty,
+          haveSettingsChanged: () => false,
+          initialSnapshot: () => Effect.succeed(warmed),
+          checkProvider: Cache.get(cache, "claude"),
+          invalidateUsageCache: Cache.invalidateAll(cache),
+          refreshOnInterval: false,
+        });
+        yield* provider.streamChanges.pipe(Stream.take(1), Stream.runDrain);
+        assert.strictEqual(yield* Ref.get(calls), 1);
+
+        // Plain refresh uses the warm cache.
+        const cached = yield* provider.refresh;
+        assert.strictEqual(yield* Ref.get(calls), 1);
+        assert.strictEqual(cached.usageLimits?.windows[0]?.usedPercent, 10);
+
+        // Explicit AwaitingFreshUsage refresh bypasses the warm cache.
+        const fresh = yield* provider.refresh.pipe(Effect.provideService(AwaitingFreshUsage, true));
+        assert.strictEqual(yield* Ref.get(calls), 2);
+        assert.strictEqual(fresh.usageLimits?.windows[0]?.usedPercent, 55);
       }),
     ).pipe(Effect.provide(layerAlwaysRunTest)),
   );

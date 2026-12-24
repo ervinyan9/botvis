@@ -1,4 +1,5 @@
 import {
+  ORCHESTRATION_V2_BOTVIS_INSUFFICIENT_BALANCE_FAILURE_CODE,
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
   RunId,
   ThreadId,
@@ -10,6 +11,7 @@ import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  isBotvisInsufficientBalanceFailure,
   providerFailureActions,
   turnItemIsWorkspacePreparation,
   workspacePreparationRetryRunIds,
@@ -141,5 +143,38 @@ describe("providerFailureActions", () => {
     expect(
       providerFailureActions(failure({ code: "attachment_unsupported", retryable: false })),
     ).toEqual([]);
+  });
+
+  it("leads Botvis official insufficient-balance failures with top up, switch model, and retry", () => {
+    const structured = failure({
+      code: ORCHESTRATION_V2_BOTVIS_INSUFFICIENT_BALANCE_FAILURE_CODE,
+      retryable: true,
+    });
+    expect(isBotvisInsufficientBalanceFailure(structured)).toBe(true);
+    expect(providerFailureActions(structured)).toEqual(["top_up_credits", "switch_model", "retry"]);
+
+    const legacyGatewayFailure = failure({
+      message:
+        "Codex reported an error: unexpected status 403 Forbidden: insufficient balance, url: https://tokenapi.youidian.com/v1/responses, request id: f8190af1. Send the message again.",
+    });
+    expect(isBotvisInsufficientBalanceFailure(legacyGatewayFailure)).toBe(true);
+    expect(providerFailureActions(legacyGatewayFailure)).toEqual([
+      "top_up_credits",
+      "switch_model",
+      "retry",
+    ]);
+
+    const botvisContextFailure = failure({
+      message: "Credit balance is too low",
+    });
+    expect(
+      isBotvisInsufficientBalanceFailure(botvisContextFailure, { isBotvisProvider: true }),
+    ).toBe(true);
+    expect(
+      isBotvisInsufficientBalanceFailure(botvisContextFailure, { isBotvisProvider: false }),
+    ).toBe(false);
+    expect(providerFailureActions(botvisContextFailure, { isBotvisProvider: false })).toEqual([
+      "retry",
+    ]);
   });
 });

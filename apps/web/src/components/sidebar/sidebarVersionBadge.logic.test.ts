@@ -162,5 +162,22 @@ describe("sidebarVersionBadge.logic", () => {
       tone: "error",
       hasUpdateCue: true,
     });
+
+    expect(
+      resolveVersionBadgePresentation({
+        currentVersion: "1.1.4",
+        state: makeUpdateState({ webOtaVersion: "1.1.5" }),
+        action: "none",
+        hasOtherUpdates: false,
+        otherUpdateCount: 0,
+        running: false,
+        checking: false,
+      }),
+    ).toMatchObject({
+      compactVersion: "v1.1.5",
+      fullVersion: "1.1.5",
+      tone: "idle",
+      hasUpdateCue: false,
+    });
   });
 });

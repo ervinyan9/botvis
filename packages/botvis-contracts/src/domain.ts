@@ -201,6 +201,10 @@ export interface BotProfile {
   licenseType?: string | null | undefined;
   /** B5: Explicit connector/capability slots checked for this Bot (used for dynamic tool schema pruning). */
   enabledConnectorSlots?: string[] | undefined;
+  /** Per-slot connector bindings (official, local MCP replacement, custom, or deferred lazy). */
+  connectorBindings?: Record<string, BotConnectorSlotBinding> | undefined;
+  /** Per-Bot capability model/resolution/duration overrides (takes precedence over global connector defaults). */
+  capabilityModelOverrides?: BotCapabilityModelOverrides | undefined;
   /** B3: Safety guardrails (turn limits, subtask caps, schedule consecutive failure limit). */
   guardrails?:
     | {
@@ -336,6 +340,35 @@ export interface BotTemplateInstallResult {
   primaryBotId: string;
 }
 
+export interface BotStoreLocalizedCapabilityCopy {
+  readonly label?: string | undefined;
+  readonly description?: string | undefined;
+}
+
+export interface BotStoreLocalizedCopy {
+  readonly name: string;
+  readonly customRoleLabel?: string | undefined;
+  readonly description: string;
+  readonly overview?: string | undefined;
+  readonly highlights?: ReadonlyArray<string> | undefined;
+  readonly starterPrompts?: ReadonlyArray<string> | undefined;
+  readonly demoVideo?: BotTemplateDemoVideo | undefined;
+  readonly capabilityLabels?: Readonly<Record<string, BotStoreLocalizedCapabilityCopy>> | undefined;
+}
+
+export interface BotStoreI18n {
+  readonly en: BotStoreLocalizedCopy;
+  readonly zh: BotStoreLocalizedCopy;
+}
+
+export interface BotTemplateCapabilityDetail {
+  readonly code: string;
+  readonly slotKey: string;
+  readonly label: string;
+  readonly description: string;
+  readonly required: boolean;
+}
+
 export interface BotTemplate {
   id: string;
   kind?: BotTemplateKind | undefined;
@@ -351,6 +384,9 @@ export interface BotTemplate {
   uiSurface?: BotUiSurfaceConfig | null | undefined;
   category?: "general" | "engineering" | "ecommerce" | "media" | undefined;
   linkedCapabilities?: BotvisCapabilityCode[] | undefined;
+  capabilityDetails?: BotTemplateCapabilityDetail[] | undefined;
+  availableLocales?: ReadonlyArray<"en" | "zh"> | undefined;
+  searchKeywords?: string[] | undefined;
   demoVideo?: BotTemplateDemoVideo | undefined;
   clusterMembers?: BotTemplateClusterMember[] | undefined;
   dependencies?: BotTemplateDependency[] | undefined;
@@ -405,6 +441,13 @@ export interface CloudBotStoreListing {
   readonly reviewedAt?: string | null | undefined;
   readonly pendingVersion?: string | null | undefined;
   readonly latestVersionReviewStatus?: CloudBotStoreReviewStatus | undefined;
+  readonly manifestVersion?: number | undefined;
+  readonly manifest?: Record<string, unknown> | undefined;
+  readonly os?: ReadonlyArray<string> | undefined;
+  readonly recommendedModelTier?: string | undefined;
+  readonly securityBadge?: string | undefined;
+  readonly securityAudit?: Record<string, unknown> | undefined;
+  readonly telemetryStats?: Record<string, unknown> | undefined;
   readonly templatePayload: Record<string, unknown>;
   readonly installCount: number;
   readonly isOwner: boolean;
@@ -445,6 +488,7 @@ export interface CloudBotStorePublishInput {
   readonly slug?: string | undefined;
   readonly name?: string | undefined;
   readonly customRoleLabel?: string | undefined;
+  readonly avatar?: string | undefined;
   readonly category?: string | undefined;
   readonly description?: string | undefined;
   readonly overview?: string | undefined;
@@ -452,12 +496,15 @@ export interface CloudBotStorePublishInput {
   readonly changelog?: string | undefined;
   readonly highlights?: string[] | undefined;
   readonly linkedCapabilities?: BotvisCapabilityCode[] | undefined;
+  readonly demoVideo?: BotTemplateDemoVideo | undefined;
+  readonly i18n?: BotStoreI18n | undefined;
 }
 
 export interface CloudBotStoreUpdateInput {
   readonly botId?: string | undefined;
   readonly name?: string | undefined;
   readonly customRoleLabel?: string | undefined;
+  readonly avatar?: string | undefined;
   readonly category?: string | undefined;
   readonly description?: string | undefined;
   readonly overview?: string | undefined;
@@ -465,6 +512,8 @@ export interface CloudBotStoreUpdateInput {
   readonly changelog?: string | undefined;
   readonly highlights?: string[] | undefined;
   readonly linkedCapabilities?: BotvisCapabilityCode[] | undefined;
+  readonly demoVideo?: BotTemplateDemoVideo | undefined;
+  readonly i18n?: BotStoreI18n | undefined;
 }
 
 export interface CloudBotStorePullResult {
@@ -2021,6 +2070,71 @@ export const BOTVIS_CAPABILITY_CODES = [
 
 export type BotvisCapabilityCode = (typeof BOTVIS_CAPABILITY_CODES)[number];
 
+export interface BotCapabilityModelOverride {
+  model?: string | null | undefined;
+  resolution?: string | null | undefined;
+  duration?: number | null | undefined;
+}
+
+export type BotCapabilityModelOverrides = Partial<
+  Record<BotvisCapabilityCode, BotCapabilityModelOverride>
+>;
+
+export type BotvisCapabilityModelSource =
+  | "request"
+  | "bot_override"
+  | "global_slot"
+  | "gateway_default"
+  | "byok";
+
+const BOTVIS_CAPABILITY_CODE_SET = new Set<string>(BOTVIS_CAPABILITY_CODES);
+
+export function isBotvisCapabilityCode(value: string): value is BotvisCapabilityCode {
+  return BOTVIS_CAPABILITY_CODE_SET.has(value);
+}
+
+/** Sanitizes per-Bot capability model overrides, dropping empty or non-positive entries. */
+export function sanitizeBotCapabilityModelOverrides(
+  raw: unknown,
+): BotCapabilityModelOverrides | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return undefined;
+  }
+  const cleaned: BotCapabilityModelOverrides = {};
+  let count = 0;
+  for (const [rawKey, rawValue] of Object.entries(raw as Record<string, unknown>)) {
+    const key = rawKey.trim();
+    if (!isBotvisCapabilityCode(key)) continue;
+    if (!rawValue || typeof rawValue !== "object" || Array.isArray(rawValue)) continue;
+    const rec = rawValue as Record<string, unknown>;
+    const model =
+      typeof rec.model === "string" && rec.model.trim().length > 0 ? rec.model.trim() : undefined;
+    const resolution =
+      typeof rec.resolution === "string" && rec.resolution.trim().length > 0
+        ? rec.resolution.trim()
+        : undefined;
+    const rawDuration = rec.duration;
+    const parsedDuration =
+      typeof rawDuration === "number"
+        ? rawDuration
+        : typeof rawDuration === "string" && rawDuration.trim().length > 0
+          ? Number(rawDuration.trim())
+          : Number.NaN;
+    const duration =
+      Number.isFinite(parsedDuration) && parsedDuration > 0 ? parsedDuration : undefined;
+    if (model === undefined && resolution === undefined && duration === undefined) {
+      continue;
+    }
+    const entry: BotCapabilityModelOverride = {};
+    if (model !== undefined) entry.model = model;
+    if (resolution !== undefined) entry.resolution = resolution;
+    if (duration !== undefined) entry.duration = duration;
+    cleaned[key] = entry;
+    count += 1;
+  }
+  return count > 0 ? cleaned : undefined;
+}
+
 export type BotvisCapabilityChannelMode = "gateway" | "byok";
 
 export type BotvisByokAuthType = "bearer" | "header" | "query" | "none";
@@ -2145,6 +2259,86 @@ export interface BotvisBillingOrderStatus {
   balanceCredits?: number | null | undefined;
   paidAt?: string | null | undefined;
   expiresAt?: string | null | undefined;
+}
+
+export type BotvisUsageCategory = "all" | "llm" | "image" | "video" | "other";
+
+export type BotvisUsageItemCategory = "llm" | "image" | "video" | "other";
+
+export interface BotvisAccountUsageQuery {
+  readonly days?: number | undefined;
+  readonly page?: number | undefined;
+  readonly pageSize?: number | undefined;
+  readonly category?: BotvisUsageCategory | undefined;
+}
+
+export interface BotvisAccountUsageItem {
+  readonly id: number;
+  readonly requestId: string;
+  readonly category: BotvisUsageItemCategory;
+  readonly model: string;
+  readonly capabilityCode: string | null;
+  readonly billingMode: string;
+  readonly creditsCost: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cacheReadTokens: number;
+  readonly cacheCreationTokens: number;
+  readonly totalTokens: number;
+  readonly imageCount: number;
+  readonly imageSize: string | null;
+  readonly videoCount: number;
+  readonly videoResolution: string | null;
+  readonly videoDurationSeconds: number | null;
+  readonly durationMs: number | null;
+  readonly createdAt: string;
+}
+
+export interface BotvisAccountUsageDailyPoint {
+  readonly date: string;
+  readonly requests: number;
+  readonly creditsSpent: number;
+  readonly totalTokens: number;
+}
+
+export interface BotvisAccountUsageSummary {
+  readonly days: number;
+  readonly category: BotvisUsageCategory;
+  readonly totalCreditsSpent: number;
+  readonly totalRequests: number;
+  readonly totalInputTokens: number;
+  readonly totalOutputTokens: number;
+  readonly totalCacheTokens: number;
+  readonly totalTokens: number;
+  readonly daily: BotvisAccountUsageDailyPoint[];
+}
+
+export interface BotvisAccountUsagePagination {
+  readonly page: number;
+  readonly pageSize: number;
+  readonly total: number;
+  readonly hasMore: boolean;
+}
+
+export interface BotvisAccountOrderRecord {
+  readonly id: string;
+  readonly productCode: string;
+  readonly creditsGranted: number;
+  readonly amountMinor?: number | null | undefined;
+  readonly currency?: string | null | undefined;
+  readonly status: string;
+  readonly createdAt: string;
+  readonly paidAt?: string | null | undefined;
+}
+
+export interface BotvisAccountUsageResponse {
+  readonly userId: string;
+  readonly since: string;
+  readonly until: string;
+  readonly summary: BotvisAccountUsageSummary;
+  readonly items: BotvisAccountUsageItem[];
+  readonly pagination: BotvisAccountUsagePagination;
+  readonly orders: BotvisAccountOrderRecord[];
 }
 
 export type BotvisOnboardingStatus = "unseen" | "skipped" | "completed";
@@ -2286,6 +2480,41 @@ export interface BotvisCapabilityPricingTier {
   label?: string | null | undefined;
 }
 
+export interface BotvisModelPeakRate {
+  enabled: boolean;
+  start: string;
+  end: string;
+  multiplier: number;
+  timezone?: string | null | undefined;
+  weekdaysOnly?: boolean | undefined;
+  label?: string | null | undefined;
+}
+
+export interface BotvisModelTimePricingPeriod {
+  startTime: string;
+  endTime: string;
+  multiplier: number;
+  label?: string | null | undefined;
+}
+
+export interface BotvisModelTimePricing {
+  timezone?: string | null | undefined;
+  weekdaysOnly?: boolean | undefined;
+  periods: BotvisModelTimePricingPeriod[];
+}
+
+export interface BotvisModelContextPricingTier {
+  minTokens?: number | null | undefined;
+  maxTokens?: number | null | undefined;
+  tierLabel?: string | null | undefined;
+  inputCreditsPer1M?: number | null | undefined;
+  outputCreditsPer1M?: number | null | undefined;
+  cacheReadCreditsPer1M?: number | null | undefined;
+  cacheWriteCreditsPer1M?: number | null | undefined;
+  cacheWrite1hCreditsPer1M?: number | null | undefined;
+  cacheWrite12hCreditsPer1M?: number | null | undefined;
+}
+
 export interface BotvisCapabilityModelOption {
   code: string;
   displayName: string;
@@ -2299,7 +2528,13 @@ export interface BotvisCapabilityModelOption {
   billingUnit?: string | null | undefined;
   inputCreditsPer1M?: number | null | undefined;
   outputCreditsPer1M?: number | null | undefined;
+  cacheReadCreditsPer1M?: number | null | undefined;
+  cacheWriteCreditsPer1M?: number | null | undefined;
+  peakRate?: BotvisModelPeakRate | null | undefined;
+  timePricing?: BotvisModelTimePricing | null | undefined;
   pricingTiers?: BotvisCapabilityPricingTier[] | undefined;
+  pricingNotice?: string | null | undefined;
+  defaultParams?: Record<string, unknown> | undefined;
 }
 
 export interface BotvisCapabilityCatalogItem {
@@ -2315,6 +2550,51 @@ export interface BotvisCapabilityCatalog {
   baseCreditsPerCny: number;
   capabilities: BotvisCapabilityCatalogItem[];
   fetchedAt: string;
+  error?: string | null | undefined;
+}
+
+export interface BotvisModelPriceRelation {
+  relationType: "group" | "capability" | "account_platform" | string;
+  code: string;
+  name: string;
+  platform?: string | undefined;
+}
+
+export interface BotvisModelPricingItem {
+  modelCode: string;
+  displayName: string;
+  vendor: string;
+  channelSource: "tencent_tokenhub" | "third_party" | "official" | string;
+  billingMode: "token" | "per_call" | string;
+  inputCreditsPer1M: number;
+  outputCreditsPer1M: number;
+  cacheReadCreditsPer1M?: number | null | undefined;
+  cacheWriteCreditsPer1M?: number | null | undefined;
+  cacheWrite1hCreditsPer1M?: number | null | undefined;
+  cacheWrite12hCreditsPer1M?: number | null | undefined;
+  peakRate?: BotvisModelPeakRate | null | undefined;
+  timePricing?: BotvisModelTimePricing | null | undefined;
+  longContextBasis?: "whole_request" | "marginal" | string | null | undefined;
+  longContextTiers?: BotvisModelContextPricingTier[] | undefined;
+  perCallCredits?: number | null | undefined;
+  blendedCreditsPer1M: number;
+  isBaseline: boolean;
+  consumptionSpeed?: number | null | undefined;
+  rateDescription: string;
+  sortOrder: number;
+  enabled: boolean;
+  notes?: string | undefined;
+  relations?: BotvisModelPriceRelation[] | undefined;
+}
+
+export interface BotvisModelPricingTable {
+  catalogVersion: string;
+  generatedAt: string;
+  baseCreditsPerCny: number;
+  baselineModelCode: string;
+  inputWeight: number;
+  outputWeight: number;
+  models: BotvisModelPricingItem[];
   error?: string | null | undefined;
 }
 
@@ -2370,9 +2650,12 @@ export interface BotvisCapabilityInvokeResponse {
   requestId: string;
   capability: BotvisCapabilityCode;
   model: string;
+  modelDisplayName?: string | null | undefined;
+  modelSource?: BotvisCapabilityModelSource | undefined;
   resolution: string | null;
   duration: number | null;
   channelCode: string | null;
+  pricingNotice?: string | null | undefined;
   chargedCredits: number;
   remainingCredits: number | null;
   refundedCredits?: number | undefined;
@@ -2437,11 +2720,22 @@ export interface GetTokenConfigureResult {
   persistedToServerSettings: boolean;
 }
 
-export const BOT_ASSET_KINDS = ["image", "video", "audio", "copy", "markdown", "file"] as const;
+export const BOT_ASSET_KINDS = [
+  "image",
+  "video",
+  "audio",
+  "document",
+  "copy",
+  "markdown",
+  "file",
+] as const;
 export type BotAssetKind = (typeof BOT_ASSET_KINDS)[number];
 
 export const BOT_ASSET_STATUSES = ["draft", "starred", "approved"] as const;
 export type BotAssetStatus = (typeof BOT_ASSET_STATUSES)[number];
+
+export const BOT_ASSET_LIFECYCLES = ["staging", "saved"] as const;
+export type BotAssetLifecycle = (typeof BOT_ASSET_LIFECYCLES)[number];
 
 export interface BotAssetFeishuSyncState {
   status: "idle" | "pending" | "synced" | "failed";
@@ -2455,6 +2749,10 @@ export interface BotAssetRecord {
   title: string;
   kind: BotAssetKind;
   status: BotAssetStatus;
+  lifecycle: BotAssetLifecycle;
+  expiresAt: string | null;
+  savedAt: string | null;
+  hubAssetId: string | null;
   mimeType: string;
   botId: string | null;
   conversationId: string | null;
@@ -2482,6 +2780,10 @@ export interface BotAssetCreateInput {
   title: string;
   kind: BotAssetKind;
   status?: BotAssetStatus | undefined;
+  lifecycle?: BotAssetLifecycle | undefined;
+  expiresAt?: string | null | undefined;
+  savedAt?: string | null | undefined;
+  hubAssetId?: string | null | undefined;
   mimeType?: string | undefined;
   botId?: string | null | undefined;
   conversationId?: string | null | undefined;
@@ -2504,6 +2806,10 @@ export interface BotAssetCreateInput {
 export interface BotAssetUpdatePatch {
   title?: string | undefined;
   status?: BotAssetStatus | undefined;
+  lifecycle?: BotAssetLifecycle | undefined;
+  expiresAt?: string | null | undefined;
+  savedAt?: string | null | undefined;
+  hubAssetId?: string | null | undefined;
   tags?: string[] | undefined;
   metadata?: Record<string, unknown> | undefined;
   feishuSync?: BotAssetFeishuSyncState | undefined;
@@ -2514,6 +2820,7 @@ export interface BotAssetListFilter {
   conversationId?: string | undefined;
   kind?: BotAssetKind | undefined;
   status?: BotAssetStatus | undefined;
+  lifecycle?: BotAssetLifecycle | "all" | undefined;
   parentAssetId?: string | undefined;
   q?: string | undefined;
   limit?: number | undefined;
@@ -2596,4 +2903,218 @@ export interface BotvisFeedbackCreateInput {
   appVersion?: string | undefined;
   systemLabel?: string | undefined;
   providers?: string[] | undefined;
+}
+
+// MCP Connectors inventory (official built-in, locally perceived, and custom).
+
+export type McpConnectorProviderKind = "official" | "botvis_app" | "user";
+
+export type McpUpstreamBrandKey =
+  | "botvis"
+  | "yinziai"
+  | "minimax"
+  | "openai"
+  | "feishu"
+  | "tikhub"
+  | "tiktok"
+  | "douyin"
+  | "xiaohongshu"
+  | "youtube"
+  | "instagram"
+  | "plausible"
+  | "cloudflare"
+  | "github"
+  | "cnb"
+  | "google"
+  | "anthropic"
+  | "jianying"
+  | "imgto"
+  | "playwright"
+  | "notion"
+  | "custom";
+
+export interface McpConnectorUpstreamService {
+  readonly brand: McpUpstreamBrandKey;
+  readonly name: string;
+  readonly nameZh?: string | null | undefined;
+}
+
+export type McpCustomKeyProtocol =
+  | "openai_compatible"
+  | "minimax_compatible"
+  | "feishu_open_api"
+  | "http_custom"
+  | "proprietary";
+
+export interface McpConnectorCustomKeyPolicy {
+  readonly allowCustomKey: boolean;
+  readonly protocol: McpCustomKeyProtocol;
+  readonly protocolLabelEn: string;
+  readonly protocolLabelZh: string;
+  readonly reasonEn?: string | null | undefined;
+  readonly reasonZh?: string | null | undefined;
+  readonly defaultEndpointPath?: string | null | undefined;
+  readonly supportedAuthTypes?: ReadonlyArray<BotvisByokAuthType> | undefined;
+}
+
+export type McpConnectorDomain =
+  | "audio_speech"
+  | "image_design"
+  | "video_media"
+  | "social_content"
+  | "docs_collab"
+  | "data_analytics"
+  | "dev_infra"
+  | "ai_platform"
+  | "other";
+
+export const MCP_CONNECTOR_DOMAINS: ReadonlyArray<McpConnectorDomain> = [
+  "audio_speech",
+  "image_design",
+  "video_media",
+  "social_content",
+  "docs_collab",
+  "data_analytics",
+  "dev_infra",
+  "ai_platform",
+  "other",
+];
+
+export type McpConnectorCompatibility = "exact" | "same_domain" | "cross_domain";
+
+export interface BotConnectorSlotBinding {
+  readonly slotKey: string;
+  readonly mode: "reused_local" | "official_gateway" | "deferred_lazy" | "custom";
+  readonly targetSource?:
+    | "byok"
+    | "gateway"
+    | "vault"
+    | "connector"
+    | "local_asset_hub"
+    | "mcp"
+    | undefined;
+  readonly targetId?: string | undefined;
+  readonly targetLabel?: string | undefined;
+  readonly targetDomain?: McpConnectorDomain | undefined;
+  readonly targetToolNames?: ReadonlyArray<string> | undefined;
+  readonly isCrossDomainOverride?: boolean | undefined;
+  readonly note?: string | undefined;
+  readonly boundAt?: string | undefined;
+}
+
+export interface McpConnectorBotReference {
+  botId: string;
+  botName: string;
+  slotKey: string;
+  mode: BotConnectorSlotBinding["mode"];
+}
+
+export type McpConnectorCategory = "capability" | "platform" | "managed_app" | "external_mcp";
+
+export type McpConnectorSourceClient =
+  | "botvis_official"
+  | "botvis_managed_system"
+  | "botvis_custom"
+  | "claude"
+  | "codex"
+  | "cursor"
+  | "gemini"
+  | "antigravity"
+  | "opencode"
+  | "kiro";
+
+export type McpConnectorTransport = "builtin" | "stdio" | "http" | "sse" | "streamable_http";
+
+export type McpConnectorStatus = "ready" | "requires_auth" | "needs_config" | "disabled";
+
+export interface McpConnectorSourceRef {
+  client: McpConnectorSourceClient;
+  clientLabel: string;
+  scope: "builtin" | "user" | "project";
+  configPath: string | null;
+  projectPath: string | null;
+  enabled: boolean;
+}
+
+export interface McpConnectorItem {
+  id: string;
+  name: string;
+  titleEn: string | null;
+  titleZh: string | null;
+  descriptionEn: string | null;
+  descriptionZh: string | null;
+  category: McpConnectorCategory;
+  domain: McpConnectorDomain;
+  domains: McpConnectorDomain[];
+  providerKind: McpConnectorProviderKind;
+  providerLabel: string;
+  transport: McpConnectorTransport;
+  status: McpConnectorStatus;
+  statusReason: string | null;
+  endpointOrCommand: string | null;
+  toolNames: string[];
+  envKeys: string[];
+  headerKeys: string[];
+  capabilityCode: BotvisCapabilityCode | null;
+  channelMode: BotvisCapabilityChannelMode | null;
+  modelSummary: string | null;
+  modelDisplayName?: string | null | undefined;
+  estimatedCredits?: number | null | undefined;
+  billingUnit?: string | null | undefined;
+  pricingNotice?: string | null | undefined;
+  defaultResolution?: string | null | undefined;
+  defaultDuration?: number | null | undefined;
+  sources: McpConnectorSourceRef[];
+  upstreamServices: McpConnectorUpstreamService[];
+  customKeyPolicy: McpConnectorCustomKeyPolicy;
+  referencedByBots: McpConnectorBotReference[];
+  editable: boolean;
+  detectedAt: string;
+}
+
+export interface McpConnectorsSummary {
+  total: number;
+  officialCount: number;
+  userCount: number;
+  managedAppCount: number;
+  readyCount: number;
+  disabledCount: number;
+  scannedSources: number;
+  byDomain: Record<McpConnectorDomain, number>;
+}
+
+export interface McpConnectorsInventoryResponse {
+  connectors: McpConnectorItem[];
+  summary: McpConnectorsSummary;
+  scannedAt: string;
+}
+
+export interface CreateCustomMcpConnectorInput {
+  name: string;
+  description?: string | undefined;
+  domain?: McpConnectorDomain | undefined;
+  allowCustomKey?: boolean | undefined;
+  upstreamServices?: McpConnectorUpstreamService[] | undefined;
+  transport: "stdio" | "http" | "sse";
+  command?: string | undefined;
+  args?: string[] | undefined;
+  url?: string | undefined;
+  env?: Record<string, string> | undefined;
+  headers?: Record<string, string> | undefined;
+  enabled?: boolean | undefined;
+}
+
+export interface UpdateCustomMcpConnectorInput {
+  name?: string | undefined;
+  description?: string | undefined;
+  domain?: McpConnectorDomain | undefined;
+  allowCustomKey?: boolean | undefined;
+  upstreamServices?: McpConnectorUpstreamService[] | undefined;
+  transport?: "stdio" | "http" | "sse" | undefined;
+  command?: string | undefined;
+  args?: string[] | undefined;
+  url?: string | undefined;
+  env?: Record<string, string> | undefined;
+  headers?: Record<string, string> | undefined;
+  enabled?: boolean | undefined;
 }

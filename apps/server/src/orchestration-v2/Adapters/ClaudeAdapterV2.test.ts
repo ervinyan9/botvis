@@ -862,7 +862,7 @@ describe("ClaudeAdapterV2 native protocol logging", () => {
     assert.equal(systemPrompt.preset, "claude_code");
     assert.include(systemPrompt.append ?? "", "Use `delegate_task`");
     assert.include(systemPrompt.append ?? "", "call `t3_background_wait`");
-    assert.notInclude(systemPrompt.append ?? "", "## Up.computer devices");
+    assert.notInclude(systemPrompt.append ?? "", "## Botvis devices");
     const logged = ClaudeAdapterV2.loggedClaudeQueryOptions(options);
     assert.equal(logged.hasMcpServers, true);
     assert.notInclude(JSON.stringify(logged), "secret-claude-token");
@@ -903,8 +903,8 @@ describe("ClaudeAdapterV2 native protocol logging", () => {
 
     const withBlock = appendFor(true);
     const withoutBlock = appendFor(false);
-    assert.include(withBlock.append, "Up.computer orchestration");
-    assert.notInclude(withoutBlock.append, "Up.computer orchestration");
+    assert.include(withBlock.append, "Botvis orchestration");
+    assert.notInclude(withoutBlock.append, "Botvis orchestration");
     assert.isTrue(withoutBlock.hasMcpServers);
     // The system prompt is fixed per process, so a change must open a new query.
     assert.notEqual(withBlock.key, withoutBlock.key);
@@ -950,8 +950,8 @@ describe("ClaudeAdapterV2 device instructions", () => {
   });
 
   it("leaves the device block out without device access or without T3 tools", () => {
-    assert.notInclude(append({ mcp: true, deviceToolsAvailable: false }), "## Up.computer devices");
-    assert.notInclude(append({ mcp: false, deviceToolsAvailable: true }), "## Up.computer devices");
+    assert.notInclude(append({ mcp: true, deviceToolsAvailable: false }), "## Botvis devices");
+    assert.notInclude(append({ mcp: false, deviceToolsAvailable: true }), "## Botvis devices");
   });
 
   it("gives native subagents the device block only in a session with device access", async () => {

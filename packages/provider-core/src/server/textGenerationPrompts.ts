@@ -389,7 +389,7 @@ function initialThreadTitlePrompt(
   projectTitle: string | undefined,
   hasInstructions: boolean,
 ): string {
-  return `Generate a title that will help the user recognize this Up.computer thread weeks later.
+  return `Generate a title that will help the user recognize this Botvis thread weeks later.
 Return JSON with keys title and needsRefinement.
 Set needsRefinement to true only if the subject is still unknown, such as an unresolved link, "fix this", or an unexplained attachment. Otherwise set it to false.
 
@@ -424,7 +424,7 @@ function regenerateThreadTitlePrompt(
   projectTitle: string | undefined,
   hasInstructions: boolean,
 ): string {
-  return `Regenerate the title for an existing Up.computer thread so the user can recognize it weeks later.
+  return `Regenerate the title for an existing Botvis thread so the user can recognize it weeks later.
 The previous title was ${JSON.stringify(previousTitle)}.
 Return JSON with keys title and needsRefinement. Set needsRefinement to false.
 

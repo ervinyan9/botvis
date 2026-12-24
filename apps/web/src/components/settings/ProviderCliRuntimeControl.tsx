@@ -434,7 +434,7 @@ export function ManagedCliQuickInstallButton({
         description:
           failure instanceof Error
             ? (thrownErrorMessage(failure, resolveMessage) ?? failure.message)
-            : gt("Try again from provider settings."),
+            : gt("Try again from Model Setup."),
       });
     }
   };

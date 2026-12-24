@@ -81,6 +81,10 @@ export const BOTVIS_HTTP_ROUTES = {
   botPackPublish: `${BOTVIS_HTTP_BASE_PATH}/packs/publish`,
   connectorSlotProbe: `${BOTVIS_HTTP_BASE_PATH}/connectors/slots/probe`,
 
+  // MCP Connectors Inventory & Custom Registry
+  mcpConnectors: `${BOTVIS_HTTP_BASE_PATH}/connectors/mcp`,
+  mcpConnectorById: `${BOTVIS_HTTP_BASE_PATH}/connectors/mcp/:connectorId`,
+
   // Feishu Connector (B6)
   feishuConnectorConfig: `${BOTVIS_HTTP_BASE_PATH}/connectors/feishu/config`,
   feishuConnectorOAuthStart: `${BOTVIS_HTTP_BASE_PATH}/connectors/feishu/oauth/start`,
@@ -212,6 +216,7 @@ export const BOTVIS_HTTP_ROUTES = {
   accountWechatQrComplete: `${BOTVIS_HTTP_BASE_PATH}/account/wechat-qr/complete`,
   accountApiKeyConnect: `${BOTVIS_HTTP_BASE_PATH}/account/api-key`,
   accountWalletRefresh: `${BOTVIS_HTTP_BASE_PATH}/account/wallet/refresh`,
+  accountUsage: `${BOTVIS_HTTP_BASE_PATH}/account/usage`,
   accountCliCredentials: `${BOTVIS_HTTP_BASE_PATH}/account/cli-credentials`,
   accountLogout: `${BOTVIS_HTTP_BASE_PATH}/account/logout`,
   billingCatalog: `${BOTVIS_HTTP_BASE_PATH}/billing/catalog`,
@@ -226,6 +231,8 @@ export const BOTVIS_HTTP_ROUTES = {
   capabilitiesCatalog: `${BOTVIS_HTTP_BASE_PATH}/capabilities/catalog`,
   capabilitiesConfig: `${BOTVIS_HTTP_BASE_PATH}/capabilities/config`,
   capabilitiesInvoke: `${BOTVIS_HTTP_BASE_PATH}/capabilities/invoke`,
+  modelPricingCatalog: `${BOTVIS_HTTP_BASE_PATH}/model-pricing`,
+  modelPricingRelations: `${BOTVIS_HTTP_BASE_PATH}/model-pricing/relations`,
 
   // GetToken Agent Provider Integration (decoupled from Botvis Credits Gateway)
   getTokenStatus: `${BOTVIS_HTTP_BASE_PATH}/providers/gettoken/status`,
@@ -237,6 +244,9 @@ export const BOTVIS_HTTP_ROUTES = {
   assets: `${BOTVIS_HTTP_BASE_PATH}/assets`,
   assetById: `${BOTVIS_HTTP_BASE_PATH}/assets/:assetId`,
   assetContent: `${BOTVIS_HTTP_BASE_PATH}/assets/:assetId/content`,
+  assetSave: `${BOTVIS_HTTP_BASE_PATH}/assets/:assetId/save`,
+  assetsBatchSave: `${BOTVIS_HTTP_BASE_PATH}/assets/batch-save`,
+  assetsPurgeStaging: `${BOTVIS_HTTP_BASE_PATH}/assets/purge-staging`,
   assetsBundle: `${BOTVIS_HTTP_BASE_PATH}/assets/bundle`,
   assetRelay: `${BOTVIS_HTTP_BASE_PATH}/assets/:assetId/relay`,
   assetFeishuSync: `${BOTVIS_HTTP_BASE_PATH}/assets/:assetId/feishu-sync`,

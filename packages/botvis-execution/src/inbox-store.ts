@@ -1535,6 +1535,26 @@ export class InboxStore {
     return rows.map((r) => this.rowToConversationMessage(r));
   }
 
+  findReplyForRun(conversationId: string, runId: string): ConversationMessage | null {
+    const row = this.db
+      .prepare(
+        "SELECT * FROM conversation_messages WHERE conversation_id = ? AND run_id = ? AND sender_type <> 'user' ORDER BY sequence DESC LIMIT 1",
+      )
+      .get(conversationId, runId) as Record<string, unknown> | undefined;
+    return row ? this.rowToConversationMessage(row) : null;
+  }
+
+  hasHostUserMessage(conversationId: string, messageId: string): boolean {
+    return !!this.db
+      .prepare(
+        `SELECT 1 FROM conversation_messages
+        WHERE conversation_id = ? AND sender_type = 'user'
+          AND CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.hostMessageId') END = ?
+        LIMIT 1`,
+      )
+      .get(conversationId, messageId);
+  }
+
   listRecentConversationMessages(conversationId: string, limit = 20): ConversationMessage[] {
     const rows = this.db
       .prepare(
@@ -1542,6 +1562,37 @@ export class InboxStore {
       )
       .all(conversationId, limit) as Array<Record<string, unknown>>;
     return rows.map((r) => this.rowToConversationMessage(r)).reverse();
+  }
+
+  // The web timeline reconstructs old messages and file diffs. It renders all other
+  // work from the thread stream. Decode one record at a time, keeping full history on disk.
+  listRecentTimelineMessages(conversationId: string, limit: number): ConversationMessage[] {
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM conversation_messages WHERE conversation_id = ? ORDER BY sequence DESC LIMIT ?",
+      )
+      .iterate(conversationId, limit);
+    const messages: ConversationMessage[] = [];
+    for (const row of rows) {
+      const message = this.rowToConversationMessage(row);
+      const process = message.metadata?.process;
+      if (
+        process &&
+        typeof process === "object" &&
+        "steps" in process &&
+        Array.isArray(process.steps)
+      ) {
+        process.steps = process.steps.filter(
+          (step: unknown) =>
+            step !== null &&
+            typeof step === "object" &&
+            "type" in step &&
+            step.type === "file_change",
+        );
+      }
+      messages.push(message);
+    }
+    return messages.reverse();
   }
 
   listRecentConversationMessageCards(conversationId: string, limit: number) {

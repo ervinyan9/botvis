@@ -160,6 +160,7 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 
 	var mainWin *application.WebviewWindow
 	var tray *application.SystemTray
+	trayMenuCtrl := &trayMenuController{}
 	var trayMu sync.Mutex
 	trayUnreadManaged := false
 	lastTrayStatus := trayStatusIdle
@@ -503,7 +504,7 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 			prevStatus := lastTrayStatus
 			menuState := currentMenuState
 			trayMu.Unlock()
-			nextStatus := applyTrayUnreadState(app, currentTray, state, currentTrayUpdateSection(menuState), showMainWindow, openTrayUnreadItem, app.Quit)
+			nextStatus := trayMenuCtrl.ApplyUnreadState(app, currentTray, state, currentTrayUpdateSection(menuState), showMainWindow, openTrayUnreadItem, app.Quit)
 			if currentTray != nil && nextStatus != prevStatus {
 				trayMu.Lock()
 				lastTrayStatus = nextStatus
@@ -513,13 +514,16 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 		},
 		SetApplicationMenuState: func(state ApplicationMenuState) {
 			trayMu.Lock()
+			prevMenuState := currentMenuState
 			currentMenuState = state
 			currentTray := tray
 			trayState := currentTrayState
 			trayMu.Unlock()
-			app.Menu.SetApplicationMenu(buildApplicationMenu(app, mainWin, state, appVersion, stageLabel, menuCallbacks))
+			if state != prevMenuState {
+				app.Menu.SetApplicationMenu(buildApplicationMenu(app, mainWin, state, appVersion, stageLabel, menuCallbacks))
+			}
 			if currentTray != nil {
-				currentTray.SetMenu(buildTrayMenu(app, trayState, currentTrayUpdateSection(state), showMainWindow, openTrayUnreadItem, app.Quit))
+				trayMenuCtrl.SyncMenu(app, currentTray, trayState, currentTrayUpdateSection(state), showMainWindow, openTrayUnreadItem, app.Quit)
 			}
 		},
 		SetRunningTasksState: func(state RunningTasksState) {
@@ -703,7 +707,7 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 		}
 	})
 
-	tray = setupSystemTray(app, currentTrayUpdateSection(currentMenuState), showMainWindow, openTrayUnreadItem)
+	tray = setupSystemTray(app, trayMenuCtrl, currentTrayUpdateSection(currentMenuState), showMainWindow, openTrayUnreadItem)
 	app.Menu.SetApplicationMenu(buildApplicationMenu(app, mainWin, currentMenuState, appVersion, stageLabel, menuCallbacks))
 
 	go func() {
@@ -774,6 +778,7 @@ func configureSystemTrayIcon(tray systemTrayIconSetter, goos string, isDarkMode 
 
 func setupSystemTray(
 	app *application.App,
+	trayMenuCtrl *trayMenuController,
 	updates *trayUpdateMenuSection,
 	onShow func(),
 	onOpenItem func(TrayUnreadItem),
@@ -781,7 +786,11 @@ func setupSystemTray(
 	tray := app.SystemTray.New()
 	configureSystemTrayIcon(tray, runtime.GOOS, app.Env.IsDarkMode())
 	tray.SetTooltip("Botvis")
-	tray.SetMenu(buildTrayMenu(app, TrayUnreadState{}, updates, onShow, onOpenItem, app.Quit))
+	if trayMenuCtrl != nil {
+		trayMenuCtrl.SyncMenu(app, tray, TrayUnreadState{}, updates, onShow, onOpenItem, app.Quit)
+	} else {
+		tray.SetMenu(buildTrayMenu(app, TrayUnreadState{}, updates, onShow, onOpenItem, app.Quit))
+	}
 	// On macOS, leave clickHandler nil so left-clicking the menu bar icon opens the native
 	// dropdown menu (Wails' systrayPreClick only opens the menu on left-click when clickHandler == nil).
 	if runtime.GOOS != "darwin" {

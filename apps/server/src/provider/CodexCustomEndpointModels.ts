@@ -14,9 +14,15 @@ import * as Schema from "effect/Schema";
 import { HttpClient, HttpClientRequest } from "effect/http";
 
 import {
+  applyModelPlazaMetadata,
+  extractCustomModelPricingMetadata,
   matchesCustomEndpointModelFilter,
   parseGetTokenModelChannelsPayload,
+  parseModelPlazaMetadata,
+  parseModelPricingTableMetadata,
   resolveGetTokenModelChannelsUrl,
+  resolveModelPlazaUrl,
+  resolveModelPricingUrl,
 } from "./GetTokenModelCatalog.ts";
 
 const CODEX_CUSTOM_ENDPOINT_MODELS_TIMEOUT_MS = 5_000;
@@ -280,11 +286,16 @@ function parseOpenAiModelListArray(
     const native = nativeBySlug.get(slug);
     const displayName = nonEmptyString(item.display_name) ?? nonEmptyString(item.name);
     const name = formatEndpointModelDisplayName(slug, displayName, native?.name);
+    const meta = extractCustomModelPricingMetadata(item);
 
     models.push({
       slug,
       name,
       isCustom: false,
+      ...(meta.vendor ? { vendor: meta.vendor } : {}),
+      ...(meta.rateMultiplier !== undefined ? { rateMultiplier: meta.rateMultiplier } : {}),
+      ...(meta.rateDescription ? { rateDescription: meta.rateDescription } : {}),
+      ...(meta.channelLabel ? { channelLabel: meta.channelLabel } : {}),
       ...(native?.isDefault ? { isDefault: true } : {}),
       capabilities: native?.capabilities ?? fallbackCapabilities,
     });
@@ -415,6 +426,10 @@ function parseCodexGetTokenModelChannelsResponse(
       slug: item.slug,
       name: item.isDefaultChannel ? (native?.name ?? item.name) : item.name,
       isCustom: false,
+      ...(item.vendor ? { vendor: item.vendor } : {}),
+      ...(item.rateMultiplier !== undefined ? { rateMultiplier: item.rateMultiplier } : {}),
+      ...(item.rateDescription ? { rateDescription: item.rateDescription } : {}),
+      ...(!item.isDefaultChannel && item.channel ? { channelLabel: item.channel } : {}),
       ...(item.isDefaultChannel && native?.isDefault ? { isDefault: true } : {}),
       capabilities: native?.capabilities ?? fallbackCapabilities,
     });
@@ -534,7 +549,41 @@ export const discoverCodexCustomEndpointModels = Effect.fn("discoverCodexCustomE
         );
 
         if (models && models.length > 0) {
-          return models;
+          const needsMeta =
+            input.relayProvider?.trim().toLowerCase() === "botvis" &&
+            models.some(
+              (model) =>
+                (model.rateMultiplier === undefined && !model.rateDescription) || !model.vendor,
+            );
+          if (!needsMeta) {
+            return models;
+          }
+          const fetchMeta = (
+            targetUrl: string | undefined,
+            parser: (payload: unknown) => ReturnType<typeof parseModelPlazaMetadata>,
+          ) => {
+            if (!targetUrl) return Effect.undefined;
+            let req = HttpClientRequest.get(targetUrl);
+            for (const [key, value] of Object.entries(headers)) {
+              req = HttpClientRequest.setHeader(req, key, value);
+            }
+            return http.execute(req).pipe(
+              Effect.flatMap((response) =>
+                response.status === 200 ? response.json.pipe(Effect.map(parser)) : Effect.undefined,
+              ),
+              Effect.catch(() => Effect.undefined),
+            );
+          };
+          const pricingMeta =
+            (yield* fetchMeta(
+              resolveModelPricingUrl(input.fallbackBaseUrl ?? url),
+              parseModelPricingTableMetadata,
+            )) ??
+            (yield* fetchMeta(
+              resolveModelPlazaUrl(input.fallbackBaseUrl ?? url),
+              parseModelPlazaMetadata,
+            ));
+          return pricingMeta ? applyModelPlazaMetadata(models, pricingMeta) : models;
         }
       }
       return undefined;

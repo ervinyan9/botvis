@@ -5,6 +5,7 @@ import {
   FolderArchiveIcon,
   KeyRoundIcon,
   ListTodoIcon,
+  PlugIcon,
   ServerIcon,
   ShieldCheckIcon,
   TerminalIcon,
@@ -326,9 +327,13 @@ export const BOTVIS_WEB_FEATURE = defineExperimentalWebFeature({
     { ...BOTVIS_WEB_FEATURE_META.routes[5], load: () => import("./views/BotvisVaultView.tsx") },
     { ...BOTVIS_WEB_FEATURE_META.routes[6], load: () => import("./views/BotvisOntologyView.tsx") },
     { ...BOTVIS_WEB_FEATURE_META.routes[7], load: () => import("./views/BotvisAssetHubView.tsx") },
-    { ...BOTVIS_WEB_FEATURE_META.routes[8], load: () => import("./views/BotvisAssetsView.tsx") },
+    { ...BOTVIS_WEB_FEATURE_META.routes[8], load: () => import("./views/BotvisAssetHubView.tsx") },
     { ...BOTVIS_WEB_FEATURE_META.routes[9], load: () => import("./views/BotvisBotStoreView.tsx") },
-    { ...BOTVIS_WEB_FEATURE_META.routes[10], load: () => import("./views/BotvisFeedbackView.tsx") },
+    {
+      ...BOTVIS_WEB_FEATURE_META.routes[10],
+      load: () => import("./views/BotvisConnectorsView.tsx"),
+    },
+    { ...BOTVIS_WEB_FEATURE_META.routes[11], load: () => import("./views/BotvisFeedbackView.tsx") },
   ],
   navigation: [],
   settings: [
@@ -343,6 +348,15 @@ export const BOTVIS_WEB_FEATURE = defineExperimentalWebFeature({
     },
     {
       ...BOTVIS_WEB_FEATURE_META.settings[1],
+      label: msg("Connectors"),
+      icon: PlugIcon,
+      load: () =>
+        import("./views/BotvisConnectorsView.tsx").then((module) => ({
+          default: module.BotvisConnectorsSettingsPage,
+        })),
+    },
+    {
+      ...BOTVIS_WEB_FEATURE_META.settings[2],
       label: msg("Approvals & Ops"),
       icon: ShieldCheckIcon,
       load: () =>
@@ -351,7 +365,7 @@ export const BOTVIS_WEB_FEATURE = defineExperimentalWebFeature({
         })),
     },
     {
-      ...BOTVIS_WEB_FEATURE_META.settings[2],
+      ...BOTVIS_WEB_FEATURE_META.settings[3],
       label: msg("Vault & Migration"),
       icon: KeyRoundIcon,
       load: () =>
@@ -360,7 +374,7 @@ export const BOTVIS_WEB_FEATURE = defineExperimentalWebFeature({
         })),
     },
     {
-      ...BOTVIS_WEB_FEATURE_META.settings[3],
+      ...BOTVIS_WEB_FEATURE_META.settings[4],
       label: msg("Asset Hub"),
       icon: FolderArchiveIcon,
       load: () =>

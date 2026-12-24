@@ -1,4 +1,5 @@
 import {
+  ORCHESTRATION_V2_BOTVIS_INSUFFICIENT_BALANCE_FAILURE_CODE,
   PROVIDER_DISPLAY_NAMES,
   type NodeId,
   type OrchestrationV2ProviderFailure,
@@ -143,7 +144,7 @@ const PERMISSION_DENIED_OUTPUT = /\bEPERM\b|Operation not permitted/u;
  */
 export function providerProcessExitGuidance(output: unknown): string {
   return typeof output === "string" && PERMISSION_DENIED_OUTPUT.test(output)
-    ? "It was denied access to a file or folder (EPERM). On macOS, allow Up.computer under System Settings > Privacy & Security > Files and Folders, or move the project out of Desktop, Documents, or Downloads, then retry the turn."
+    ? "It was denied access to a file or folder (EPERM). On macOS, allow Botvis under System Settings > Privacy & Security > Files and Folders, or move the project out of Desktop, Documents, or Downloads, then retry the turn."
     : "Check the server logs for the provider's output, then retry the turn.";
 }
 
@@ -338,7 +339,7 @@ function describeCause(cause: unknown, provider: string): DescribedCause | undef
         }
         case "ContextHandoffDeliveryUncertainError":
           return {
-            message: `Up.computer couldn't confirm that ${midSentence(provider)} received the earlier conversation. Send the message again to resend it.`,
+            message: `Botvis couldn't confirm that ${midSentence(provider)} received the earlier conversation. Send the message again to resend it.`,
             code: ProviderFailureCode.handoffUncertain,
             retryable: true,
             detail: undefined,
@@ -731,6 +732,71 @@ export function makeNativeProviderFailure(input: {
   });
 }
 
+const KNOWN_BOTVIS_OFFICIAL_INSTANCE_IDS = new Set([
+  "codex_botvis",
+  "codex_botvis_official",
+  "claudeAgent_botvis",
+  "claudeAgent_botvis_official",
+]);
+
+const BOTVIS_GATEWAY_HOST_PATTERN = /\b(?:tokenapi\.youidian\.com|gateway\.botvis\.dev)\b/iu;
+
+const INSUFFICIENT_BALANCE_ERROR_PATTERN =
+  /\binsufficient[\s_-]+(?:balance|credits?|funds?)\b|\bcredit\s+balance\s+is\s+too\s+low\b|\bINSUFFICIENT_CREDITS\b|积分(?:余额)?不足|余额不足/iu;
+
+/** True when a provider instance belongs to Botvis's own official credit-billed gateway. */
+export function isBotvisOfficialProviderConfig(input: {
+  readonly instanceId?: string | null | undefined;
+  readonly relayProvider?: string | null | undefined;
+  readonly apiBaseUrl?: string | null | undefined;
+}): boolean {
+  if (input.relayProvider?.trim().toLowerCase() === "botvis") {
+    return true;
+  }
+  if (input.instanceId && KNOWN_BOTVIS_OFFICIAL_INSTANCE_IDS.has(input.instanceId)) {
+    return true;
+  }
+  const apiBaseUrl = input.apiBaseUrl?.trim();
+  if (apiBaseUrl && BOTVIS_GATEWAY_HOST_PATTERN.test(apiBaseUrl)) {
+    return true;
+  }
+  return false;
+}
+
+/** True when an error text indicates an insufficient balance/credits rejection. */
+function isInsufficientBalanceErrorText(text: string | null | undefined): boolean {
+  return typeof text === "string" && INSUFFICIENT_BALANCE_ERROR_PATTERN.test(text);
+}
+
+/**
+ * True when an error is an insufficient-balance failure from Botvis's own official model gateway
+ * (identified either by instance config or by the gateway host appearing in the raw error text).
+ */
+export function isBotvisInsufficientBalanceError(input: {
+  readonly text: string | null | undefined;
+  readonly isBotvisOfficial?: boolean | undefined;
+}): boolean {
+  if (!isInsufficientBalanceErrorText(input.text)) return false;
+  if (input.isBotvisOfficial === true) return true;
+  return typeof input.text === "string" && BOTVIS_GATEWAY_HOST_PATTERN.test(input.text);
+}
+
+export function makeBotvisInsufficientBalanceFailure(input: {
+  readonly driver: ProviderDriverKind | string;
+  readonly detail?: string | null | undefined;
+  readonly retryable?: boolean | null | undefined;
+}): OrchestrationV2ProviderFailure {
+  return makeProviderFailure({
+    driver: input.driver,
+    class: "provider_error",
+    code: ORCHESTRATION_V2_BOTVIS_INSUFFICIENT_BALANCE_FAILURE_CODE,
+    retryable: input.retryable ?? true,
+    message:
+      "Your Botvis credits balance is insufficient to continue using this official model. Top up credits to retry immediately, or switch to another model.",
+    detail: input.detail ?? undefined,
+  });
+}
+
 /** Usage limits keep the provider's own words, which often name the reset time. */
 export function usageLimitMessage(provider: string, nativeText?: string | null): string {
   const read = nativeText == null ? undefined : readProviderErrorText(nativeText).reason;
@@ -773,6 +839,8 @@ export function providerFailureTitle(
       return `${provider} model unavailable`;
     case "VALIDATION_REQUIRED":
       return `${provider} account verification required`;
+    case ORCHESTRATION_V2_BOTVIS_INSUFFICIENT_BALANCE_FAILURE_CODE:
+      return "Botvis credits balance is insufficient";
     case "worktree_not_recreated":
       return "Couldn't restore this thread's worktree";
     case "oom_kill":

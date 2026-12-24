@@ -13,12 +13,19 @@ import {
   DEVELOPER_ROLE_REQUIRED_CODE,
   type BotAssetKind,
   type BotAssetRecord,
+  type BotCapabilityModelOverride,
   type BotPackManifestV2,
   type BotPackProtectionMode,
   type BotPackPublisherType,
   type BotProfile,
+  type BotvisAccountOrderRecord,
   type BotvisAccountState,
+  type BotvisAccountUsageDailyPoint,
+  type BotvisAccountUsageItem,
+  type BotvisAccountUsageQuery,
+  type BotvisAccountUsageResponse,
   type BotvisAccountUser,
+  type BotvisUsageCategory,
   type BotvisBillingCatalog,
   type BotvisBillingCheckoutInput,
   type BotvisBillingCheckoutResult,
@@ -34,6 +41,8 @@ import {
   type BotvisCapabilityConfigMap,
   type BotvisCapabilityInvokeRequest,
   type BotvisCapabilityInvokeResponse,
+  type BotvisCapabilityModelOption,
+  type BotvisCapabilityModelSource,
   type BotvisCapabilityPricingTier,
   type BotvisCapabilitySlotConfig,
   type BotvisCliCredentialsModelOption,
@@ -41,6 +50,12 @@ import {
   type BotvisCreditLot,
   type BotvisDeveloperApplicationStatus,
   type BotvisDeveloperApplicationSummary,
+  type BotvisModelContextPricingTier,
+  type BotvisModelPeakRate,
+  type BotvisModelPricingItem,
+  type BotvisModelPricingTable,
+  type BotvisModelTimePricing,
+  type BotvisModelTimePricingPeriod,
   type BotvisOAuthStartResponse,
   type BotvisOnboardingState,
   type BotvisUserRole,
@@ -72,9 +87,158 @@ import {
   sanitizeBotForClient,
   sanitizeCloudListingForClient,
 } from "./botPackProtection.ts";
+import { computeStagingExpiresAt } from "./assetAutoCollect.ts";
 import type { BotvisControlPlane } from "./runtime.ts";
 
 export const DEFAULT_BOTVIS_WEB_URL = "https://botvis.dev";
+
+export interface ResolvedCapabilityInvocationParams {
+  readonly model: string | undefined;
+  readonly resolution: string | undefined;
+  readonly duration: number | undefined;
+  readonly modelSource: Exclude<BotvisCapabilityModelSource, "byok">;
+  readonly resolutionSource: Exclude<BotvisCapabilityModelSource, "byok">;
+  readonly durationSource: Exclude<BotvisCapabilityModelSource, "byok">;
+}
+
+export interface EffectiveCapabilityDefaultInfo {
+  readonly capability: BotvisCapabilityCode;
+  readonly mode: BotvisCapabilityChannelMode;
+  readonly modelCode: string | null;
+  readonly displayName: string | null;
+  readonly source: Exclude<BotvisCapabilityModelSource, "request">;
+  readonly resolution: string | null;
+  readonly duration: number | null;
+  readonly estimatedCredits: number | null;
+  readonly billingUnit: string | null;
+  readonly pricingNotice: string | null;
+  readonly botOverride: BotCapabilityModelOverride | null;
+  readonly globalSlotModel: string | null;
+  readonly gatewayDefaultModel: string | null;
+}
+
+function normalizePositiveDuration(value: number | null | undefined): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+/** Priority order: explicit request arg -> Bot capability override -> global slot default -> gateway default. */
+export function resolveCapabilityInvocationParams(input: {
+  readonly request: Pick<
+    BotvisCapabilityInvokeRequest,
+    "capability" | "model" | "resolution" | "duration"
+  >;
+  readonly slot: Pick<
+    BotvisCapabilitySlotConfig,
+    "gatewayModel" | "gatewayResolution" | "gatewayDuration"
+  >;
+  readonly botOverride?: BotCapabilityModelOverride | null | undefined;
+}): ResolvedCapabilityInvocationParams {
+  const reqModel = input.request.model?.trim() || undefined;
+  const botModel = input.botOverride?.model?.trim() || undefined;
+  const slotModel = input.slot.gatewayModel?.trim() || undefined;
+  const model = reqModel ?? botModel ?? slotModel ?? undefined;
+  const modelSource: Exclude<BotvisCapabilityModelSource, "byok"> = reqModel
+    ? "request"
+    : botModel
+      ? "bot_override"
+      : slotModel
+        ? "global_slot"
+        : "gateway_default";
+
+  const reqRes = input.request.resolution?.trim() || undefined;
+  const botRes = input.botOverride?.resolution?.trim() || undefined;
+  const slotRes = input.slot.gatewayResolution?.trim() || undefined;
+  const resolution = reqRes ?? botRes ?? slotRes ?? undefined;
+  const resolutionSource: Exclude<BotvisCapabilityModelSource, "byok"> = reqRes
+    ? "request"
+    : botRes
+      ? "bot_override"
+      : slotRes
+        ? "global_slot"
+        : "gateway_default";
+
+  const reqDur = normalizePositiveDuration(input.request.duration);
+  const botDur = normalizePositiveDuration(input.botOverride?.duration);
+  const slotDur = normalizePositiveDuration(input.slot.gatewayDuration);
+  const duration = reqDur ?? botDur ?? slotDur ?? undefined;
+  const durationSource: Exclude<BotvisCapabilityModelSource, "byok"> =
+    reqDur !== undefined
+      ? "request"
+      : botDur !== undefined
+        ? "bot_override"
+        : slotDur !== undefined
+          ? "global_slot"
+          : "gateway_default";
+
+  return {
+    model,
+    resolution,
+    duration,
+    modelSource,
+    resolutionSource,
+    durationSource,
+  };
+}
+
+export function extractCapabilityPricingNotice(
+  model?:
+    | Pick<BotvisCapabilityModelOption, "code" | "displayName" | "pricingNotice" | "defaultParams">
+    | null
+    | undefined,
+  explicitNotice?: unknown,
+): string | null {
+  if (typeof explicitNotice === "string" && explicitNotice.trim().length > 0) {
+    return explicitNotice.trim();
+  }
+  if (typeof model?.pricingNotice === "string" && model.pricingNotice.trim().length > 0) {
+    return model.pricingNotice.trim();
+  }
+  const paramNotice = model?.defaultParams?.pricingNotice;
+  if (typeof paramNotice === "string" && paramNotice.trim().length > 0) {
+    return paramNotice.trim();
+  }
+  if (
+    (typeof model?.displayName === "string" &&
+      /官方直连|价格更高|高价兜底/u.test(model.displayName)) ||
+    (typeof model?.code === "string" && /-official$/i.test(model.code))
+  ) {
+    return "官方直连兜底通道，单价较高，日常使用可切换回高性价比默认模型。";
+  }
+  return null;
+}
+
+function estimateModelTierCredits(
+  model: BotvisCapabilityModelOption | undefined,
+  resolution: string | null,
+  duration: number | null,
+): number | null {
+  if (!model) return null;
+  if (Array.isArray(model.pricingTiers) && model.pricingTiers.length > 0) {
+    const exact = model.pricingTiers.find(
+      (tier) =>
+        (resolution ? tier.resolution === resolution : !tier.resolution) &&
+        (duration !== null ? tier.durationSec === duration : tier.durationSec == null),
+    );
+    if (exact && Number.isFinite(exact.credits) && exact.credits > 0) {
+      return exact.credits;
+    }
+    if (resolution) {
+      const byRes = model.pricingTiers.find((tier) => tier.resolution === resolution);
+      if (byRes && Number.isFinite(byRes.credits) && byRes.credits > 0) {
+        return byRes.credits;
+      }
+    }
+    if (duration !== null) {
+      const byDur = model.pricingTiers.find((tier) => tier.durationSec === duration);
+      if (byDur && Number.isFinite(byDur.credits) && byDur.credits > 0) {
+        return byDur.credits;
+      }
+    }
+  }
+  return Number.isFinite(model.estimatedCredits) && model.estimatedCredits > 0
+    ? model.estimatedCredits
+    : null;
+}
 export const DEFAULT_BOTVIS_GATEWAY_URL = "https://tokenapi.youidian.com";
 export const DEFAULT_BOTVIS_OFFICIAL_LLM_URL = "https://tokenapi.youidian.com";
 
@@ -153,6 +317,9 @@ export const DEFAULT_BILLING_PACKAGES: ReadonlyArray<BotvisBillingPackage> = [
 
 const META_SESSION_KEY = "botvis.gateway.session.v1";
 const META_CAPABILITIES_KEY = "botvis.gateway.capabilities.v1";
+const META_BILLING_CATALOG_KEY = "botvis.gateway.billing_catalog.v1";
+const META_CAPABILITY_CATALOG_KEY = "botvis.gateway.capability_catalog.v1";
+const META_MODEL_PRICING_TABLE_KEY = "botvis.gateway.model_pricing_table.v1";
 const META_BOT_STORE_LINKS_KEY = "botvis.bot_store.links.v1";
 const META_ONBOARDING_KEY = "botvis.onboarding.v1";
 const META_DEVICE_ACCOUNTS_KEY = "botvis.gateway.device_accounts.v1";
@@ -165,6 +332,11 @@ export const VAULT_GATEWAY_ACCESS_TOKEN_KEY = "botvis/gateway/access_token";
 export const VAULT_GATEWAY_REFRESH_TOKEN_KEY = "botvis/gateway/refresh_token";
 export const VAULT_GATEWAY_API_KEY = "botvis/gateway/api_key";
 export const VAULT_GATEWAY_CLI_KEY = "botvis/gateway/cli_api_key";
+
+export interface CatalogFetchOptions {
+  /** Re-sync from the official gateway instead of serving the persisted catalog. */
+  readonly force?: boolean | undefined;
+}
 
 export function byokVaultSecretKey(capability: BotvisCapabilityCode): string {
   return `botvis/byok/${capability}/api_key`;
@@ -200,6 +372,17 @@ interface StoredGatewaySession {
   wallet: BotvisWalletSnapshot | null;
   lastSyncedAt: string | null;
   lastError: string | null;
+}
+
+function extractAvatarUrl(raw: Record<string, unknown> | null | undefined): string | null {
+  if (!raw) return null;
+  for (const key of ["avatarUrl", "avatar_url", "avatar", "image", "headimgurl"] as const) {
+    const value = raw[key];
+    if (typeof value === "string" && value.trim().length > 0) {
+      return value.trim();
+    }
+  }
+  return null;
 }
 
 function normalizeUserRole(rawRole: unknown, isAdminRaw?: unknown): BotvisUserRole {
@@ -599,6 +782,161 @@ function parseJsonObject(text: string): Record<string, unknown> {
   }
 }
 
+function parseOptionalFiniteNumber(raw: unknown): number | null {
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
+function parsePeakRate(record: Record<string, unknown>): BotvisModelPeakRate | null {
+  const nested =
+    record.peakRate && typeof record.peakRate === "object" && !Array.isArray(record.peakRate)
+      ? (record.peakRate as Record<string, unknown>)
+      : record.peak_rate && typeof record.peak_rate === "object" && !Array.isArray(record.peak_rate)
+        ? (record.peak_rate as Record<string, unknown>)
+        : null;
+
+  const source = nested ?? record;
+  const enabledRaw =
+    nested !== null
+      ? (source.enabled ?? source.peakRateEnabled ?? source.peak_rate_enabled ?? true)
+      : (source.peakRateEnabled ?? source.peak_rate_enabled);
+  const startRaw =
+    nested !== null
+      ? (source.start ??
+        source.startTime ??
+        source.start_time ??
+        source.peakStart ??
+        source.peak_start)
+      : (source.peakStart ?? source.peak_start);
+  const endRaw =
+    nested !== null
+      ? (source.end ?? source.endTime ?? source.end_time ?? source.peakEnd ?? source.peak_end)
+      : (source.peakEnd ?? source.peak_end);
+  const multRaw =
+    nested !== null
+      ? (source.multiplier ?? source.peakRateMultiplier ?? source.peak_rate_multiplier)
+      : (source.peakRateMultiplier ?? source.peak_rate_multiplier);
+
+  const start = typeof startRaw === "string" ? startRaw.trim() : "";
+  const end = typeof endRaw === "string" ? endRaw.trim() : "";
+  const multiplier = parseOptionalFiniteNumber(multRaw);
+  const enabled = Boolean(enabledRaw);
+
+  if (!enabled || !start || !end || multiplier === null || multiplier <= 0) {
+    return null;
+  }
+
+  const tzRaw = source.timezone ?? source.peakTimezone ?? source.peak_timezone;
+  const timezone = typeof tzRaw === "string" && tzRaw.trim() ? tzRaw.trim() : null;
+  const labelRaw = source.label ?? source.peakLabel ?? source.peak_label;
+  const label = typeof labelRaw === "string" && labelRaw.trim() ? labelRaw.trim() : null;
+  const weekdaysOnly = Boolean(source.weekdaysOnly ?? source.weekdays_only);
+
+  return {
+    enabled: true,
+    start,
+    end,
+    multiplier,
+    ...(timezone ? { timezone } : {}),
+    ...(weekdaysOnly ? { weekdaysOnly: true } : {}),
+    ...(label ? { label } : {}),
+  };
+}
+
+function parseTimePricing(raw: unknown): BotvisModelTimePricing | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const rawPeriods = Array.isArray(rec.periods) ? rec.periods : [];
+  const periods: BotvisModelTimePricingPeriod[] = [];
+  for (const entry of rawPeriods) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const item = entry as Record<string, unknown>;
+    const startRaw = item.startTime ?? item.start_time ?? item.start;
+    const endRaw = item.endTime ?? item.end_time ?? item.end;
+    const startTime = typeof startRaw === "string" ? startRaw.trim() : "";
+    const endTime = typeof endRaw === "string" ? endRaw.trim() : "";
+    const multiplier = parseOptionalFiniteNumber(item.multiplier ?? item.rateMultiplier);
+    if (!startTime || !endTime || multiplier === null || multiplier <= 0) continue;
+    const label = typeof item.label === "string" && item.label.trim() ? item.label.trim() : null;
+    periods.push({
+      startTime,
+      endTime,
+      multiplier,
+      ...(label ? { label } : {}),
+    });
+  }
+  if (periods.length === 0) return null;
+  const timezone =
+    typeof rec.timezone === "string" && rec.timezone.trim() ? rec.timezone.trim() : null;
+  const weekdaysOnly = Boolean(rec.weekdaysOnly ?? rec.weekdays_only);
+  return {
+    ...(timezone ? { timezone } : {}),
+    ...(weekdaysOnly ? { weekdaysOnly: true } : {}),
+    periods,
+  };
+}
+
+function parseContextPricingTiers(raw: unknown): BotvisModelContextPricingTier[] {
+  if (!Array.isArray(raw)) return [];
+  const tiers: BotvisModelContextPricingTier[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const item = entry as Record<string, unknown>;
+    const tierLabelRaw = item.tierLabel ?? item.tier_label ?? item.label;
+    const tierLabel =
+      typeof tierLabelRaw === "string" && tierLabelRaw.trim() ? tierLabelRaw.trim() : null;
+    const minTokens = parseOptionalFiniteNumber(item.minTokens ?? item.min_tokens);
+    const maxTokens = parseOptionalFiniteNumber(item.maxTokens ?? item.max_tokens);
+    const inputCreditsPer1M = parseOptionalFiniteNumber(
+      item.inputCreditsPer1M ?? item.input_credits_per_1m,
+    );
+    const outputCreditsPer1M = parseOptionalFiniteNumber(
+      item.outputCreditsPer1M ?? item.output_credits_per_1m,
+    );
+    const cacheReadCreditsPer1M = parseOptionalFiniteNumber(
+      item.cacheReadCreditsPer1M ??
+        item.cache_read_credits_per_1m ??
+        item.cachedInputCreditsPer1M ??
+        item.cached_input_credits_per_1m,
+    );
+    const cacheWriteCreditsPer1M = parseOptionalFiniteNumber(
+      item.cacheWriteCreditsPer1M ?? item.cache_write_credits_per_1m,
+    );
+    const cacheWrite1hCreditsPer1M = parseOptionalFiniteNumber(
+      item.cacheWrite1hCreditsPer1M ?? item.cache_write_1h_credits_per_1m,
+    );
+    const cacheWrite12hCreditsPer1M = parseOptionalFiniteNumber(
+      item.cacheWrite12hCreditsPer1M ?? item.cache_write_12h_credits_per_1m,
+    );
+    if (
+      inputCreditsPer1M === null &&
+      outputCreditsPer1M === null &&
+      cacheReadCreditsPer1M === null &&
+      cacheWriteCreditsPer1M === null
+    ) {
+      continue;
+    }
+    tiers.push({
+      ...(minTokens !== null ? { minTokens } : {}),
+      ...(maxTokens !== null ? { maxTokens } : {}),
+      ...(tierLabel ? { tierLabel } : {}),
+      ...(inputCreditsPer1M !== null ? { inputCreditsPer1M } : {}),
+      ...(outputCreditsPer1M !== null ? { outputCreditsPer1M } : {}),
+      ...(cacheReadCreditsPer1M !== null ? { cacheReadCreditsPer1M } : {}),
+      ...(cacheWriteCreditsPer1M !== null ? { cacheWriteCreditsPer1M } : {}),
+      ...(cacheWrite1hCreditsPer1M !== null ? { cacheWrite1hCreditsPer1M } : {}),
+      ...(cacheWrite12hCreditsPer1M !== null ? { cacheWrite12hCreditsPer1M } : {}),
+    });
+  }
+  return tiers;
+}
+
 function buildFriendlyGatewayErrorMessage(input: {
   status: number;
   code: string;
@@ -902,7 +1240,6 @@ export class BotvisGatewayService {
   private readonly attestationKeyOverride?: string | undefined;
   private readonly pendingOAuth = new Map<string, PendingPkceSession>();
   private readonly pendingWechatQr = new Map<string, PendingWechatQrSession>();
-  private cachedCatalog: BotvisCapabilityCatalog | null = null;
 
   constructor(cp: BotvisControlPlane, options: BotvisGatewayServiceOptions = {}) {
     this.cp = cp;
@@ -1475,7 +1812,7 @@ export class BotvisGatewayService {
           id: String(rawUser.id ?? ""),
           name: String(rawUser.name ?? rawUser.email ?? "Botvis User"),
           email: typeof rawUser.email === "string" ? rawUser.email : null,
-          avatarUrl: typeof rawUser.avatarUrl === "string" ? rawUser.avatarUrl : null,
+          avatarUrl: extractAvatarUrl(rawUser),
           role,
           isAdmin: role === "admin",
         }
@@ -2452,6 +2789,183 @@ export class BotvisGatewayService {
     return null;
   }
 
+  async getAccountUsage(query: BotvisAccountUsageQuery = {}): Promise<BotvisAccountUsageResponse> {
+    const days = Math.min(30, Math.max(1, Math.trunc(Number(query.days) || 7)));
+    const page = Math.max(1, Math.trunc(Number(query.page) || 1));
+    const pageSize = Math.min(50, Math.max(1, Math.trunc(Number(query.pageSize) || 20)));
+    const rawCat = String(query.category ?? "all")
+      .trim()
+      .toLowerCase();
+    const category: BotvisUsageCategory =
+      rawCat === "llm" || rawCat === "image" || rawCat === "video" || rawCat === "other"
+        ? rawCat
+        : "all";
+
+    const sp = new URLSearchParams({
+      days: String(days),
+      page: String(page),
+      pageSize: String(pageSize),
+      category,
+    });
+    const webUrl = this.getWebUrl();
+    let response: Response;
+    let payload: Record<string, unknown>;
+
+    try {
+      const webAttempt = await this.fetchWebAuthenticated(
+        `/api/v1/account/usage?${sp.toString()}`,
+        { method: "GET" },
+      );
+      if (
+        webAttempt.response.ok ||
+        (webAttempt.response.status !== 404 && webAttempt.response.status !== 501)
+      ) {
+        response = webAttempt.response;
+        payload = webAttempt.payload;
+      } else {
+        const gwAttempt = await this.fetchGatewayAuthenticated(`/v1/me/usage?${sp.toString()}`, {
+          method: "GET",
+        });
+        response = gwAttempt.response;
+        payload = gwAttempt.payload;
+      }
+    } catch (err) {
+      if (err instanceof BotvisGatewayError) throw err;
+      const gwAttempt = await this.fetchGatewayAuthenticated(`/v1/me/usage?${sp.toString()}`, {
+        method: "GET",
+      });
+      response = gwAttempt.response;
+      payload = gwAttempt.payload;
+    }
+
+    if (!response.ok) {
+      const code = String(payload.code ?? "USAGE_FETCH_FAILED");
+      const message = buildFriendlyGatewayErrorMessage({
+        status: response.status,
+        code,
+        rawMessage: String(payload.error ?? "Failed to fetch usage history"),
+        webUrl,
+        details: payload,
+      });
+      throw new BotvisGatewayError(code, message, response.status, payload);
+    }
+
+    const summarySrc =
+      payload.summary && typeof payload.summary === "object" && !Array.isArray(payload.summary)
+        ? (payload.summary as Record<string, unknown>)
+        : {};
+    const paginationSrc =
+      payload.pagination &&
+      typeof payload.pagination === "object" &&
+      !Array.isArray(payload.pagination)
+        ? (payload.pagination as Record<string, unknown>)
+        : {};
+    const dailyRaw = Array.isArray(summarySrc.daily) ? summarySrc.daily : [];
+    const itemsRaw = Array.isArray(payload.items) ? payload.items : [];
+    const ordersRaw = Array.isArray(payload.orders) ? payload.orders : [];
+
+    const daily: BotvisAccountUsageDailyPoint[] = dailyRaw.map((entry) => {
+      const d = (entry && typeof entry === "object" ? entry : {}) as Record<string, unknown>;
+      return {
+        date: typeof d.date === "string" ? d.date : "",
+        requests: Math.max(0, Math.trunc(Number(d.requests ?? 0) || 0)),
+        creditsSpent: Number.isFinite(Number(d.creditsSpent)) ? Number(d.creditsSpent) : 0,
+        totalTokens: Math.max(0, Math.trunc(Number(d.totalTokens ?? 0) || 0)),
+      };
+    });
+
+    const items: BotvisAccountUsageItem[] = itemsRaw.map((entry) => {
+      const r = (entry && typeof entry === "object" ? entry : {}) as Record<string, unknown>;
+      const catRaw = typeof r.category === "string" ? r.category.trim().toLowerCase() : "";
+      const itemCategory: BotvisAccountUsageItem["category"] =
+        catRaw === "image" || catRaw === "video" || catRaw === "other" ? catRaw : "llm";
+      return {
+        id: Math.trunc(Number(r.id ?? 0) || 0),
+        requestId: typeof r.requestId === "string" ? r.requestId : "",
+        category: itemCategory,
+        model: typeof r.model === "string" ? r.model : "",
+        capabilityCode:
+          typeof r.capabilityCode === "string" && r.capabilityCode.trim()
+            ? r.capabilityCode.trim()
+            : null,
+        billingMode: typeof r.billingMode === "string" ? r.billingMode : "token",
+        creditsCost: Number.isFinite(Number(r.creditsCost)) ? Number(r.creditsCost) : 0,
+        inputTokens: Math.max(0, Math.trunc(Number(r.inputTokens ?? 0) || 0)),
+        outputTokens: Math.max(0, Math.trunc(Number(r.outputTokens ?? 0) || 0)),
+        cacheReadTokens: Math.max(0, Math.trunc(Number(r.cacheReadTokens ?? 0) || 0)),
+        cacheCreationTokens: Math.max(0, Math.trunc(Number(r.cacheCreationTokens ?? 0) || 0)),
+        totalTokens: Math.max(0, Math.trunc(Number(r.totalTokens ?? 0) || 0)),
+        imageCount: Math.max(0, Math.trunc(Number(r.imageCount ?? 0) || 0)),
+        imageSize:
+          typeof r.imageSize === "string" && r.imageSize.trim() ? r.imageSize.trim() : null,
+        videoCount: Math.max(0, Math.trunc(Number(r.videoCount ?? 0) || 0)),
+        videoResolution:
+          typeof r.videoResolution === "string" && r.videoResolution.trim()
+            ? r.videoResolution.trim()
+            : null,
+        videoDurationSeconds:
+          r.videoDurationSeconds !== undefined && r.videoDurationSeconds !== null
+            ? Math.max(0, Math.trunc(Number(r.videoDurationSeconds) || 0))
+            : null,
+        durationMs:
+          r.durationMs !== undefined && r.durationMs !== null
+            ? Math.max(0, Math.trunc(Number(r.durationMs) || 0))
+            : null,
+        createdAt: typeof r.createdAt === "string" ? r.createdAt : this.now().toISOString(),
+      };
+    });
+
+    const orders: BotvisAccountOrderRecord[] = ordersRaw.map((entry) => {
+      const o = (entry && typeof entry === "object" ? entry : {}) as Record<string, unknown>;
+      return {
+        id: String(o.id ?? o.orderId ?? ""),
+        productCode: String(o.productCode ?? ""),
+        creditsGranted: Math.max(0, Math.trunc(Number(o.creditsGranted ?? 0) || 0)),
+        amountMinor:
+          o.amountMinor !== undefined && o.amountMinor !== null
+            ? Math.trunc(Number(o.amountMinor) || 0)
+            : null,
+        currency: typeof o.currency === "string" ? o.currency : null,
+        status: String(o.status ?? "pending"),
+        createdAt: typeof o.createdAt === "string" ? o.createdAt : this.now().toISOString(),
+        paidAt: typeof o.paidAt === "string" ? o.paidAt : null,
+      };
+    });
+
+    return {
+      userId: typeof payload.userId === "string" ? payload.userId : "",
+      since: typeof payload.since === "string" ? payload.since : this.now().toISOString(),
+      until: typeof payload.until === "string" ? payload.until : this.now().toISOString(),
+      summary: {
+        days: Math.max(1, Math.trunc(Number(summarySrc.days ?? days) || days)),
+        category:
+          summarySrc.category === "llm" ||
+          summarySrc.category === "image" ||
+          summarySrc.category === "video" ||
+          summarySrc.category === "other"
+            ? summarySrc.category
+            : category,
+        totalCreditsSpent: Number.isFinite(Number(summarySrc.totalCreditsSpent))
+          ? Number(summarySrc.totalCreditsSpent)
+          : 0,
+        totalRequests: Math.max(0, Math.trunc(Number(summarySrc.totalRequests ?? 0) || 0)),
+        totalInputTokens: Math.max(0, Math.trunc(Number(summarySrc.totalInputTokens ?? 0) || 0)),
+        totalOutputTokens: Math.max(0, Math.trunc(Number(summarySrc.totalOutputTokens ?? 0) || 0)),
+        totalCacheTokens: Math.max(0, Math.trunc(Number(summarySrc.totalCacheTokens ?? 0) || 0)),
+        totalTokens: Math.max(0, Math.trunc(Number(summarySrc.totalTokens ?? 0) || 0)),
+        daily,
+      },
+      items,
+      pagination: {
+        page: Math.max(1, Math.trunc(Number(paginationSrc.page ?? page) || page)),
+        pageSize: Math.max(1, Math.trunc(Number(paginationSrc.pageSize ?? pageSize) || pageSize)),
+        total: Math.max(0, Math.trunc(Number(paginationSrc.total ?? items.length) || 0)),
+        hasMore: Boolean(paginationSrc.hasMore),
+      },
+      orders,
+    };
+  }
+
   async refreshWallet(): Promise<BotvisAccountState> {
     const webUrl = this.getWebUrl();
     let response: Response;
@@ -2578,8 +3092,13 @@ export class BotvisGatewayService {
             payload.developerApplication ?? payload.developer_application,
           )
         : undefined;
+    let syncedAvatarUrl: string | null = extractAvatarUrl(payload);
 
-    if (syncedRole === null || syncedDevApp === undefined) {
+    if (
+      syncedRole === null ||
+      syncedDevApp === undefined ||
+      (syncedAvatarUrl === null && !stored.user?.avatarUrl)
+    ) {
       const tryProfileSync = async () => {
         try {
           const meRes = await this.fetchWebAuthenticated("/api/v1/auth/me", { method: "GET" });
@@ -2622,6 +3141,9 @@ export class BotvisGatewayService {
             syncedDevApp = normalizeDeveloperApplication(rawDevApp);
           }
         }
+        if (syncedAvatarUrl === null) {
+          syncedAvatarUrl = extractAvatarUrl(profileUser) ?? extractAvatarUrl(profilePayload);
+        }
       }
     }
 
@@ -2635,7 +3157,7 @@ export class BotvisGatewayService {
           ? payload.userName
           : (stored.user?.name ?? "Botvis User"),
       email: stored.user?.email ?? null,
-      avatarUrl: stored.user?.avatarUrl ?? null,
+      avatarUrl: syncedAvatarUrl ?? stored.user?.avatarUrl ?? null,
       role: effectiveRole,
       isAdmin: effectiveRole === "admin",
     };
@@ -2654,17 +3176,24 @@ export class BotvisGatewayService {
     return this.getAccountState();
   }
 
-  async fetchBillingCatalog(): Promise<BotvisBillingCatalog> {
+  async fetchBillingCatalog(options: CatalogFetchOptions = {}): Promise<BotvisBillingCatalog> {
     const webUrl = this.getWebUrl();
     const nowIso = this.now().toISOString();
-    const fallbackCatalog = (error: string | null): BotvisBillingCatalog => ({
-      fixedCreditsPerCny: 100,
-      freeTrial: { ...DEFAULT_BILLING_FREE_TRIAL },
-      packages: DEFAULT_BILLING_PACKAGES.map((pkg) => ({ ...pkg })),
-      fetchedAt: nowIso,
-      source: "fallback",
-      error,
-    });
+    const cached = this.readStoredBillingCatalog();
+    if (!options.force && cached) {
+      return cached;
+    }
+    const fallbackCatalog = (error: string | null): BotvisBillingCatalog =>
+      cached
+        ? { ...cached, error }
+        : {
+            fixedCreditsPerCny: 100,
+            freeTrial: { ...DEFAULT_BILLING_FREE_TRIAL },
+            packages: DEFAULT_BILLING_PACKAGES.map((pkg) => ({ ...pkg })),
+            fetchedAt: nowIso,
+            source: "fallback",
+            error,
+          };
 
     try {
       const headers = new Headers({ Accept: "application/json" });
@@ -2698,11 +3227,13 @@ export class BotvisGatewayService {
 
       const rawList = Array.isArray(payload.packages)
         ? payload.packages
-        : Array.isArray(payload.items)
-          ? payload.items
-          : Array.isArray(payload.plans)
-            ? payload.plans
-            : [];
+        : Array.isArray(payload.packs)
+          ? payload.packs
+          : Array.isArray(payload.items)
+            ? payload.items
+            : Array.isArray(payload.plans)
+              ? payload.plans
+              : [];
 
       const packages: BotvisBillingPackage[] = rawList
         .filter((item): item is Record<string, unknown> =>
@@ -2716,15 +3247,19 @@ export class BotvisGatewayService {
           const amountMinorCny =
             typeof item.amountMinorCny === "number"
               ? item.amountMinorCny
-              : typeof item.priceCny === "number"
-                ? Math.round(item.priceCny * 100)
-                : (fallbackMatch?.amountMinorCny ?? 0);
+              : typeof item.priceCnyMinor === "number"
+                ? item.priceCnyMinor
+                : typeof item.priceCny === "number"
+                  ? Math.round(item.priceCny * 100)
+                  : (fallbackMatch?.amountMinorCny ?? 0);
           const amountMinorUsd =
             typeof item.amountMinorUsd === "number"
               ? item.amountMinorUsd
-              : typeof item.priceUsd === "number"
-                ? Math.round(item.priceUsd * 100)
-                : (fallbackMatch?.amountMinorUsd ?? 0);
+              : typeof item.priceUsdMinor === "number"
+                ? item.priceUsdMinor
+                : typeof item.priceUsd === "number"
+                  ? Math.round(item.priceUsd * 100)
+                  : (fallbackMatch?.amountMinorUsd ?? 0);
           const priceCny =
             typeof item.priceCny === "number"
               ? item.priceCny
@@ -2752,7 +3287,11 @@ export class BotvisGatewayService {
                 ? item.label
                 : typeof item.name === "string"
                   ? item.name
-                  : (fallbackMatch?.label ?? null),
+                  : typeof item.nameZh === "string"
+                    ? item.nameZh
+                    : typeof item.nameEn === "string"
+                      ? item.nameEn
+                      : (fallbackMatch?.label ?? null),
             credits,
             baseCredits,
             bonusPercent,
@@ -2776,7 +3315,7 @@ export class BotvisGatewayService {
         return fallbackCatalog("Catalog returned empty packages list");
       }
 
-      return {
+      const catalog: BotvisBillingCatalog = {
         fixedCreditsPerCny: Number.isFinite(fixedCreditsPerCny) ? fixedCreditsPerCny : 100,
         freeTrial,
         packages,
@@ -2784,8 +3323,21 @@ export class BotvisGatewayService {
         source: "remote",
         error: null,
       };
+      this.cp.store.setMeta(META_BILLING_CATALOG_KEY, JSON.stringify(catalog));
+      return catalog;
     } catch (err) {
       return fallbackCatalog(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private readStoredBillingCatalog(): BotvisBillingCatalog | null {
+    const raw = this.cp.store.getMeta(META_BILLING_CATALOG_KEY);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as BotvisBillingCatalog;
+      return Array.isArray(parsed.packages) && parsed.packages.length > 0 ? parsed : null;
+    } catch {
+      return null;
     }
   }
 
@@ -2917,9 +3469,19 @@ export class BotvisGatewayService {
     };
   }
 
-  async fetchCapabilitiesCatalog(): Promise<BotvisCapabilityCatalog> {
+  async fetchCapabilitiesCatalog(
+    options: CatalogFetchOptions = {},
+  ): Promise<BotvisCapabilityCatalog> {
     const gatewayUrl = this.getGatewayUrl();
     const nowIso = this.now().toISOString();
+    const cached = this.readStoredCapabilityCatalog();
+    if (!options.force && cached) {
+      return cached;
+    }
+    const failedCatalog = (error: string): BotvisCapabilityCatalog =>
+      cached
+        ? { ...cached, error }
+        : { gatewayUrl, baseCreditsPerCny: 100, capabilities: [], fetchedAt: nowIso, error };
     try {
       const res = await this.fetchImpl(`${gatewayUrl}/v1/capabilities`, {
         method: "GET",
@@ -2927,14 +3489,7 @@ export class BotvisGatewayService {
       });
       const payload = parseJsonObject(await res.text());
       if (!res.ok) {
-        const message = String(payload.error ?? `HTTP ${res.status}`);
-        return {
-          gatewayUrl,
-          baseCreditsPerCny: this.cachedCatalog?.baseCreditsPerCny ?? 100,
-          capabilities: this.cachedCatalog?.capabilities ?? [],
-          fetchedAt: nowIso,
-          error: message,
-        };
+        return failedCatalog(String(payload.error ?? `HTTP ${res.status}`));
       }
 
       const rawCaps = Array.isArray(payload.capabilities) ? payload.capabilities : [];
@@ -2951,52 +3506,83 @@ export class BotvisGatewayService {
           models: Array.isArray(item.models)
             ? item.models
                 .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === "object"))
-                .map((m) => ({
-                  code: String(m.code ?? ""),
-                  displayName: String(m.displayName ?? m.code ?? ""),
-                  isDefault: Boolean(m.isDefault),
-                  supportedResolutions: Array.isArray(m.supportedResolutions)
-                    ? m.supportedResolutions.map(String)
-                    : [],
-                  defaultResolution:
-                    typeof m.defaultResolution === "string" ? m.defaultResolution : null,
-                  supportedDurations: Array.isArray(m.supportedDurations)
-                    ? m.supportedDurations.map(Number).filter(Number.isFinite)
-                    : [],
-                  defaultDuration:
-                    typeof m.defaultDuration === "number" && Number.isFinite(m.defaultDuration)
-                      ? m.defaultDuration
-                      : null,
-                  estimatedCredits: Number(m.estimatedCredits ?? 0),
-                  availableChannels: Number(m.availableChannels ?? 0),
-                  billingUnit: typeof m.billingUnit === "string" ? m.billingUnit : null,
-                  inputCreditsPer1M:
-                    typeof m.inputCreditsPer1M === "number" && Number.isFinite(m.inputCreditsPer1M)
-                      ? m.inputCreditsPer1M
-                      : null,
-                  outputCreditsPer1M:
-                    typeof m.outputCreditsPer1M === "number" &&
-                    Number.isFinite(m.outputCreditsPer1M)
-                      ? m.outputCreditsPer1M
-                      : null,
-                  pricingTiers: Array.isArray(m.pricingTiers)
-                    ? m.pricingTiers
-                        .filter((tier): tier is Record<string, unknown> =>
-                          Boolean(tier && typeof tier === "object"),
-                        )
-                        .map((tier): BotvisCapabilityPricingTier => ({
-                          resolution: typeof tier.resolution === "string" ? tier.resolution : null,
-                          durationSec:
-                            typeof tier.durationSec === "number" &&
-                            Number.isFinite(tier.durationSec)
-                              ? tier.durationSec
-                              : null,
-                          credits: Number(tier.credits ?? 0),
-                          label: typeof tier.label === "string" ? tier.label : null,
-                        }))
-                        .filter((tier) => Number.isFinite(tier.credits) && tier.credits > 0)
-                    : undefined,
-                }))
+                .map((m) => {
+                  const defaultParams =
+                    m.defaultParams &&
+                    typeof m.defaultParams === "object" &&
+                    !Array.isArray(m.defaultParams)
+                      ? (m.defaultParams as Record<string, unknown>)
+                      : undefined;
+                  const code = String(m.code ?? m.modelCode ?? "");
+                  const displayName = String(m.displayName ?? code);
+                  const explicitPricingNotice =
+                    typeof m.pricingNotice === "string"
+                      ? m.pricingNotice
+                      : typeof defaultParams?.pricingNotice === "string"
+                        ? defaultParams.pricingNotice
+                        : null;
+                  const pricingNotice = extractCapabilityPricingNotice(
+                    { code, displayName, pricingNotice: explicitPricingNotice, defaultParams },
+                    explicitPricingNotice,
+                  );
+                  return {
+                    code,
+                    displayName,
+                    isDefault: Boolean(m.isDefault),
+                    supportedResolutions: Array.isArray(m.supportedResolutions)
+                      ? m.supportedResolutions.map(String)
+                      : [],
+                    defaultResolution:
+                      typeof m.defaultResolution === "string" ? m.defaultResolution : null,
+                    supportedDurations: Array.isArray(m.supportedDurations)
+                      ? m.supportedDurations.map(Number).filter(Number.isFinite)
+                      : [],
+                    defaultDuration:
+                      typeof m.defaultDuration === "number" && Number.isFinite(m.defaultDuration)
+                        ? m.defaultDuration
+                        : null,
+                    estimatedCredits: Number(m.estimatedCredits ?? 0),
+                    availableChannels: Number(m.availableChannels ?? 0),
+                    billingUnit: typeof m.billingUnit === "string" ? m.billingUnit : null,
+                    inputCreditsPer1M: parseOptionalFiniteNumber(
+                      m.inputCreditsPer1M ?? m.input_credits_per_1m,
+                    ),
+                    outputCreditsPer1M: parseOptionalFiniteNumber(
+                      m.outputCreditsPer1M ?? m.output_credits_per_1m,
+                    ),
+                    cacheReadCreditsPer1M: parseOptionalFiniteNumber(
+                      m.cacheReadCreditsPer1M ??
+                        m.cache_read_credits_per_1m ??
+                        m.cachedInputCreditsPer1M ??
+                        m.cached_input_credits_per_1m,
+                    ),
+                    cacheWriteCreditsPer1M: parseOptionalFiniteNumber(
+                      m.cacheWriteCreditsPer1M ?? m.cache_write_credits_per_1m,
+                    ),
+                    peakRate: parsePeakRate(m),
+                    timePricing: parseTimePricing(m.timePricing ?? m.time_pricing),
+                    pricingTiers: Array.isArray(m.pricingTiers)
+                      ? m.pricingTiers
+                          .filter((tier): tier is Record<string, unknown> =>
+                            Boolean(tier && typeof tier === "object"),
+                          )
+                          .map((tier): BotvisCapabilityPricingTier => ({
+                            resolution:
+                              typeof tier.resolution === "string" ? tier.resolution : null,
+                            durationSec:
+                              typeof tier.durationSec === "number" &&
+                              Number.isFinite(tier.durationSec)
+                                ? tier.durationSec
+                                : null,
+                            credits: Number(tier.credits ?? 0),
+                            label: typeof tier.label === "string" ? tier.label : null,
+                          }))
+                          .filter((tier) => Number.isFinite(tier.credits) && tier.credits > 0)
+                      : undefined,
+                    ...(pricingNotice ? { pricingNotice } : {}),
+                    ...(defaultParams ? { defaultParams } : {}),
+                  };
+                })
             : [],
         }));
 
@@ -3007,17 +3593,296 @@ export class BotvisGatewayService {
         fetchedAt: nowIso,
         error: null,
       };
-      this.cachedCatalog = catalog;
+      this.cp.store.setMeta(META_CAPABILITY_CATALOG_KEY, JSON.stringify(catalog));
       return catalog;
     } catch (err) {
+      return failedCatalog(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private parseModelPricingTablePayload(payload: Record<string, unknown>): BotvisModelPricingTable {
+    const rawModels = Array.isArray(payload.models) ? payload.models : [];
+    const models: BotvisModelPricingItem[] = rawModels
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+      .map((item) => {
+        const longContextTiers = parseContextPricingTiers(
+          item.longContextTiers ?? item.long_context_tiers ?? item.intervals,
+        );
+        const rawLongContextBasis = item.longContextBasis ?? item.long_context_basis;
+        const longContextBasis =
+          typeof rawLongContextBasis === "string" && rawLongContextBasis.trim().length > 0
+            ? rawLongContextBasis.trim()
+            : null;
+        return {
+          modelCode: String(item.modelCode ?? item.model_code ?? ""),
+          displayName: String(
+            item.displayName ?? item.display_name ?? item.modelCode ?? item.model_code ?? "",
+          ),
+          vendor: String(item.vendor ?? item.platform ?? ""),
+          channelSource: String(item.channelSource ?? item.channel_source ?? "tencent_tokenhub"),
+          billingMode: String(item.billingMode ?? item.billing_mode ?? "token"),
+          inputCreditsPer1M:
+            parseOptionalFiniteNumber(item.inputCreditsPer1M ?? item.input_credits_per_1m) ?? 0,
+          outputCreditsPer1M:
+            parseOptionalFiniteNumber(item.outputCreditsPer1M ?? item.output_credits_per_1m) ?? 0,
+          cacheReadCreditsPer1M: parseOptionalFiniteNumber(
+            item.cacheReadCreditsPer1M ??
+              item.cache_read_credits_per_1m ??
+              item.cachedInputCreditsPer1M ??
+              item.cached_input_credits_per_1m,
+          ),
+          cacheWriteCreditsPer1M: parseOptionalFiniteNumber(
+            item.cacheWriteCreditsPer1M ?? item.cache_write_credits_per_1m,
+          ),
+          cacheWrite1hCreditsPer1M: parseOptionalFiniteNumber(
+            item.cacheWrite1hCreditsPer1M ?? item.cache_write_1h_credits_per_1m,
+          ),
+          cacheWrite12hCreditsPer1M: parseOptionalFiniteNumber(
+            item.cacheWrite12hCreditsPer1M ?? item.cache_write_12h_credits_per_1m,
+          ),
+          peakRate: parsePeakRate(item),
+          timePricing: parseTimePricing(item.timePricing ?? item.time_pricing),
+          ...(longContextBasis ? { longContextBasis } : {}),
+          ...(longContextTiers.length > 0 ? { longContextTiers } : {}),
+          perCallCredits: parseOptionalFiniteNumber(item.perCallCredits ?? item.per_call_credits),
+          blendedCreditsPer1M:
+            parseOptionalFiniteNumber(item.blendedCreditsPer1M ?? item.blended_credits_per_1m) ?? 0,
+          isBaseline: Boolean(item.isBaseline ?? item.is_baseline),
+          consumptionSpeed: parseOptionalFiniteNumber(
+            item.consumptionSpeed ?? item.consumption_speed,
+          ),
+          rateDescription: String(
+            item.rateDescription ?? item.rate_description ?? item.rate_multiplier_description ?? "",
+          ),
+          sortOrder: parseOptionalFiniteNumber(item.sortOrder ?? item.sort_order) ?? 100,
+          enabled: item.enabled !== false,
+          ...(typeof item.notes === "string" && item.notes ? { notes: item.notes } : {}),
+          ...(Array.isArray(item.relations)
+            ? {
+                relations: item.relations
+                  .filter((rel): rel is Record<string, unknown> =>
+                    Boolean(rel && typeof rel === "object"),
+                  )
+                  .map((rel) => ({
+                    relationType: String(rel.relationType ?? rel.relation_type ?? "group"),
+                    code: String(rel.code ?? ""),
+                    name: String(rel.name ?? rel.code ?? ""),
+                    ...(typeof rel.platform === "string" ? { platform: rel.platform } : {}),
+                  })),
+              }
+            : {}),
+        };
+      })
+      .filter((m) => m.modelCode.length > 0);
+
+    return {
+      catalogVersion: String(payload.catalogVersion ?? payload.catalog_version ?? ""),
+      generatedAt: String(payload.generatedAt ?? payload.generated_at ?? this.now().toISOString()),
+      baseCreditsPerCny:
+        parseOptionalFiniteNumber(payload.baseCreditsPerCny ?? payload.base_credits_per_cny) ?? 100,
+      baselineModelCode: String(payload.baselineModelCode ?? payload.baseline_model_code ?? ""),
+      inputWeight: parseOptionalFiniteNumber(payload.inputWeight ?? payload.input_weight) ?? 0.75,
+      outputWeight:
+        parseOptionalFiniteNumber(payload.outputWeight ?? payload.output_weight) ?? 0.25,
+      models,
+    };
+  }
+
+  async fetchModelPricingTable(
+    options: CatalogFetchOptions = {},
+  ): Promise<BotvisModelPricingTable> {
+    const cached = this.readStoredModelPricingTable();
+    if (!options.force && cached) {
+      return cached;
+    }
+    const baseUrl = (
+      process.env.BOTVIS_SUB2API_GATEWAY_URL?.trim() ||
+      DEFAULT_BOTVIS_OFFICIAL_LLM_URL ||
+      this.getGatewayUrl()
+    ).replace(/\/+$/u, "");
+    const emptyFallback = (error: string): BotvisModelPricingTable =>
+      cached
+        ? { ...cached, error }
+        : {
+            catalogVersion: "",
+            generatedAt: this.now().toISOString(),
+            baseCreditsPerCny: 100,
+            baselineModelCode: "",
+            inputWeight: 0.75,
+            outputWeight: 0.25,
+            models: [],
+            error,
+          };
+    try {
+      const res = await this.fetchImpl(`${baseUrl}/v1/model-pricing`, {
+        method: "GET",
+        headers: { Accept: "application/json" },
+      });
+      const payload = parseJsonObject(await res.text());
+      if (!res.ok) {
+        return emptyFallback(String(payload.error ?? `HTTP ${res.status}`));
+      }
+      const table: BotvisModelPricingTable = {
+        ...this.parseModelPricingTablePayload(payload),
+        error: null,
+      };
+      this.cp.store.setMeta(META_MODEL_PRICING_TABLE_KEY, JSON.stringify(table));
+      return table;
+    } catch (err) {
+      return emptyFallback(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private readStoredModelPricingTable(): BotvisModelPricingTable | null {
+    const raw = this.cp.store.getMeta(META_MODEL_PRICING_TABLE_KEY);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as BotvisModelPricingTable;
+      return Array.isArray(parsed.models) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async fetchModelPricingRelations(query: {
+    readonly model?: string | undefined;
+    readonly vendor?: string | undefined;
+    readonly channelSource?: string | undefined;
+  }): Promise<BotvisModelPricingTable> {
+    const baseUrl = (
+      process.env.BOTVIS_SUB2API_GATEWAY_URL?.trim() ||
+      DEFAULT_BOTVIS_OFFICIAL_LLM_URL ||
+      this.getGatewayUrl()
+    ).replace(/\/+$/u, "");
+    const params = new URLSearchParams();
+    if (query.model?.trim()) params.set("model", query.model.trim());
+    if (query.vendor?.trim()) params.set("vendor", query.vendor.trim());
+    if (query.channelSource?.trim()) params.set("channel_source", query.channelSource.trim());
+    const qs = params.toString();
+    try {
+      const res = await this.fetchImpl(
+        `${baseUrl}/v1/model-pricing/relations${qs ? `?${qs}` : ""}`,
+        {
+          method: "GET",
+          headers: { Accept: "application/json" },
+        },
+      );
+      const payload = parseJsonObject(await res.text());
+      if (!res.ok) {
+        return {
+          catalogVersion: "",
+          generatedAt: this.now().toISOString(),
+          baseCreditsPerCny: 100,
+          baselineModelCode: "",
+          inputWeight: 0.75,
+          outputWeight: 0.25,
+          models: [],
+          error: String(payload.error ?? `HTTP ${res.status}`),
+        };
+      }
+      return this.parseModelPricingTablePayload(payload);
+    } catch (err) {
       return {
-        gatewayUrl,
-        baseCreditsPerCny: this.cachedCatalog?.baseCreditsPerCny ?? 100,
-        capabilities: this.cachedCatalog?.capabilities ?? [],
-        fetchedAt: nowIso,
+        catalogVersion: "",
+        generatedAt: this.now().toISOString(),
+        baseCreditsPerCny: 100,
+        baselineModelCode: "",
+        inputWeight: 0.75,
+        outputWeight: 0.25,
+        models: [],
         error: err instanceof Error ? err.message : String(err),
       };
     }
+  }
+
+  private readStoredCapabilityCatalog(): BotvisCapabilityCatalog | null {
+    const raw = this.cp.store.getMeta(META_CAPABILITY_CATALOG_KEY);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as BotvisCapabilityCatalog;
+      return Array.isArray(parsed.capabilities) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  getCachedCapabilitiesCatalog(): BotvisCapabilityCatalog | null {
+    return this.readStoredCapabilityCatalog();
+  }
+
+  resolveEffectiveDefaultModel(
+    capability: BotvisCapabilityCode,
+    options?: {
+      readonly botId?: string | null | undefined;
+      readonly catalog?: BotvisCapabilityCatalog | null | undefined;
+    },
+  ): EffectiveCapabilityDefaultInfo {
+    const config = this.getCapabilitiesConfig();
+    const slot = config.slots[capability];
+    const bot = options?.botId ? this.cp.store.getBot(options.botId) : null;
+    const botOverride = bot?.capabilityModelOverrides?.[capability] ?? null;
+    const catalog = options?.catalog ?? this.readStoredCapabilityCatalog();
+    const catalogItem = catalog?.capabilities.find((c) => c.code === capability) ?? null;
+    const gatewayDefaultModel =
+      catalogItem?.defaultModelCode ??
+      catalogItem?.models.find((m) => m.isDefault)?.code ??
+      catalogItem?.models[0]?.code ??
+      null;
+
+    if (slot.mode === "byok") {
+      const byokModel = botOverride?.model?.trim() || slot.byok.model.trim() || null;
+      return {
+        capability,
+        mode: "byok",
+        modelCode: byokModel,
+        displayName: byokModel,
+        source: botOverride?.model?.trim() ? "bot_override" : "byok",
+        resolution: botOverride?.resolution?.trim() || slot.byok.defaultResolution || null,
+        duration:
+          normalizePositiveDuration(botOverride?.duration) ??
+          normalizePositiveDuration(slot.byok.defaultDuration) ??
+          null,
+        estimatedCredits: 0,
+        billingUnit: null,
+        pricingNotice: null,
+        botOverride,
+        globalSlotModel: slot.byok.model.trim() || null,
+        gatewayDefaultModel,
+      };
+    }
+
+    const resolved = resolveCapabilityInvocationParams({
+      request: { capability },
+      slot,
+      botOverride,
+    });
+    const effectiveModelCode = resolved.model ?? gatewayDefaultModel;
+    const matchedModel =
+      catalogItem?.models.find((m) => m.code === effectiveModelCode) ??
+      catalogItem?.models.find((m) => m.code === gatewayDefaultModel) ??
+      catalogItem?.models[0];
+    const effectiveResolution = resolved.resolution ?? matchedModel?.defaultResolution ?? null;
+    const effectiveDuration = resolved.duration ?? matchedModel?.defaultDuration ?? null;
+
+    return {
+      capability,
+      mode: "gateway",
+      modelCode: effectiveModelCode,
+      displayName: matchedModel?.displayName ?? effectiveModelCode,
+      source: resolved.modelSource === "request" ? "gateway_default" : resolved.modelSource,
+      resolution: effectiveResolution,
+      duration: effectiveDuration,
+      estimatedCredits: estimateModelTierCredits(
+        matchedModel,
+        effectiveResolution,
+        effectiveDuration,
+      ),
+      billingUnit: matchedModel?.billingUnit ?? null,
+      pricingNotice: extractCapabilityPricingNotice(matchedModel),
+      botOverride,
+      globalSlotModel: slot.gatewayModel?.trim() || null,
+      gatewayDefaultModel,
+    };
   }
 
   getCapabilitiesConfig(): BotvisCapabilityConfigMap {
@@ -3203,6 +4068,15 @@ export class BotvisGatewayService {
     request: BotvisCapabilityInvokeRequest,
     model: string,
     data: Record<string, unknown>,
+    extraMeta?: {
+      readonly modelDisplayName?: string | null | undefined;
+      readonly modelSource?: BotvisCapabilityModelSource | undefined;
+      readonly channelCode?: string | null | undefined;
+      readonly chargedCredits?: number | undefined;
+      readonly pricingNotice?: string | null | undefined;
+      readonly resolution?: string | null | undefined;
+      readonly duration?: number | null | undefined;
+    },
   ): Promise<BotAssetRecord[]> {
     if (request.autoRegisterAsset === false) return [];
     const outputs = extractMediaOutputsFromPayload(
@@ -3229,6 +4103,7 @@ export class BotvisGatewayService {
           kind: out.kind,
           mimeType: out.mimeType,
           data: buf,
+          lifecycle: "staging",
         });
         localPath = saved.localPath;
         relativePath = saved.relativePath;
@@ -3241,6 +4116,7 @@ export class BotvisGatewayService {
           kind: out.kind,
           mimeType: out.mimeType,
           data: buf,
+          lifecycle: "staging",
         });
         localPath = saved.localPath;
         relativePath = saved.relativePath;
@@ -3258,6 +4134,7 @@ export class BotvisGatewayService {
                 kind: out.kind,
                 mimeType: mediaRes.headers.get("content-type") || out.mimeType,
                 data: Buffer.from(arr),
+                lifecycle: "staging",
               });
               localPath = saved.localPath;
               relativePath = saved.relativePath;
@@ -3275,6 +4152,8 @@ export class BotvisGatewayService {
         title: out.title,
         kind: out.kind,
         status: "draft",
+        lifecycle: "staging",
+        expiresAt: computeStagingExpiresAt(this.cp),
         mimeType: out.mimeType,
         botId: request.botId ?? null,
         conversationId: request.conversationId ?? null,
@@ -3293,6 +4172,15 @@ export class BotvisGatewayService {
         metadata: {
           ...out.metadata,
           prompt: typeof request.params?.prompt === "string" ? request.params.prompt : undefined,
+          ...(extraMeta?.modelDisplayName ? { modelDisplayName: extraMeta.modelDisplayName } : {}),
+          ...(extraMeta?.modelSource ? { modelSource: extraMeta.modelSource } : {}),
+          ...(extraMeta?.channelCode ? { channelCode: extraMeta.channelCode } : {}),
+          ...(typeof extraMeta?.chargedCredits === "number"
+            ? { chargedCredits: extraMeta.chargedCredits }
+            : {}),
+          ...(extraMeta?.pricingNotice ? { pricingNotice: extraMeta.pricingNotice } : {}),
+          ...(extraMeta?.resolution ? { resolution: extraMeta.resolution } : {}),
+          ...(extraMeta?.duration != null ? { duration: extraMeta.duration } : {}),
         },
       });
       created.push(record);
@@ -3304,6 +4192,7 @@ export class BotvisGatewayService {
   private async invokeByok(
     request: BotvisCapabilityInvokeRequest,
     slot: BotvisCapabilitySlotConfig,
+    botOverride?: BotCapabilityModelOverride | null | undefined,
   ): Promise<BotvisCapabilityInvokeResponse> {
     const byok = slot.byok;
     if (!byok.baseUrl.trim()) {
@@ -3323,9 +4212,24 @@ export class BotvisGatewayService {
       );
     }
 
-    const model = request.model?.trim() || byok.model.trim() || "default";
-    const resolution = request.resolution ?? byok.defaultResolution ?? null;
-    const duration = request.duration ?? byok.defaultDuration ?? null;
+    const reqModel = request.model?.trim() || undefined;
+    const botModel = botOverride?.model?.trim() || undefined;
+    const model = reqModel || botModel || byok.model.trim() || "default";
+    const modelSource: BotvisCapabilityModelSource = reqModel
+      ? "request"
+      : botModel
+        ? "bot_override"
+        : "byok";
+    const resolution =
+      request.resolution?.trim() ||
+      botOverride?.resolution?.trim() ||
+      byok.defaultResolution ||
+      null;
+    const duration =
+      normalizePositiveDuration(request.duration) ??
+      normalizePositiveDuration(botOverride?.duration) ??
+      normalizePositiveDuration(byok.defaultDuration) ??
+      null;
     const endpointPath = byok.endpointPath?.trim() || defaultByokEndpointPath(request.capability);
     let targetUrl = joinUrlPath(byok.baseUrl, endpointPath);
 
@@ -3390,7 +4294,15 @@ export class BotvisGatewayService {
     }
 
     const requestId = `byok_${NodeCrypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
-    const registeredAssets = await this.registerGeneratedAssets(request, model, payload);
+    const registeredAssets = await this.registerGeneratedAssets(request, model, payload, {
+      modelDisplayName: model,
+      modelSource,
+      channelCode: "byok",
+      chargedCredits: 0,
+      pricingNotice: null,
+      resolution,
+      duration,
+    });
 
     return {
       ok: true,
@@ -3398,9 +4310,12 @@ export class BotvisGatewayService {
       requestId,
       capability: request.capability,
       model,
+      modelDisplayName: model,
+      modelSource,
       resolution,
       duration,
       channelCode: "byok",
+      pricingNotice: null,
       chargedCredits: 0,
       remainingCredits: null,
       data: payload,
@@ -3422,14 +4337,19 @@ export class BotvisGatewayService {
     const config = this.getCapabilitiesConfig();
     const slot = config.slots[request.capability];
     const activeMode: BotvisCapabilityChannelMode = request.modeOverride ?? slot.mode;
+    const callerBot = request.botId ? this.cp.store.getBot(request.botId) : null;
+    const botOverride = callerBot?.capabilityModelOverrides?.[request.capability] ?? null;
 
     if (activeMode === "byok") {
-      return await this.invokeByok(request, slot);
+      return await this.invokeByok(request, slot, botOverride);
     }
 
-    const model = request.model?.trim() || slot.gatewayModel || undefined;
-    const resolution = request.resolution?.trim() || slot.gatewayResolution || undefined;
-    const duration = request.duration ?? slot.gatewayDuration ?? undefined;
+    const resolvedParams = resolveCapabilityInvocationParams({
+      request,
+      slot,
+      botOverride,
+    });
+    const { model, resolution, duration, modelSource } = resolvedParams;
     const idempotencyKey = request.idempotencyKey?.trim() || `botvis-${NodeCrypto.randomUUID()}`;
 
     const webUrl = this.getWebUrl();
@@ -3503,7 +4423,30 @@ export class BotvisGatewayService {
       payload.data && typeof payload.data === "object" && !Array.isArray(payload.data)
         ? (payload.data as Record<string, unknown>)
         : {};
-    const registeredAssets = await this.registerGeneratedAssets(request, resolvedModel, dataObj);
+    const channelCode = typeof payload.channelCode === "string" ? payload.channelCode : null;
+    const cachedCatalog = this.readStoredCapabilityCatalog();
+    const catalogCap = cachedCatalog?.capabilities.find((c) => c.code === request.capability);
+    const catalogModel = catalogCap?.models.find((m) => m.code === resolvedModel);
+    const modelDisplayName =
+      (typeof payload.modelDisplayName === "string" && payload.modelDisplayName.trim()
+        ? payload.modelDisplayName.trim()
+        : null) ??
+      catalogModel?.displayName ??
+      null;
+    const pricingNotice = extractCapabilityPricingNotice(
+      catalogModel ?? { code: resolvedModel, displayName: modelDisplayName ?? resolvedModel },
+      payload.pricingNotice ?? dataObj.pricingNotice,
+    );
+
+    const registeredAssets = await this.registerGeneratedAssets(request, resolvedModel, dataObj, {
+      modelDisplayName: modelDisplayName ?? resolvedModel,
+      modelSource,
+      channelCode,
+      chargedCredits,
+      pricingNotice,
+      resolution: resolvedResolution,
+      duration: resolvedDuration,
+    });
 
     return {
       ok: true,
@@ -3511,9 +4454,12 @@ export class BotvisGatewayService {
       requestId: String(payload.requestId ?? idempotencyKey),
       capability: request.capability,
       model: resolvedModel,
+      modelDisplayName,
+      modelSource,
       resolution: resolvedResolution,
       duration: resolvedDuration,
-      channelCode: typeof payload.channelCode === "string" ? payload.channelCode : null,
+      channelCode,
+      pricingNotice,
       chargedCredits,
       remainingCredits,
       data: dataObj,
@@ -3750,6 +4696,11 @@ export class BotvisGatewayService {
         protectionMode,
         publisherType,
         licenseType,
+        ...(payload.manifest &&
+        typeof payload.manifest === "object" &&
+        !Array.isArray(payload.manifest)
+          ? { manifest: payload.manifest as Record<string, unknown> }
+          : {}),
         ...(payload.templatePayload &&
         typeof payload.templatePayload === "object" &&
         !Array.isArray(payload.templatePayload)
@@ -3789,7 +4740,7 @@ export class BotvisGatewayService {
       ...(input.slug?.trim() ? { slug: input.slug.trim().toLowerCase() } : {}),
       name: (input.name?.trim() || bot.name).trim(),
       customRoleLabel: (input.customRoleLabel?.trim() || bot.customRoleLabel || "Bot").trim(),
-      avatar: bot.avatar ?? "sparkles",
+      avatar: (input.avatar?.trim() || bot.avatar || "sparkles").trim(),
       category: input.category?.trim() || "general",
       kind: "single" as const,
       description: (
@@ -3800,7 +4751,12 @@ export class BotvisGatewayService {
       overview: (input.overview?.trim() || bot.description || "").trim(),
       version: input.version?.trim() || "1.0.0",
       changelog: input.changelog?.trim() || "Initial release",
-      templatePayload,
+      ...(input.i18n ? { i18n: input.i18n } : {}),
+      templatePayload: {
+        ...templatePayload,
+        ...(input.i18n ? { i18n: input.i18n } : {}),
+        ...(input.demoVideo ? { demoVideo: input.demoVideo } : {}),
+      },
     };
 
     const { response, payload } = await this.fetchBotStoreAuthenticated("/v1/bot-store/bots", {
@@ -3858,14 +4814,22 @@ export class BotvisGatewayService {
     if (input.name?.trim()) body.name = input.name.trim();
     else if (bot?.name) body.name = bot.name;
     if (input.customRoleLabel !== undefined) body.customRoleLabel = input.customRoleLabel.trim();
-    if (bot?.avatar) body.avatar = bot.avatar;
+    if (input.avatar?.trim()) body.avatar = input.avatar.trim();
+    else if (bot?.avatar) body.avatar = bot.avatar;
     if (input.category?.trim()) body.category = input.category.trim();
     if (input.description?.trim()) body.description = input.description.trim();
     else if (bot?.description) body.description = bot.description;
     if (input.overview !== undefined) body.overview = input.overview.trim();
     if (input.version?.trim()) body.version = input.version.trim();
     if (input.changelog?.trim()) body.changelog = input.changelog.trim();
-    if (templatePayload) body.templatePayload = templatePayload;
+    if (input.i18n) body.i18n = input.i18n;
+    if (templatePayload || input.i18n || input.demoVideo) {
+      body.templatePayload = {
+        ...templatePayload,
+        ...(input.i18n ? { i18n: input.i18n } : {}),
+        ...(input.demoVideo ? { demoVideo: input.demoVideo } : {}),
+      };
+    }
 
     const { response, payload } = await this.fetchBotStoreAuthenticated(
       `/v1/bot-store/bots/${encodeURIComponent(slugOrId)}`,

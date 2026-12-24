@@ -150,6 +150,10 @@
   let localEnvironmentEnabled = init.localEnvironmentEnabled !== false;
   let fullscreenState = Boolean(init.fullscreen);
   let zoomFactor = typeof init.zoomFactor === "number" && init.zoomFactor > 0 ? init.zoomFactor : 1;
+  const webBundleVersion =
+    typeof init.webBundleVersion === "string" && init.webBundleVersion.trim()
+      ? init.webBundleVersion.trim()
+      : null;
 
   const clientPlatform =
     typeof init.clientPlatform === "string" && init.clientPlatform ? init.clientPlatform : "darwin";
@@ -695,6 +699,7 @@
       return res;
     },
     reportUserActivity: () => ipcPost("reportUserActivity", {}).then(() => undefined),
+    getWebBundleVersion: () => webBundleVersion,
     onUpdateState: (listener) => {
       const unsubscribe = subscribe(listeners.updateState, listener);
       if (listeners.updateState.size > 0) {

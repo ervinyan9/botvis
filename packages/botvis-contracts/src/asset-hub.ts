@@ -25,6 +25,7 @@ export interface LocalAssetHubDiskCandidate {
 export interface LocalAssetHubSettings {
   readonly enabled: boolean;
   readonly customStorageDir: string | null;
+  readonly stagingRetentionDays: number;
   readonly apiPort: number;
   readonly allowRemoteAccess: boolean;
   readonly allowLocalNoAuth: boolean;
@@ -47,6 +48,7 @@ export interface LocalAssetHubStatus {
   readonly customStorageDir: string | null;
   readonly effectiveStorageDir: string;
   readonly storageSource: AssetHubStorageSource;
+  readonly stagingRetentionDays: number;
   readonly apiPort: number;
   readonly allowRemoteAccess: boolean;
   readonly allowLocalNoAuth: boolean;
@@ -225,6 +227,7 @@ export interface AssetHubContentPackage {
 export interface UpdateLocalAssetHubSettingsInput {
   readonly enabled?: boolean;
   readonly customStorageDir?: string | null;
+  readonly stagingRetentionDays?: number;
   readonly apiPort?: number;
   readonly allowRemoteAccess?: boolean;
   readonly allowLocalNoAuth?: boolean;

@@ -21,6 +21,7 @@ import { documentChipKindForFileName } from "../../pierre-icons";
 import { ContextChip } from "../ContextChip";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { inferSaveAssetKind, saveToBotvisAsset } from "../../lib/saveToBotvisAsset";
 import { FileTagChipContent } from "./FileTagChip";
 import {
   hasMarkdownFilePrimaryAction,
@@ -343,6 +344,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
             : []),
           ...(onReveal && revealLabel ? ([{ id: "reveal", label: revealLabel }] as const) : []),
           ...(onSave ? ([{ id: "save", label: gt("Save file") }] as const) : []),
+          { id: "save-to-assets", label: gt("Save to Assets") } as const,
           ...copyItems.map(({ id, label }) => ({ id, label })),
         ] as const,
         position,
@@ -371,6 +373,32 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
       }
       if (clicked === "save") {
         handleSaveFile();
+        return;
+      }
+      if (clicked === "save-to-assets") {
+        const paths = await resolveCopyPaths().catch(() => null);
+        const fullPath = paths?.fullPath || targetPath;
+        const lower = fullPath.toLowerCase();
+        const mediaKind = /\.(png|jpe?g|webp|gif|svg)$/i.test(lower)
+          ? "image"
+          : /\.(mp4|webm|mov|m4v)$/i.test(lower)
+            ? "video"
+            : /\.(mp3|wav|ogg|flac|m4a)$/i.test(lower)
+              ? "audio"
+              : "file";
+        const saved = await saveToBotvisAsset({
+          environmentId,
+          title: label || fullPath.split(/[\\/]/).pop() || fullPath,
+          kind: inferSaveAssetKind(mediaKind, fullPath),
+          localPath: fullPath,
+        });
+        toastManager.add(
+          stackedThreadToast({
+            type: "success",
+            title: gt("Saved to Assets"),
+            description: saved.title,
+          }),
+        );
         return;
       }
       if (clicked === "copy-relative" || clicked === "copy-full") {

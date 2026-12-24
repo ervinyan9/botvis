@@ -115,7 +115,7 @@ export function BotvisSessionNavBar(props: ExperimentalWebChatTopBannerProps) {
     }
     let cancelled = false;
     void api
-      .getThreadContext(rawThreadId)
+      .getThreadContext(rawThreadId, null, "timeline")
       .then((ctx) => {
         if (cancelled) return;
         setResolvedConvBotState({

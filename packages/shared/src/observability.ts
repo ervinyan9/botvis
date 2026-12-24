@@ -183,6 +183,12 @@ export interface TraceSink {
 export interface LocalFileTracerOptions extends TraceSinkOptions {
   readonly delegate?: Tracer.Tracer;
   readonly sink?: TraceSink;
+  /**
+   * Drop fast successful spans below this duration (in ms) from the local NDJSON trace file
+   * unless they carry events or heap-growth attribution. Failed/interrupted spans are always
+   * recorded, and any delegated OTLP tracer still receives all spans.
+   */
+  readonly minDurationMs?: number;
 }
 
 type OtlpSpan = OtlpTracer.ScopeSpan["spans"][number];
@@ -597,14 +603,17 @@ class LocalFileSpan implements Tracer.Span {
   events: Array<[name: string, startTime: bigint, attributes: Record<string, unknown>]>;
   private readonly delegate: Tracer.Span;
   private readonly push: (record: EffectTraceRecord) => void;
+  private readonly minDurationMs: number;
 
   constructor(
     options: Parameters<Tracer.Tracer["span"]>[0],
     delegate: Tracer.Span,
     push: (record: EffectTraceRecord) => void,
+    minDurationMs: number,
   ) {
     this.delegate = delegate;
     this.push = push;
+    this.minDurationMs = minDurationMs;
     this.name = delegate.name;
     this.spanId = delegate.spanId;
     this.traceId = delegate.traceId;
@@ -621,6 +630,16 @@ class LocalFileSpan implements Tracer.Span {
     this.events = [];
   }
 
+  private shouldPersist(endTime: bigint, exit: Exit.Exit<unknown, unknown>): boolean {
+    if (!this.sampled) return false;
+    if (this.minDurationMs <= 0) return true;
+    if (!ExitRuntime.isSuccess(exit)) return true;
+    if (this.events.length > 0) return true;
+    if (this.attributes.has("memory.heap_growth_bytes")) return true;
+    const durationMs = Number(endTime - this.status.startTime) / 1_000_000;
+    return durationMs >= this.minDurationMs;
+  }
+
   end(endTime: bigint, exit: Exit.Exit<unknown, unknown>): void {
     // Cached lookup fibers retain parent spans. Traces need success status, not result payloads.
     const traceExit = ExitRuntime.isSuccess(exit) ? ExitRuntime.void : exit;
@@ -632,7 +651,7 @@ class LocalFileSpan implements Tracer.Span {
     };
     this.delegate.end(endTime, redactExitCredentials(traceExit));
 
-    if (this.sampled) {
+    if (this.shouldPersist(endTime, traceExit)) {
       this.push(spanToTraceRecord(this));
     }
   }
@@ -681,9 +700,11 @@ export const makeLocalFileTracer = Effect.fn("makeLocalFileTracer")(function* (
       span: (spanOptions) => new Tracer.NativeSpan(spanOptions),
     });
 
+  const minDurationMs = Math.max(0, options.minDurationMs ?? 0);
+
   return Tracer.make({
     span(spanOptions) {
-      return new LocalFileSpan(spanOptions, delegate.span(spanOptions), sink.push);
+      return new LocalFileSpan(spanOptions, delegate.span(spanOptions), sink.push, minDurationMs);
     },
     ...(delegate.context ? { context: delegate.context } : {}),
   });

@@ -6,9 +6,11 @@ import { memo, use, useState } from "react";
 import { type ChatMessage, type TurnDiffSummary } from "../../types";
 import ChatMarkdown from "../ChatMarkdown";
 import { AssistantMessageMarkdown } from "./AssistantMessageMarkdown";
-import { CheckIcon, GitForkIcon, ReplyIcon } from "lucide-react";
+import { BookmarkPlusIcon, CheckIcon, GitForkIcon, ReplyIcon } from "lucide-react";
 import { captureAssistantMessageOpening } from "~/lib/assistantTextSelection";
+import { deriveMarkdownAssetTitle, saveToBotvisAsset } from "~/lib/saveToBotvisAsset";
 import { responseContextRecord } from "~/lib/composerContextRecords";
+import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Button } from "../ui/button";
 import { ProposedPlanCard } from "./ProposedPlanCard";
 import { HtmlRenderFrame } from "./HtmlRenderFrame";
@@ -389,6 +391,9 @@ function AssistantMessageMeta({
           showCopyButton={showCopyButton}
           streaming={copyStreaming}
         />
+        {!message.streaming && message.text.trim().length > 0 ? (
+          <AssistantSaveToAssetsButton message={message} />
+        ) : null}
         {projectedItem?.item.type === "assistant_message" ? (
           <AssistantForkButton projectedItem={projectedItem} />
         ) : null}
@@ -417,6 +422,79 @@ function AssistantMessageMeta({
         </Tooltip>
       ) : null}
     </div>
+  );
+}
+
+function AssistantSaveToAssetsButton({ message }: { message: ChatMessage }) {
+  const ctx = use(TimelineRowCtx);
+  const gt = useGT();
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+
+  const handleSave = () => {
+    if (saving || !message.text.trim()) return;
+    setSaving(true);
+    const rawThreadId = ctx.threadRef?.threadId ? String(ctx.threadRef.threadId) : "";
+    const conversationId = rawThreadId.startsWith("botvis:conv:")
+      ? rawThreadId.slice("botvis:conv:".length)
+      : null;
+    void saveToBotvisAsset({
+      environmentId: ctx.activeThreadEnvironmentId ?? ctx.threadRef?.environmentId ?? null,
+      title: deriveMarkdownAssetTitle(message.text),
+      kind: "markdown",
+      contentText: message.text,
+      conversationId,
+      messageId: String(message.id),
+      tags: ["chat-saved"],
+    })
+      .then((asset) => {
+        setSaved(true);
+        toastManager.add(
+          stackedThreadToast({
+            type: "success",
+            title: gt("Saved to Assets"),
+            description: asset.title,
+          }),
+        );
+      })
+      .catch((error) => {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt("Could not save to Assets"),
+            description: error instanceof Error ? error.message : String(error),
+          }),
+        );
+      })
+      .finally(() => {
+        setSaving(false);
+      });
+  };
+
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost-muted"
+            disabled={saving}
+            onClick={handleSave}
+            aria-label={saved ? gt("Saved to Assets") : gt("Save to Assets")}
+          />
+        }
+      >
+        {saved ? (
+          <CheckIcon className="size-3 text-success" />
+        ) : (
+          <BookmarkPlusIcon className="size-3" />
+        )}
+      </TooltipTrigger>
+      <TooltipPopup side="top">
+        {saved ? <T>Saved to Assets</T> : <T>Save to Assets</T>}
+      </TooltipPopup>
+    </Tooltip>
   );
 }
 

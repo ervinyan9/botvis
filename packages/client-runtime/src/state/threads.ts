@@ -42,7 +42,7 @@ import {
 } from "../rpc/client.ts";
 import { parseThreadKey, threadKey } from "./entities.ts";
 import { applyOrchestrationV2ProjectionEvent } from "./orchestrationV2Projection.ts";
-import { THREAD_SNAPSHOT_IDLE_TTL_MS } from "./threadRetention.ts";
+import { createIdleThreadPool, THREAD_SNAPSHOT_IDLE_TTL_MS } from "./threadRetention.ts";
 import { followStreamInEnvironment } from "./runtime.ts";
 import * as ThreadHistoryController from "./threadHistoryController.ts";
 import { fetchEnvironmentThreadHistoryPage } from "./threadHistoryHttp.ts";
@@ -58,6 +58,7 @@ import {
 import * as ThreadSnapshotLoader from "./threadSnapshotHttp.ts";
 import { makeThreadRequestsResolvedAnnouncer } from "./threadRequests.ts";
 import {
+  BACKGROUND_OPEN_THREAD_WINDOW,
   type BoundedThreadSnapshotWindowOptions,
   CACHED_THREAD_WINDOW,
   exceedsThreadWindow,
@@ -65,6 +66,7 @@ import {
   OPEN_THREAD_WINDOW,
   type ThreadOpenWindowPolicy,
   type ThreadWindowBudget,
+  threadWindowHasMountedView,
   threadWindowViewsAllowTrim,
   trimThreadWindow,
 } from "./threadWindow.ts";
@@ -214,6 +216,8 @@ interface ThreadResumeSnapshot {
 interface ThreadResumeCache {
   snapshot: ThreadResumeSnapshot | undefined;
   owner: object | undefined;
+  evicted?: boolean;
+  releaseView?: (() => void) | undefined;
 }
 
 function matchesThreadSnapshot(
@@ -343,7 +347,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     persisted: retained?.persisted ?? Option.isSome(cached),
     acceptsBoundedSnapshots: canLoadHistory,
   };
-  if (resumeCache?.owner === owner) resumeCache.snapshot = committed;
+  if (resumeCache?.owner === owner && !resumeCache.evicted) resumeCache.snapshot = committed;
   const awaitingCompletion = yield* Ref.make(false);
   const applyLock = yield* Semaphore.make(1);
   // Save only completed data/cursor updates. A canceled scope must not cache
@@ -367,7 +371,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         committed.persisted &&
         matchesThreadSnapshot(committed, Option.getOrNull(current.data), sequence, current.history),
     };
-    if (resumeCache?.owner === owner) resumeCache.snapshot = committed;
+    if (resumeCache?.owner === owner && !resumeCache.evicted) resumeCache.snapshot = committed;
   });
   const persistence = yield* Queue.sliding<OrchestrationV2ThreadDetailSnapshot>(1);
   let queuedSnapshot = Option.getOrUndefined(cached);
@@ -407,7 +411,8 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           )
             return;
           committed = { ...committed, persisted: true };
-          if (resumeCache?.owner === owner) resumeCache.snapshot = committed;
+          if (resumeCache?.owner === owner && !resumeCache.evicted)
+            resumeCache.snapshot = committed;
         }),
       ),
       Effect.catch((error) =>
@@ -675,23 +680,54 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         }
         // Loaded earlier pages mean the user reads old turns; those stay until the thread closes.
         // A load in flight would no longer match the moved cursor and stay stuck as loading.
+        // Background-only threads (no mounted view) trim with a tighter budget so concurrent
+        // running tabs cannot grow unbounded in memory while switched away from.
         if (
           result._tag === "applied" &&
           canTrim &&
           settlesRun &&
           !result.history.expanded &&
-          !result.history.loading &&
-          threadWindowViewsAllowTrim(threadKey({ environmentId, threadId })) &&
-          exceedsThreadWindow(result.projection, openWindow.trimAbove)
+          !result.history.loading
         ) {
-          const trimmed = trimThreadWindow(result.projection, result.history, openWindow.keep);
-          if (trimmed !== null) {
-            result = { _tag: "applied", ...trimmed };
-            current = {
-              ...current,
-              data: Option.some(trimmed.projection),
-              history: trimmed.history,
-            };
+          const key = threadKey({ environmentId, threadId });
+          const hasMountedView = threadWindowHasMountedView(key);
+          const trimPolicy: ThreadOpenWindowPolicy = hasMountedView
+            ? openWindow
+            : {
+                trimAbove: {
+                  maxRows: Math.min(
+                    openWindow.trimAbove.maxRows,
+                    BACKGROUND_OPEN_THREAD_WINDOW.trimAbove.maxRows,
+                  ),
+                  maxBytes: Math.min(
+                    openWindow.trimAbove.maxBytes,
+                    BACKGROUND_OPEN_THREAD_WINDOW.trimAbove.maxBytes,
+                  ),
+                },
+                keep: {
+                  maxRows: Math.min(
+                    openWindow.keep.maxRows,
+                    BACKGROUND_OPEN_THREAD_WINDOW.keep.maxRows,
+                  ),
+                  maxBytes: Math.min(
+                    openWindow.keep.maxBytes,
+                    BACKGROUND_OPEN_THREAD_WINDOW.keep.maxBytes,
+                  ),
+                },
+              };
+          if (
+            (!hasMountedView || threadWindowViewsAllowTrim(key)) &&
+            exceedsThreadWindow(result.projection, trimPolicy.trimAbove)
+          ) {
+            const trimmed = trimThreadWindow(result.projection, result.history, trimPolicy.keep);
+            if (trimmed !== null) {
+              result = { _tag: "applied", ...trimmed };
+              current = {
+                ...current,
+                data: Option.some(trimmed.projection),
+                history: trimmed.history,
+              };
+            }
           }
         }
         // A batch that changed nothing keeps its state object, so readers do not re-render.
@@ -1272,11 +1308,25 @@ export function createEnvironmentThreadStateAtoms<R, E>(
 ) {
   // Cache definitions must outlive collectible live-atom definitions. The
   // registry retains these nodes without retaining environment or RPC scopes.
+  // Bound idle cached snapshots both by TTL and by an LRU cap so rapid tab switching
+  // cannot pin dozens of full thread projections in JS heap simultaneously.
+  const idleResumeCaches = createIdleThreadPool<ThreadResumeCache>((cache) => {
+    cache.evicted = true;
+    cache.snapshot = undefined;
+  });
   const resumeFamily = Atom.family((key: string) =>
-    Atom.make((): ThreadResumeCache => ({
-      snapshot: undefined,
-      owner: undefined,
-    })).pipe(
+    Atom.make((get): ThreadResumeCache => {
+      const cache: ThreadResumeCache = {
+        snapshot: undefined,
+        owner: undefined,
+      };
+      get.addFinalizer(() => {
+        cache.evicted = true;
+        cache.snapshot = undefined;
+        idleResumeCaches.remove(cache);
+      });
+      return cache;
+    }).pipe(
       Atom.setIdleTTL(THREAD_SNAPSHOT_IDLE_TTL_MS),
       Atom.withLabel(`environment-thread-resume:${key}`),
     ),
@@ -1289,6 +1339,19 @@ export function createEnvironmentThreadStateAtoms<R, E>(
         (get) => {
           get.mount(resumeAtom);
           const resume = get.once(resumeAtom);
+          // A stream close can synchronously remount this atom before its previous
+          // finalizer runs. Finish that handoff first, and never evict the new owner.
+          resume.releaseView?.();
+          idleResumeCaches.remove(resume);
+          resume.evicted = false;
+          const releaseView = () => {
+            if (resume.releaseView !== releaseView) return;
+            resume.releaseView = undefined;
+            if (resume.snapshot) idleResumeCaches.retain(resume, resume.snapshot.state);
+            else resume.evicted = true;
+          };
+          resume.releaseView = releaseView;
+          get.addFinalizer(releaseView);
           const live = threadStateChanges(environmentId, threadId, resume, options);
           return resume.snapshot === undefined
             ? live
@@ -1307,6 +1370,7 @@ export function createEnvironmentThreadStateAtoms<R, E>(
   };
 }
 
+export { createIdleThreadPool, updateThreadMemoryBudget } from "./threadRetention.ts";
 export * from "./archivedThreads.ts";
 export * from "./checkpointDiff.ts";
 export * as BoundedThreadSnapshotLoader from "./boundedThreadSnapshotHttp.ts";

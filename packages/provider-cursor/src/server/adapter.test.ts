@@ -1174,9 +1174,9 @@ describe("CursorAdapterV2", () => {
 
         assert.include(sentMessages[0], "Implement the task.");
         if (orchestrationInstructions) {
-          assert.include(sentMessages[0], "Up.computer orchestration");
+          assert.include(sentMessages[0], "Botvis orchestration");
         } else {
-          assert.notInclude(sentMessages[0], "Up.computer orchestration");
+          assert.notInclude(sentMessages[0], "Botvis orchestration");
         }
       }).pipe(
         Effect.scoped,
@@ -1329,8 +1329,8 @@ describe("CursorAdapterV2", () => {
           lastProviderTurn = providerTurn.providerTurn;
         const sent = sentMessages.at(-1)!;
         return {
-          orchestration: sent.includes("## Up.computer orchestration"),
-          devices: sent.includes("## Up.computer devices"),
+          orchestration: sent.includes("## Botvis orchestration"),
+          devices: sent.includes("## Botvis devices"),
         };
       });
       const told = (orchestration: boolean, devices: boolean) => ({ orchestration, devices });

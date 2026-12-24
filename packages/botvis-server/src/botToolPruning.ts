@@ -26,18 +26,34 @@ export const CONNECTOR_TOOL_TO_SLOT_KEY: Readonly<Record<string, string>> = {
 };
 
 /**
- * Determines whether a given MCP tool schema should be exposed to a specific Bot.
- * - Core memory, task, project, and schedule tools remain available unless excluded by toolWhitelist.
- * - Connector/capability tools are dynamically pruned when the Bot declares `enabledConnectorSlots`,
- *   preventing irrelevant tool schemas from bloating context.
+ * Prunes built-in connector tools when a Bot restricts `enabledConnectorSlots`,
+ * replaces a slot with an external MCP, or defers it as lazy.
  */
 export function shouldExposeToolForBot(
-  bot: Pick<BotProfile, "enabledConnectorSlots" | "toolWhitelist"> | null | undefined,
+  bot:
+    | Pick<BotProfile, "enabledConnectorSlots" | "connectorBindings" | "toolWhitelist">
+    | null
+    | undefined,
   toolName: string,
 ): boolean {
   if (!bot) return true;
 
   const slotKey = CONNECTOR_TOOL_TO_SLOT_KEY[toolName];
+  if (slotKey && bot.connectorBindings) {
+    const lowerSlot = slotKey.toLowerCase();
+    const binding =
+      bot.connectorBindings[slotKey] ??
+      Object.entries(bot.connectorBindings).find(([k]) => k.toLowerCase() === lowerSlot)?.[1];
+    if (binding) {
+      if (binding.mode === "deferred_lazy") {
+        return false;
+      }
+      if (binding.targetSource === "mcp" || binding.mode === "custom") {
+        return false;
+      }
+    }
+  }
+
   if (slotKey && Array.isArray(bot.enabledConnectorSlots)) {
     const normalized = new Set(bot.enabledConnectorSlots.map((s) => s.trim().toLowerCase()));
     if (!normalized.has(slotKey.toLowerCase()) && !normalized.has("*")) {
@@ -61,7 +77,10 @@ export function shouldExposeToolForBot(
  * Filters a list of tool names for the active Bot and returns both exposed and pruned tool sets.
  */
 export function pruneToolNamesForBot(
-  bot: Pick<BotProfile, "enabledConnectorSlots" | "toolWhitelist"> | null | undefined,
+  bot:
+    | Pick<BotProfile, "enabledConnectorSlots" | "connectorBindings" | "toolWhitelist">
+    | null
+    | undefined,
   toolNames: ReadonlyArray<string>,
 ): {
   readonly exposed: ReadonlyArray<string>;

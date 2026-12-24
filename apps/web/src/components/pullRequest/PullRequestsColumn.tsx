@@ -1,10 +1,12 @@
 import type { PullRequestInvolvement, PullRequestListState } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
-import { Plug2Icon, SearchIcon } from "lucide-react";
+import { ArrowLeftIcon, Plug2Icon, SearchIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 
 import { isElectron } from "~/env";
 import { cn } from "~/lib/utils";
+import { hasBotvisFeature } from "~/product/ProductSlots";
+import { useNavigateToMainApp } from "../sidebar/mainAppLocation";
 import { Button } from "../ui/button";
 import { RefreshIcon } from "../ui/refresh-icon";
 import {
@@ -115,6 +117,7 @@ export function PullRequestsColumn({
 }) {
   const gt = useGT();
   const resolve = useMessages();
+  const navigateToMainApp = useNavigateToMainApp();
   const contentArea = workspaceAreaProps("pull-requests", 1, gt("Pull requests"));
   const markerRef = useRef<HTMLDivElement | null>(null);
   const [condensed, setCondensed] = useState(false);
@@ -178,6 +181,18 @@ export function PullRequestsColumn({
         reserveNativeControls={!rightPanelOpen}
         className="relative bg-background"
       >
+        {hasBotvisFeature ? (
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            aria-label={gt("Back")}
+            data-track="pull_requests.back"
+            className="-ml-1.5 shrink-0 [-webkit-app-region:no-drag]"
+            onClick={() => void navigateToMainApp()}
+          >
+            <ArrowLeftIcon className="size-4" />
+          </Button>
+        ) : null}
         {titlebarControls}
         {condensed ? (
           <WorkspaceBreadcrumb ariaLabel={gt("Pull request scope")} className="overflow-hidden">

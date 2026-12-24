@@ -1,3 +1,4 @@
+import { HostResources } from "../resourceTelemetry/HostResources.ts";
 import * as NetAddress from "effect/net/NetAddress";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -2438,6 +2439,58 @@ it.effect.each(["session metadata", "session status changes", "provider work"] a
     }),
 );
 
+const memoryLayer = (availableMiB: number) =>
+  Layer.succeed(HostResources, {
+    read: Effect.succeed({
+      sampledAt: 0,
+      cpuUtilization: 0,
+      cpuCount: 4,
+      totalMemoryBytes: 8 * 1024 ** 3,
+      availableMemoryBytes: availableMiB * 1024 ** 2,
+    }),
+  });
+
+it.effect.each([
+  { free: 128, pending: false, seconds: 30 },
+  { free: 128, pending: true, seconds: 30 },
+  { free: 650, pending: false, seconds: 90 },
+  { free: 4096, pending: false, seconds: 300 },
+])(
+  "memory pressure with $free MiB available and pending work $pending",
+  ({ free, pending, seconds }) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const threadId = ThreadId.make("memory-pressure");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator, threadId, now: yield* DateTime.now }),
+          ],
+        });
+        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+        yield* TestClock.adjust((seconds - 1) * 1000);
+        assert.isTrue(yield* manager.isLive(providerSessionId));
+        yield* TestClock.adjust("2 seconds");
+        assert.equal(yield* manager.isLive(providerSessionId), pending);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 300_000,
+            hasPendingBackgroundWork: Effect.succeed(pending),
+          }).pipe(Layer.provide(memoryLayer(free))),
+        ),
+      );
+    }),
+);
+
 it.effect("ProviderSessionManagerV2 interrupts event subscriptions on server shutdown", () =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
@@ -4037,9 +4090,9 @@ it.effect("ProviderSessionManagerV2 keeps provider updates that land while relea
   }),
 );
 
-it.effect(
-  "ProviderSessionManagerV2 does not idle-release a session that turns busy during the pending-work check",
-  () =>
+it.effect.each([false, true])(
+  "ProviderSessionManagerV2 does not idle-release a session that turns busy during the pending-work check (pressure %s)",
+  (underPressure) =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
       const firstCheck = yield* Ref.make(true);
@@ -4088,7 +4141,7 @@ it.effect(
         yield* runtime.events.pipe(Stream.runDrain, Effect.forkScoped);
         const appThread = (yield* projectionStore.getThreadProjection(threadId)).thread;
 
-        yield* TestClock.adjust("1 second");
+        yield* TestClock.adjust(underPressure ? "30 seconds" : "1 second");
         yield* Deferred.await(checkEntered);
 
         const turnFiber = yield* runtime
@@ -4134,7 +4187,7 @@ it.effect(
           failure: null,
           threadDisposition: "reusable",
         });
-        yield* TestClock.adjust("1 second");
+        yield* TestClock.adjust(underPressure ? "30 seconds" : "1 second");
         yield* Effect.yieldNow;
         assert.isTrue(Option.isNone(yield* manager.get(providerSessionId)));
         assert.equal((yield* Ref.get(state)).closeCount, 1);
@@ -4144,7 +4197,7 @@ it.effect(
         Effect.provide(
           layerTest({
             state,
-            idleTimeoutMs: 1000,
+            idleTimeoutMs: underPressure ? 300_000 : 1000,
             hasPendingBackgroundWork: Effect.uninterruptible(
               Effect.gen(function* () {
                 if (yield* Ref.getAndSet(firstCheck, false)) {
@@ -4154,7 +4207,7 @@ it.effect(
                 return false;
               }),
             ),
-          }),
+          }).pipe(Layer.provide(memoryLayer(128))),
         ),
       );
     }),

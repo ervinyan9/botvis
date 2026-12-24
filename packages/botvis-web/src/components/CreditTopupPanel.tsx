@@ -7,6 +7,7 @@ import {
   ExternalLinkIcon,
   Loader2Icon,
   RefreshCwIcon,
+  RotateCcwIcon,
   SparklesIcon,
 } from "lucide-react";
 import type {
@@ -29,6 +30,7 @@ import {
   computeDaysUntilExpiry,
   defaultBillingCurrencyForLocale,
   formatAmountMinor,
+  formatCatalogSyncedAt,
   formatLotSourceLabel,
   formatPackagePrice,
   isExpiringSoon,
@@ -43,6 +45,10 @@ export interface CreditTopupPanelProps {
   readonly compact?: boolean | undefined;
   /** Set false on the Account page where the top account card already renders balance stats. */
   readonly showWalletSummary?: boolean | undefined;
+  /** Increment to force a fresh remote billing catalog sync (0 / undefined uses cached data). */
+  readonly refreshTrigger?: number | undefined;
+  /** Optional callback triggered from the paid banner to immediately retry an interrupted chat turn. */
+  readonly onRetryAfterTopup?: (() => void) | undefined;
 }
 
 export function CreditTopupPanel({
@@ -50,6 +56,8 @@ export function CreditTopupPanel({
   onAccountUpdated,
   compact = false,
   showWalletSummary = true,
+  refreshTrigger = 0,
+  onRetryAfterTopup,
 }: CreditTopupPanelProps) {
   const api = useBotvisApi();
   const locale = useBotvisLocale();
@@ -57,28 +65,50 @@ export function CreditTopupPanel({
 
   const [catalog, setCatalog] = useState<BotvisBillingCatalog | null>(null);
   const [loadingCatalog, setLoadingCatalog] = useState(true);
+  const [refreshingCatalog, setRefreshingCatalog] = useState(false);
+  const [settledRefreshTrigger, setSettledRefreshTrigger] = useState(0);
   const [currency, setCurrency] = useState<BillingCurrency>(() =>
     defaultBillingCurrencyForLocale(locale),
   );
   const [flow, dispatchFlow] = useReducer(reduceCheckoutFlowState, { phase: "idle" });
   const [checkingNow, setCheckingNow] = useState(false);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads billing catalog on mount
+  const isRefreshingCatalog =
+    refreshingCatalog || (refreshTrigger > 0 && settledRefreshTrigger < refreshTrigger);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads the cached billing catalog on mount and force-refreshes when refreshTrigger increments
   useEffect(() => {
     let cancelled = false;
+    const forceRefresh = refreshTrigger > 0;
     void api
-      .getBillingCatalog()
+      .getBillingCatalog(forceRefresh ? { refresh: true } : undefined)
       .then((data) => {
         if (!cancelled) setCatalog(data);
       })
       .catch(() => {})
       .finally(() => {
-        if (!cancelled) setLoadingCatalog(false);
+        if (!cancelled) {
+          setLoadingCatalog(false);
+          if (forceRefresh) {
+            setSettledRefreshTrigger(refreshTrigger);
+          }
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [api]);
+  }, [api, refreshTrigger]);
+
+  const handleRefreshCatalog = async () => {
+    setRefreshingCatalog(true);
+    try {
+      setCatalog(await api.getBillingCatalog({ refresh: true }));
+    } catch {
+      // Keep showing the cached catalog when the official gateway is unreachable.
+    } finally {
+      setRefreshingCatalog(false);
+    }
+  };
 
   const pollOrderOnce = useCallback(
     async (orderId: string) => {
@@ -156,6 +186,7 @@ export function CreditTopupPanel({
       day: "2-digit",
     });
   };
+  const syncedAt = formatCatalogSyncedAt(catalog?.fetchedAt, locale);
 
   return (
     <div className="space-y-5" data-testid="botvis-credit-topup-panel">
@@ -233,33 +264,57 @@ export function CreditTopupPanel({
             </p>
           </div>
 
-          <div className="inline-flex rounded-lg border border-border bg-background p-0.5 text-xs">
-            <button
+          <div className="flex flex-wrap items-center gap-2">
+            {syncedAt ? (
+              <span className="text-[11px] text-muted-foreground">
+                {t(`Synced ${syncedAt}`, `同步于 ${syncedAt}`)}
+              </span>
+            ) : null}
+            <div className="inline-flex rounded-lg border border-border bg-background p-0.5 text-xs">
+              <button
+                type="button"
+                data-testid="billing-currency-cny"
+                onClick={() => setCurrency("CNY")}
+                className={`cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors ${
+                  currency === "CNY"
+                    ? "bg-primary text-primary-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                CNY (¥)
+              </button>
+              <button
+                type="button"
+                data-testid="billing-currency-usd"
+                onClick={() => setCurrency("USD")}
+                className={`cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors ${
+                  currency === "USD"
+                    ? "bg-primary text-primary-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                USD ($)
+              </button>
+            </div>
+            <Button
               type="button"
-              data-testid="billing-currency-cny"
-              onClick={() => setCurrency("CNY")}
-              className={`cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors ${
-                currency === "CNY"
-                  ? "bg-primary text-primary-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
+              size="xs"
+              variant="outline"
+              data-testid="refresh-billing-catalog-btn"
+              disabled={isRefreshingCatalog}
+              onClick={() => void handleRefreshCatalog()}
             >
-              CNY (¥)
-            </button>
-            <button
-              type="button"
-              data-testid="billing-currency-usd"
-              onClick={() => setCurrency("USD")}
-              className={`cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors ${
-                currency === "USD"
-                  ? "bg-primary text-primary-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              USD ($)
-            </button>
+              <RefreshCwIcon className={`size-3 ${isRefreshingCatalog ? "animate-spin" : ""}`} />
+              <span>{t("Refresh", "刷新")}</span>
+            </Button>
           </div>
         </div>
+
+        {catalog?.error ? (
+          <p className="text-[11px] text-destructive-foreground">
+            {t(`Sync failed: ${catalog.error}`, `同步失败：${catalog.error}`)}
+          </p>
+        ) : null}
 
         {/* Active Checkout Polling / Success / Error Banner */}
         {flow.phase === "awaiting_payment" ? (
@@ -343,14 +398,27 @@ export function CreditTopupPanel({
                 </div>
               </div>
             </div>
-            <Button
-              type="button"
-              size="xs"
-              variant="ghost"
-              onClick={() => dispatchFlow({ type: "reset" })}
-            >
-              {t("Dismiss", "知道了")}
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              {onRetryAfterTopup ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  data-testid="credit-checkout-retry-turn-btn"
+                  onClick={onRetryAfterTopup}
+                >
+                  <RotateCcwIcon className="size-3" />
+                  <span>{t("Retry conversation now", "立即继续对话")}</span>
+                </Button>
+              ) : null}
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                onClick={() => dispatchFlow({ type: "reset" })}
+              >
+                {t("Dismiss", "知道了")}
+              </Button>
+            </div>
           </div>
         ) : null}
 

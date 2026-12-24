@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -53,38 +54,52 @@ type WebOTAManager struct {
 	Channel      string
 	ManifestURL  string
 	HTTPClient   *http.Client
+
+	checkMu sync.Mutex
+}
+
+// ResolveActiveWebOTA returns the staged ActiveWebOTA metadata if one exists for shellVersion
+// and contains a valid index.html; otherwise it returns nil.
+func ResolveActiveWebOTA(baseDir string, shellVersion string) *ActiveWebOTA {
+	baseDir = strings.TrimSpace(baseDir)
+	shellVersion = strings.TrimSpace(shellVersion)
+	if baseDir == "" || shellVersion == "" {
+		return nil
+	}
+	pointerPath := filepath.Join(baseDir, "ota", "web", "current.json")
+	raw, err := os.ReadFile(pointerPath)
+	if err != nil {
+		return nil
+	}
+	var active ActiveWebOTA
+	if err := json.Unmarshal(raw, &active); err != nil {
+		return nil
+	}
+	// Never load an OTA staged for an older shell binary after the user upgrades the shell.
+	if strings.TrimSpace(active.ShellVersion) != shellVersion {
+		return nil
+	}
+	dir := strings.TrimSpace(active.Dir)
+	if dir == "" {
+		return nil
+	}
+	info, err := os.Stat(filepath.Join(dir, "index.html"))
+	if err != nil || info.IsDir() {
+		return nil
+	}
+	active.Version = strings.TrimSpace(active.Version)
+	active.Dir = dir
+	return &active
 }
 
 // ResolveActiveWebOTADir returns the staged Web OTA directory if one exists for shellVersion
 // and contains a valid index.html; otherwise it returns "".
 func ResolveActiveWebOTADir(baseDir string, shellVersion string) string {
-	baseDir = strings.TrimSpace(baseDir)
-	shellVersion = strings.TrimSpace(shellVersion)
-	if baseDir == "" || shellVersion == "" {
+	active := ResolveActiveWebOTA(baseDir, shellVersion)
+	if active == nil {
 		return ""
 	}
-	pointerPath := filepath.Join(baseDir, "ota", "web", "current.json")
-	raw, err := os.ReadFile(pointerPath)
-	if err != nil {
-		return ""
-	}
-	var active ActiveWebOTA
-	if err := json.Unmarshal(raw, &active); err != nil {
-		return ""
-	}
-	// Never load an OTA staged for an older shell binary after the user upgrades the shell.
-	if strings.TrimSpace(active.ShellVersion) != shellVersion {
-		return ""
-	}
-	dir := strings.TrimSpace(active.Dir)
-	if dir == "" {
-		return ""
-	}
-	info, err := os.Stat(filepath.Join(dir, "index.html"))
-	if err != nil || info.IsDir() {
-		return ""
-	}
-	return dir
+	return active.Dir
 }
 
 // DefaultWebOTAManifestURL resolves the manifest endpoint from BOTVIS_DESKTOP_OTA_URL or R2 defaults.
@@ -99,6 +114,9 @@ func DefaultWebOTAManifestURL(channel string) string {
 // CheckAndApply checks the remote Web OTA manifest and atomically stages the update if newer.
 // Returns (applied, version, err).
 func (m *WebOTAManager) CheckAndApply(ctx context.Context) (bool, string, error) {
+	m.checkMu.Lock()
+	defer m.checkMu.Unlock()
+
 	baseDir := strings.TrimSpace(m.BaseDir)
 	shellVersion := strings.TrimSpace(m.ShellVersion)
 	if baseDir == "" || shellVersion == "" {
@@ -155,6 +173,15 @@ func (m *WebOTAManager) CheckAndApply(ctx context.Context) (bool, string, error)
 	if minShell := strings.TrimSpace(manifest.MinShellVersion); minShell != "" {
 		if cmp, cmpErr := CompareSemver(shellVersion, minShell); cmpErr == nil && cmp < 0 {
 			return false, "", nil
+		}
+	}
+
+	// Never downgrade a newer native shell to an OTA built for an older major.minor.patch release.
+	if manifestVer, err1 := ParseSemver(manifest.Version); err1 == nil {
+		if shellVer, err2 := ParseSemver(shellVersion); err2 == nil {
+			if compareBaseSemver(manifestVer, shellVer) < 0 {
+				return false, "", nil
+			}
 		}
 	}
 
@@ -293,6 +320,16 @@ func (m *WebOTAManager) CheckAndApply(ctx context.Context) (bool, string, error)
 		return false, "", err
 	}
 	return true, manifest.Version, nil
+}
+
+func compareBaseSemver(a, b Semver) int {
+	if a.Major != b.Major {
+		return compareInts(a.Major, b.Major)
+	}
+	if a.Minor != b.Minor {
+		return compareInts(a.Minor, b.Minor)
+	}
+	return compareInts(a.Patch, b.Patch)
 }
 
 func extractTarGzSafely(archivePath string, destDir string) error {

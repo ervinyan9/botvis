@@ -761,7 +761,7 @@ describe("Pi orchestration guidance", () => {
   };
 
   it("appends the orchestration block unless the session omits it", async () => {
-    assert.include(await (await startHook({}))(), "Up.computer orchestration");
+    assert.include(await (await startHook({}))(), "Botvis orchestration");
     await withInstructionsFile(async (path) => {
       await NodeFSP.writeFile(path, "# User instructions\n");
       const systemPrompt = await startHook({

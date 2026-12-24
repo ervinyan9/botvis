@@ -1,4 +1,5 @@
 import {
+  EnvironmentId,
   NodeId,
   ProjectId,
   ProviderDriverKind,
@@ -9,6 +10,8 @@ import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 import {
   isParallelBranchExpanded,
+  resolveBranchDialogLiveState,
+  resolveBranchEmbeddedTarget,
   resolveBranchOutcome,
   resolveParallelBranch,
   summarizeParallelRun,
@@ -167,5 +170,84 @@ describe("ParallelSubagentRunCard.logic", () => {
     expect(summary.hasFleet).toBe(true);
     expect(summary.fleetGoal).toBe("Audit all OAuth providers");
     expect(summary.fleetQueuedCount).toBe(3);
+  });
+
+  it("resolves embedded chat target from remote child or local childThreadId + environmentId", () => {
+    const localEnv = EnvironmentId.make("env-local");
+    const remoteEnv = EnvironmentId.make("env-remote");
+    const localBranch = makeBranch({ childThreadId: ThreadId.make("child-1") });
+    const remoteBranch = makeBranch({
+      childThreadId: null,
+      remote: {
+        environmentId: remoteEnv,
+        label: "build-box",
+        threadId: ThreadId.make("remote-child-1"),
+      },
+    });
+    const nativeBranch = makeBranch({ childThreadId: null });
+
+    expect(resolveBranchEmbeddedTarget(localBranch, localEnv)).toEqual({
+      environmentId: localEnv,
+      threadId: ThreadId.make("child-1"),
+    });
+    expect(resolveBranchEmbeddedTarget(localBranch, undefined)).toBeNull();
+    expect(resolveBranchEmbeddedTarget(remoteBranch, undefined)).toEqual({
+      environmentId: remoteEnv,
+      threadId: ThreadId.make("remote-child-1"),
+    });
+    expect(resolveBranchEmbeddedTarget(nativeBranch, localEnv)).toBeNull();
+  });
+
+  it("merges live thread run state and activity into dialog header metrics on follow-up turns", () => {
+    const T2 = DateTime.makeUnsafe("2026-12-23T12:05:00.000Z");
+    const doneResolved = resolveParallelBranch(
+      makeBranch({
+        status: "completed",
+        startedAt: T0,
+        completedAt: T1,
+        toolCallCount: 0,
+      }),
+    );
+    expect(doneResolved.phase).toBe("done");
+    expect(doneResolved.actionCount).toBe(0);
+
+    // Hydrated projection reveals true completed action/token counts
+    const hydrated = resolveBranchDialogLiveState({
+      resolved: doneResolved,
+      latestRunStatus: "completed",
+      latestRunStartedAt: T0,
+      latestRunCompletedAt: T1,
+      liveActivity: {
+        steps: [],
+        toolCallCount: 12,
+        totalTokens: 18400,
+        hasPendingApproval: false,
+      },
+    });
+    expect(hydrated.phase).toBe("done");
+    expect(hydrated.actionCount).toBe(12);
+    expect(hydrated.tokenCount).toBe(18400);
+
+    // Sending a follow-up message transitions header phase to working with fresh timing
+    const followUp = resolveBranchDialogLiveState({
+      resolved: doneResolved,
+      latestRunStatus: "running",
+      latestRunStartedAt: T2,
+      latestRunCompletedAt: null,
+      liveActivity: {
+        steps: [],
+        toolCallCount: 13,
+        totalTokens: 19200,
+        hasPendingApproval: false,
+      },
+    });
+    expect(followUp.phase).toBe("working");
+    expect(followUp.timing).toEqual({
+      status: "running",
+      startedAt: DateTime.formatIso(T2),
+      completedAt: null,
+    });
+    expect(followUp.actionCount).toBe(13);
+    expect(followUp.tokenCount).toBe(19200);
   });
 });

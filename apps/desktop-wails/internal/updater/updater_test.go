@@ -1238,3 +1238,40 @@ func TestInstallUpdateExposesInstallingStateAndCoalescesConcurrentRequests(t *te
 		t.Fatal("expected RequestQuitFunc to be called after selfInstall")
 	}
 }
+
+func TestSetWebOTAVersionBroadcastsChanges(t *testing.T) {
+	mgr := NewManager(Options{
+		CurrentVersion: "1.2.0",
+		WebOTAVersion:  "1.2.1",
+	})
+
+	initial := mgr.State()
+	if initial.WebOTAVersion == nil || *initial.WebOTAVersion != "1.2.1" {
+		t.Fatalf("expected initial WebOTAVersion=1.2.1, got %+v", initial.WebOTAVersion)
+	}
+
+	subCh, unsub := mgr.Subscribe()
+	defer unsub()
+
+	// Setting the same version is a no-op and does not broadcast.
+	mgr.SetWebOTAVersion("1.2.1")
+	select {
+	case snap := <-subCh:
+		t.Fatalf("expected no broadcast on duplicate WebOTAVersion, got %+v", snap)
+	default:
+	}
+
+	// Setting a newer Web OTA version updates state and broadcasts immediately.
+	updated := mgr.SetWebOTAVersion("1.2.2")
+	if updated.WebOTAVersion == nil || *updated.WebOTAVersion != "1.2.2" {
+		t.Fatalf("expected updated WebOTAVersion=1.2.2, got %+v", updated.WebOTAVersion)
+	}
+	select {
+	case snap := <-subCh:
+		if snap.WebOTAVersion == nil || *snap.WebOTAVersion != "1.2.2" {
+			t.Fatalf("expected broadcast WebOTAVersion=1.2.2, got %+v", snap.WebOTAVersion)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for WebOTAVersion broadcast")
+	}
+}

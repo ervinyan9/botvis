@@ -153,7 +153,6 @@ export function WelcomeOnboardingModal() {
       try {
         const res = await api.setupOfficialCodex({
           autoInstall: options?.autoInstall ?? true,
-          setAsDefault: true,
         });
         setCodexStatus(res.status);
         setCodexSetupMessage(res.message);

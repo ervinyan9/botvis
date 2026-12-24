@@ -339,6 +339,21 @@ export const runBotvisConversationMaintenance = Effect.fn("BotvisConversationMai
       allowFullVacuum: trigger === "manual",
     });
 
+    // Purge expired temporary ("staging") assets and staging assets belonging to compacted conversations.
+    // Permanently saved assets (lifecycle === "saved") are never removed by maintenance.
+    const expiredStagingPurge = cp.store.assets.purgeExpiredStagingAssets(now.toISOString());
+    const compactedStagingPurge =
+      result.compactedIds.length > 0
+        ? cp.store.assets.purgeStagingAssetsForConversations(result.compactedIds)
+        : { purgedCount: 0, purgedIds: [], reclaimedBytes: 0 };
+    if (expiredStagingPurge.purgedCount > 0 || compactedStagingPurge.purgedCount > 0) {
+      cp.publishDomainEvent("asset", "maintenance", "asset.staging_purged", {
+        expiredCount: expiredStagingPurge.purgedCount,
+        compactedCount: compactedStagingPurge.purgedCount,
+        reclaimedBytes: expiredStagingPurge.reclaimedBytes + compactedStagingPurge.reclaimedBytes,
+      });
+    }
+
     // Sync host thread states in state-v2.sqlite: archive newly archived, delete & purge newly compacted.
     const threadsOpt = yield* Effect.serviceOption(ThreadManagementService);
     const compactedSet = new Set(result.compactedIds);

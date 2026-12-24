@@ -77,6 +77,7 @@ import {
   type BotPermissionSelectValue,
 } from "../permissionMode.ts";
 import { parseCsvTokens } from "../sorting.ts";
+import { BotConnectorBindingsSection } from "./BotConnectorBindingsSection.tsx";
 import { BotvisProjectPicker } from "./BotvisProjectPicker.tsx";
 import { ScheduleExecutorPicker } from "./ScheduleExecutorControls.tsx";
 import type { ScheduleExecutorSelection } from "./scheduleExecutor.logic.ts";
@@ -205,6 +206,15 @@ export function BotEditorForm({
     bot?.instructions ?? initialTemplate?.instructions ?? "",
   );
   const [localOverride, setLocalOverride] = useState(bot?.localOverride ?? "");
+  const [enabledConnectorSlots, setEnabledConnectorSlots] = useState<string[]>(
+    bot?.enabledConnectorSlots ?? [],
+  );
+  const [connectorBindings, setConnectorBindings] = useState<
+    NonNullable<BotUpsertInput["connectorBindings"]>
+  >(bot?.connectorBindings ?? {});
+  const [capabilityModelOverrides, setCapabilityModelOverrides] = useState<
+    NonNullable<BotUpsertInput["capabilityModelOverrides"]>
+  >(bot?.capabilityModelOverrides ?? {});
   const [protectedBlueprintExpanded, setProtectedBlueprintExpanded] = useState(false);
   const isStoreProtected = bot?.protectionMode === "store_protected";
   const [executorSelection, setExecutorSelection] = useState<ScheduleExecutorSelection | null>(() =>
@@ -285,6 +295,17 @@ export function BotEditorForm({
       description: description.trim(),
       ...(!isStoreProtected ? { instructions: instructions.trim() } : {}),
       localOverride: localOverride.trim(),
+      ...(enabledConnectorSlots.length > 0 || (bot?.enabledConnectorSlots?.length ?? 0) > 0
+        ? { enabledConnectorSlots }
+        : {}),
+      ...(Object.keys(connectorBindings).length > 0 ||
+      Object.keys(bot?.connectorBindings ?? {}).length > 0
+        ? { connectorBindings }
+        : {}),
+      ...(Object.keys(capabilityModelOverrides).length > 0 ||
+      Object.keys(bot?.capabilityModelOverrides ?? {}).length > 0
+        ? { capabilityModelOverrides }
+        : {}),
       customRoleLabel: customRoleLabel.trim() || null,
       defaultInstanceId: executorSelection?.instanceId?.trim() ?? "",
       defaultProvider: executorSelection?.provider?.trim() ?? "",
@@ -725,6 +746,18 @@ export function BotEditorForm({
           </p>
         ) : null}
       </label>
+
+      <BotConnectorBindingsSection
+        enabledSlots={enabledConnectorSlots}
+        bindings={connectorBindings}
+        capabilityModelOverrides={capabilityModelOverrides}
+        onCapabilityModelOverridesChange={setCapabilityModelOverrides}
+        inline={inline}
+        onChange={({ enabledSlots: nextSlots, bindings: nextBindings }) => {
+          setEnabledConnectorSlots(nextSlots);
+          setConnectorBindings(nextBindings);
+        }}
+      />
 
       <div
         className={

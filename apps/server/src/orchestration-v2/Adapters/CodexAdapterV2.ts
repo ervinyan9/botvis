@@ -155,6 +155,9 @@ import {
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { backgroundWorkNotification } from "@t3tools/provider-core/server/notification";
 import {
+  isBotvisInsufficientBalanceError,
+  isBotvisOfficialProviderConfig,
+  makeBotvisInsufficientBalanceFailure,
   makeNativeProviderFailure,
   makeProviderFailure,
   makeProviderFailureTurnItem,
@@ -192,7 +195,19 @@ function codexTurnFailure(input: {
   readonly usageLimit?: boolean;
   /** The class Codex's error info gives the failure; `usage_limit` reads as `usageLimit`. */
   readonly class?: OrchestrationV2ProviderFailureClass;
+  readonly isBotvisOfficial?: boolean;
 }): OrchestrationV2ProviderFailure {
+  if (
+    isBotvisInsufficientBalanceError({
+      text: input.text,
+      isBotvisOfficial: input.isBotvisOfficial,
+    })
+  ) {
+    return makeBotvisInsufficientBalanceFailure({
+      driver: CODEX_PROVIDER,
+      detail: input.text,
+    });
+  }
   const usageLimit =
     input.usageLimit ??
     (input.class === undefined
@@ -2152,6 +2167,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
     threadId === null ? Effect.undefined : mcpSessions.read(threadId);
   const { clientFactory, digest, fileSystem, idAllocator, serverConfig } = adapterOptions;
   const continuationRequests = adapterOptions.continuationRequests;
+  const isBotvisOfficialInstance = isBotvisOfficialProviderConfig({
+    instanceId: adapterOptions.instanceId,
+    relayProvider: adapterOptions.settings.relayProvider,
+    apiBaseUrl: adapterOptions.settings.apiBaseUrl,
+  });
 
   return ProviderAdapter.ProviderAdapterV2.of({
     instanceId: adapterOptions.instanceId,
@@ -5521,6 +5541,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   text: payload.error.additionalDetails?.trim() || payload.error.message,
                   code: notificationCode,
                   class: codexTerminalFailureClass(payload.error.codexErrorInfo, notificationCode),
+                  isBotvisOfficial: isBotvisOfficialInstance,
                 }),
               };
               return;
@@ -5544,6 +5565,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               code,
               usageLimit: codexUsageLimitError(code, payload.error.codexErrorInfo),
               retrying: true,
+              isBotvisOfficial: isBotvisOfficialInstance,
             });
             const itemOrdinal =
               previous?.itemOrdinal ??
@@ -6712,6 +6734,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       text: input.failureMessage,
                       code: failureCode,
                       class: failureClass,
+                      isBotvisOfficial: isBotvisOfficialInstance,
                     });
               const retry = input.providerRetry;
               const notification = input.context.latestProviderFailure;

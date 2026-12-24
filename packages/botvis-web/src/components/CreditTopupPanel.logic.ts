@@ -37,6 +37,22 @@ export function formatAmountMinor(amountMinor: number, currency: BillingCurrency
   return currency === "USD" ? `$${formatted}` : `¥${formatted}`;
 }
 
+export function formatCatalogSyncedAt(
+  iso: string | null | undefined,
+  locale: BotvisLocale,
+): string | null {
+  if (!iso) return null;
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return null;
+  return new Date(ms).toLocaleString(locale === "zh" ? "zh-CN" : "en-US", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 export function formatLotSourceLabel(sourceType: string, locale: BotvisLocale): string {
   const normalized = sourceType.trim().toLowerCase();
   if (normalized === "free_trial" || normalized === "trial" || normalized === "signup_bonus") {

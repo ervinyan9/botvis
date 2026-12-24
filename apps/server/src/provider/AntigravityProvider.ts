@@ -15,6 +15,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FiberHandle from "effect/FiberHandle";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
@@ -28,6 +29,7 @@ import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSession
 import { parseSessionModeState } from "@t3tools/provider-acp/server/runtimeModel";
 import { acpProviderOptionDescriptors } from "@t3tools/provider-acp/server/sessionConfig";
 import {
+  AwaitingFreshUsage,
   DeferringFailedCheck,
   makeManagedServerProvider,
 } from "@t3tools/provider-core/server/managedProvider";
@@ -258,9 +260,12 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   const usageRead = yield* FiberHandle.make();
   const republish = yield* Deferred.make<Effect.Effect<ServerProvider>>();
   const scope = yield* Effect.scope;
-  const refreshUsage = Effect.fn("AntigravityProvider.refreshUsage")(function* () {
-    if (!options.probeUsage || (yield* PublishingUsage)) return;
-    yield* FiberHandle.run(
+  const runUsageProbe = Effect.fn("AntigravityProvider.runUsageProbe")(function* (mode: {
+    readonly onlyIfMissing: boolean;
+    readonly republishAfter: boolean;
+  }) {
+    if (!options.probeUsage || (yield* PublishingUsage)) return undefined;
+    return yield* FiberHandle.run(
       usageRead,
       options.probeUsage.pipe(
         Effect.flatMap((probed) =>
@@ -277,17 +282,30 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
         ),
         // Enrichment cannot change published limits; a health check publishes them.
         Effect.andThen(
-          Deferred.await(republish).pipe(
-            Effect.flatten,
-            Effect.provideService(PublishingUsage, true),
-            Effect.ignoreCause({ log: true }),
-            Effect.forkIn(scope),
-          ),
+          mode.republishAfter
+            ? Deferred.await(republish).pipe(
+                Effect.flatten,
+                Effect.provideService(PublishingUsage, true),
+                Effect.ignoreCause({ log: true }),
+                Effect.forkIn(scope),
+              )
+            : Effect.void,
         ),
       ),
       // Store the fiber before it runs, so a sign-out during the read can interrupt it.
-      { onlyIfMissing: true, startImmediately: false },
+      { onlyIfMissing: mode.onlyIfMissing, startImmediately: false },
     );
+  });
+  const refreshUsage = Effect.fn("AntigravityProvider.refreshUsage")(function* () {
+    yield* runUsageProbe({ onlyIfMissing: true, republishAfter: true });
+  });
+  const refreshUsageAndAwait = Effect.fn("AntigravityProvider.refreshUsageAndAwait")(function* (
+    republishAfter: boolean,
+  ) {
+    const fiber = yield* runUsageProbe({ onlyIfMissing: false, republishAfter });
+    if (fiber !== undefined) {
+      yield* Fiber.await(fiber);
+    }
   });
   const resetUsage = Effect.gen(function* () {
     yield* FiberHandle.clear(usageRead);
@@ -403,7 +421,14 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       const stored = deferFailure && state.draft.status === "ready" ? state : checked;
       return [checked, stored === state ? Option.none() : Option.some(stored)];
     });
-    if (initialized !== undefined) yield* refreshUsage();
+    if (initialized !== undefined) {
+      if (yield* AwaitingFreshUsage) {
+        yield* refreshUsageAndAwait(false);
+        const fresh = yield* SubscriptionRef.get(metadata);
+        return yield* options.stampIdentity(fresh.draft);
+      }
+      yield* refreshUsage();
+    }
     return yield* options.stampIdentity(next.draft);
   });
 
@@ -680,7 +705,11 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   };
 
   return {
-    snapshot: { ...managed, getSnapshot },
+    snapshot: {
+      ...managed,
+      getSnapshot,
+      refreshUsage: settings.enabled ? refreshUsageAndAwait(true).pipe(Effect.asVoid) : Effect.void,
+    },
     modelRefreshRequests: SubscriptionRef.changes(metadata).pipe(
       Stream.map(modelRefreshRequest),
       Stream.changes,

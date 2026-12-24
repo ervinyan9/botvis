@@ -4,42 +4,29 @@ import {
   ChartNoAxesColumnIcon,
   ChevronRightIcon,
   CoinsIcon,
-  FolderArchiveIcon,
   GiftIcon,
   ImagesIcon,
   KeyRoundIcon,
   MessageSquareHeartIcon,
-  NetworkIcon,
   PlugIcon,
+  RefreshCwIcon,
   SettingsIcon,
   StoreIcon,
   UserRoundIcon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
 import { T, useGT } from "gt-react";
+import { useState } from "react";
 
-import { createEnvironmentFetch } from "~/state/environmentFetch";
-import { useEnvironmentHttpBaseUrl, usePrimaryEnvironmentId } from "~/state/environments";
+import { cn } from "~/lib/utils";
+import { useSidebarFeedbackUnreadCount } from "~/sidebarViewMode/sidebarViewMode";
+import {
+  BOTVIS_BALANCE_POLL_INTERVAL_MS,
+  useBotvisAccountBalance,
+} from "~/state/botvisAccountBalance";
+import { usePrimaryEnvironmentId } from "~/state/environments";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { IssueGlyph } from "../issue/issuePresentation";
-import { Badge } from "../ui/badge";
-
-interface SidebarAccountSummary {
-  readonly connected: boolean;
-  readonly authType: "desktop_oauth" | "personal_api_key" | null;
-  readonly user: {
-    readonly id: string;
-    readonly name: string;
-    readonly email: string | null;
-    readonly avatarUrl: string | null;
-  } | null;
-  readonly wallet: {
-    readonly balanceCredits: number;
-  } | null;
-  readonly rechargeUrl: string;
-}
-
-const ACCOUNT_STATE_PATH = "/api/extensions/botvis.core/account/state";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
 export interface BotvisSidebarMoreMenuProps {
   readonly close: () => void;
@@ -52,7 +39,7 @@ export interface BotvisSidebarMoreMenuProps {
   readonly onNavigateAssets: () => void;
   readonly onNavigateLocalAssetHub?: () => void;
   readonly onNavigateBotStore: () => void;
-  readonly onNavigateOntology: () => void;
+  readonly onNavigateConnectors: () => void;
   readonly onNavigateSchedules: () => void;
   readonly onNavigateVault: () => void;
   readonly onNavigateUsage: () => void;
@@ -65,14 +52,14 @@ export function BotvisSidebarMoreMenu({
   close,
   pullRequestsSupported,
   issuesSupported,
-  assetHubEnabled = false,
+  assetHubEnabled: _assetHubEnabled = false,
   onNavigateAccount,
   onNavigateSettings,
   onNavigateAgentSettings,
   onNavigateAssets,
-  onNavigateLocalAssetHub,
+  onNavigateLocalAssetHub: _onNavigateLocalAssetHub,
   onNavigateBotStore,
-  onNavigateOntology,
+  onNavigateConnectors,
   onNavigateSchedules,
   onNavigateVault,
   onNavigateUsage,
@@ -82,33 +69,18 @@ export function BotvisSidebarMoreMenu({
 }: BotvisSidebarMoreMenuProps) {
   const gt = useGT();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const httpBaseUrl = useEnvironmentHttpBaseUrl(primaryEnvironmentId) ?? "";
-  const [account, setAccount] = useState<SidebarAccountSummary | null>(null);
+  const unreadFeedbackCount = useSidebarFeedbackUnreadCount();
+  const { account, refreshing, refresh } = useBotvisAccountBalance(primaryEnvironmentId, {
+    pollIntervalMs: BOTVIS_BALANCE_POLL_INTERVAL_MS,
+  });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads live Botvis account and credit summary when the secondary menu opens
-  useEffect(() => {
-    if (!primaryEnvironmentId) return;
-    let cancelled = false;
-    const fetcher = createEnvironmentFetch(primaryEnvironmentId);
-    void fetcher(`${httpBaseUrl}${ACCOUNT_STATE_PATH}`, {
-      method: "GET",
-      headers: { Accept: "application/json" },
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((json: unknown) => {
-        if (cancelled || !json || typeof json !== "object") return;
-        const rec = json as { account?: SidebarAccountSummary };
-        if (rec.account && typeof rec.account === "object") {
-          setAccount(rec.account);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [httpBaseUrl, primaryEnvironmentId]);
+  const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
 
+  const avatarUrl = account?.user?.avatarUrl?.trim() || null;
+  const showAvatarImage = avatarUrl !== null && failedAvatarUrl !== avatarUrl;
   const userInitial = (account?.user?.name?.trim()?.[0] ?? "B").toUpperCase();
+  const balanceCredits = account?.wallet?.balanceCredits ?? null;
+  const isLowBalance = balanceCredits !== null && balanceCredits <= 0;
 
   return (
     <div
@@ -116,62 +88,165 @@ export function BotvisSidebarMoreMenu({
       className="mb-2 flex flex-col gap-2.5 border-b border-foreground/7 pb-2.5"
     >
       {/* 1. User Account & Credits Summary Card */}
-      <button
-        type="button"
-        data-track="sidebar.more.account"
-        onClick={() => {
-          close();
-          onNavigateAccount();
-        }}
-        className="group flex w-full cursor-pointer items-center gap-2.5 rounded-lg border border-border/70 bg-muted/35 p-2.5 text-left transition-colors outline-none hover:border-primary/35 hover:bg-muted/65 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-      >
-        {account?.connected && account.user?.avatarUrl ? (
-          <img
-            src={account.user.avatarUrl}
-            alt={account.user.name}
-            className="size-8 shrink-0 rounded-full border border-border object-cover"
-          />
-        ) : (
-          <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary/12 text-xs font-semibold text-primary">
-            {account?.connected ? userInitial : <UserRoundIcon aria-hidden className="size-4" />}
-          </span>
-        )}
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
-            <span className="truncate text-xs font-semibold text-foreground">
-              {account?.connected
-                ? (account.user?.name ?? gt("Botvis Account"))
-                : gt("Sign in to Botvis")}
-            </span>
-            {account?.connected && account.wallet ? (
-              <Badge variant="secondary" size="sm" className="shrink-0">
-                <CoinsIcon aria-hidden className="mr-0.5 size-2.5" />
-                <span className="font-mono tabular-nums">
-                  {account.wallet.balanceCredits.toLocaleString()}
+      {account?.connected ? (
+        <div className="overflow-hidden rounded-lg border border-border/70 bg-muted/35 transition-colors hover:border-primary/35">
+          <button
+            type="button"
+            data-track="sidebar.more.account"
+            onClick={() => {
+              close();
+              onNavigateAccount();
+            }}
+            className="group flex w-full cursor-pointer items-center gap-2.5 p-2.5 text-left transition-colors outline-none hover:bg-muted/65 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          >
+            {showAvatarImage ? (
+              <img
+                src={avatarUrl}
+                alt={account.user?.name ?? gt("Botvis Account")}
+                referrerPolicy="no-referrer"
+                onError={() => setFailedAvatarUrl(avatarUrl)}
+                className="size-8 shrink-0 rounded-full border border-border object-cover"
+              />
+            ) : (
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary/12 text-xs font-semibold text-primary">
+                {userInitial}
+              </span>
+            )}
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-xs font-semibold text-foreground">
+                {account.user?.name ?? gt("Botvis Account")}
+              </div>
+              <p className="mt-0.5 truncate text-2xs text-muted-foreground">
+                {account.user?.email ?? gt("Official credits ready")}
+              </p>
+            </div>
+            <ChevronRightIcon
+              aria-hidden
+              className="size-3.5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5"
+            />
+          </button>
+
+          <div
+            data-botvis-more-credits=""
+            className="flex items-center justify-between gap-1.5 border-t border-border/60 bg-background/55 px-2.5 py-1.5"
+          >
+            <button
+              type="button"
+              data-track="sidebar.more.credits"
+              onClick={() => {
+                close();
+                onNavigateAccount();
+              }}
+              className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            >
+              <CoinsIcon
+                aria-hidden
+                className={cn(
+                  "size-3.5 shrink-0",
+                  isLowBalance ? "text-destructive" : "text-warning",
+                )}
+              />
+              <span className="truncate text-2xs text-muted-foreground">
+                <T>Available credits</T>
+              </span>
+              {balanceCredits !== null ? (
+                <span
+                  data-botvis-more-credits-value=""
+                  className={cn(
+                    "ml-auto shrink-0 font-mono text-xs font-semibold tabular-nums",
+                    isLowBalance ? "text-destructive" : "text-foreground",
+                  )}
+                >
+                  {balanceCredits.toLocaleString()}
                 </span>
-              </Badge>
-            ) : null}
+              ) : (
+                <span className="ml-auto shrink-0 text-2xs text-muted-foreground">
+                  <T>Syncing…</T>
+                </span>
+              )}
+            </button>
+
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    data-botvis-more-credits-refresh=""
+                    disabled={refreshing}
+                    aria-busy={refreshing}
+                    aria-label={gt("Refresh credits")}
+                    onClick={() => void refresh()}
+                    className="flex size-5.5 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-wait disabled:opacity-60"
+                  >
+                    <RefreshCwIcon
+                      aria-hidden
+                      className={cn("size-3", refreshing && "animate-spin")}
+                    />
+                  </button>
+                }
+              />
+              <TooltipPopup side="top" align="end">
+                {gt("Refresh credits")}
+              </TooltipPopup>
+            </Tooltip>
           </div>
-          <p className="mt-0.5 truncate text-2xs text-muted-foreground">
-            {account?.connected
-              ? (account.user?.email ?? gt("Credits & connectors ready"))
-              : gt("Free 500 credits (¥5) · Ready out of the box")}
-          </p>
         </div>
-        {account?.connected ? (
-          <ChevronRightIcon
-            aria-hidden
-            className="size-3.5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5"
-          />
-        ) : (
+      ) : (
+        <button
+          type="button"
+          data-track="sidebar.more.account"
+          onClick={() => {
+            close();
+            onNavigateAccount();
+          }}
+          className="group flex w-full cursor-pointer items-center gap-2.5 rounded-lg border border-border/70 bg-muted/35 p-2.5 text-left transition-colors outline-none hover:border-primary/35 hover:bg-muted/65 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary/12 text-xs font-semibold text-primary">
+            <UserRoundIcon aria-hidden className="size-4" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-xs font-semibold text-foreground">
+              {gt("Sign in to Botvis")}
+            </div>
+            <p className="mt-0.5 truncate text-2xs text-muted-foreground">
+              {gt("Free 500 credits (¥5) · Ready out of the box")}
+            </p>
+          </div>
           <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-primary/30 bg-primary/12 px-1.5 py-0.5 text-2xs font-medium text-primary">
             <GiftIcon aria-hidden className="size-3" />
             <T>Get 500 pts</T>
           </span>
-        )}
+        </button>
+      )}
+
+      {/* 2. Featured Primary Entry (Bot Store) */}
+      <button
+        type="button"
+        data-track="sidebar.more.bot_store"
+        onClick={() => {
+          close();
+          onNavigateBotStore();
+        }}
+        className="group flex w-full cursor-pointer items-center gap-2.5 rounded-lg border border-primary/25 bg-primary/[0.04] px-2.5 py-2 text-left transition-colors outline-none hover:border-primary/40 hover:bg-primary/[0.08] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-primary/12 text-primary">
+          <StoreIcon aria-hidden className="size-4" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-xs font-semibold text-foreground">
+            <T>Bot Store</T>
+          </div>
+          <div className="truncate text-2xs text-muted-foreground">
+            <T>Starter Templates</T>
+          </div>
+        </div>
+        <ChevronRightIcon
+          aria-hidden
+          className="size-3.5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5"
+        />
       </button>
 
-      {/* 2. Primary Workspace Grid (Agent Settings, Asset Hub, Bot Store, Connectors) */}
+      {/* 3. Primary Workspace Grid (Model Setup, Asset Hub, Usage, Connectors) */}
       <div className="grid grid-cols-2 gap-1.5">
         <button
           type="button"
@@ -187,10 +262,10 @@ export function BotvisSidebarMoreMenu({
           </span>
           <div className="min-w-0">
             <div className="truncate text-xs font-medium text-foreground">
-              <T>Agent Settings</T>
+              <T>Model Setup</T>
             </div>
             <div className="truncate text-2xs text-muted-foreground">
-              <T>Providers &amp; GetToken</T>
+              <T>Claude, Codex &amp; APIs</T>
             </div>
           </div>
         </button>
@@ -219,22 +294,22 @@ export function BotvisSidebarMoreMenu({
 
         <button
           type="button"
-          data-track="sidebar.more.bot_store"
+          data-track="sidebar.more.usage"
           onClick={() => {
             close();
-            onNavigateBotStore();
+            onNavigateUsage();
           }}
           className="flex cursor-pointer items-center gap-2 rounded-lg border border-border/60 bg-background/70 px-2.5 py-2 text-left transition-colors outline-none hover:border-border hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
           <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
-            <StoreIcon aria-hidden className="size-3.5" />
+            <ChartNoAxesColumnIcon aria-hidden className="size-3.5" />
           </span>
           <div className="min-w-0">
             <div className="truncate text-xs font-medium text-foreground">
-              <T>Bot Store</T>
+              <T>Usage</T>
             </div>
             <div className="truncate text-2xs text-muted-foreground">
-              <T>Starter Templates</T>
+              <T>Credits &amp; Stats</T>
             </div>
           </div>
         </button>
@@ -244,7 +319,7 @@ export function BotvisSidebarMoreMenu({
           data-track="sidebar.more.connectors"
           onClick={() => {
             close();
-            onNavigateAccount();
+            onNavigateConnectors();
           }}
           className="flex cursor-pointer items-center gap-2 rounded-lg border border-border/60 bg-background/70 px-2.5 py-2 text-left transition-colors outline-none hover:border-border hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
@@ -256,30 +331,14 @@ export function BotvisSidebarMoreMenu({
               <T>Connectors</T>
             </div>
             <div className="truncate text-2xs text-muted-foreground">
-              <T>Official Credits &amp; BYOK</T>
+              <T>MCP Servers &amp; Built-ins</T>
             </div>
           </div>
         </button>
       </div>
 
-      {/* 3. Secondary Tools List */}
+      {/* 4. Secondary Tools List */}
       <div className="flex flex-col gap-0.5">
-        {assetHubEnabled && onNavigateLocalAssetHub ? (
-          <button
-            type="button"
-            data-track="sidebar.more.asset_hub"
-            onClick={() => {
-              close();
-              onNavigateLocalAssetHub();
-            }}
-            className="flex h-7.5 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs font-medium text-foreground transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-          >
-            <FolderArchiveIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-            <span className="truncate">
-              <T>Local Asset Hub</T>
-            </span>
-          </button>
-        ) : null}
         <button
           type="button"
           data-track="sidebar.more.settings"
@@ -292,20 +351,6 @@ export function BotvisSidebarMoreMenu({
           <SettingsIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
           <span className="truncate">
             <T>Settings</T>
-          </span>
-        </button>
-        <button
-          type="button"
-          data-track="sidebar.more.ontology"
-          onClick={() => {
-            close();
-            onNavigateOntology();
-          }}
-          className="flex h-7.5 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs font-medium text-foreground transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-        >
-          <NetworkIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-          <span className="truncate">
-            <T>Ontology &amp; Memory</T>
           </span>
         </button>
         <button
@@ -336,20 +381,6 @@ export function BotvisSidebarMoreMenu({
             <T>Secret Vault</T>
           </span>
         </button>
-        <button
-          type="button"
-          data-track="sidebar.more.usage"
-          onClick={() => {
-            close();
-            onNavigateUsage();
-          }}
-          className="flex h-7.5 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs font-medium text-foreground transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-        >
-          <ChartNoAxesColumnIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-          <span className="truncate">
-            <T>Usage</T>
-          </span>
-        </button>
         {onNavigateFeedback ? (
           <button
             type="button"
@@ -358,15 +389,29 @@ export function BotvisSidebarMoreMenu({
               close();
               onNavigateFeedback();
             }}
-            className="flex h-7.5 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs font-medium text-foreground transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            className={cn(
+              "flex h-7.5 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs font-medium text-foreground transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              unreadFeedbackCount > 0 && "bg-success/[0.06] hover:bg-success/[0.11]",
+            )}
           >
             <MessageSquareHeartIcon
               aria-hidden
-              className="size-3.5 shrink-0 text-muted-foreground"
+              className={cn(
+                "size-3.5 shrink-0",
+                unreadFeedbackCount > 0 ? "text-success-foreground" : "text-muted-foreground",
+              )}
             />
-            <span className="truncate">
+            <span className="min-w-0 flex-1 truncate">
               <T>Feedback &amp; Support</T>
             </span>
+            {unreadFeedbackCount > 0 ? (
+              <span
+                data-testid="sidebar-more-feedback-badge"
+                className="inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-full bg-success/15 px-1.5 font-mono text-3xs leading-none font-semibold tabular-nums text-success-foreground"
+              >
+                {unreadFeedbackCount > 99 ? "99+" : unreadFeedbackCount}
+              </span>
+            ) : null}
           </button>
         ) : null}
         {pullRequestsSupported ? (

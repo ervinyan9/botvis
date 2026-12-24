@@ -1,6 +1,18 @@
 // @effect-diagnostics globalDate:off
-import type { BotFormCard, BotSystemReleaseCard, BotUiSurfaceConfig } from "@botvis/contracts";
-export type { BotUiSurfaceConfig };
+import type {
+  BotCapabilityModelOverride,
+  BotCapabilityModelOverrides,
+  BotConnectorSlotBinding,
+  BotFormCard,
+  BotSystemReleaseCard,
+  BotUiSurfaceConfig,
+} from "@botvis/contracts";
+export type {
+  BotCapabilityModelOverride,
+  BotCapabilityModelOverrides,
+  BotConnectorSlotBinding,
+  BotUiSurfaceConfig,
+};
 import type * as NodeSqlite from "node:sqlite";
 import { id } from "./id.ts";
 import type { QuickCommandProposal } from "./quick-command-store.ts";
@@ -556,6 +568,8 @@ export interface BotProfile {
   publisherType?: "official" | "developer" | null | undefined;
   licenseType?: string | null | undefined;
   enabledConnectorSlots?: string[] | undefined;
+  connectorBindings?: Record<string, BotConnectorSlotBinding> | undefined;
+  capabilityModelOverrides?: BotCapabilityModelOverrides | undefined;
   guardrails?:
     | {
         maxTurnsPerRun?: number | undefined;

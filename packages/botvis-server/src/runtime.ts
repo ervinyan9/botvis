@@ -2,6 +2,7 @@
 import * as NodeEvents from "node:events";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import { sanitizeBotCapabilityModelOverrides } from "@botvis/contracts";
 import type {
   BotMemoryPolicy,
   BotProfile,
@@ -818,6 +819,8 @@ export class BotvisControlPlane {
     publisherType?: BotProfile["publisherType"] | undefined;
     licenseType?: string | null | undefined;
     enabledConnectorSlots?: string[] | undefined;
+    connectorBindings?: BotProfile["connectorBindings"] | undefined;
+    capabilityModelOverrides?: BotProfile["capabilityModelOverrides"] | undefined;
     guardrails?: BotProfile["guardrails"] | undefined;
     chatIntro?: string | null | undefined;
     starterPrompts?: BotProfile["starterPrompts"] | undefined;
@@ -852,6 +855,9 @@ export class BotvisControlPlane {
       input.defaultModelOptions && input.defaultModelOptions.length > 0
         ? input.defaultModelOptions.map((item) => ({ id: item.id, value: item.value }))
         : undefined;
+    const capabilityModelOverrides = sanitizeBotCapabilityModelOverrides(
+      input.capabilityModelOverrides,
+    );
     const saved = this.store.saveBot({
       id: botId,
       name: input.name.trim(),
@@ -871,6 +877,10 @@ export class BotvisControlPlane {
       ...(input.enabledConnectorSlots !== undefined
         ? { enabledConnectorSlots: input.enabledConnectorSlots }
         : {}),
+      ...(input.connectorBindings !== undefined
+        ? { connectorBindings: input.connectorBindings }
+        : {}),
+      ...(capabilityModelOverrides !== undefined ? { capabilityModelOverrides } : {}),
       ...(input.guardrails !== undefined ? { guardrails: input.guardrails } : {}),
       chatIntro: input.chatIntro?.trim() ? input.chatIntro.trim() : null,
       starterPrompts: input.starterPrompts ?? [],

@@ -22,6 +22,30 @@
     "./api": {
       "types": "./src/api.ts",
       "import": "./src/api.ts"
+    },
+    "./context": {
+      "types": "./src/context/BotvisContext.tsx",
+      "import": "./src/context/BotvisContext.tsx"
+    },
+    "./i18n": {
+      "types": "./src/i18n.ts",
+      "import": "./src/i18n.ts"
+    },
+    "./assets-view": {
+      "types": "./src/views/BotvisAssetsView.tsx",
+      "import": "./src/views/BotvisAssetsView.tsx"
+    },
+    "./account-settings": {
+      "types": "./src/views/BotvisAccountGatewaySettings.tsx",
+      "import": "./src/views/BotvisAccountGatewaySettings.tsx"
+    },
+    "./connectors-view": {
+      "types": "./src/views/BotvisConnectorsView.tsx",
+      "import": "./src/views/BotvisConnectorsView.tsx"
+    },
+    "./connector-bindings": {
+      "types": "./src/components/BotConnectorBindingsSection.tsx",
+      "import": "./src/components/BotConnectorBindingsSection.tsx"
     }
   },
   "scripts": {

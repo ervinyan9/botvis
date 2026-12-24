@@ -165,14 +165,16 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
               ? describeUnavailableInstance(entry, m)
               : isContextDisabled
                 ? (props.getDisabledInstanceTooltip?.(entry) ?? group.label)
-                : group.entries.length > 1
-                  ? m(
-                      msg("{label} ({count} accounts)", {
-                        label: group.label,
-                        count: group.entries.length,
-                      }),
-                    )
-                  : group.label;
+                : group.relayKind
+                  ? group.label
+                  : group.entries.length > 1
+                    ? m(
+                        msg("{label} ({count} accounts)", {
+                          label: group.label,
+                          count: group.entries.length,
+                        }),
+                      )
+                    : group.label;
 
             const button = (
               <Toolbar.Button
@@ -204,9 +206,10 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
                   accentColor={group.entries.length === 1 ? entry.accentColor : undefined}
                   acpRegistryAgentId={entry.acpRegistryAgentId}
                   acpRegistryIconUrl={entry.acpRegistryIconUrl}
+                  relayProvider={group.relayKind ?? entry.relayProvider}
                   showBadge={false}
                   className="size-6 z-30"
-                  iconClassName="size-5"
+                  iconClassName={group.relayKind === "botvis" ? "size-5.5" : "size-5"}
                   indicatorBackground={
                     isHovered && !isDisabled
                       ? "var(--muted)"
@@ -255,7 +258,7 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
                   onClick={props.onOpenProviderSettings}
                   type="button"
                   data-model-picker-agent-settings="true"
-                  aria-label={m(msg("Agent settings"))}
+                  aria-label={m(msg("Model setup"))}
                 >
                   <SettingsIcon className="size-4.5 shrink-0" aria-hidden />
                 </Toolbar.Button>
@@ -266,7 +269,7 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
               sideOffset={PICKER_TOOLTIP_SIDE_OFFSET}
               align="center"
             >
-              <T>Agent settings</T>
+              <T>Model setup</T>
             </TooltipPopup>
           </Tooltip>
         </div>

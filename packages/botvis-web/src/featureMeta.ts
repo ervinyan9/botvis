@@ -17,6 +17,7 @@ export const BOTVIS_WEB_FEATURE_META = {
     { id: "botvis.asset-hub", path: "/asset-hub" as const },
     { id: "botvis.assets", path: "/assets" as const },
     { id: "botvis.bot-store", path: "/bot-store" as const },
+    { id: "botvis.connectors", path: "/connectors" as const },
     { id: "botvis.feedback", path: "/feedback" as const },
   ],
   navigation: [] as const,
@@ -26,6 +27,12 @@ export const BOTVIS_WEB_FEATURE_META = {
       label: "Account",
       path: "/settings/botvis-account" as const,
       order: 1,
+    },
+    {
+      id: "botvis.connectors",
+      label: "Connectors",
+      path: "/settings/botvis-connectors" as const,
+      order: 48,
     },
     {
       id: "botvis",

@@ -1,0 +1,2424 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  AlertTriangleIcon,
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  BookOpenIcon,
+  BoxesIcon,
+  CheckCircle2Icon,
+  ClockIcon,
+  CpuIcon,
+  DownloadIcon,
+  ExternalLinkIcon,
+  GlobeIcon,
+  HistoryIcon,
+  LockIcon,
+  PlayCircleIcon,
+  PlugIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  ServerIcon,
+  Settings2Icon,
+  ShieldCheckIcon,
+  ShoppingBagIcon,
+  TerminalIcon,
+  WebhookIcon,
+  WrenchIcon,
+} from "lucide-react";
+import type {
+  BotPackCapabilitySlotBinding,
+  BotPackPreflightReport,
+  BotTemplate,
+  BotTemplateDependencyCheckResult,
+  BotTemplateDependencyInstallResult,
+  BotvisAccountState,
+  BotvisCapabilityConfigMap,
+  CloudBotStoreListing,
+  CloudBotStoreVersion,
+} from "@botvis/contracts";
+
+import { Badge } from "~/components/ui/badge";
+import { Button } from "~/components/ui/button";
+
+import { BotvisBotAvatar } from "../components/BotvisBotAvatar.tsx";
+import { useBotvisApi } from "../context/BotvisContext.tsx";
+import { useBotvisLocale, useBotvisText } from "../i18n.ts";
+import {
+  cloudListingToBotTemplate,
+  extractCloudListingDetailMeta,
+} from "./botStoreCatalog.logic.ts";
+import {
+  type BotStoreDeployOptions,
+  buildDefaultSlotBindings,
+  buildSlotBindingOptions,
+  canConfirmBotPackInstall,
+  resolveSelectedSlotOptionValue,
+  summarizeSlotReadiness,
+} from "./botStoreInstall.logic.ts";
+import {
+  resolveTemplateProtectionMode,
+  resolveTemplatePublisherType,
+} from "./botStoreRoles.logic.ts";
+
+export type BotStoreDetailTabId =
+  | "overview"
+  | "capabilities"
+  | "systems"
+  | "automation"
+  | "security"
+  | "versions";
+
+const CAPABILITY_META: Readonly<
+  Record<string, { readonly en: string; readonly zh: string; readonly descZh: string }>
+> = {
+  "image.generate": {
+    en: "Image Gen",
+    zh: "官方生图",
+    descZh: "商品主图、场景图、详情首屏视觉生成（支持官方连接器或本机连接器）",
+  },
+  "video.generate": {
+    en: "Video Gen",
+    zh: "官方生视频",
+    descZh: "商品图转带货短视频、质感展示镜头生成（支持官方连接器或本机连接器）",
+  },
+  "video.parse": {
+    en: "Video Parse",
+    zh: "抖音/YT解析",
+    descZh: "爆款视频链接解析、逐字稿与镜头节奏拆解",
+  },
+  "audio.vocal_separate": {
+    en: "Vocal Separate",
+    zh: "人声分离",
+    descZh: "口播干声与背景音乐一键分离提取",
+  },
+  "model.standard": {
+    en: "Copy & LLM",
+    zh: "文案推理",
+    descZh: "高转化卖点提炼、结构化方案与代码/任务推理",
+  },
+  "ecommerce.white_background": {
+    en: "White BG",
+    zh: "电商白底图",
+    descZh: "商品一键去背景换纯白底图，适配主图规范",
+  },
+  "ecommerce.pose_change": {
+    en: "Pose Change",
+    zh: "模特换姿",
+    descZh: "商品穿戴与模特姿势多角度生成",
+  },
+  "audio.tts": {
+    en: "Voiceover TTS",
+    zh: "旁白配音",
+    descZh: "中英文旁白配音合成与人声节奏校准",
+  },
+};
+
+const DETAIL_OS_LABELS: Readonly<Record<string, string>> = {
+  darwin: "macOS",
+  win32: "Windows",
+  linux: "Linux",
+};
+
+const DETAIL_TIER_LABELS: Readonly<Record<string, { readonly en: string; readonly zh: string }>> = {
+  reasoning: { en: "Reasoning Tier", zh: "推理档模型 (Reasoning)" },
+  coding: { en: "Coding Tier", zh: "编程档模型 (Coding)" },
+  fast: { en: "Fast Tier", zh: "极速档模型 (Fast)" },
+};
+
+function formatDuration(sec?: number): string {
+  if (!sec || sec <= 0) return "01:00";
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+function formatIsoDateShort(iso?: string | null): string {
+  if (!iso) return "-";
+  const trimmed = iso.trim();
+  return trimmed.length >= 10 ? trimmed.slice(0, 10) : trimmed;
+}
+
+export interface BotStoreDetailPageViewProps {
+  readonly template: BotTemplate;
+  readonly cloudListing?: CloudBotStoreListing | null | undefined;
+  readonly existingBotByName: ReadonlyMap<string, string>;
+  readonly accountState: BotvisAccountState | null;
+  readonly capabilityConfigs: BotvisCapabilityConfigMap | null;
+  readonly installingId: string | null;
+  readonly onBack: () => void;
+  readonly onDeploy: (tpl: BotTemplate, options: BotStoreDeployOptions) => Promise<void>;
+  readonly onOpenBot: (botId: string) => void;
+  readonly onOpenGatewaySettings: () => void;
+}
+
+export function BotStoreDetailPageView({
+  template,
+  cloudListing = null,
+  existingBotByName,
+  accountState,
+  capabilityConfigs,
+  installingId,
+  onBack,
+  onDeploy,
+  onOpenBot,
+  onOpenGatewaySettings,
+}: BotStoreDetailPageViewProps) {
+  const api = useBotvisApi();
+  const locale = useBotvisLocale();
+  const t = useBotvisText();
+
+  const [activeTab, setActiveTab] = useState<BotStoreDetailTabId>("overview");
+  const [activeChapterIdx, setActiveChapterIdx] = useState(0);
+  const [depCheck, setDepCheck] = useState<BotTemplateDependencyCheckResult | null>(null);
+  const [preflight, setPreflight] = useState<BotPackPreflightReport | null>(null);
+  const [detailListing, setDetailListing] = useState<CloudBotStoreListing | null>(cloudListing);
+  const [versions, setVersions] = useState<CloudBotStoreVersion[]>([]);
+  const [loadingVersions, setLoadingVersions] = useState(
+    Boolean(
+      template.source === "cloud" &&
+      template.storeSlug &&
+      typeof api.getCloudBotStoreListing === "function",
+    ),
+  );
+  const [permissionsAccepted, setPermissionsAccepted] = useState(true);
+  const [allowIncompatibleOs, setAllowIncompatibleOs] = useState(false);
+  const [connectorGapsAcknowledged, setConnectorGapsAcknowledged] = useState(false);
+  const [slotBindings, setSlotBindings] = useState<Record<string, BotPackCapabilitySlotBinding>>(
+    {},
+  );
+  const [checkingDeps, setCheckingDeps] = useState(true);
+  const [installingDepId, setInstallingDepId] = useState<string | null>(null);
+  const [installingAllDeps, setInstallingAllDeps] = useState(false);
+  const [depInstallLogs, setDepInstallLogs] = useState<
+    Record<string, BotTemplateDependencyInstallResult>
+  >({});
+
+  const installLocale: "zh" | "en" = locale === "zh" ? "zh" : "en";
+  const effectiveTemplate = useMemo(
+    () => (detailListing ? cloudListingToBotTemplate(detailListing, installLocale) : template),
+    [detailListing, installLocale, template],
+  );
+  const detailMeta = useMemo(
+    () => extractCloudListingDetailMeta(detailListing ?? cloudListing),
+    [cloudListing, detailListing],
+  );
+
+  const title = effectiveTemplate.name;
+  const roleLabel = effectiveTemplate.customRoleLabel;
+  const description = effectiveTemplate.description;
+  const isCluster = effectiveTemplate.kind === "cluster";
+  const publisherType = resolveTemplatePublisherType(effectiveTemplate);
+  const isStoreProtected = resolveTemplateProtectionMode(effectiveTemplate) === "store_protected";
+  const isBilingual = Boolean(
+    effectiveTemplate.availableLocales?.includes("en") &&
+    effectiveTemplate.availableLocales?.includes("zh"),
+  );
+  const chapters = effectiveTemplate.demoVideo?.chapters ?? [];
+  const activeChapter = chapters[activeChapterIdx] ?? chapters[0] ?? null;
+
+  const runDependencyCheck = useCallback(async () => {
+    setCheckingDeps(true);
+    try {
+      if (typeof api.preflightBotPack === "function") {
+        const pf = await api.preflightBotPack(
+          template.source === "cloud" && template.storeSlug
+            ? { cloudSlug: template.storeSlug }
+            : { templateId: template.id },
+        );
+        setPreflight(pf);
+        setDepCheck(pf.dependencies);
+        setSlotBindings((prev) => ({
+          ...buildDefaultSlotBindings(pf.capabilitySlots, installLocale),
+          ...prev,
+        }));
+      } else {
+        const result = await api.checkBotTemplateDependencies(template.id);
+        setDepCheck(result);
+      }
+    } catch {
+      try {
+        const result = await api.checkBotTemplateDependencies(template.id);
+        setDepCheck(result);
+      } catch {
+        setDepCheck(null);
+      }
+    } finally {
+      setCheckingDeps(false);
+    }
+  }, [api, installLocale, template.id, template.source, template.storeSlug]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads live preflight diagnostics and version history when viewing a store pack
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      try {
+        if (typeof api.preflightBotPack === "function") {
+          const pf = await api.preflightBotPack(
+            template.source === "cloud" && template.storeSlug
+              ? { cloudSlug: template.storeSlug }
+              : { templateId: template.id },
+          );
+          if (!cancelled) {
+            setPreflight(pf);
+            setDepCheck(pf.dependencies);
+            setSlotBindings(buildDefaultSlotBindings(pf.capabilitySlots, installLocale));
+          }
+          return;
+        }
+      } catch {
+        // Fallback to checkBotTemplateDependencies
+      }
+      try {
+        const result = await api.checkBotTemplateDependencies(template.id);
+        if (!cancelled) setDepCheck(result);
+      } catch {
+        if (!cancelled) setDepCheck(null);
+      }
+    };
+    void load().finally(() => {
+      if (!cancelled) setCheckingDeps(false);
+    });
+    if (
+      template.source === "cloud" &&
+      template.storeSlug &&
+      typeof api.getCloudBotStoreListing === "function"
+    ) {
+      void api
+        .getCloudBotStoreListing(template.storeSlug)
+        .then((res) => {
+          if (cancelled) return;
+          setDetailListing(res.listing);
+          setVersions(res.versions ?? []);
+        })
+        .catch(() => {
+          // Keep catalog snapshot if detail endpoint is unavailable
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingVersions(false);
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [api, installLocale, template.id, template.source, template.storeSlug]);
+
+  const handleInstallSingleDep = async (dependencyId: string) => {
+    setInstallingDepId(dependencyId);
+    try {
+      const res = await api.installBotTemplateDependency(template.id, dependencyId);
+      setDepInstallLogs((prev) => ({ ...prev, [dependencyId]: res }));
+      await runDependencyCheck();
+    } finally {
+      setInstallingDepId(null);
+    }
+  };
+
+  const missingInstallableDeps = (depCheck?.items ?? []).filter(
+    (item) => item.status !== "installed" && item.installable,
+  );
+
+  const handleInstallAllMissing = async () => {
+    if (missingInstallableDeps.length === 0) return;
+    setInstallingAllDeps(true);
+    try {
+      for (const item of missingInstallableDeps) {
+        setInstallingDepId(item.dependencyId);
+        const res = await api.installBotTemplateDependency(template.id, item.dependencyId);
+        setDepInstallLogs((prev) => ({ ...prev, [item.dependencyId]: res }));
+      }
+      await runDependencyCheck();
+    } finally {
+      setInstallingDepId(null);
+      setInstallingAllDeps(false);
+    }
+  };
+
+  const slotReadiness = useMemo(
+    () =>
+      summarizeSlotReadiness({
+        capabilitySlots: preflight?.capabilitySlots,
+        fallbackSlotKeys: effectiveTemplate.linkedCapabilities,
+        slotBindings,
+        accountState,
+        capabilityConfigs,
+        locale: installLocale,
+      }),
+    [
+      accountState,
+      capabilityConfigs,
+      effectiveTemplate.linkedCapabilities,
+      installLocale,
+      preflight?.capabilitySlots,
+      slotBindings,
+    ],
+  );
+
+  const resolveCapabilityStatus = (
+    slotKey: string,
+    code: string,
+  ): {
+    readonly ready: boolean;
+    readonly label: string;
+    readonly detail?: string | undefined;
+  } => {
+    const probed = slotReadiness.bySlotKey[slotKey] ?? slotReadiness.bySlotKey[code];
+    if (probed) {
+      if (probed.ready) {
+        return {
+          ready: true,
+          label:
+            probed.reasonCode === "ready_byok"
+              ? t("Ready · Custom Connector", "已满足 · 自定义连接器")
+              : probed.reasonCode === "ready_gateway"
+                ? t("Ready · Official Connector", "已满足 · 官方连接器")
+                : probed.targetLabel
+                  ? t(
+                      `Ready · Local (${probed.targetLabel})`,
+                      `已满足 · 本机 (${probed.targetLabel})`,
+                    )
+                  : t("Ready · Local Reuse", "已满足 · 复用本机能力"),
+          detail: probed.reasonText,
+        };
+      }
+      return {
+        ready: false,
+        label:
+          probed.reasonCode === "deferred_lazy"
+            ? t("Gap · Deferred (Lazy)", "缺口 · 延迟绑定")
+            : probed.reasonCode === "mcp_offline"
+              ? t("Gap · MCP Offline", "缺口 · 本机 MCP 离线")
+              : t("Gap · Needs Connector Setup", "缺口 · 待配置连接器"),
+        detail: probed.reasonText,
+      };
+    }
+    const slotConfig = capabilityConfigs?.slots?.[code as keyof BotvisCapabilityConfigMap["slots"]];
+    if (slotConfig?.mode === "byok" && slotConfig.byok?.apiKeySecretRef) {
+      return { ready: true, label: t("Ready · Custom Connector", "已满足 · 自定义连接器") };
+    }
+    if (code === "model.standard") {
+      return { ready: true, label: t("Ready · Agent Model", "已满足 · 默认模型") };
+    }
+    if (accountState?.connected) {
+      return { ready: true, label: t("Ready · Official Connector", "已满足 · 官方连接器") };
+    }
+    return { ready: false, label: t("Gap · Needs Connector Setup", "缺口 · 待配置连接器") };
+  };
+
+  const clusterMembers = effectiveTemplate.clusterMembers ?? [];
+  const installedCount = isCluster
+    ? clusterMembers.filter((member) => existingBotByName.has(member.name.trim().toLowerCase()))
+        .length
+    : existingBotByName.has(title.trim().toLowerCase())
+      ? 1
+      : 0;
+  const singleInstalledBotId = !isCluster
+    ? (existingBotByName.get(title.trim().toLowerCase()) ?? null)
+    : null;
+
+  const capabilityRows =
+    effectiveTemplate.capabilityDetails && effectiveTemplate.capabilityDetails.length > 0
+      ? effectiveTemplate.capabilityDetails
+      : (effectiveTemplate.linkedCapabilities ?? []).map((code) => ({
+          code,
+          slotKey: code,
+          label: CAPABILITY_META[code]
+            ? t(CAPABILITY_META[code]!.en, CAPABILITY_META[code]!.zh)
+            : code,
+          description: CAPABILITY_META[code]?.descZh ?? "",
+          required: true,
+        }));
+
+  const connectorsCount = detailMeta?.connectors.length ?? 0;
+  const capabilitiesAndMcpCount = Math.max(
+    slotReadiness.totalCount,
+    capabilityRows.length + connectorsCount,
+  );
+  const systemsAndInterfacesCount =
+    (detailMeta?.embeddedSystems.length ?? 0) +
+    (detailMeta?.webhooks.length ?? 0) +
+    (detailMeta?.exposedApis.length ?? 0);
+  const automationAndAssetsCount =
+    (detailMeta?.schedules.length ?? 0) +
+    (detailMeta?.skills.length ?? 0) +
+    (detailMeta?.quickCommands.length ?? 0) +
+    (detailMeta?.knowledgeSeeds.length ?? 0);
+  const hasSecurityAlert = Boolean(
+    (preflight && !preflight.osCompatible && !allowIncompatibleOs) ||
+    (depCheck && !depCheck.allRequiredSatisfied) ||
+    (preflight && !permissionsAccepted),
+  );
+  const hasConnectorGaps = !checkingDeps && slotReadiness.gapCount > 0;
+
+  const tabs: ReadonlyArray<{
+    readonly id: BotStoreDetailTabId;
+    readonly en: string;
+    readonly zh: string;
+    readonly count?: number | undefined;
+    readonly badgeText?: string | undefined;
+    readonly badgeTone?: "default" | "warning" | "success" | undefined;
+    readonly alert?: boolean | undefined;
+  }> = [
+    { id: "overview", en: "Overview & Demo", zh: "概览与演示" },
+    {
+      id: "capabilities",
+      en: "Capabilities & MCP",
+      zh: "能力与连接器 / MCP",
+      count: slotReadiness.totalCount > 0 ? undefined : capabilitiesAndMcpCount,
+      badgeText:
+        slotReadiness.totalCount > 0
+          ? hasConnectorGaps
+            ? t(
+                `${slotReadiness.gapCount} Gap / ${slotReadiness.totalCount}`,
+                `缺口 ${slotReadiness.gapCount}/${slotReadiness.totalCount}`,
+              )
+            : checkingDeps
+              ? `${slotReadiness.totalCount}`
+              : t(`${slotReadiness.totalCount} Ready`, `${slotReadiness.totalCount} 已就绪`)
+          : undefined,
+      badgeTone:
+        slotReadiness.totalCount > 0
+          ? hasConnectorGaps
+            ? "warning"
+            : checkingDeps
+              ? "default"
+              : "success"
+          : "default",
+      alert: hasConnectorGaps,
+    },
+    {
+      id: "systems",
+      en: "Systems, Webhooks & APIs",
+      zh: "自带系统 · Webhook · API",
+      count: systemsAndInterfacesCount,
+    },
+    {
+      id: "automation",
+      en: "Schedules, Skills & Assets",
+      zh: "定时任务 · 技能 · 知识",
+      count: automationAndAssetsCount,
+    },
+    {
+      id: "security",
+      en: "Security, Perms & Deps",
+      zh: "安全权限与依赖",
+      alert: hasSecurityAlert,
+    },
+    {
+      id: "versions",
+      en: "Version History",
+      zh: "版本更新记录",
+      count: versions.length > 0 ? versions.length : 1,
+    },
+  ];
+
+  const installDisabled =
+    installingId !== null ||
+    !canConfirmBotPackInstall({
+      checkingDeps,
+      preflight,
+      permissionsAccepted,
+      allowIncompatibleOs,
+      connectorGapCount: slotReadiness.gapCount,
+      connectorGapsAcknowledged,
+    });
+
+  return (
+    <div
+      data-bot-store-detail-page=""
+      className="mx-auto flex w-full max-w-[1320px] flex-col gap-5 p-4 sm:p-6"
+    >
+      {/* Top Breadcrumb & Back Action Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 text-xs">
+          <Button size="xs" variant="outline" data-bot-store-back-btn="" onClick={onBack}>
+            <ArrowLeftIcon className="size-3.5" />
+            <span>{t("Back to Bot Store", "返回 Bot 商城")}</span>
+          </Button>
+          <span className="text-muted-foreground">/</span>
+          <span className="font-mono text-muted-foreground">
+            {effectiveTemplate.storeSlug ?? effectiveTemplate.id}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={checkingDeps || installingAllDeps}
+            onClick={() => void runDependencyCheck()}
+          >
+            <RefreshCwIcon className={`size-3 ${checkingDeps ? "animate-spin" : ""}`} />
+            <span>{t("Re-check Environment", "重新检测环境")}</span>
+          </Button>
+          <Button size="xs" variant="outline" onClick={onOpenGatewaySettings}>
+            <Settings2Icon className="size-3" />
+            <span>{t("Connectors", "连接器设置")}</span>
+          </Button>
+          {singleInstalledBotId ? (
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => {
+                onBack();
+                onOpenBot(singleInstalledBotId);
+              }}
+            >
+              <span>{t("Open Bot", "打开对话")}</span>
+            </Button>
+          ) : null}
+          {hasConnectorGaps && !connectorGapsAcknowledged ? (
+            <Button
+              size="xs"
+              variant="outline"
+              data-bot-store-review-gaps-btn=""
+              className="border-amber-500/45 bg-amber-500/10 text-amber-800 hover:bg-amber-500/15 dark:text-amber-300"
+              onClick={() => setActiveTab("capabilities")}
+            >
+              <AlertTriangleIcon className="size-3" />
+              <span>
+                {t(
+                  `Confirm ${slotReadiness.gapCount} Connector Gap(s)`,
+                  `确认 ${slotReadiness.gapCount} 项连接器缺口后可安装`,
+                )}
+              </span>
+            </Button>
+          ) : null}
+          <Button
+            size="xs"
+            data-bot-store-confirm-install=""
+            disabled={installDisabled}
+            onClick={() =>
+              void onDeploy(template, {
+                acceptPermissions: permissionsAccepted,
+                allowIncompatibleOs: Boolean(
+                  preflight && !preflight.osCompatible && allowIncompatibleOs,
+                ),
+                slotBindings: Object.keys(slotBindings).length > 0 ? slotBindings : undefined,
+              })
+            }
+          >
+            <PlusIcon className="size-3.5" />
+            <span>
+              {installingId === template.id
+                ? t("Deploying...", "部署中...")
+                : hasConnectorGaps && connectorGapsAcknowledged
+                  ? t("Install with Gap Reminder", "知晓缺口并先安装")
+                  : isCluster
+                    ? t("Deploy Cluster", "一键部署集群")
+                    : singleInstalledBotId
+                      ? t("Create Copy", "再建一个")
+                      : t("Enable Now", "一键启用")}
+            </span>
+          </Button>
+        </div>
+      </div>
+
+      {/* Fixed Hero Summary Card */}
+      <section className="space-y-4 workspace-card p-5 sm:p-6">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex items-start gap-4">
+            {isCluster && clusterMembers.length > 0 ? (
+              <div className="flex shrink-0 -space-x-2 pt-0.5">
+                {clusterMembers.slice(0, 3).map((member) => (
+                  <div key={member.templateId} className="rounded-xl ring-2 ring-card">
+                    <BotvisBotAvatar
+                      avatar={member.avatar}
+                      botId={member.templateId}
+                      state="idle"
+                      size={44}
+                      decorative
+                    />
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <BotvisBotAvatar
+                avatar={effectiveTemplate.avatar}
+                botId={effectiveTemplate.id}
+                state="idle"
+                size={52}
+                decorative
+              />
+            )}
+            <div className="min-w-0 space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-lg font-semibold text-foreground sm:text-xl">{title}</h1>
+                <Badge
+                  data-publisher-badge={publisherType}
+                  variant={publisherType === "official" ? "default" : "info"}
+                  size="sm"
+                >
+                  {publisherType === "official"
+                    ? t("👑 Official", "👑 官方出品")
+                    : t("🟦 Certified Developer", "🟦 认证开发者")}
+                </Badge>
+                {isStoreProtected ? (
+                  <Badge variant="warning" size="sm">
+                    <LockIcon className="mr-1 size-3" />
+                    {t("Store Protected", "闭源受保护")}
+                  </Badge>
+                ) : null}
+                <Badge variant={isCluster ? "default" : "secondary"} size="sm">
+                  {isCluster ? (
+                    <BoxesIcon className="mr-1 size-3" />
+                  ) : (
+                    <ShoppingBagIcon className="mr-1 size-3" />
+                  )}
+                  {isCluster
+                    ? t(
+                        `${clusterMembers.length} Bots Cluster`,
+                        `多 Bot 集群 · ${clusterMembers.length} 个角色`,
+                      )
+                    : roleLabel}
+                </Badge>
+                {effectiveTemplate.version ? (
+                  <Badge variant="outline" size="sm">
+                    v{effectiveTemplate.version}
+                  </Badge>
+                ) : null}
+                {isBilingual ? (
+                  <Badge variant="outline" size="sm">
+                    EN / 中文
+                  </Badge>
+                ) : null}
+                {installedCount > 0 ? (
+                  <Badge variant="success" size="sm">
+                    <CheckCircle2Icon className="mr-1 size-3" />
+                    {isCluster
+                      ? t(
+                          `${installedCount}/${clusterMembers.length} Enabled`,
+                          `已启用 ${installedCount}/${clusterMembers.length}`,
+                        )
+                      : t("Enabled", "已启用")}
+                  </Badge>
+                ) : null}
+              </div>
+              <p className="max-w-4xl text-xs leading-relaxed text-muted-foreground sm:text-sm">
+                {description}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* 4-Column Metadata Strip */}
+        <div data-bot-store-meta-strip="" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="rounded-xl border border-border bg-background/70 p-3.5">
+            <div className="text-[11px] text-muted-foreground">
+              {t("Author & Installs", "作者与安装量")}
+            </div>
+            <div className="mt-1 truncate text-sm font-semibold text-foreground">
+              {effectiveTemplate.authorName || "Botvis Official"}
+            </div>
+            <div className="mt-0.5 font-mono text-xs text-muted-foreground">
+              {effectiveTemplate.installCount ?? 0} {t("installs", "次安装")}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-border bg-background/70 p-3.5">
+            <div className="text-[11px] text-muted-foreground">
+              {t("OS Compatibility", "跨平台系统兼容")}
+            </div>
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {(detailMeta?.os ?? preflight?.supportedOs ?? ["darwin", "win32", "linux"]).map(
+                (osCode) => (
+                  <Badge key={osCode} variant="secondary" size="sm">
+                    {DETAIL_OS_LABELS[osCode] ?? osCode}
+                  </Badge>
+                ),
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-border bg-background/70 p-3.5">
+            <div className="text-[11px] text-muted-foreground">
+              {t("Recommended Model Tier", "建议模型档位")}
+            </div>
+            <div className="mt-1 text-sm font-semibold text-foreground">
+              {(() => {
+                const tierKey =
+                  detailMeta?.recommendedModelTier ??
+                  preflight?.recommendedModelTier ??
+                  "reasoning";
+                const meta = DETAIL_TIER_LABELS[tierKey] ?? DETAIL_TIER_LABELS.reasoning!;
+                return t(meta.en, meta.zh);
+              })()}
+            </div>
+            <div className="mt-0.5 font-mono text-xs text-muted-foreground">
+              {detailMeta?.recommendedModelTier ?? preflight?.recommendedModelTier ?? "reasoning"}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-border bg-background/70 p-3.5">
+            <div className="text-[11px] text-muted-foreground">
+              {t("Security & Health", "安全审校与健康度")}
+            </div>
+            <div className="mt-1 text-sm font-semibold text-emerald-600 dark:text-emerald-400">
+              {t(
+                `Risk: ${(detailMeta?.securityAudit.riskLevel ?? "low").toUpperCase()}`,
+                `风险级别：${(detailMeta?.securityAudit.riskLevel ?? "low").toUpperCase()}`,
+              )}
+            </div>
+            <div className="mt-0.5 font-mono text-xs text-muted-foreground">
+              {detailMeta && detailMeta.telemetry.totalEvents > 0
+                ? `${Math.round(detailMeta.telemetry.successRate * 100)}% ${t("healthy", "成功率")} (${detailMeta.telemetry.totalEvents})`
+                : t("No failures reported", "暂无异常上报")}
+            </div>
+          </div>
+        </div>
+
+        {/* Connector Readiness & Gap Callout */}
+        {hasConnectorGaps ? (
+          <div
+            data-bot-store-connector-gap-callout=""
+            className="space-y-2.5 rounded-xl border border-amber-500/40 bg-amber-500/8 px-4 py-3 text-xs text-amber-900 dark:text-amber-200"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-medium">
+                <AlertTriangleIcon className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                <span>
+                  {t(
+                    `Connector & Capability Gaps Detected: ${slotReadiness.gapCount} unmet out of ${slotReadiness.totalCount} (${slotReadiness.requiredGapCount} required, ${slotReadiness.optionalGapCount} optional)`,
+                    `连接器与能力缺口检测：共需 ${slotReadiness.totalCount} 项，本机已满足 ${slotReadiness.readyCount} 项，当前缺口 ${slotReadiness.gapCount} 项（必选缺口 ${slotReadiness.requiredGapCount} / 可选缺口 ${slotReadiness.optionalGapCount}）`,
+                  )}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button size="xs" variant="outline" onClick={() => setActiveTab("capabilities")}>
+                  {t("Inspect & Bind Gaps", "查看与调整缺口")}
+                </Button>
+                <Button size="xs" variant="outline" onClick={onOpenGatewaySettings}>
+                  {t("Open Connectors", "前往连接器设置")}
+                </Button>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {slotReadiness.gaps.map((gap) => (
+                <span
+                  key={gap.slotKey}
+                  className="inline-flex items-center gap-1 rounded-md border border-amber-500/35 bg-background/80 px-2 py-0.5 text-[11px] text-foreground"
+                >
+                  <span className="font-medium">{gap.label}</span>
+                  <span className="font-mono text-[10px] text-muted-foreground">
+                    ({gap.slotKey})
+                  </span>
+                  <span className="text-[10px] text-amber-700 dark:text-amber-300">
+                    · {gap.required ? t("Required", "必选") : t("Optional", "可选")}
+                  </span>
+                </span>
+              ))}
+            </div>
+            <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-xs font-medium text-foreground">
+              <input
+                type="checkbox"
+                data-acknowledge-connector-gaps-checkbox=""
+                checked={connectorGapsAcknowledged}
+                onChange={(e) => setConnectorGapsAcknowledged(e.target.checked)}
+                className="size-3.5 rounded border-border accent-primary"
+              />
+              <span>
+                {t(
+                  `I acknowledge the ${slotReadiness.gapCount} connector gap(s) above and want to install first (Botvis will keep reminding me in Bot chat and intercept runtime errors until configured).`,
+                  `我已知晓上述 ${slotReadiness.gapCount} 项连接器/能力缺口，仍选择先安装（安装后 Bot 对话页顶部会持续提醒，且下次运行时若触发缺失能力错误，框架会自动拦截并提示补齐配置）。`,
+                )}
+              </span>
+            </label>
+          </div>
+        ) : null}
+
+        {/* Readiness Status Callout when action is needed */}
+        {hasSecurityAlert ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-800 dark:text-amber-300">
+            <div className="flex items-center gap-2">
+              <AlertTriangleIcon className="size-4 shrink-0" />
+              <span>
+                {preflight && !preflight.osCompatible && !allowIncompatibleOs
+                  ? t(
+                      "Current OS is not in the declared support list. Review Security & Deps to inspect or override.",
+                      "当前系统不在声明支持列表中，请前往「安全权限与依赖」标签页核对或勾选强行安装。",
+                    )
+                  : !permissionsAccepted
+                    ? t(
+                        "Please review and confirm the permission declaration checklist before installing.",
+                        "安装前请先前往「安全权限与依赖」标签页核对并确认权限声明清单。",
+                      )
+                    : t(
+                        "Some required local dependencies are missing. You can install them in one click under Security & Deps.",
+                        "存在未安装的必需本机依赖，可前往「安全权限与依赖」标签页在线一键安装。",
+                      )}
+              </span>
+            </div>
+            <Button size="xs" variant="outline" onClick={() => setActiveTab("security")}>
+              {t("Inspect Security & Deps", "去核对与调整")}
+            </Button>
+          </div>
+        ) : null}
+      </section>
+
+      {/* Fixed / Sticky Horizontal Tab Switcher */}
+      <nav
+        aria-label={t("Bot Pack detail sections", "Bot 详情分页")}
+        data-bot-store-detail-tabs=""
+        className="sticky top-0 z-20 flex flex-wrap items-center gap-1.5 rounded-xl border border-border bg-card/95 p-1.5 shadow-xs backdrop-blur-md"
+      >
+        {tabs.map((tab) => {
+          const isActive = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              data-detail-tab={tab.id}
+              onClick={() => setActiveTab(tab.id)}
+              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors ${
+                isActive
+                  ? "bg-primary text-primary-foreground shadow-xs"
+                  : "text-muted-foreground hover:bg-accent hover:text-foreground"
+              }`}
+            >
+              <span>{t(tab.en, tab.zh)}</span>
+              {tab.badgeText ? (
+                <span
+                  data-detail-tab-badge={tab.id}
+                  className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] leading-none ${
+                    isActive
+                      ? "bg-primary-foreground/20 text-primary-foreground"
+                      : tab.badgeTone === "warning"
+                        ? "bg-amber-500/18 text-amber-800 dark:text-amber-300"
+                        : tab.badgeTone === "success"
+                          ? "bg-emerald-500/18 text-emerald-700 dark:text-emerald-300"
+                          : "bg-muted text-muted-foreground"
+                  }`}
+                >
+                  {tab.badgeText}
+                </span>
+              ) : typeof tab.count === "number" ? (
+                <span
+                  className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] leading-none ${
+                    isActive
+                      ? "bg-primary-foreground/20 text-primary-foreground"
+                      : "bg-muted text-muted-foreground"
+                  }`}
+                >
+                  {tab.count}
+                </span>
+              ) : null}
+              {tab.alert ? (
+                <span
+                  className="size-2 rounded-full bg-amber-500"
+                  aria-label={t("Action required", "需要关注")}
+                />
+              ) : null}
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Tab 1: Overview & Demo */}
+      {activeTab === "overview" ? (
+        <div className="space-y-5" data-detail-panel="overview">
+          {/* Overview, Protection Notice, Highlights & Starter Prompts */}
+          <section className="space-y-4 workspace-card p-5">
+            <div className="text-sm font-semibold text-foreground">
+              {t("Overview & Highlights", "模板说明与核心亮点")}
+            </div>
+            {isStoreProtected ? (
+              <div
+                data-store-protected-notice=""
+                className="flex items-start gap-2 rounded-lg border border-amber-500/35 bg-amber-500/8 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-300"
+              >
+                <LockIcon className="mt-0.5 size-4 shrink-0" />
+                <span>
+                  {t(
+                    "Closed-source protected Botvis Store package: encrypted locally via AES-256-GCM (non-exportable, source hidden). You can freely customize personal habits via Local Override Rules and the Memory layer.",
+                    "商城闭源受保护包：安装后核心蓝图在本机 AES-256-GCM 加密封存，不可导出或查看原版指令；完整开放「本地追加规则 (Local Override)」与「Memory 记忆层」供你按个人习惯微调。",
+                  )}
+                </span>
+              </div>
+            ) : null}
+            <p className="text-sm leading-relaxed text-muted-foreground">
+              {effectiveTemplate.overview ?? description}
+            </p>
+            {effectiveTemplate.highlights && effectiveTemplate.highlights.length > 0 ? (
+              <ul className="grid gap-2.5 sm:grid-cols-2">
+                {effectiveTemplate.highlights.map((item) => (
+                  <li
+                    key={item}
+                    className="flex items-start gap-2 rounded-lg border border-border/70 bg-background/60 px-3 py-2.5 text-xs text-foreground/90"
+                  >
+                    <CheckCircle2Icon className="mt-0.5 size-4 shrink-0 text-success" />
+                    <span>{item}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {effectiveTemplate.starterPrompts && effectiveTemplate.starterPrompts.length > 0 ? (
+              <div className="space-y-2 pt-2">
+                <div className="text-xs font-medium text-muted-foreground">
+                  {t("Starter Prompts", "开箱对话示例")}
+                </div>
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  {effectiveTemplate.starterPrompts.map((sp) => (
+                    <div
+                      key={sp.prompt}
+                      className="rounded-lg border border-border/70 bg-background/70 px-3.5 py-2.5 text-xs leading-relaxed text-foreground/90"
+                    >
+                      “{sp.prompt}”
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+          </section>
+
+          {/* Demo Video & Walkthrough Table */}
+          {effectiveTemplate.demoVideo ? (
+            <section data-bot-store-demo-video="" className="overflow-hidden workspace-card">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/30 px-5 py-3">
+                <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                  <PlayCircleIcon className="size-4 text-primary" />
+                  <span>{t("Demo Video & Walkthrough Breakdown", "演示视频与流程明细表")}</span>
+                </div>
+                <span className="rounded bg-background px-2 py-0.5 font-mono text-xs text-muted-foreground tabular-nums">
+                  {t("Duration", "总时长")} ·{" "}
+                  {formatDuration(effectiveTemplate.demoVideo.durationSec)}
+                </span>
+              </div>
+
+              <div className="space-y-4 p-5">
+                {effectiveTemplate.demoVideo.url ? (
+                  <video
+                    controls
+                    poster={effectiveTemplate.demoVideo.posterUrl ?? undefined}
+                    src={effectiveTemplate.demoVideo.url}
+                    className="aspect-video w-full max-w-4xl rounded-xl border border-border bg-black object-cover"
+                  />
+                ) : (
+                  <div className="relative flex aspect-[24/8] flex-col justify-between overflow-hidden rounded-xl border border-border bg-gradient-to-br from-primary/10 via-card to-muted/70 p-5">
+                    <div className="flex items-center justify-between gap-2">
+                      <Badge variant="default" size="sm">
+                        {activeChapter?.timeLabel ?? "00:00"}
+                      </Badge>
+                      {activeChapter?.capability && CAPABILITY_META[activeChapter.capability] ? (
+                        <Badge variant="secondary" size="sm">
+                          <CpuIcon className="mr-1 size-3" />
+                          {t(
+                            CAPABILITY_META[activeChapter.capability]!.en,
+                            CAPABILITY_META[activeChapter.capability]!.zh,
+                          )}
+                        </Badge>
+                      ) : activeChapter?.capability ? (
+                        <Badge variant="secondary" size="sm">
+                          {activeChapter.capability}
+                        </Badge>
+                      ) : null}
+                    </div>
+                    <div className="my-auto space-y-1.5 py-2">
+                      <div className="text-base font-semibold text-foreground">
+                        {activeChapter?.title ?? effectiveTemplate.demoVideo.title ?? title}
+                      </div>
+                      <p className="max-w-3xl text-xs leading-relaxed text-muted-foreground sm:text-sm">
+                        {activeChapter?.description ??
+                          effectiveTemplate.demoVideo.summary ??
+                          description}
+                      </p>
+                    </div>
+                    <div className="flex items-center justify-between border-t border-border/60 pt-2.5 text-xs text-muted-foreground">
+                      <span>
+                        {effectiveTemplate.demoVideo.title ?? t("Workflow Preview", "实战流程预览")}
+                      </span>
+                      <span className="font-mono tabular-nums">
+                        {chapters.length > 0
+                          ? `${activeChapterIdx + 1}/${chapters.length}`
+                          : formatDuration(effectiveTemplate.demoVideo.durationSec)}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {chapters.length > 0 ? (
+                  <div className="overflow-x-auto rounded-xl border border-border/80 bg-background/60">
+                    <table
+                      data-bot-store-demo-table=""
+                      className="w-full border-collapse text-left text-xs"
+                    >
+                      <thead>
+                        <tr className="border-b border-border/70 bg-muted/40 text-[11px] font-medium text-muted-foreground">
+                          <th className="px-4 py-2.5 whitespace-nowrap">{t("Time", "时间点")}</th>
+                          <th className="px-4 py-2.5 whitespace-nowrap">
+                            {t("Chapter", "演示流程节点")}
+                          </th>
+                          <th className="px-4 py-2.5">{t("Details", "演示内容说明")}</th>
+                          <th className="px-4 py-2.5 whitespace-nowrap">
+                            {t("Linked Capability", "关联能力")}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border/60">
+                        {chapters.map((chapter, idx) => {
+                          const capMeta = chapter.capability
+                            ? CAPABILITY_META[chapter.capability]
+                            : undefined;
+                          const isSelected = idx === activeChapterIdx;
+                          return (
+                            <tr
+                              key={`${chapter.timeLabel}-${chapter.title}`}
+                              onClick={() => setActiveChapterIdx(idx)}
+                              className={`cursor-pointer transition-colors ${
+                                isSelected ? "bg-primary/8" : "hover:bg-muted/35"
+                              }`}
+                            >
+                              <td className="px-4 py-3 align-top font-mono text-xs text-primary tabular-nums whitespace-nowrap">
+                                {chapter.timeLabel}
+                              </td>
+                              <td className="px-4 py-3 align-top font-medium text-foreground whitespace-nowrap">
+                                {chapter.title}
+                              </td>
+                              <td className="px-4 py-3 align-top text-xs leading-relaxed text-muted-foreground">
+                                {chapter.description || "-"}
+                              </td>
+                              <td className="px-4 py-3 align-top whitespace-nowrap">
+                                {chapter.capability ? (
+                                  <Badge variant="outline" size="sm">
+                                    {capMeta
+                                      ? `${t(capMeta.en, capMeta.zh)} (${chapter.capability})`
+                                      : chapter.capability}
+                                  </Badge>
+                                ) : (
+                                  <span className="text-muted-foreground">-</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : null}
+              </div>
+            </section>
+          ) : null}
+
+          {/* Bot Architecture & Cluster Topology */}
+          {isCluster && clusterMembers.length > 0 ? (
+            <section className="space-y-4 workspace-card p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                  <BoxesIcon className="size-4 text-primary" />
+                  <span>{t("Cluster Topology & Bot Roles", "集群角色构成与协同接力链路")}</span>
+                </div>
+                <span className="text-xs text-muted-foreground">
+                  {t(
+                    "One-click deploy creates and links all member Bots automatically.",
+                    "一键部署将自动创建全部子 Bot 并写入协同交接指令",
+                  )}
+                </span>
+              </div>
+
+              <div className="grid gap-3 md:grid-cols-3">
+                {[...clusterMembers]
+                  .sort((a, b) => a.order - b.order)
+                  .map((member, idx, arr) => {
+                    const memberInstalledId =
+                      existingBotByName.get(member.name.trim().toLowerCase()) ?? null;
+                    return (
+                      <div
+                        key={member.templateId}
+                        className="flex flex-col justify-between gap-3 rounded-xl border border-border/80 bg-background/60 p-4"
+                      >
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2.5">
+                              <BotvisBotAvatar
+                                avatar={member.avatar}
+                                botId={member.templateId}
+                                state="idle"
+                                size={32}
+                                decorative
+                              />
+                              <div className="min-w-0">
+                                <div className="truncate text-xs font-semibold text-foreground">
+                                  {member.order}. {member.name}
+                                </div>
+                                <div className="text-[11px] text-muted-foreground">
+                                  {member.roleLabel}
+                                </div>
+                              </div>
+                            </div>
+                            {memberInstalledId ? (
+                              <Badge variant="success" size="sm">
+                                {t("Ready", "已启用")}
+                              </Badge>
+                            ) : null}
+                          </div>
+                          <p className="text-xs leading-relaxed text-muted-foreground">
+                            {member.responsibility}
+                          </p>
+                        </div>
+
+                        {member.handoffTo && idx < arr.length - 1 ? (
+                          <div className="flex items-start gap-1.5 rounded-md bg-muted/50 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+                            <ArrowRightIcon className="mt-0.5 size-3 shrink-0 text-primary" />
+                            <span>{member.handoffTo}</span>
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+              </div>
+            </section>
+          ) : detailMeta && detailMeta.members.length > 0 ? (
+            <section className="space-y-3 workspace-card p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                  <BoxesIcon className="size-4 text-primary" />
+                  <span>{t("Bot Agent Architecture", "Bot 成员与运行结构")}</span>
+                </div>
+                <span className="font-mono text-xs text-muted-foreground">
+                  {detailMeta.topologyMode} · {detailMeta.members.length} {t("Bot(s)", "名成员")}
+                </span>
+              </div>
+              <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+                {detailMeta.members.map((member) => (
+                  <div
+                    key={member.logicalKey}
+                    className="space-y-2.5 rounded-xl border border-border/80 bg-background/60 p-4"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-xs text-primary">
+                        pack:{member.logicalKey}
+                      </span>
+                      {member.isCoordinator ? (
+                        <Badge variant="default" size="sm">
+                          {t("Coordinator", "主协调节点")}
+                        </Badge>
+                      ) : null}
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <BotvisBotAvatar
+                        avatar={member.avatar}
+                        botId={`${effectiveTemplate.id}:${member.logicalKey}`}
+                        state="idle"
+                        size={34}
+                        decorative
+                      />
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-semibold text-foreground">
+                          {detailMeta.members.length === 1 ? title : member.name}
+                        </div>
+                        <div className="truncate text-xs text-muted-foreground">
+                          {detailMeta.members.length === 1 ? roleLabel : member.role}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 font-mono text-[11px]">
+                      <Badge variant="outline" size="sm">
+                        tier:{member.recommendedModelTier}
+                      </Badge>
+                      <Badge variant="outline" size="sm">
+                        perm:{member.defaultPermissionMode}
+                      </Badge>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* Tab 2: Capabilities & MCP Connectors */}
+      {activeTab === "capabilities" ? (
+        <div className="space-y-5" data-detail-panel="capabilities">
+          {/* Connector & Capability Readiness Summary Cards */}
+          <section data-bot-store-readiness-summary="" className="grid gap-3 sm:grid-cols-3">
+            <div className="workspace-card p-4">
+              <div className="text-[11px] text-muted-foreground">
+                {t("Total Capabilities / Connectors", "所需能力与连接器总数")}
+              </div>
+              <div className="mt-1 font-mono text-xl font-semibold text-foreground">
+                {slotReadiness.totalCount}
+              </div>
+              <div className="mt-0.5 text-[11px] text-muted-foreground">
+                {t(
+                  "Probed against local MCP servers & Botvis Connectors",
+                  "基于本机已装 MCP 与连接器状态实时探测",
+                )}
+              </div>
+            </div>
+            <div className="workspace-card p-4">
+              <div className="text-[11px] text-muted-foreground">
+                {t("Satisfied Locally", "本机已满足数量")}
+              </div>
+              <div className="mt-1 font-mono text-xl font-semibold text-emerald-600 dark:text-emerald-400">
+                {slotReadiness.readyCount}
+              </div>
+              <div className="mt-0.5 text-[11px] text-muted-foreground">
+                {t(
+                  "Matched local MCP, custom connector, or signed-in official connector",
+                  "已命中本机可用 MCP、自定义连接器或已登录官方连接器",
+                )}
+              </div>
+            </div>
+            <div
+              className={`workspace-card p-4 ${
+                slotReadiness.gapCount > 0 ? "border-amber-500/45 bg-amber-500/6" : ""
+              }`}
+            >
+              <div className="text-[11px] text-muted-foreground">
+                {t("Unmet Gaps", "当前缺口数量")}
+              </div>
+              <div
+                className={`mt-1 font-mono text-xl font-semibold ${
+                  slotReadiness.gapCount > 0
+                    ? "text-amber-700 dark:text-amber-300"
+                    : "text-emerald-600 dark:text-emerald-400"
+                }`}
+              >
+                {slotReadiness.gapCount}
+              </div>
+              <div className="mt-0.5 text-[11px] text-muted-foreground">
+                {slotReadiness.gapCount > 0
+                  ? t(
+                      `${slotReadiness.requiredGapCount} required · ${slotReadiness.optionalGapCount} optional (confirm or configure before install)`,
+                      `必选缺口 ${slotReadiness.requiredGapCount} · 可选缺口 ${slotReadiness.optionalGapCount}（安装前需补齐或确认跳过）`,
+                    )
+                  : t(
+                      "All required and optional connectors are ready!",
+                      "全部能力与连接器已满足，可直接安装运行",
+                    )}
+              </div>
+            </div>
+          </section>
+
+          {/* Linked Capabilities Detail Table */}
+          <section data-bot-store-capabilities-table="" className="space-y-4 workspace-card p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                <CpuIcon className="size-4 text-primary" />
+                <span>{t("Linked Capabilities Detail Table", "关联能力明细表与通道状态")}</span>
+                <Badge variant="secondary" size="sm">
+                  {capabilityRows.length}
+                </Badge>
+                {slotReadiness.gapCount > 0 ? (
+                  <Badge variant="warning" size="sm">
+                    {t(`${slotReadiness.gapCount} Gap(s)`, `缺口 ${slotReadiness.gapCount} 项`)}
+                  </Badge>
+                ) : capabilityRows.length > 0 ? (
+                  <Badge variant="success" size="sm">
+                    {t("All Ready", "全部已满足")}
+                  </Badge>
+                ) : null}
+              </div>
+              <Button size="xs" variant="outline" onClick={onOpenGatewaySettings}>
+                <Settings2Icon className="size-3" />
+                <span>{t("Configure Connectors", "前往连接器设置")}</span>
+              </Button>
+            </div>
+
+            {capabilityRows.length > 0 ? (
+              <div className="overflow-x-auto rounded-xl border border-border/80 bg-background/60">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-border/70 bg-muted/40 text-[11px] font-medium text-muted-foreground">
+                      <th className="px-4 py-2.5 whitespace-nowrap">
+                        {t("Capability", "能力名称")}
+                      </th>
+                      <th className="px-4 py-2.5 whitespace-nowrap">{t("Code", "能力代码")}</th>
+                      <th className="px-4 py-2.5 whitespace-nowrap">
+                        {t("Requirement", "必需 / 可选")}
+                      </th>
+                      <th className="px-4 py-2.5">{t("Usage", "用途说明")}</th>
+                      <th className="px-4 py-2.5 whitespace-nowrap">
+                        {t("Local Readiness", "本机满足状态")}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/60">
+                    {capabilityRows.map((item) => {
+                      const meta = CAPABILITY_META[item.code];
+                      const status = resolveCapabilityStatus(item.slotKey, item.code);
+                      return (
+                        <tr key={`${item.slotKey}-${item.code}`} className="hover:bg-muted/25">
+                          <td className="px-4 py-3 align-top font-medium text-foreground whitespace-nowrap">
+                            {item.label || (meta ? t(meta.en, meta.zh) : item.code)}
+                          </td>
+                          <td className="px-4 py-3 align-top font-mono text-xs text-primary whitespace-nowrap">
+                            {item.code}
+                          </td>
+                          <td className="px-4 py-3 align-top whitespace-nowrap">
+                            <Badge variant={item.required ? "secondary" : "outline"} size="sm">
+                              {item.required ? t("Required", "必需") : t("Optional", "可选")}
+                            </Badge>
+                          </td>
+                          <td className="px-4 py-3 align-top text-xs leading-relaxed text-muted-foreground">
+                            {item.description || meta?.descZh || "-"}
+                          </td>
+                          <td className="px-4 py-3 align-top space-y-1 whitespace-nowrap">
+                            <Badge variant={status.ready ? "success" : "warning"} size="sm">
+                              {status.label}
+                            </Badge>
+                            {status.detail ? (
+                              <div className="max-w-xs whitespace-normal text-[11px] text-muted-foreground">
+                                {status.detail}
+                              </div>
+                            ) : null}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-border/70 bg-background/60 p-4 text-xs text-muted-foreground">
+                {t(
+                  "This Bot Pack requires no additional cloud capability slots.",
+                  "该 Bot 包无需额外绑定云端能力槽位。",
+                )}
+              </div>
+            )}
+          </section>
+
+          {/* Interactive Capability Slot Bindings (Local Reuse / Official Connector / Lazy) */}
+          {preflight && preflight.capabilitySlots.length > 0 ? (
+            <section className="space-y-4 workspace-card p-5">
+              <div>
+                <div className="text-sm font-semibold text-foreground">
+                  {t(
+                    "Local Capability Slot Binding & Reuse Override",
+                    "本机能力槽位自动探测与绑定调整",
+                  )}
+                </div>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  {t(
+                    "Choose whether each capability slot reuses a locally detected MCP connector, routes through the Botvis Official Connector, or binds lazily on first use.",
+                    "你可以在安装前为每个能力槽位单独调整绑定方式：优先复用本机已安装的 MCP 连接器、走 Botvis 官方连接器，或保持可选延迟绑定。",
+                  )}
+                </p>
+              </div>
+              <div className="grid gap-3 md:grid-cols-2">
+                {preflight.capabilitySlots.map((slot) => {
+                  const options = buildSlotBindingOptions(slot, installLocale);
+                  const currentBinding = slotBindings[slot.slotKey];
+                  const selectedValue = resolveSelectedSlotOptionValue(currentBinding, options);
+                  const effectiveMode = currentBinding?.mode;
+                  const badgeVariant =
+                    effectiveMode === "reused_local" || effectiveMode === "official_gateway"
+                      ? "success"
+                      : effectiveMode === "deferred_lazy"
+                        ? "secondary"
+                        : slot.status === "reusable" || slot.status === "ready"
+                          ? "success"
+                          : slot.status === "lazy_optional"
+                            ? "secondary"
+                            : "warning";
+                  const badgeLabel =
+                    effectiveMode === "reused_local"
+                      ? t("Reuse Local", "复用本机已有能力")
+                      : effectiveMode === "official_gateway"
+                        ? t("Official Connector", "Botvis 官方连接器")
+                        : effectiveMode === "deferred_lazy"
+                          ? t("Lazy Binding", "延迟绑定")
+                          : slot.status === "reusable"
+                            ? t("Reuse Local", "可复用本机已有能力")
+                            : slot.status === "ready"
+                              ? t("Ready", "已就绪")
+                              : slot.status === "lazy_optional"
+                                ? t("Lazy Binding", "延迟绑定")
+                                : t("Needs Setup", "待配置");
+
+                  return (
+                    <div
+                      key={slot.slotKey}
+                      data-capability-slot={slot.slotKey}
+                      className="space-y-2 rounded-xl border border-border/80 bg-background/60 p-3.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-semibold text-foreground">
+                            {slot.label}{" "}
+                            <span className="font-mono text-[10px] text-muted-foreground">
+                              ({slot.required ? t("Required", "必选") : t("Optional", "可选")})
+                            </span>
+                          </div>
+                          {slot.reusableMessage ? (
+                            <div className="mt-0.5 truncate text-[11px] text-emerald-600 dark:text-emerald-400">
+                              {slot.reusableMessage}
+                            </div>
+                          ) : null}
+                        </div>
+                        <Badge variant={badgeVariant} size="sm" className="shrink-0">
+                          {badgeLabel}
+                        </Badge>
+                      </div>
+
+                      {options.length > 0 ? (
+                        <select
+                          aria-label={t(
+                            `Binding for ${slot.label}`,
+                            `${slot.label} 能力槽位绑定方式`,
+                          )}
+                          data-slot-binding-select={slot.slotKey}
+                          value={selectedValue}
+                          onChange={(e) => {
+                            const picked = options.find((opt) => opt.value === e.target.value);
+                            if (!picked) return;
+                            setSlotBindings((prev) => ({
+                              ...prev,
+                              [slot.slotKey]: picked.binding,
+                            }));
+                          }}
+                          className="w-full rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs text-foreground"
+                        >
+                          {options.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          ) : null}
+
+          {/* Referenced MCP Services & External Connectors Table */}
+          <section data-bot-store-mcp-connectors="" className="space-y-4 workspace-card p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                <PlugIcon className="size-4 text-primary" />
+                <span>
+                  {t("Referenced Connectors & MCP Services", "引用的连接器与 MCP 服务明细")}
+                </span>
+                <Badge variant="secondary" size="sm">
+                  {connectorsCount}
+                </Badge>
+              </div>
+            </div>
+
+            {detailMeta && detailMeta.connectors.length > 0 ? (
+              <div className="overflow-x-auto rounded-xl border border-border/80 bg-background/60">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-border/70 bg-muted/40 text-[11px] font-medium text-muted-foreground">
+                      <th className="px-4 py-2.5 whitespace-nowrap">
+                        {t("Connector / MCP", "连接器 / MCP 名称")}
+                      </th>
+                      <th className="px-4 py-2.5 whitespace-nowrap">
+                        {t("Provider / Transport", "服务提供方 / 协议")}
+                      </th>
+                      <th className="px-4 py-2.5 whitespace-nowrap">
+                        {t("Requirement", "必需 / 可选")}
+                      </th>
+                      <th className="px-4 py-2.5 whitespace-nowrap">
+                        {t("Local Status", "本机满足状态")}
+                      </th>
+                      <th className="px-4 py-2.5">{t("Scopes & Usage", "权限范围与用途说明")}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/60">
+                    {detailMeta.connectors.map((conn) => {
+                      const connStatus = resolveCapabilityStatus(conn.id, conn.id);
+                      return (
+                        <tr key={conn.id} className="hover:bg-muted/25">
+                          <td className="px-4 py-3 align-top font-medium text-foreground whitespace-nowrap">
+                            <div>{conn.name}</div>
+                            <div className="font-mono text-[11px] text-muted-foreground">
+                              {conn.id}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 align-top font-mono text-xs text-primary whitespace-nowrap">
+                            {conn.provider} · {conn.transport}
+                          </td>
+                          <td className="px-4 py-3 align-top whitespace-nowrap">
+                            <Badge variant={conn.required ? "secondary" : "outline"} size="sm">
+                              {conn.required ? t("Required", "必需") : t("Optional", "可选")}
+                            </Badge>
+                          </td>
+                          <td className="px-4 py-3 align-top whitespace-nowrap">
+                            <Badge variant={connStatus.ready ? "success" : "warning"} size="sm">
+                              {connStatus.label}
+                            </Badge>
+                          </td>
+                          <td className="px-4 py-3 align-top space-y-1.5 text-xs text-muted-foreground">
+                            <div>{conn.description || "-"}</div>
+                            {conn.scopes.length > 0 ? (
+                              <div className="flex flex-wrap gap-1">
+                                {conn.scopes.map((sc) => (
+                                  <span
+                                    key={sc}
+                                    className="rounded border border-border/70 bg-card px-1.5 py-0.5 font-mono text-[10px]"
+                                  >
+                                    {sc}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : null}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-border/70 bg-background/60 p-4 text-xs text-muted-foreground">
+                {t(
+                  "No external MCP servers or third-party connectors are hardcoded by this pack. Local compatible MCP tools can still be bound above.",
+                  "该 Bot 包未强依赖特定外部 MCP 服务或第三方连接器；上方能力槽位已自动探测并支持复用你本机已有的同类 MCP 服务。",
+                )}
+              </div>
+            )}
+          </section>
+        </div>
+      ) : null}
+
+      {/* Tab 3: Embedded Systems, Webhooks & Exposed APIs */}
+      {activeTab === "systems" ? (
+        <div className="space-y-5" data-detail-panel="systems">
+          {/* Embedded Managed Systems */}
+          <section data-bot-store-embedded-systems="" className="space-y-4 workspace-card p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                <ServerIcon className="size-4 text-primary" />
+                <span>{t("Embedded Local Systems", "自带独立本地系统明细")}</span>
+                <Badge variant="secondary" size="sm">
+                  {detailMeta?.embeddedSystems.length ?? 0}
+                </Badge>
+              </div>
+            </div>
+
+            {detailMeta && detailMeta.embeddedSystems.length > 0 ? (
+              <div className="overflow-x-auto rounded-xl border border-border/80 bg-background/60">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-border/70 bg-muted/40 text-[11px] font-medium text-muted-foreground">
+                      <th className="px-4 py-2.5 whitespace-nowrap">
+                        {t("System / Slug", "系统名称 / Slug")}
+                      </th>
+                      <th className="px-4 py-2.5 whitespace-nowrap">{t("Stack", "技术栈")}</th>
+                      <th className="px-4 py-2.5 whitespace-nowrap">
+                        {t("DB Schema", "独立数据 Schema")}
+                      </th>
+                      <th className="px-4 py-2.5 whitespace-nowrap">
+                        {t("Endpoints", "健康检查 / MCP")}
+                      </th>
+                      <th className="px-4 py-2.5 whitespace-nowrap">
+                        {t("Network & Mode", "网络与分发模式")}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/60">
+                    {detailMeta.embeddedSystems.map((sys) => (
+                      <tr key={sys.slug} className="hover:bg-muted/25">
+                        <td className="px-4 py-3 align-top">
+                          <div className="font-medium text-foreground">{sys.name}</div>
+                          <div className="font-mono text-[11px] text-muted-foreground">
+                            {sys.slug}
+                          </div>
+                          {sys.description ? (
+                            <div className="mt-1 text-[11px] text-muted-foreground">
+                              {sys.description}
+                            </div>
+                          ) : null}
+                        </td>
+                        <td className="px-4 py-3 align-top font-mono text-xs text-foreground whitespace-nowrap">
+                          {sys.stack}
+                        </td>
+                        <td className="px-4 py-3 align-top font-mono text-xs text-primary whitespace-nowrap">
+                          {sys.schemaName}
+                        </td>
+                        <td className="px-4 py-3 align-top font-mono text-[11px] text-muted-foreground whitespace-nowrap">
+                          <div>health: {sys.healthPath}</div>
+                          <div>mcp: {sys.mcpPath}</div>
+                        </td>
+                        <td className="px-4 py-3 align-top space-y-1 whitespace-nowrap">
+                          <div>
+                            <Badge variant={sys.lanExposed ? "warning" : "success"} size="sm">
+                              {sys.lanExposed
+                                ? t("LAN Configurable", "支持局域网")
+                                : t("Localhost Only", "仅本机监听")}
+                            </Badge>
+                          </div>
+                          <div className="font-mono text-[10px] text-muted-foreground">
+                            {sys.distributionMode}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-border/70 bg-background/60 p-4 text-xs text-muted-foreground">
+                {t(
+                  "This Bot Pack does not bundle any standalone local daemon system or database schema.",
+                  "该 Bot 包为纯智能体包，不附带独立本地后台服务或独立业务数据库 Schema。",
+                )}
+              </div>
+            )}
+          </section>
+
+          {/* Incoming Webhooks */}
+          <section data-bot-store-webhooks="" className="space-y-4 workspace-card p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                <WebhookIcon className="size-4 text-primary" />
+                <span>{t("Incoming Webhooks", "对外提供的 Webhook 明细")}</span>
+                <Badge variant="secondary" size="sm">
+                  {detailMeta?.webhooks.length ?? 0}
+                </Badge>
+              </div>
+              <Badge variant="warning" size="sm">
+                {t("Paused by default on install", "安装后默认暂停，需人工启用")}
+              </Badge>
+            </div>
+
+            {detailMeta && detailMeta.webhooks.length > 0 ? (
+              <div className="overflow-x-auto rounded-xl border border-border/80 bg-background/60">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-border/70 bg-muted/40 text-[11px] font-medium text-muted-foreground">
+                      <th className="px-4 py-2.5 whitespace-nowrap">
+                        {t("Webhook Name", "Webhook 名称")}
+                      </th>
+                      <th className="px-4 py-2.5 whitespace-nowrap">
+                        {t("Logical Key", "逻辑标识")}
+                      </th>
+                      <th className="px-4 py-2.5 whitespace-nowrap">
+                        {t("Concurrency", "并发策略")}
+                      </th>
+                      <th className="px-4 py-2.5 whitespace-nowrap">{t("Owner", "归属成员")}</th>
+                      <th className="px-4 py-2.5">{t("Description", "触发用途说明")}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/60">
+                    {detailMeta.webhooks.map((wh) => (
+                      <tr key={`${wh.owner}-${wh.logicalKey}`} className="hover:bg-muted/25">
+                        <td className="px-4 py-3 align-top font-medium text-foreground whitespace-nowrap">
+                          {wh.name}
+                        </td>
+                        <td className="px-4 py-3 align-top font-mono text-xs text-primary whitespace-nowrap">
+                          {wh.logicalKey}
+                        </td>
+                        <td className="px-4 py-3 align-top font-mono text-xs text-muted-foreground whitespace-nowrap">
+                          {wh.concurrency}
+                        </td>
+                        <td className="px-4 py-3 align-top font-mono text-xs text-muted-foreground whitespace-nowrap">
+                          {wh.owner}
+                        </td>
+                        <td className="px-4 py-3 align-top text-xs text-muted-foreground">
+                          {wh.description || "-"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-border/70 bg-background/60 p-4 text-xs text-muted-foreground">
+                {t(
+                  "No incoming webhook triggers are declared in this Bot Pack.",
+                  "该 Bot 包未声明对外提供的 Webhook 触发入口。",
+                )}
+              </div>
+            )}
+          </section>
+
+          {/* Exposed APIs & Endpoints */}
+          <section data-bot-store-exposed-apis="" className="space-y-4 workspace-card p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                <GlobeIcon className="size-4 text-primary" />
+                <span>{t("Exposed APIs & MCP Endpoints", "对外提供的 API 与 MCP 接口明细")}</span>
+                <Badge variant="secondary" size="sm">
+                  {detailMeta?.exposedApis.length ?? 0}
+                </Badge>
+              </div>
+            </div>
+
+            {detailMeta && detailMeta.exposedApis.length > 0 ? (
+              <div className="overflow-x-auto rounded-xl border border-border/80 bg-background/60">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-border/70 bg-muted/40 text-[11px] font-medium text-muted-foreground">
+                      <th className="px-4 py-2.5 whitespace-nowrap">{t("API Name", "接口名称")}</th>
+                      <th className="px-4 py-2.5 whitespace-nowrap">
+                        {t("Method & Protocol", "方法 / 协议")}
+                      </th>
+                      <th className="px-4 py-2.5">{t("Endpoint Path", "接口路径")}</th>
+                      <th className="px-4 py-2.5 whitespace-nowrap">{t("Auth", "鉴权方式")}</th>
+                      <th className="px-4 py-2.5">{t("Description", "用途说明")}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/60">
+                    {detailMeta.exposedApis.map((ep) => (
+                      <tr key={`${ep.method}-${ep.path}`} className="hover:bg-muted/25">
+                        <td className="px-4 py-3 align-top font-medium text-foreground whitespace-nowrap">
+                          {ep.name}
+                        </td>
+                        <td className="px-4 py-3 align-top whitespace-nowrap">
+                          <Badge variant="outline" size="sm">
+                            {ep.method} · {ep.protocol}
+                          </Badge>
+                        </td>
+                        <td className="px-4 py-3 align-top break-all font-mono text-xs text-primary">
+                          {ep.path}
+                        </td>
+                        <td className="px-4 py-3 align-top text-xs text-muted-foreground whitespace-nowrap">
+                          {ep.auth}
+                        </td>
+                        <td className="px-4 py-3 align-top text-xs text-muted-foreground">
+                          {ep.description || "-"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-border/70 bg-background/60 p-4 text-xs text-muted-foreground">
+                {t(
+                  "This Bot Pack does not expose standalone HTTP or custom external API endpoints.",
+                  "该 Bot 包未暴露独立的对外 HTTP / 自定义 API 接口。",
+                )}
+              </div>
+            )}
+          </section>
+        </div>
+      ) : null}
+
+      {/* Tab 4: Automation (Schedules) & Bundled Assets (Skills, Commands, Knowledge) */}
+      {activeTab === "automation" ? (
+        <div className="space-y-5" data-detail-panel="automation">
+          {/* Scheduled Tasks Table */}
+          <section data-bot-store-schedules="" className="space-y-4 workspace-card p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                <ClockIcon className="size-4 text-primary" />
+                <span>{t("Scheduled Tasks", "内置定时任务明细表")}</span>
+                <Badge variant="secondary" size="sm">
+                  {detailMeta?.schedules.length ?? 0}
+                </Badge>
+              </div>
+              <Badge variant="warning" size="sm">
+                {t("All schedules start paused on install", "所有定时任务安装后默认暂停")}
+              </Badge>
+            </div>
+
+            {detailMeta && detailMeta.schedules.length > 0 ? (
+              <div className="overflow-x-auto rounded-xl border border-border/80 bg-background/60">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-border/70 bg-muted/40 text-[11px] font-medium text-muted-foreground">
+                      <th className="px-4 py-2.5 whitespace-nowrap">
+                        {t("Task Name", "任务名称")}
+                      </th>
+                      <th className="px-4 py-2.5 whitespace-nowrap">{t("Cron", "Cron 表达式")}</th>
+                      <th className="px-4 py-2.5 whitespace-nowrap">{t("Timezone", "时区")}</th>
+                      <th className="px-4 py-2.5 whitespace-nowrap">{t("Target", "执行成员")}</th>
+                      <th className="px-4 py-2.5">{t("Description", "任务说明")}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/60">
+                    {detailMeta.schedules.map((sched) => (
+                      <tr key={`${sched.owner}-${sched.name}`} className="hover:bg-muted/25">
+                        <td className="px-4 py-3 align-top font-medium text-foreground">
+                          {sched.name}
+                        </td>
+                        <td className="px-4 py-3 align-top font-mono text-xs text-primary whitespace-nowrap">
+                          {sched.cron}
+                        </td>
+                        <td className="px-4 py-3 align-top font-mono text-xs text-muted-foreground whitespace-nowrap">
+                          {sched.timezone}
+                        </td>
+                        <td className="px-4 py-3 align-top font-mono text-xs text-muted-foreground whitespace-nowrap">
+                          {sched.owner}
+                        </td>
+                        <td className="px-4 py-3 align-top text-xs text-muted-foreground">
+                          {sched.description || "-"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-border/70 bg-background/60 p-4 text-xs text-muted-foreground">
+                {t("No bundled scheduled tasks in this pack.", "该 Bot 包未包含定时任务模板。")}
+              </div>
+            )}
+          </section>
+
+          {/* Bundled Skills Table */}
+          <section data-bot-store-skills="" className="space-y-4 workspace-card p-5">
+            <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+              <BookOpenIcon className="size-4 text-primary" />
+              <span>{t("Bundled Skills", "内置技能文件明细表")}</span>
+              <Badge variant="secondary" size="sm">
+                {detailMeta?.skills.length ?? 0}
+              </Badge>
+            </div>
+
+            {detailMeta && detailMeta.skills.length > 0 ? (
+              <div className="overflow-x-auto rounded-xl border border-border/80 bg-background/60">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-border/70 bg-muted/40 text-[11px] font-medium text-muted-foreground">
+                      <th className="px-4 py-2.5 whitespace-nowrap">
+                        {t("Skill Name", "技能名称")}
+                      </th>
+                      <th className="px-4 py-2.5 whitespace-nowrap">{t("File", "文件")}</th>
+                      <th className="px-4 py-2.5 whitespace-nowrap">{t("Owner", "归属成员")}</th>
+                      <th className="px-4 py-2.5">{t("Description", "技能说明")}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/60">
+                    {detailMeta.skills.map((skill) => (
+                      <tr key={`${skill.owner}-${skill.name}`} className="hover:bg-muted/25">
+                        <td className="px-4 py-3 align-top font-mono font-medium text-foreground whitespace-nowrap">
+                          {skill.name}
+                        </td>
+                        <td className="px-4 py-3 align-top font-mono text-xs text-muted-foreground whitespace-nowrap">
+                          {skill.path}
+                        </td>
+                        <td className="px-4 py-3 align-top font-mono text-xs text-muted-foreground whitespace-nowrap">
+                          {skill.owner}
+                        </td>
+                        <td className="px-4 py-3 align-top text-xs text-muted-foreground">
+                          {skill.description || "-"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-border/70 bg-background/60 p-4 text-xs text-muted-foreground">
+                {t("No bundled skill files in this pack.", "该 Bot 包未包含内置技能文件。")}
+              </div>
+            )}
+          </section>
+
+          {/* Quick Commands & Knowledge Seeds */}
+          <div className="grid gap-5 lg:grid-cols-2">
+            <section className="space-y-3 workspace-card p-5">
+              <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                <TerminalIcon className="size-4 text-primary" />
+                <span>{t("Quick Commands", "快捷命令")}</span>
+                <Badge variant="secondary" size="sm">
+                  {detailMeta?.quickCommands.length ?? 0}
+                </Badge>
+              </div>
+              {detailMeta && detailMeta.quickCommands.length > 0 ? (
+                <div className="space-y-2.5">
+                  {detailMeta.quickCommands.map((cmd) => (
+                    <div
+                      key={`${cmd.owner}-${cmd.label}`}
+                      className="space-y-1 rounded-xl border border-border/80 bg-background/60 p-3.5 text-xs"
+                    >
+                      <div className="font-medium text-foreground">{cmd.label}</div>
+                      <pre className="overflow-x-auto rounded-md bg-muted/50 px-2.5 py-1.5 font-mono text-[11px] text-foreground/90">
+                        {cmd.command}
+                      </pre>
+                      {cmd.description ? (
+                        <div className="text-[11px] text-muted-foreground">{cmd.description}</div>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="rounded-xl border border-border/70 bg-background/60 p-4 text-xs text-muted-foreground">
+                  {t("No bundled quick commands.", "暂无内置快捷命令。")}
+                </div>
+              )}
+            </section>
+
+            <section className="space-y-3 workspace-card p-5">
+              <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                <BookOpenIcon className="size-4 text-primary" />
+                <span>{t("Knowledge Seeds", "内置知识种子")}</span>
+                <Badge variant="secondary" size="sm">
+                  {detailMeta?.knowledgeSeeds.length ?? 0}
+                </Badge>
+              </div>
+              {detailMeta && detailMeta.knowledgeSeeds.length > 0 ? (
+                <div className="space-y-2.5">
+                  {detailMeta.knowledgeSeeds.map((seed) => (
+                    <div
+                      key={`${seed.owner}-${seed.title}`}
+                      className="space-y-1 rounded-xl border border-border/80 bg-background/60 p-3.5 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5 font-medium text-foreground">
+                        <span>{seed.title}</span>
+                        <Badge
+                          variant={seed.recallMode === "always" ? "default" : "outline"}
+                          size="sm"
+                        >
+                          {seed.recallMode === "always"
+                            ? t("Always Loaded", "常驻规则")
+                            : t("On-Demand", "按需召回")}
+                        </Badge>
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">
+                        {isStoreProtected
+                          ? t(
+                              "Protected knowledge seed (encrypted locally on install)",
+                              "受保护知识种子（安装后本机加密生效）",
+                            )
+                          : seed.topics.join(" · ")}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="rounded-xl border border-border/70 bg-background/60 p-4 text-xs text-muted-foreground">
+                  {t("No bundled knowledge seeds.", "暂无内置知识种子。")}
+                </div>
+              )}
+            </section>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Tab 5: Security, Permissions & Local Dependencies */}
+      {activeTab === "security" ? (
+        <div className="space-y-5" data-detail-panel="security">
+          {/* Third-Party Local Dependencies */}
+          <section data-bot-store-dependencies="" className="space-y-4 workspace-card p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <WrenchIcon className="size-4 text-primary" />
+                <span className="text-sm font-semibold text-foreground">
+                  {t("Third-Party Local Dependencies", "本机第三方依赖检测与在线安装")}
+                </span>
+                {depCheck ? (
+                  <Badge variant={depCheck.allRequiredSatisfied ? "success" : "warning"} size="sm">
+                    {depCheck.items.length === 0
+                      ? t("No External Deps", "免本地依赖")
+                      : depCheck.allRequiredSatisfied
+                        ? t("Required Satisfied", "必需依赖已满足")
+                        : t("Action Needed", "有必需依赖缺失")}
+                  </Badge>
+                ) : null}
+              </div>
+              <div className="flex items-center gap-2">
+                {missingInstallableDeps.length > 0 ? (
+                  <Button
+                    size="xs"
+                    disabled={installingAllDeps || installingDepId !== null || checkingDeps}
+                    onClick={() => void handleInstallAllMissing()}
+                  >
+                    <DownloadIcon className="size-3" />
+                    <span>
+                      {installingAllDeps
+                        ? t("Installing...", "正在安装...")
+                        : t(
+                            `Install Missing (${missingInstallableDeps.length})`,
+                            `一键安装缺失依赖 (${missingInstallableDeps.length})`,
+                          )}
+                    </span>
+                  </Button>
+                ) : null}
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={checkingDeps || installingAllDeps}
+                  onClick={() => void runDependencyCheck()}
+                >
+                  <RefreshCwIcon className={`size-3 ${checkingDeps ? "animate-spin" : ""}`} />
+                  <span>{t("Re-check", "重新检测")}</span>
+                </Button>
+              </div>
+            </div>
+
+            {checkingDeps && !depCheck ? (
+              <div className="py-4 text-center text-xs text-muted-foreground">
+                {t("Checking local runtime dependencies...", "正在检测本机第三方依赖环境...")}
+              </div>
+            ) : (depCheck?.items.length ?? 0) === 0 ? (
+              <div className="rounded-xl border border-border/70 bg-background/60 p-4 text-xs text-muted-foreground">
+                {t(
+                  "This Bot Pack requires no local third-party CLI tools and runs immediately.",
+                  "当前 Bot 包无需额外安装本地第三方命令行工具，启用即可直接运行。",
+                )}
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {(depCheck?.items ?? []).map((item) => {
+                  const isInstallingThis = installingDepId === item.dependencyId;
+                  const installLog = depInstallLogs[item.dependencyId];
+                  const isSatisfied = item.status === "installed";
+                  return (
+                    <div
+                      key={item.dependencyId}
+                      data-dependency-id={item.dependencyId}
+                      className="rounded-xl border border-border/80 bg-background/60 p-4"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-xs font-semibold text-foreground">
+                              {item.name}
+                            </span>
+                            <Badge variant={item.required ? "secondary" : "outline"} size="sm">
+                              {item.required ? t("Required", "必需") : t("Optional", "可选")}
+                            </Badge>
+                            {isSatisfied ? (
+                              <Badge variant="success" size="sm">
+                                <CheckCircle2Icon className="mr-1 size-3" />
+                                {item.detectedVersion
+                                  ? `${t("Installed", "已安装")} ${item.detectedVersion}`
+                                  : t("Installed", "已安装")}
+                              </Badge>
+                            ) : (
+                              <Badge variant={item.required ? "error" : "warning"} size="sm">
+                                <AlertTriangleIcon className="mr-1 size-3" />
+                                {t("Missing", "未安装")}
+                              </Badge>
+                            )}
+                          </div>
+                          <p className="mt-1 text-xs text-muted-foreground">{item.description}</p>
+                          <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                            {item.detectedPath ? (
+                              <span className="font-mono">{item.detectedPath}</span>
+                            ) : item.installCommandPreview ? (
+                              <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px]">
+                                <TerminalIcon className="size-2.5" />
+                                {item.installCommandPreview}
+                              </span>
+                            ) : null}
+                            {item.docsUrl ? (
+                              <a
+                                href={item.docsUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-0.5 text-primary hover:underline"
+                              >
+                                <span>{t("Docs", "文档")}</span>
+                                <ExternalLinkIcon className="size-2.5" />
+                              </a>
+                            ) : null}
+                          </div>
+                        </div>
+
+                        {!isSatisfied ? (
+                          <div className="shrink-0">
+                            {item.installable ? (
+                              <Button
+                                size="xs"
+                                variant={item.required ? "default" : "outline"}
+                                disabled={isInstallingThis || installingAllDeps}
+                                onClick={() => void handleInstallSingleDep(item.dependencyId)}
+                              >
+                                <DownloadIcon className="size-3" />
+                                <span>
+                                  {isInstallingThis
+                                    ? t("Installing...", "安装中...")
+                                    : t("Install Online", "在线安装")}
+                                </span>
+                              </Button>
+                            ) : (
+                              <span className="text-[11px] text-muted-foreground">
+                                {t("Manual install", "需手动安装")}
+                              </span>
+                            )}
+                          </div>
+                        ) : null}
+                      </div>
+
+                      {installLog ? (
+                        <div className="mt-2.5 rounded-md border border-border/70 bg-muted/40 p-2.5">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span
+                              className={
+                                installLog.ok
+                                  ? "font-medium text-success"
+                                  : "font-medium text-destructive"
+                              }
+                            >
+                              {installLog.ok
+                                ? t("Installed successfully", "在线安装完成并校验通过")
+                                : (installLog.error ?? t("Install failed", "安装失败"))}
+                            </span>
+                            {installLog.command ? (
+                              <span className="font-mono text-[10px] text-muted-foreground">
+                                $ {installLog.command}
+                              </span>
+                            ) : null}
+                          </div>
+                          {installLog.logs ? (
+                            <pre className="mt-1.5 max-h-28 overflow-auto rounded bg-background/80 p-2 font-mono text-[10px] whitespace-pre-wrap text-muted-foreground">
+                              {installLog.logs}
+                            </pre>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* Permission Declaration & OS Guardrails */}
+          {preflight ? (
+            <section data-bot-store-preflight="" className="space-y-4 workspace-card p-5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                  <ShieldCheckIcon className="size-4 text-primary" />
+                  <span>{t("Permission Declaration & Guardrails", "权限声明清单与安全护栏")}</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Badge variant={preflight.osCompatible ? "success" : "error"} size="sm">
+                    OS: {preflight.supportedOs.join(" / ")}
+                  </Badge>
+                  <Badge variant="secondary" size="sm">
+                    {t("Default: approval_required", "默认权限：需审批确认")}
+                  </Badge>
+                </div>
+              </div>
+
+              {!preflight.osCompatible ? (
+                <div
+                  data-bot-store-os-incompatible=""
+                  className="space-y-2 rounded-lg border border-destructive/40 bg-destructive/10 p-3.5 text-destructive-foreground"
+                >
+                  <div>
+                    {preflight.osWarning ??
+                      t(
+                        `Current OS (${preflight.currentOs}) is not in the supported list (${preflight.supportedOs.join(" / ")}).`,
+                        `当前系统（${preflight.currentOs}）不在声明支持列表（${preflight.supportedOs.join(" / ")}）内。`,
+                      )}
+                  </div>
+                  <label className="flex cursor-pointer items-center gap-2 font-medium text-foreground">
+                    <input
+                      type="checkbox"
+                      data-allow-incompatible-os=""
+                      checked={allowIncompatibleOs}
+                      onChange={(e) => setAllowIncompatibleOs(e.target.checked)}
+                    />
+                    <span>
+                      {t(
+                        "I understand this Pack is incompatible with my OS and still want to force install",
+                        "我知晓系统不兼容，仍强行安装",
+                      )}
+                    </span>
+                  </label>
+                </div>
+              ) : null}
+
+              {preflight.modelTierWarning ? (
+                <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-amber-800 dark:text-amber-300">
+                  {preflight.modelTierWarning}
+                </div>
+              ) : null}
+
+              <div className="overflow-x-auto rounded-xl border border-border/80 bg-background/60">
+                <table className="w-full border-collapse text-left text-xs">
+                  <tbody className="divide-y divide-border/60">
+                    <tr>
+                      <th className="w-44 bg-muted/35 px-4 py-3 font-medium text-muted-foreground">
+                        {t("Isolated Data Dir", "隔离数据目录")}
+                      </th>
+                      <td className="px-4 py-3 font-mono text-foreground">
+                        {preflight.permissions.directories.join(", ") ||
+                          "~/.botvis/packs/<id>/data"}
+                      </td>
+                    </tr>
+                    <tr>
+                      <th className="bg-muted/35 px-4 py-3 font-medium text-muted-foreground">
+                        {t("Outbound Domains", "外网请求域名白名单")}
+                      </th>
+                      <td className="px-4 py-3 font-mono text-foreground">
+                        {preflight.permissions.outboundDomains.join(", ") ||
+                          t("None declared", "无额外声明")}
+                      </td>
+                    </tr>
+                    <tr>
+                      <th className="bg-muted/35 px-4 py-3 font-medium text-muted-foreground">
+                        {t("Secrets Required", "所需密钥键名")}
+                      </th>
+                      <td className="px-4 py-3 font-mono text-foreground">
+                        {preflight.permissions.secrets.map((s) => s.key).join(", ") ||
+                          t("None", "无")}
+                      </td>
+                    </tr>
+                    <tr>
+                      <th className="bg-muted/35 px-4 py-3 font-medium text-muted-foreground">
+                        {t("Default Safety Guardrails", "默认安全护栏")}
+                      </th>
+                      <td className="px-4 py-3 text-muted-foreground">
+                        {t(
+                          "All schedules & webhooks start paused; approval_required by default.",
+                          "定时任务与 Webhook 安装后默认暂停；默认权限为 approval_required。",
+                        )}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <label className="flex cursor-pointer items-center gap-2 font-medium text-foreground">
+                <input
+                  type="checkbox"
+                  checked={permissionsAccepted}
+                  onChange={(e) => setPermissionsAccepted(e.target.checked)}
+                />
+                <span>
+                  {t(
+                    "I have reviewed the permission declaration and agree to install with conservative guardrails",
+                    "我已核对以上权限声明清单，同意以安全护栏模式安装",
+                  )}
+                </span>
+              </label>
+            </section>
+          ) : null}
+
+          {/* Automated Security Audit Report */}
+          <section className="space-y-3 workspace-card p-5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-semibold text-foreground">
+                {t("Automated Cloud Security Audit", "云端静态安全审校报告")}
+              </span>
+              <Badge variant="success" size="sm">
+                {t(
+                  `Risk: ${(detailMeta?.securityAudit.riskLevel ?? "low").toUpperCase()}`,
+                  `风险级别：${(detailMeta?.securityAudit.riskLevel ?? "low").toUpperCase()}`,
+                )}
+              </Badge>
+            </div>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              {detailMeta?.securityAudit.summary ||
+                t(
+                  "Passed automated static security audit with no findings.",
+                  "已通过云端静态安全审校，未检出高风险项。",
+                )}
+            </p>
+            {detailMeta?.securityAudit.scannedAt ? (
+              <div className="font-mono text-[11px] text-muted-foreground">
+                {t("Scanned at: ", "审校日期：")}
+                {formatIsoDateShort(detailMeta.securityAudit.scannedAt)}
+              </div>
+            ) : null}
+            <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/8 px-3.5 py-2.5 text-xs text-emerald-700 dark:text-emerald-300">
+              {detailMeta && detailMeta.securityAudit.findingsCount > 0
+                ? t(
+                    `${detailMeta.securityAudit.findingsCount} audit note(s) recorded.`,
+                    `已记录 ${detailMeta.securityAudit.findingsCount} 条审校提示。`,
+                  )
+                : t(
+                    "No prompt injection, credential exfiltration, or undeclared domain risks detected.",
+                    "未检出 Prompt Injection、密钥窃取或未声明外网域名风险。",
+                  )}
+            </div>
+          </section>
+        </div>
+      ) : null}
+
+      {/* Tab 6: Version History & Changelog (Full-Width Spacious Table) */}
+      {activeTab === "versions" ? (
+        <section
+          data-detail-panel="versions"
+          data-bot-store-versions=""
+          className="space-y-4 workspace-card p-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+              <HistoryIcon className="size-4 text-primary" />
+              <span>{t("Changelog & Version History", "版本更新记录与发布日志")}</span>
+              <Badge variant="secondary" size="sm">
+                {versions.length > 0 ? versions.length : 1} {t("version(s)", "个版本")}
+              </Badge>
+            </div>
+            <span className="font-mono text-xs text-muted-foreground">
+              {t("Latest", "当前最新")}: v{effectiveTemplate.version ?? "1.0.0"}
+            </span>
+          </div>
+
+          {loadingVersions ? (
+            <div className="py-8 text-center text-xs text-muted-foreground">
+              {t("Loading version history...", "正在加载版本更新记录...")}
+            </div>
+          ) : versions.length > 0 ? (
+            <div className="overflow-x-auto rounded-xl border border-border/80 bg-background/60">
+              <table className="w-full border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-border/70 bg-muted/40 text-[11px] font-medium text-muted-foreground">
+                    <th className="px-4 py-3 whitespace-nowrap">{t("Version", "版本号")}</th>
+                    <th className="px-4 py-3 whitespace-nowrap">{t("Status", "审核状态")}</th>
+                    <th className="px-4 py-3 whitespace-nowrap">{t("Released", "发布日期")}</th>
+                    <th className="px-4 py-3">
+                      {t("Changelog & Release Notes", "完整更新日志与变更说明")}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/60">
+                  {versions.map((ver, idx) => (
+                    <tr key={ver.id} className="hover:bg-muted/25">
+                      <td className="px-4 py-3.5 align-top whitespace-nowrap">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono text-xs font-semibold text-primary">
+                            v{ver.version}
+                          </span>
+                          {idx === 0 ? (
+                            <Badge variant="default" size="sm">
+                              {t("Latest", "最新")}
+                            </Badge>
+                          ) : null}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3.5 align-top whitespace-nowrap">
+                        <Badge
+                          variant={
+                            ver.reviewStatus === "rejected"
+                              ? "error"
+                              : ver.reviewStatus === "pending_review"
+                                ? "warning"
+                                : "success"
+                          }
+                          size="sm"
+                        >
+                          {ver.reviewStatus === "pending_review"
+                            ? t("Pending Review", "审核中")
+                            : ver.reviewStatus === "rejected"
+                              ? t("Rejected", "已驳回")
+                              : t("Approved", "已通过")}
+                        </Badge>
+                      </td>
+                      <td className="px-4 py-3.5 align-top font-mono text-xs text-muted-foreground whitespace-nowrap">
+                        {formatIsoDateShort(ver.createdAt)}
+                      </td>
+                      <td className="px-4 py-3.5 align-top text-xs leading-relaxed text-foreground/90 whitespace-pre-line">
+                        {ver.changelog || t("Initial release", "首次上架发布")}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-border/80 bg-background/60 p-4 text-xs">
+              <div className="flex items-center gap-2">
+                <span className="font-mono font-semibold text-primary">
+                  v{effectiveTemplate.version ?? "1.0.0"}
+                </span>
+                <Badge variant="default" size="sm">
+                  {t("Latest", "最新")}
+                </Badge>
+              </div>
+              <p className="mt-2 leading-relaxed text-muted-foreground">
+                {effectiveTemplate.changelog ||
+                  t(
+                    "No additional version history recorded yet.",
+                    "当前为初始上架版本，暂无更多历史记录。",
+                  )}
+              </p>
+            </div>
+          )}
+        </section>
+      ) : null}
+    </div>
+  );
+}

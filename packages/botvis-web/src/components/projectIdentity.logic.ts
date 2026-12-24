@@ -1,5 +1,31 @@
 import type { ProjectInstance, ProjectKind } from "@botvis/contracts";
 
+const logoRequests = new Map<string, { url: Promise<string | null>; users: number }>();
+
+/** Simultaneous consumers share a fetch. A late response owns only its own object URL. */
+export function acquireProjectLogo(
+  key: string,
+  load: () => Promise<string | null>,
+  revoke: (url: string) => void = (url) => URL.revokeObjectURL(url),
+) {
+  const entry = logoRequests.get(key) ?? { url: load().catch(() => null), users: 0 };
+  logoRequests.set(key, entry);
+  entry.users++;
+  let released = false;
+  return {
+    url: entry.url,
+    release() {
+      if (released) return;
+      released = true;
+      if (--entry.users > 0) return;
+      logoRequests.delete(key);
+      void entry.url.then((url) => {
+        if (url) revoke(url);
+      });
+    },
+  };
+}
+
 const IGNORED_PROJECT_TAGS = new Set(["unknown", "none", "null", "undefined"]);
 const GENERIC_PROJECT_TAGS = new Set(["git", "workspace", "deployable", "worktree"]);
 

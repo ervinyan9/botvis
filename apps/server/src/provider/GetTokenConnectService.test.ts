@@ -27,8 +27,11 @@ import {
   type ImportGetTokenProvidersDeps,
 } from "./GetTokenConnectService.ts";
 import {
+  applyModelPlazaMetadata,
   isClaudeModelSlug,
   parseGetTokenModelChannelsPayload,
+  parseModelPlazaMetadata,
+  parseModelPricingTableMetadata,
   splitGetTokenModelsForProviders,
 } from "./GetTokenModelCatalog.ts";
 
@@ -235,12 +238,101 @@ it.layer(NodeServices.layer)("GetToken custom endpoint model discovery", (it) =>
         codexModels?.map((m) => m.slug),
         ["gpt-5.4", "gemini-2.5-pro", "fast/gpt-5.4", "ds/deepseek-r1"],
       );
+      assert.strictEqual(codexModels?.[0]?.vendor, "openai");
+      assert.strictEqual(codexModels?.[0]?.rateMultiplier, 1);
+      assert.strictEqual(codexModels?.[2]?.rateMultiplier, 1.2);
+      assert.strictEqual(codexModels?.[2]?.channelLabel, "Fast Line");
+      assert.strictEqual(codexModels?.[3]?.rateMultiplier, 0.5);
       assert.deepStrictEqual(
         claudeModels?.map((m) => m.slug),
         ["claude-sonnet-4-6", "bedrock/claude-sonnet-4-6"],
       );
       assert.strictEqual(claudeModels?.[0]?.isDefault, true);
       assert.strictEqual(claudeModels?.[1]?.capabilities, claudeCapabilities);
+      assert.strictEqual(claudeModels?.[1]?.rateMultiplier, 0.9);
+      assert.strictEqual(claudeModels?.[1]?.channelLabel, "Bedrock");
+    }),
+  );
+
+  it.effect("enriches models with lowest effective rate multiplier from Sub2API model-plaza", () =>
+    Effect.sync(() => {
+      const metadata = parseModelPlazaMetadata({
+        data: {
+          groups: [
+            {
+              name: "Standard Group",
+              platform: "openai",
+              rate_multiplier: 1.5,
+              models: [{ name: "gpt-5.4", platform: "openai" }],
+            },
+            {
+              name: "Discount Group",
+              platform: "openai",
+              rate_multiplier: 0.6,
+              models: [
+                { name: "gpt-5.4", platform: "openai" },
+                { name: "deepseek-r1", platform: "deepseek" },
+              ],
+            },
+          ],
+        },
+      });
+      assert.ok(metadata);
+      const enriched = applyModelPlazaMetadata(
+        [
+          { slug: "gpt-5.4", name: "GPT-5.4" },
+          { slug: "ds/deepseek-r1", name: "DeepSeek R1" },
+        ],
+        metadata,
+      );
+      assert.deepStrictEqual(enriched, [
+        {
+          slug: "gpt-5.4",
+          name: "GPT-5.4",
+          vendor: "openai",
+          rateMultiplier: 0.6,
+          channelLabel: "Discount Group",
+        },
+        {
+          slug: "ds/deepseek-r1",
+          name: "DeepSeek R1",
+          vendor: "deepseek",
+          rateMultiplier: 0.6,
+          channelLabel: "Discount Group",
+        },
+      ]);
+    }),
+  );
+
+  it.effect("parses cached /v1/model-pricing table metadata from botvis-sub2api", () =>
+    Effect.sync(() => {
+      const metadata = parseModelPricingTableMetadata({
+        baselineModelCode: "gpt-6.3",
+        models: [
+          {
+            modelCode: "MiniMax-M4",
+            vendor: "minimax",
+            channelSource: "tencent_tokenhub",
+            consumptionSpeed: 0.25,
+            rateDescription: "0.25×",
+          },
+        ],
+      });
+      assert.ok(metadata);
+      const enriched = applyModelPlazaMetadata(
+        [{ slug: "MiniMax-M4", name: "MiniMax M4" }],
+        metadata,
+      );
+      assert.deepStrictEqual(enriched, [
+        {
+          slug: "MiniMax-M4",
+          name: "MiniMax M4",
+          vendor: "minimax",
+          rateMultiplier: 0.25,
+          rateDescription: "0.25×",
+          channelLabel: "tencent_tokenhub",
+        },
+      ]);
     }),
   );
 });

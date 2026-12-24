@@ -395,7 +395,7 @@ describe("CodexAdapterV2 runtime policy", () => {
       });
 
       assert.isUndefined(params.additionalContext?.t3_code_orchestration);
-      assert.include(params.additionalContext?.t3_code_tools?.value ?? "", "Up.computer browser");
+      assert.include(params.additionalContext?.t3_code_tools?.value ?? "", "Botvis browser");
       assert.isDefined(params.additionalContext?.t3_code_runtime);
     }),
   );
@@ -1452,7 +1452,7 @@ describe("CodexAdapterV2 session initialize", () => {
       assert.instanceOf(failure.cause, ProviderSetupError);
       assert.equal(
         failure.cause.message,
-        "Codex 0.144.3 does not work with this Up.computer release. Update Codex to >=0.159.0, then retry.",
+        "Codex 0.144.3 does not work with this Botvis release. Update Codex to >=0.159.0, then retry.",
       );
     }).pipe(
       Effect.scoped,

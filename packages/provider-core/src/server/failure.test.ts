@@ -15,6 +15,9 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import {
+  isBotvisInsufficientBalanceError,
+  isBotvisOfficialProviderConfig,
+  makeBotvisInsufficientBalanceFailure,
   makeProviderFailure,
   makeProviderFailureTurnItem,
   providerFailureTitle,
@@ -125,7 +128,7 @@ it("preserves actionable T3 errors wrapped by turn startup", () => {
     new ProviderSetupError({
       instanceId: ProviderInstanceId.make("codex"),
       operation: "runtime",
-      detail: "Codex 0.144.3 does not work with this Up.computer release.",
+      detail: "Codex 0.144.3 does not work with this Botvis release.",
     }),
   ]) {
     const cause = new ProviderAdapter.ProviderAdapterTurnStartError({
@@ -513,3 +516,61 @@ it.effect("keys terminal failure items by provider turn across retries and fallb
     assert.equal(firstAttempt.ordinal, 101);
   }).pipe(Effect.provide(IdAllocator.layer)),
 );
+
+it("classifies Botvis official insufficient-balance errors without affecting third-party providers", () => {
+  assert.isTrue(
+    isBotvisOfficialProviderConfig({
+      instanceId: "codex_botvis_official",
+      relayProvider: "botvis",
+      apiBaseUrl: "https://tokenapi.youidian.com/v1",
+    }),
+  );
+  assert.isTrue(
+    isBotvisOfficialProviderConfig({
+      instanceId: "custom_codex",
+      apiBaseUrl: "https://gateway.botvis.dev/v1/llm/v1",
+    }),
+  );
+  assert.isFalse(
+    isBotvisOfficialProviderConfig({
+      instanceId: "codex",
+      relayProvider: "gettoken",
+      apiBaseUrl: "https://api.clawto.link/v1",
+    }),
+  );
+
+  const rawGatewayError =
+    "unexpected status 403 Forbidden: insufficient balance, url: https://tokenapi.youidian.com/v1/responses, request id: f8190af1-beac-4be0-976a-56bc09f8c932";
+  assert.isTrue(isBotvisInsufficientBalanceError({ text: rawGatewayError }));
+  assert.isTrue(
+    isBotvisInsufficientBalanceError({
+      text: "Credit balance is too low",
+      isBotvisOfficial: true,
+    }),
+  );
+  assert.isFalse(
+    isBotvisInsufficientBalanceError({
+      text: "Credit balance is too low",
+      isBotvisOfficial: false,
+    }),
+  );
+  assert.isFalse(
+    isBotvisInsufficientBalanceError({
+      text: "API Error: 403 Your organization does not have access to this model.",
+      isBotvisOfficial: true,
+    }),
+  );
+
+  const failure = makeBotvisInsufficientBalanceFailure({
+    driver: ProviderDriverKind.make("codex"),
+    detail: rawGatewayError,
+  });
+  assert.equal(failure.class, "provider_error");
+  assert.equal(failure.code, "botvis_insufficient_balance");
+  assert.equal(failure.retryable, true);
+  assert.equal(failure.detail, rawGatewayError);
+  assert.equal(
+    providerFailureTitle(failure, ProviderDriverKind.make("codex")),
+    "Botvis credits balance is insufficient",
+  );
+});

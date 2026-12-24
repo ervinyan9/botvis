@@ -11,6 +11,9 @@ import type {
 } from "@botvis/contracts";
 
 export const DEFAULT_ASSET_HUB_PORT = 14321;
+export const DEFAULT_STAGING_RETENTION_DAYS = 14;
+export const MIN_STAGING_RETENTION_DAYS = 1;
+export const MAX_STAGING_RETENTION_DAYS = 365;
 const ASSET_HUB_SETTINGS_FILENAME = "asset-hub-settings.json";
 const GIB = 1024 * 1024 * 1024;
 const WINDOWS_DATA_DRIVE_MIN_FREE_BYTES = 10 * GIB;
@@ -501,10 +504,21 @@ export function generateAssetHubApiToken(): string {
   return `bvah_${NodeCrypto.randomBytes(24).toString("hex")}`;
 }
 
+export function normalizeStagingRetentionDays(raw: unknown): number {
+  if (typeof raw !== "number" || !Number.isFinite(raw)) {
+    return DEFAULT_STAGING_RETENTION_DAYS;
+  }
+  return Math.min(
+    MAX_STAGING_RETENTION_DAYS,
+    Math.max(MIN_STAGING_RETENTION_DAYS, Math.trunc(raw)),
+  );
+}
+
 export function createDefaultLocalAssetHubSettings(): LocalAssetHubSettings {
   return {
     enabled: true,
     customStorageDir: null,
+    stagingRetentionDays: DEFAULT_STAGING_RETENTION_DAYS,
     apiPort: DEFAULT_ASSET_HUB_PORT,
     allowRemoteAccess: false,
     allowLocalNoAuth: true,
@@ -542,6 +556,7 @@ export function loadLocalAssetHubSettings(botvisDataDir: string): LocalAssetHubS
         typeof raw.customStorageDir === "string" && raw.customStorageDir.trim().length > 0
           ? raw.customStorageDir.trim()
           : null,
+      stagingRetentionDays: normalizeStagingRetentionDays(raw.stagingRetentionDays),
       apiPort,
       allowRemoteAccess: Boolean(raw.allowRemoteAccess),
       allowLocalNoAuth: typeof raw.allowLocalNoAuth === "boolean" ? raw.allowLocalNoAuth : true,

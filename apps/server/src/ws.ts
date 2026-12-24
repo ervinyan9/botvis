@@ -2626,10 +2626,12 @@ export const layerWsRpc = (
                 : input.reloadSecrets === true
                   ? providerRegistry.reloadSecretsAndRefresh(input.instanceId, {
                       clearStaleRateLimit: true,
+                      ...(input.instanceId !== undefined ? { awaitUsage: true } : {}),
                     })
                   : input.instanceId !== undefined
                     ? providerRegistry.refreshInstance(input.instanceId, {
                         clearStaleRateLimit: true,
+                        awaitUsage: true,
                       })
                     : providerRegistry.refresh(undefined, { clearStaleRateLimit: true });
             if (input.refreshModels) {

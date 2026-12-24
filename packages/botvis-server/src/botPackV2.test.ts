@@ -10,6 +10,7 @@ import type { BotPackManifestV2 } from "@botvis/contracts";
 
 import {
   applyBotPackUpdate,
+  cloudListingToManifestV2,
   detachBotPack,
   getInstalledBotPack,
   installBotPack,
@@ -887,5 +888,108 @@ describe("B6 · Feishu Real Open API Asset Sync (HTTP Mock)", () => {
     expect(apiFailed.result.ok).toBe(false);
     expect(apiFailed.asset.feishuSync.status).toBe("failed");
     expect(apiFailed.result.error).toContain("invalid app_secret");
+  });
+
+  it("normalizes top-level listing.manifest from botvis.dev store responses with skills, memories, schedules, quick commands, and slots", () => {
+    const manifest = cloudListingToManifestV2({
+      id: "botlst_official_video_production_studio",
+      slug: "video-production-studio",
+      authorUserId: "usr_admin",
+      authorName: "欧阳葵",
+      name: "全平台视频制作专家",
+      customRoleLabel: "视频制作与质检",
+      avatar: "video",
+      category: "media",
+      kind: "single",
+      description: "全链路视频制作 Bot",
+      overview: "内置 5 套实操技能",
+      latestVersion: "1.0.0",
+      status: "published",
+      publisherType: "official",
+      protectionMode: "store_protected",
+      templatePayload: {},
+      manifest: {
+        schemaVersion: 2,
+        kind: "single",
+        bots: [
+          {
+            logicalKey: "video_producer",
+            name: "全平台视频制作专家",
+            role: "视频制作与质检",
+            avatar: "video",
+            instructions: "真实录屏与 6 项质检",
+            starterPrompts: ["帮我拆解一期 4K 教程分镜"],
+            skills: [
+              {
+                name: "platform-safezone-and-qa",
+                description: "全平台安全区验收",
+                content: "# Safezone",
+              },
+            ],
+            knowledgeSeeds: [
+              {
+                title: "6 项质检门槛",
+                content: "交付前必须通过全部 6 项质检",
+                topics: ["video", "quality"],
+              },
+            ],
+            capabilitySlots: ["slot_image_gen"],
+          },
+        ],
+        schedules: [
+          {
+            id: "weekly_review",
+            name: "视频复盘",
+            cron: "0 13 * * 1",
+            prompt: "汇总近 7 天数据",
+            targetLogicalKey: "video_producer",
+          },
+        ],
+        quickCommands: [
+          {
+            id: "cmd_ffprobe",
+            label: "校验视频规格",
+            command: "ffprobe ./output/final.mp4",
+            targetLogicalKey: "video_producer",
+          },
+        ],
+        permissions: {
+          directories: [{ path: "~/.botvis/packs/{{packInstanceId}}/data", access: "write" }],
+          domains: ["tokenapi.youidian.com"],
+          secrets: [],
+          connectors: [],
+          defaultPermissionMode: "approval_required",
+        },
+        capabilitySlots: [
+          {
+            key: "slot_image_gen",
+            capability: "image.generate",
+            label: "封面生图",
+            required: false,
+          },
+        ],
+        os: ["darwin", "win32", "linux"],
+        recommendedModelTier: "reasoning",
+        tags: ["video", "4k"],
+      },
+      installCount: 0,
+      isOwner: true,
+      createdAt: "2026-12-24T00:00:00.000Z",
+      updatedAt: "2026-12-24T00:00:00.000Z",
+    });
+
+    expect(manifest.slug).toBe("video-production-studio");
+    expect(manifest.bots).toHaveLength(1);
+    expect(manifest.bots[0]?.customRoleLabel).toBe("视频制作与质检");
+    expect(manifest.bots[0]?.skills?.[0]?.slug).toBe("platform-safezone-and-qa");
+    expect(manifest.bots[0]?.seedMemories?.[0]?.summary).toBe("6 项质检门槛");
+    expect(manifest.bots[0]?.schedules?.[0]?.logicalKey).toBe("weekly_review");
+    expect(manifest.bots[0]?.quickCommands?.[0]?.name).toBe("校验视频规格");
+    expect(manifest.bots[0]?.starterPrompts?.[0]?.prompt).toBe("帮我拆解一期 4K 教程分镜");
+    expect(manifest.bots[0]?.linkedCapabilities).toEqual(["image.generate"]);
+    expect(manifest.capabilitySlots[0]?.slotKey).toBe("slot_image_gen");
+    expect(manifest.capabilitySlots[0]?.preferredCapabilityCode).toBe("image.generate");
+    expect(manifest.permissions.outboundDomains).toEqual(["tokenapi.youidian.com"]);
+    expect(manifest.permissions.directories).toEqual(["~/.botvis/packs/{{packInstanceId}}/data"]);
   });
 });

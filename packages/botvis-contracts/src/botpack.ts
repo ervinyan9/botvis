@@ -1,4 +1,5 @@
 import type {
+  BotCapabilityModelOverrides,
   BotMemoryCategory,
   BotProfile,
   BotStarterPrompt,
@@ -7,6 +8,8 @@ import type {
   BotTemplateDependencyCheckResult,
   BotvisBotRole,
   BotvisCapabilityCode,
+  McpConnectorCompatibility,
+  McpConnectorDomain,
   PermissionMode,
   QuickCommandCategory,
   ScheduleNotifyPolicy,
@@ -49,6 +52,9 @@ export interface BotPackCapabilitySlotSpec {
   readonly required: boolean;
   readonly description?: string | undefined;
   readonly preferredCapabilityCode?: BotvisCapabilityCode | string | undefined;
+  readonly expectedDomain?: McpConnectorDomain | undefined;
+  readonly recommendedMcpName?: string | undefined;
+  readonly installHint?: string | undefined;
   readonly toolNames?: ReadonlyArray<string> | undefined;
 }
 
@@ -131,6 +137,7 @@ export interface BotPackMemberSpec {
   readonly seedMemories?: ReadonlyArray<BotPackSeedMemorySpec> | undefined;
   readonly linkedCapabilities?: ReadonlyArray<string> | undefined;
   readonly capabilitySlotKeys?: ReadonlyArray<string> | undefined;
+  readonly capabilityModelOverrides?: BotCapabilityModelOverrides | undefined;
   readonly toolWhitelist?: ReadonlyArray<string> | undefined;
   readonly suggestedTags?: ReadonlyArray<string> | undefined;
   readonly permissionMode?: PermissionMode | undefined;
@@ -198,12 +205,20 @@ export interface BotPackCapabilitySlotCandidate {
   readonly id: string;
   readonly label: string;
   readonly detail: string;
+  readonly domain?: McpConnectorDomain | undefined;
+  readonly domains?: ReadonlyArray<McpConnectorDomain> | undefined;
+  readonly compatibility?: McpConnectorCompatibility | undefined;
+  readonly connectorId?: string | undefined;
+  readonly toolNames?: ReadonlyArray<string> | undefined;
 }
 
 export interface BotPackCapabilitySlotProbe {
   readonly slotKey: string;
   readonly label: string;
   readonly category: string;
+  readonly expectedDomain?: McpConnectorDomain | undefined;
+  readonly recommendedMcpName?: string | undefined;
+  readonly installHint?: string | undefined;
   readonly required: boolean;
   readonly description: string;
   readonly status: "reusable" | "ready" | "missing_required" | "lazy_optional";
@@ -219,6 +234,10 @@ export interface BotPackCapabilitySlotBinding {
   readonly targetSource?: BotPackCapabilitySlotCandidate["source"] | undefined;
   readonly targetId?: string | undefined;
   readonly targetLabel?: string | undefined;
+  readonly targetDomain?: McpConnectorDomain | undefined;
+  readonly targetToolNames?: ReadonlyArray<string> | undefined;
+  readonly isCrossDomainOverride?: boolean | undefined;
+  readonly note?: string | undefined;
   readonly boundAt?: string | undefined;
 }
 

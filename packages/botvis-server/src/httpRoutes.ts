@@ -2,6 +2,7 @@ import type { HttpRouteContribution } from "../../../apps/server/src/extensionAp
 import { BOTVIS_ACCOUNT_ROUTES } from "./routes-accounts.ts";
 import { BOTVIS_ASSET_HUB_ROUTES } from "./routes-asset-hub.ts";
 import { BOTVIS_ASSET_ROUTES } from "./routes-assets.ts";
+import { BOTVIS_CONNECTOR_ROUTES } from "./routes-connectors.ts";
 import { BOTVIS_DISCOVERY_ROUTES } from "./routes-discovery.ts";
 import { BOTVIS_FEEDBACK_ROUTES } from "./routes-feedback.ts";
 import { BOTVIS_GATEWAY_ROUTES } from "./routes-gateway.ts";
@@ -30,6 +31,7 @@ export { BOTVIS_FEEDBACK_ROUTES } from "./routes-feedback.ts";
 export { BOTVIS_GATEWAY_ROUTES } from "./routes-gateway.ts";
 export { BOTVIS_GETTOKEN_ROUTES } from "./routes-gettoken.ts";
 export { BOTVIS_ASSET_ROUTES } from "./routes-assets.ts";
+export { BOTVIS_CONNECTOR_ROUTES } from "./routes-connectors.ts";
 
 export const BOTVIS_HTTP_ROUTE_CONTRIBUTIONS: ReadonlyArray<HttpRouteContribution> = [
   ...BOTVIS_DISCOVERY_ROUTES,
@@ -47,4 +49,5 @@ export const BOTVIS_HTTP_ROUTE_CONTRIBUTIONS: ReadonlyArray<HttpRouteContributio
   ...BOTVIS_GATEWAY_ROUTES,
   ...BOTVIS_GETTOKEN_ROUTES,
   ...BOTVIS_ASSET_ROUTES,
+  ...BOTVIS_CONNECTOR_ROUTES,
 ];

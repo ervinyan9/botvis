@@ -2,14 +2,18 @@
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import {
+  DEFAULT_STAGING_RETENTION_DAYS,
   detectAssetHubDiskCandidates,
   loadLocalAssetHubSettings,
   resolveAssetHubStorage,
   saveLocalAssetHubSettings,
 } from "./asset-hub-storage.ts";
 import { LocalAssetHubStore } from "./asset-hub-store.ts";
+import { BotAssetStore } from "./asset-store.ts";
+import { openDatabase } from "./projection-db.ts";
 
 const GIB = 1024 * 1024 * 1024;
 const tempDirs: string[] = [];
@@ -291,6 +295,87 @@ describe("LocalAssetHubStore CRUD & PAH semantics", () => {
       expect(stats.totalMediaBytes).toBe(8);
     } finally {
       store.close();
+    }
+  });
+
+  it("defaults stagingRetentionDays to 14, persists custom values, migrates legacy drafts to staging, and purges staging on conversation compaction", () => {
+    const dir = makeTempDir("botvis-asset-lifecycle-");
+    const settings = loadLocalAssetHubSettings(dir);
+    expect(settings.stagingRetentionDays).toBe(DEFAULT_STAGING_RETENTION_DAYS);
+    expect(settings.stagingRetentionDays).toBe(14);
+
+    saveLocalAssetHubSettings(dir, { ...settings, stagingRetentionDays: 30 });
+    expect(loadLocalAssetHubSettings(dir).stagingRetentionDays).toBe(30);
+
+    // Build a legacy v10 bot_assets table (no lifecycle/expires_at/document kind)
+    const dbPath = NodePath.join(dir, "legacy.sqlite");
+    const rawDb = new NodeSqlite.DatabaseSync(dbPath);
+    rawDb.exec(`
+      CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+      INSERT INTO schema_migrations (version, applied_at) VALUES (10, '2026-01-01T00:00:00.000Z');
+      CREATE TABLE bot_assets (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('image', 'video', 'audio', 'copy', 'markdown', 'file')),
+        status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'starred', 'approved')),
+        mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+        bot_id TEXT,
+        conversation_id TEXT,
+        message_id TEXT,
+        run_id TEXT,
+        parent_asset_id TEXT,
+        capability_code TEXT,
+        model_code TEXT,
+        source_url TEXT,
+        local_path TEXT,
+        relative_path TEXT,
+        byte_size INTEGER NOT NULL DEFAULT 0,
+        sha256 TEXT,
+        preview_text TEXT,
+        content_text TEXT,
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        feishu_sync_json TEXT NOT NULL DEFAULT '{"status":"idle"}',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      INSERT INTO bot_assets (id, title, kind, status, conversation_id, created_at, updated_at)
+      VALUES
+        ('legacy_draft', 'Old Conclusion MD', 'markdown', 'draft', 'conv-old', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+        ('legacy_starred', 'Approved Poster', 'image', 'starred', 'conv-old', '2026-01-01T00:00:00.000Z', '2026-01-02T00:00:00.000Z');
+    `);
+    rawDb.close();
+
+    // Opening via BotvisDatabase runs v11 migration
+    const db = openDatabase(dbPath, { backupsDir: NodePath.join(dir, "backups") });
+    try {
+      const assetStore = new BotAssetStore(db);
+      const migratedDraft = assetStore.getAsset("legacy_draft");
+      const migratedStarred = assetStore.getAsset("legacy_starred");
+      expect(migratedDraft?.lifecycle).toBe("staging");
+      expect(migratedDraft?.expiresAt).toBeTruthy();
+      expect(migratedStarred?.lifecycle).toBe("saved");
+      expect(migratedStarred?.expiresAt).toBeNull();
+      expect(migratedStarred?.savedAt).toBe("2026-01-02T00:00:00.000Z");
+
+      // Can now store 'document' kind assets
+      const doc = assetStore.createAsset({
+        title: "Contract.docx",
+        kind: "document",
+        mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        conversationId: "conv-old",
+      });
+      expect(doc.kind).toBe("document");
+      expect(doc.lifecycle).toBe("staging");
+
+      // Compacting conv-old purges staging items for conv-old while preserving saved items
+      const purged = assetStore.purgeStagingAssetsForConversations(["conv-old"]);
+      expect(purged.purgedCount).toBe(2);
+      expect(assetStore.getAsset("legacy_draft")).toBeNull();
+      expect(assetStore.getAsset(doc.id)).toBeNull();
+      expect(assetStore.getAsset("legacy_starred")?.lifecycle).toBe("saved");
+    } finally {
+      db.close();
     }
   });
 });

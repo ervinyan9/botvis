@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { ProviderDriverKind, type ProviderInstallState } from "@t3tools/contracts";
+import {
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ProviderInstallState,
+} from "@t3tools/contracts";
 import {
   BOTVIS_OFFICIAL_CODEX_INSTANCE_ID,
   DEFAULT_BOTVIS_CLI_MIRROR_BASE_URL,
@@ -185,5 +189,82 @@ describe("Official Codex CLI Auto-Detection, Mirror Install & Isolated Registrat
     expect(phase2.status.officialInstanceConfigured).toBe(true);
     expect(phase2.status.officialGatewayUrl).toBe("https://tokenapi.youidian.com/v1");
     expect(persistOfficialInstance).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves an existing defaultModelSelection instead of overwriting it with codex_botvis_official", async () => {
+    const persistOfficialInstance = vi.fn().mockResolvedValue(true);
+    const existingDefault = {
+      instanceId: ProviderInstanceId.make("antigravity"),
+      model: "gemini-4-neon",
+    };
+
+    const result = await orchestrateOfficialCodexSetup(
+      {
+        resolveCodex: async () => ({
+          executablePath: "/usr/local/bin/codex",
+          source: "local",
+          version: "0.166.0",
+        }),
+        getInstallState: async () => null,
+        startCodexInstall: vi.fn(),
+        getProviderInstances: async () => ({}),
+        getDefaultModelSelection: async () => existingDefault,
+        persistOfficialInstance,
+        resolveBearerToken: async () => "sk-sub2api-test",
+        gatewayUrl: "https://tokenapi.youidian.com",
+      },
+      { setAsDefault: true },
+    );
+
+    expect(result.ok).toBe(true);
+    expect(result.action).toBe("configured");
+    expect(persistOfficialInstance).toHaveBeenCalledWith(
+      expect.objectContaining({
+        exists: false,
+        instanceId: BOTVIS_OFFICIAL_CODEX_INSTANCE_ID,
+        setAsDefault: false,
+      }),
+    );
+    expect(result.status.officialInstanceConfigured).toBe(true);
+    expect(result.status.officialInstanceIsDefault).toBe(false);
+  });
+
+  it("does not hijack defaultModelSelection when re-syncing an already configured codex_botvis_official instance", async () => {
+    const persistOfficialInstance = vi.fn().mockResolvedValue(true);
+    const existingOfficial = buildBotvisOfficialCodexInstanceConfig({
+      gatewayLlmUrl: "https://tokenapi.youidian.com",
+      bearerToken: "sk-old-token",
+    });
+
+    const result = await orchestrateOfficialCodexSetup(
+      {
+        resolveCodex: async () => ({
+          executablePath: "/usr/local/bin/codex",
+          source: "local",
+          version: "0.166.0",
+        }),
+        getInstallState: async () => null,
+        startCodexInstall: vi.fn(),
+        getProviderInstances: async () => ({
+          [BOTVIS_OFFICIAL_CODEX_INSTANCE_ID]: existingOfficial,
+        }),
+        getDefaultModelSelection: async () => null,
+        persistOfficialInstance,
+        resolveBearerToken: async () => "sk-new-token",
+        gatewayUrl: "https://tokenapi.youidian.com",
+      },
+      { setAsDefault: true },
+    );
+
+    expect(result.ok).toBe(true);
+    expect(result.action).toBe("already_configured");
+    expect(persistOfficialInstance).toHaveBeenCalledWith(
+      expect.objectContaining({
+        exists: true,
+        instanceId: BOTVIS_OFFICIAL_CODEX_INSTANCE_ID,
+        setAsDefault: false,
+      }),
+    );
+    expect(result.status.officialInstanceIsDefault).toBe(false);
   });
 });

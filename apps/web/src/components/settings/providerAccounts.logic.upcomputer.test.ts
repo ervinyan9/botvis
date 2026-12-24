@@ -2,6 +2,7 @@ import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  classifyVerificationRecheckOutcome,
   findDuplicateCodexHomes,
   formatProviderSubscriptionExpiryBadge,
   formatProviderSubscriptionExpiryTitle,
@@ -446,5 +447,71 @@ describe("findDuplicateCodexHomes", () => {
     });
 
     expect(conflicts.size).toBe(0);
+  });
+});
+
+describe("classifyVerificationRecheckOutcome", () => {
+  const verificationRequired = {
+    checkedAt: "2026-10-09T12:00:00.000Z",
+    windows: [],
+    unavailable: {
+      reason: "probeFailed" as const,
+      verificationRequired: true,
+      message: "Verify your account to continue.",
+    },
+  };
+
+  it("returns null when the previous snapshot did not require verification", () => {
+    expect(
+      classifyVerificationRecheckOutcome(undefined, {
+        checkedAt: "2026-10-09T12:01:00.000Z",
+        windows: [],
+      }),
+    ).toBeNull();
+    expect(
+      classifyVerificationRecheckOutcome(
+        {
+          checkedAt: "2026-10-09T12:00:00.000Z",
+          windows: [],
+          unavailable: { reason: "probeFailed" },
+        },
+        {
+          checkedAt: "2026-10-09T12:01:00.000Z",
+          windows: [],
+        },
+      ),
+    ).toBeNull();
+  });
+
+  it("classifies restored, still_required, probe_failed, and non-probe unavailable outcomes", () => {
+    expect(
+      classifyVerificationRecheckOutcome(verificationRequired, {
+        checkedAt: "2026-10-09T12:01:00.000Z",
+        windows: [{ id: "gemini-5h", kind: "session", label: "Gemini · 5-hour", usedPercent: 5 }],
+      }),
+    ).toBe("verified");
+    expect(
+      classifyVerificationRecheckOutcome(verificationRequired, {
+        ...verificationRequired,
+        checkedAt: "2026-10-09T12:01:00.000Z",
+      }),
+    ).toBe("still_required");
+    expect(classifyVerificationRecheckOutcome(verificationRequired, undefined)).toBe(
+      "probe_failed",
+    );
+    expect(
+      classifyVerificationRecheckOutcome(verificationRequired, {
+        checkedAt: "2026-10-09T12:01:00.000Z",
+        windows: [],
+        unavailable: { reason: "probeFailed" },
+      }),
+    ).toBe("probe_failed");
+    expect(
+      classifyVerificationRecheckOutcome(verificationRequired, {
+        checkedAt: "2026-10-09T12:01:00.000Z",
+        windows: [],
+        unavailable: { reason: "unsupported" },
+      }),
+    ).toBeNull();
   });
 });

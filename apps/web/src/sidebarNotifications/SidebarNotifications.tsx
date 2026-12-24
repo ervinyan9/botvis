@@ -73,6 +73,7 @@ import {
 } from "./sidebarNotifications.logic";
 import { type SidebarUpdates, useSidebarUpdates } from "./useSidebarUpdates";
 import { useSidebarCompact, useSidebarFooterTooltipSide } from "../adaptiveSidebar/adaptiveSidebar";
+import { useSidebarFeedbackUnreadCount } from "../sidebarViewMode/sidebarViewMode";
 import { cn } from "../lib/utils";
 import { BadgedIcon } from "../badgedIcon/BadgedIcon";
 import { WithConnectAccountEmail } from "../sendFeedback/ConnectAccountEmail";
@@ -244,6 +245,9 @@ export const SidebarNotifications = memo(function SidebarNotifications(
     gt,
   );
   const tooltipSide = useSidebarFooterTooltipSide();
+  const unreadFeedbackCount = useSidebarFeedbackUnreadCount();
+  const feedbackBadgeCount = moreMenuHeader ? unreadFeedbackCount : 0;
+  const formattedFeedbackBadge = feedbackBadgeCount > 99 ? "99+" : String(feedbackBadgeCount);
   const isMoreActions = triggerKind === "more-actions";
   const showLabeledMoreActions = isMoreActions && !compact;
   const triggerIcon = isMoreActions
@@ -251,11 +255,13 @@ export const SidebarNotifications = memo(function SidebarNotifications(
     : triggerKind === "more"
       ? EllipsisIcon
       : BellIcon;
-  const triggerLabel = isMoreActions
+  const baseTriggerLabel = isMoreActions
     ? gt("More actions")
     : triggerKind === "more"
       ? gt("More")
       : label;
+  const triggerLabel =
+    feedbackBadgeCount > 0 ? `${baseTriggerLabel} (${feedbackBadgeCount})` : baseTriggerLabel;
 
   return (
     <>
@@ -279,12 +285,12 @@ export const SidebarNotifications = memo(function SidebarNotifications(
                   data-sidebar-more-actions=""
                   data-track="sidebar.more"
                   variant="outline"
-                  className="relative justify-between"
+                  className="relative justify-between overflow-visible"
                 >
                   <span className="flex min-w-0 items-center gap-2">
                     <BadgedIcon
                       icon={triggerIcon}
-                      dotClassName={dot ? DOT_CLASS[dot] : null}
+                      dotClassName={feedbackBadgeCount > 0 ? null : dot ? DOT_CLASS[dot] : null}
                       className="size-3.5 shrink-0 text-sidebar-muted-foreground"
                     />
                     <span className="truncate">
@@ -298,6 +304,14 @@ export const SidebarNotifications = memo(function SidebarNotifications(
                       open && "rotate-180",
                     )}
                   />
+                  {feedbackBadgeCount > 0 ? (
+                    <span
+                      data-testid="sidebar-more-actions-feedback-badge"
+                      className="pointer-events-none absolute -top-1.5 -right-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-success px-1 font-mono text-3xs leading-none font-semibold tabular-nums text-white shadow-xs ring-2 ring-sidebar"
+                    >
+                      {formattedFeedbackBadge}
+                    </span>
+                  ) : null}
                   {updates.signal.kind === "downloading" ? (
                     <DownloadRing percent={updates.signal.percent} />
                   ) : updates.run !== null && !updateRunFailed(updates.run) ? (
@@ -314,7 +328,7 @@ export const SidebarNotifications = memo(function SidebarNotifications(
                     render={
                       <SidebarMenuButton
                         aria-label={triggerLabel}
-                        className="relative"
+                        className="relative overflow-visible"
                         data-track={
                           triggerKind === "more" || isMoreActions
                             ? "sidebar.more"
@@ -322,7 +336,18 @@ export const SidebarNotifications = memo(function SidebarNotifications(
                         }
                         size="icon"
                       >
-                        <BadgedIcon icon={triggerIcon} dotClassName={dot ? DOT_CLASS[dot] : null} />
+                        <BadgedIcon
+                          icon={triggerIcon}
+                          dotClassName={feedbackBadgeCount > 0 ? null : dot ? DOT_CLASS[dot] : null}
+                        />
+                        {feedbackBadgeCount > 0 ? (
+                          <span
+                            data-testid="sidebar-more-actions-feedback-badge"
+                            className="pointer-events-none absolute -top-0.5 -right-0.5 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-success px-1 font-mono text-4xs leading-none font-semibold tabular-nums text-white ring-2 ring-sidebar"
+                          >
+                            {formattedFeedbackBadge}
+                          </span>
+                        ) : null}
                         {updates.signal.kind === "downloading" ? (
                           <DownloadRing percent={updates.signal.percent} />
                         ) : updates.run !== null && !updateRunFailed(updates.run) ? (
@@ -385,9 +410,7 @@ export const SidebarNotifications = memo(function SidebarNotifications(
                     }
                     onClose={() => setOpen(false)}
                     onSendFeedback={
-                      !moreMenuHeader && feedbackSource.available
-                        ? () => setView("feedback")
-                        : null
+                      !moreMenuHeader && feedbackSource.available ? () => setView("feedback") : null
                     }
                   />
                 </>

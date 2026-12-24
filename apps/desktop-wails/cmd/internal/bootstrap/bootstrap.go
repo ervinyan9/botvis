@@ -237,33 +237,6 @@ func Start(ctx context.Context, opts Options) (*Runtime, error) {
 		logger.Warn("relay startup failed; continuing without relay", "error", err)
 	}
 
-	if strings.TrimSpace(opts.DesktopVersion) != "" &&
-		strings.TrimSpace(cfg.DevURL) == "" &&
-		strings.TrimSpace(os.Getenv("BOTVIS_DESKTOP_OTA_ENABLED")) != "0" {
-		webOTA := &updater.WebOTAManager{
-			BaseDir:      cfg.BaseDir,
-			ShellVersion: opts.DesktopVersion,
-			Channel:      strings.TrimSpace(os.Getenv("BOTVIS_UPDATE_CHANNEL")),
-		}
-		go func() {
-			timer := time.NewTimer(updater.DefaultInitialDelay)
-			defer timer.Stop()
-			select {
-			case <-runCtx.Done():
-				return
-			case <-timer.C:
-			}
-			applied, ver, otaErr := webOTA.CheckAndApply(runCtx)
-			if otaErr != nil {
-				logger.Debug("desktop web OTA check skipped", "error", otaErr)
-				return
-			}
-			if applied {
-				logger.Info("desktop web OTA staged for next launch", "version", ver)
-			}
-		}()
-	}
-
 	return rt, nil
 }
 

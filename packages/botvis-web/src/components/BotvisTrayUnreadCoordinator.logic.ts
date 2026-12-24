@@ -405,6 +405,37 @@ export function buildTrayUnreadState(input: TrayUnreadBuildInput): DesktopTrayUn
   };
 }
 
+export const TRAY_STRUCTURAL_DEBOUNCE_MS = 250;
+export const TRAY_PREVIEW_THROTTLE_MS = 3_000;
+
+/**
+ * Stable signature covering tray badge/status/labels and item structure (IDs, titles, targets)
+ * while ignoring transient streaming `preview` text churn. Used to deliver status/count changes
+ * promptly while throttling preview-only updates from concurrent running sessions.
+ */
+export function buildTrayStructuralSignature(state: DesktopTrayUnreadState): string {
+  const summarize = (items: ReadonlyArray<DesktopTrayUnreadItem> | undefined) =>
+    (items ?? []).map((item) => [
+      item.id,
+      item.kind,
+      item.title,
+      item.botId ?? "",
+      item.conversationId ?? "",
+      item.environmentId ?? "",
+      item.threadId ?? "",
+    ]);
+  return JSON.stringify({
+    status: state.status ?? "",
+    totalUnreadCount: state.totalUnreadCount,
+    runningCount: state.runningCount ?? 0,
+    failedCount: state.failedCount ?? 0,
+    labels: state.labels ?? null,
+    items: summarize(state.items),
+    runningItems: summarize(state.runningItems),
+    recentItems: summarize(state.recentItems),
+  });
+}
+
 export function resolveTrayThreadProjectRef(
   item: Pick<DesktopTrayUnreadItem, "kind" | "environmentId" | "threadId">,
   threads: ReadonlyArray<Pick<EnvironmentThreadShell, "environmentId" | "id" | "projectId">>,

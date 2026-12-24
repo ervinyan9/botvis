@@ -1,9 +1,10 @@
 import type { EnvironmentIssueEntry } from "@t3tools/client-runtime/issue-list";
-import { MessageSquareIcon } from "lucide-react";
+import { FolderGit2Icon, MessageSquareIcon } from "lucide-react";
 import { memo } from "react";
 
 import { cn } from "~/lib/utils";
 
+import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
 import {
   PULL_REQUEST_ROW_CLASS,
   PULL_REQUEST_ROW_NUMBER_CLASS,
@@ -15,6 +16,7 @@ import {
   PullRequestActorAvatar,
 } from "../pullRequest/pullRequestPresentation";
 import { IssueStateGlyph, issueTrackerPresentation } from "./issuePresentation";
+import { resolveIssueRowProjectMeta } from "./issuesSearch.logic";
 
 export type IssueRowTarget = Pick<
   EnvironmentIssueEntry,
@@ -24,6 +26,7 @@ export type IssueRowTarget = Pick<
 /** The page row in the pull-request list's shape: state glyph, then key and title over meta. */
 function IssueRowImpl({
   entry,
+  project,
   selected,
   showScope,
   showTracker,
@@ -31,6 +34,7 @@ function IssueRowImpl({
   onSelect,
 }: {
   entry: EnvironmentIssueEntry;
+  project?: ProjectFaviconProject | undefined;
   selected: boolean;
   /** Only when the list spans more than one scope, where the key alone is ambiguous. */
   showScope: boolean;
@@ -41,6 +45,8 @@ function IssueRowImpl({
   onSelect: (entry: IssueRowTarget) => void;
 }) {
   const tracker = issueTrackerPresentation(entry.tracker);
+  const { projectTitle, showRepoScope } = resolveIssueRowProjectMeta(entry, project?.title);
+  const displayScope = showRepoScope || showScope;
   return (
     <div
       className={cn(
@@ -81,14 +87,32 @@ function IssueRowImpl({
           }
           meta={
             <>
-              <PullRequestRowAuthor actor={entry.author} />
+              <span
+                data-issue-row-project=""
+                className="inline-flex max-w-40 shrink-0 items-center gap-1 rounded border border-border/70 bg-muted/65 px-1.5 py-px text-2xs font-medium text-foreground/85"
+              >
+                {project ? (
+                  <ProjectFavicon project={project} className="size-3 shrink-0" />
+                ) : (
+                  <FolderGit2Icon aria-hidden className="size-3 shrink-0 text-muted-foreground" />
+                )}
+                <span className="truncate">{projectTitle}</span>
+              </span>
               {showTracker ? (
                 <span className="inline-flex shrink-0 items-center gap-1">
                   <tracker.Icon aria-hidden className="size-3" />
                   <span className="sr-only">{tracker.providerName}</span>
                 </span>
               ) : null}
-              {showScope ? <span className="truncate">{entry.scope}</span> : null}
+              {displayScope ? (
+                <span className="max-w-44 truncate font-mono text-muted-foreground/85">
+                  {entry.scope}
+                </span>
+              ) : null}
+              <span aria-hidden className="shrink-0 text-muted-foreground/45">
+                ·
+              </span>
+              <PullRequestRowAuthor actor={entry.author} />
               {environmentLabel ? <span className="truncate">{environmentLabel}</span> : null}
               {entry.labels.length > 0 ? (
                 <span className="hidden min-w-0 items-center gap-1 @xl/issue-row-meta:flex">

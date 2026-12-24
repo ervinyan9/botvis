@@ -17,6 +17,7 @@ import (
 	"github.com/yaakua/botvis/apps/desktop-wails/cmd/internal/bootstrap"
 	"github.com/yaakua/botvis/apps/desktop-wails/internal/config"
 	"github.com/yaakua/botvis/apps/desktop-wails/internal/shell"
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/updater"
 )
 
 var (
@@ -79,6 +80,7 @@ func runWithConfig(ctx context.Context, cfg config.Config, opts runDesktopOption
 	effectiveVersion := resolveAppVersion()
 	effectiveBackendURL := resolveBackendURL()
 
+	explicitWebDistDir := strings.TrimSpace(cfg.WebDistDir)
 	rt, err := bootstrap.Start(ctx, bootstrap.Options{
 		Cfg:            &cfg,
 		Logger:         logger,
@@ -96,14 +98,32 @@ func runWithConfig(ctx context.Context, cfg config.Config, opts runDesktopOption
 		}
 	}()
 
+	var initialWebBundleVersion string
+	var webOTAManager *updater.WebOTAManager
+	if explicitWebDistDir == "" &&
+		strings.TrimSpace(effectiveVersion) != "" &&
+		strings.TrimSpace(rt.Cfg.DevURL) == "" &&
+		strings.TrimSpace(os.Getenv("BOTVIS_DESKTOP_OTA_ENABLED")) != "0" {
+		if activeOTA := updater.ResolveActiveWebOTA(rt.Cfg.BaseDir, effectiveVersion); activeOTA != nil {
+			initialWebBundleVersion = activeOTA.Version
+		}
+		webOTAManager = &updater.WebOTAManager{
+			BaseDir:      rt.Cfg.BaseDir,
+			ShellVersion: effectiveVersion,
+			Channel:      strings.TrimSpace(os.Getenv("BOTVIS_UPDATE_CHANNEL")),
+		}
+	}
+
 	assetOpts := shell.AssetHandlerOptions{
-		BaseDir:         rt.Cfg.BaseDir,
-		DesktopStateDir: rt.Cfg.DesktopStateDir,
-		WebDistDir:      rt.Cfg.WebDistDir,
-		DevURL:          rt.Cfg.DevURL,
-		AppVersion:      effectiveVersion,
-		BackendURL:      effectiveBackendURL,
-		UpdaterContext:  ctx,
+		BaseDir:          rt.Cfg.BaseDir,
+		DesktopStateDir:  rt.Cfg.DesktopStateDir,
+		WebDistDir:       rt.Cfg.WebDistDir,
+		WebBundleVersion: initialWebBundleVersion,
+		WebOTAManager:    webOTAManager,
+		DevURL:           rt.Cfg.DevURL,
+		AppVersion:       effectiveVersion,
+		BackendURL:       effectiveBackendURL,
+		UpdaterContext:   ctx,
 		BootstrapToken: func() string {
 			return rt.Auth.CurrentBootstrapToken()
 		},

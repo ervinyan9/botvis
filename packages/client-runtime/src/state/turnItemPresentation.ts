@@ -1,4 +1,5 @@
 import {
+  ORCHESTRATION_V2_BOTVIS_INSUFFICIENT_BALANCE_FAILURE_CODE,
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
   type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
@@ -7,6 +8,11 @@ import {
 import type { ThreadStructureTurnItem } from "./models.ts";
 
 const WORKSPACE_PREPARATION_INPUT = "Preparing workspace";
+
+const BOTVIS_GATEWAY_HOST_PATTERN = /\b(?:tokenapi\.youidian\.com|gateway\.botvis\.dev)\b/iu;
+
+const INSUFFICIENT_BALANCE_TEXT_PATTERN =
+  /\binsufficient[\s_-]+(?:balance|credits?|funds?)\b|\bcredit\s+balance\s+is\s+too\s+low\b|\bINSUFFICIENT_CREDITS\b|积分(?:余额)?不足|余额不足/iu;
 
 export function turnItemIsWorkspacePreparation(item: OrchestrationV2TurnItem): boolean {
   return (
@@ -52,10 +58,33 @@ const SETTINGS_FAILURE_CODES = new Set([
 
 /** `open_bot_settings` opens the settings of the bot whose chat this is. */
 export type ProviderFailureAction =
+  | "top_up_credits"
   | "retry"
   | "switch_model"
   | "open_settings"
   | "open_bot_settings";
+
+export interface ProviderFailurePresentationContext {
+  readonly isBotvisProvider?: boolean | undefined;
+}
+
+/**
+ * True when a failed turn was caused by an insufficient Botvis credits balance on a Botvis-provided
+ * official model (either classified by the server or matched from legacy persisted error text).
+ */
+export function isBotvisInsufficientBalanceFailure(
+  failure: Extract<OrchestrationV2TurnItem, { readonly type: "error" }>["failure"],
+  context?: ProviderFailurePresentationContext,
+): boolean {
+  if (failure.code === ORCHESTRATION_V2_BOTVIS_INSUFFICIENT_BALANCE_FAILURE_CODE) {
+    return true;
+  }
+  const combined = `${failure.message}\n${failure.detail ?? ""}`;
+  if (!INSUFFICIENT_BALANCE_TEXT_PATTERN.test(combined)) {
+    return false;
+  }
+  return context?.isBotvisProvider === true || BOTVIS_GATEWAY_HOST_PATTERN.test(combined);
+}
 
 /**
  * The buttons under a failed turn, most useful first. Usage limits lead with
@@ -63,7 +92,13 @@ export type ProviderFailureAction =
  */
 export function providerFailureActions(
   failure: Extract<OrchestrationV2TurnItem, { readonly type: "error" }>["failure"],
+  context?: ProviderFailurePresentationContext,
 ): ReadonlyArray<ProviderFailureAction> {
+  if (isBotvisInsufficientBalanceFailure(failure, context)) {
+    return failure.retryable === false
+      ? ["top_up_credits", "switch_model"]
+      : ["top_up_credits", "switch_model", "retry"];
+  }
   if (failure.class === "usage_limit") return ["switch_model", "retry"];
   if (failure.code === "bot_project_changed") return ["open_bot_settings"];
   if (

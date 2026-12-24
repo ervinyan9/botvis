@@ -435,7 +435,7 @@ describe("EnvironmentProviderSettings provider list", () => {
 
     await userEvent.click(row, { position: { x: 3, y: 3 } });
 
-    await expect.element(page.getByRole("button", { name: "Back to Providers" })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Back to Model Setup" })).toBeVisible();
     await expect
       .element(page.getByRole("button", { name: /Advanced & runtime settings/ }))
       .toBeVisible();
@@ -729,8 +729,8 @@ describe("EnvironmentProviderSettings instance removal", () => {
 
     // Entering an account directly from overview returns to overview on Back.
     await userEvent.click(screen.getByRole("button", { name: "Select Antigravity Primary" }));
-    await expect.element(screen.getByRole("button", { name: "Back to Providers" })).toBeVisible();
-    await userEvent.click(screen.getByRole("button", { name: "Back to Providers" }));
+    await expect.element(screen.getByRole("button", { name: "Back to Model Setup" })).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Back to Model Setup" }));
 
     // Entering the category page and drilling into an account returns to the category page on Back.
     await userEvent.click(screen.getByRole("button", { name: "Open Antigravity" }));
@@ -935,7 +935,7 @@ describe("EnvironmentProviderSettings default agent", () => {
     await expect.element(screen.getByRole("button", { name: "Remove Claude Work" })).toBeVisible();
     state.settings = previousSettings;
     await screen.rerender(panel());
-    await userEvent.click(screen.getByRole("button", { name: "Back to Providers" }));
+    await userEvent.click(screen.getByRole("button", { name: "Back to Model Setup" }));
     const modelTrigger = screen.getByRole("combobox", { name: "Default model" });
     await expect.element(modelTrigger).toHaveTextContent("Claude Sonnet 4.5");
     await userEvent.click(modelTrigger);

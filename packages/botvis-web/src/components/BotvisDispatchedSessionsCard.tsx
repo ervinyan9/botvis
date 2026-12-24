@@ -74,6 +74,15 @@ export function BotvisDispatchedSessionsCard(props: {
           ? ProviderInstanceId.make(instanceRaw)
           : ProviderInstanceId.make("claude-default");
 
+      const botId =
+        targetKind === "bot"
+          ? (task.assignedBotId ?? readTaskMetadataString(task.metadata, "targetBotId"))
+          : null;
+      const botConversationId =
+        readTaskMetadataString(task.metadata, "targetConversationId") ??
+        task.sourceConversationId ??
+        null;
+
       return {
         id: task.id,
         subagentId: NodeId.make(task.id),
@@ -86,6 +95,15 @@ export function BotvisDispatchedSessionsCard(props: {
         modelLabel,
         targetLabel,
         targetKind,
+        ...(botId
+          ? {
+              botContext: {
+                botId,
+                conversationId: botConversationId,
+                botName: targetLabel,
+              },
+            }
+          : {}),
         status,
         startedAt: live?.startedAt ?? task.createdAt,
         completedAt: isOrchestrationV2WorkActive(status)
@@ -134,6 +152,7 @@ export function BotvisDispatchedSessionsCard(props: {
   return (
     <ParallelSubagentRunCard
       branches={branches}
+      environmentId={props.environmentId}
       liveActivityById={liveActivityById}
       presentation="sessions"
       goalLabel={props.group.goalLabel}

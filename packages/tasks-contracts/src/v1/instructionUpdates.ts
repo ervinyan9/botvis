@@ -414,7 +414,7 @@ function entrySection(entry: InstructionUpdateEntry): string {
   return [
     `# ${entry.title}`,
     "",
-    `Entry id: \`${entry.id}\`. Up.computer ${entry.release}.`,
+    `Entry id: \`${entry.id}\`. Botvis ${entry.release}.`,
     "",
     "## Why",
     "",
@@ -444,7 +444,7 @@ export function instructionUpdatesBrief(entries: ReadonlyArray<InstructionUpdate
   return [
     many ? "# Instruction updates" : "# Instruction update",
     "",
-    `A new version of Up.computer changed defaults that steer this user's agents: ${entries.map((entry) => `"${entry.title}"`).join(", ")}. This install still runs the old ones. The user asked you to help decide how to apply ${many ? "these updates" : "this update"}.`,
+    `A new version of Botvis changed defaults that steer this user's agents: ${entries.map((entry) => `"${entry.title}"`).join(", ")}. This install still runs the old ones. The user asked you to help decide how to apply ${many ? "these updates" : "this update"}.`,
     "",
     "## How to work",
     "",

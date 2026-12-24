@@ -69,6 +69,10 @@ export interface AppModelOption {
   subProvider?: string;
   aliases?: ReadonlyArray<string>;
   badge?: "new";
+  vendor?: string;
+  rateMultiplier?: number;
+  rateDescription?: string;
+  channelLabel?: string;
   isCustom: boolean;
   isDefault?: boolean;
   isLegacy?: boolean;
@@ -108,6 +112,10 @@ function toAppModelOption(
   if (model.subProvider) option.subProvider = model.subProvider;
   if (model.aliases) option.aliases = model.aliases;
   if (model.badge) option.badge = model.badge;
+  if (model.vendor) option.vendor = model.vendor;
+  if (model.rateMultiplier !== undefined) option.rateMultiplier = model.rateMultiplier;
+  if (model.rateDescription) option.rateDescription = model.rateDescription;
+  if (model.channelLabel) option.channelLabel = model.channelLabel;
   if (model.isDefault) option.isDefault = true;
   if (model.isLegacy) option.isLegacy = true;
   return option;

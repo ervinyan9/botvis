@@ -22,6 +22,7 @@ import {
   inferMimeType,
   listLanIpv4Addresses,
   loadLocalAssetHubSettings,
+  normalizeStagingRetentionDays,
   resolveAssetHubStorage,
   saveLocalAssetHubSettings,
 } from "@botvis/execution";
@@ -234,6 +235,7 @@ export class LocalAssetHubManager {
       customStorageDir: this.settings.customStorageDir,
       effectiveStorageDir: resolved.effectiveStorageDir,
       storageSource: resolved.storageSource,
+      stagingRetentionDays: this.settings.stagingRetentionDays,
       apiPort: effectivePort,
       allowRemoteAccess: this.settings.allowRemoteAccess,
       allowLocalNoAuth: this.settings.allowLocalNoAuth,
@@ -264,9 +266,15 @@ export class LocalAssetHubManager {
           : null
         : prev.customStorageDir;
 
+    const nextRetentionDays =
+      patch.stagingRetentionDays !== undefined
+        ? normalizeStagingRetentionDays(patch.stagingRetentionDays)
+        : prev.stagingRetentionDays;
+
     const next: LocalAssetHubSettings = {
       enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : prev.enabled,
       customStorageDir: nextCustomDir,
+      stagingRetentionDays: nextRetentionDays,
       apiPort: nextPort,
       allowRemoteAccess:
         patch.allowRemoteAccess !== undefined

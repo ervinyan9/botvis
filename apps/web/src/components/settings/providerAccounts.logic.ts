@@ -5,6 +5,7 @@ import {
   resolveProviderInstanceEnabled,
   type ProviderInstanceConfig,
   type ServerProvider,
+  type ServerProviderUsageLimits,
   type ServerProviderUsageWindow,
 } from "@t3tools/contracts";
 import { msg } from "gt-react";
@@ -559,4 +560,25 @@ export function parseUsageWindowDisplay(
   }
 
   return { scopeLabel, horizon };
+}
+
+export type VerificationRecheckOutcome = "verified" | "still_required" | "probe_failed";
+
+export function classifyVerificationRecheckOutcome(
+  before: ServerProviderUsageLimits | undefined,
+  after: ServerProviderUsageLimits | undefined,
+): VerificationRecheckOutcome | null {
+  if (before?.unavailable?.verificationRequired !== true) {
+    return null;
+  }
+  if (after?.unavailable?.verificationRequired === true) {
+    return "still_required";
+  }
+  if (after === undefined || after.unavailable?.reason === "probeFailed") {
+    return "probe_failed";
+  }
+  if (after.unavailable !== undefined) {
+    return null;
+  }
+  return "verified";
 }

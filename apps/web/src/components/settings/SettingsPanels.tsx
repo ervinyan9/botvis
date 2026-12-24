@@ -1996,7 +1996,7 @@ export function ThreadsSettingsPanel() {
           settingKeys={["textGenerationModelSelection"]}
           {...setting("text-generation-model")}
           description={gt(
-            "For thread titles and other generated text. Source control has its own setting. Text generators from Providers also appear here.",
+            "For thread titles and other generated text. Source control has its own setting. Text generators from Model Setup also appear here.",
           )}
           resetAction={
             hasServerTargets && isTextGenerationModelDirty ? (

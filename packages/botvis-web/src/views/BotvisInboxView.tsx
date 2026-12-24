@@ -123,8 +123,12 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
   const api = useBotvisApi();
   const navigate = useNavigate();
   const activeEnvironmentId = useBotvisEnvironmentId();
-  const { bots, chatReturnTarget, conversations, feedbackItems: storeFeedbackItems } =
-    useBotvisStore();
+  const {
+    bots,
+    chatReturnTarget,
+    conversations,
+    feedbackItems: storeFeedbackItems,
+  } = useBotvisStore();
   const t = useBotvisText();
 
   const [viewTab, setViewTab] = useState<InboxViewTab>("decision");
@@ -184,7 +188,8 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
           ...(feedbackResult
             ? {
                 feedbackItems: feedbackResult.items,
-                unreadFeedbackReplies: feedbackResult.unreadReplyCount,
+                unreadFeedbackReplies: feedbackResult.items.filter((item) => item.hasUnreadReply)
+                  .length,
               }
             : {}),
         });
@@ -854,10 +859,7 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
                           ) : null}
                         </button>
                         <div className="flex shrink-0 items-center gap-1.5">
-                          <Button
-                            size="xs"
-                            onClick={() => void openFeedbackReplyDetail(item)}
-                          >
+                          <Button size="xs" onClick={() => void openFeedbackReplyDetail(item)}>
                             <ArrowUpRightIcon className="size-3.5" />
                             {t("View reply", "查看详细回复")}
                           </Button>

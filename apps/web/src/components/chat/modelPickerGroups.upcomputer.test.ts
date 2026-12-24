@@ -393,4 +393,62 @@ describe("groupModelPickerInstances", () => {
       }),
     ).toEqual({ mode: "auto", accountLabel: "beta@example.com" });
   });
+
+  it("surfaces Botvis and GetToken relays as unified tabs and separates custom endpoints from native drivers", () => {
+    const entries = deriveProviderInstanceEntries([
+      makeSnapshot({ instanceId: "codex", displayName: "Codex" }),
+      makeSnapshot({
+        instanceId: "claudeAgent",
+        driver: ProviderDriverKind.make("claudeAgent"),
+        displayName: "Claude",
+      }),
+      makeSnapshot({
+        instanceId: "codex_botvis_official",
+        displayName: "Codex - Botvis 官方默认",
+        auth: { status: "authenticated", endpoint: "https://tokenapi.youidian.com" },
+      }),
+      makeSnapshot({
+        instanceId: "claudeAgent_botvis_official",
+        driver: ProviderDriverKind.make("claudeAgent"),
+        displayName: "Claude Code - Botvis 官方默认",
+        auth: { status: "authenticated", endpoint: "https://tokenapi.youidian.com" },
+      }),
+      makeSnapshot({
+        instanceId: "codex_gettoken",
+        displayName: "GetToken",
+        auth: { status: "authenticated", endpoint: "https://api.clawto.link" },
+      }),
+      makeSnapshot({
+        instanceId: "claudeAgent_gettoken",
+        driver: ProviderDriverKind.make("claudeAgent"),
+        displayName: "GetToken",
+        auth: { status: "authenticated", endpoint: "https://api.clawto.link" },
+      }),
+      makeSnapshot({
+        instanceId: "codex_my_proxy",
+        displayName: "My Relay",
+        auth: { status: "authenticated", endpoint: "https://llm.example.com" },
+      }),
+    ]);
+
+    const groups = groupModelPickerInstances(entries);
+    expect(
+      groups.map((group) => [group.key, group.label, group.entries.length, group.relayKind]),
+    ).toEqual([
+      ["relay:botvis", "Botvis", 2, "botvis"],
+      ["relay:gettoken", "GetToken", 2, "gettoken"],
+      ["driver:codex", "Codex", 1, undefined],
+      ["driver:claudeAgent", "Claude", 1, undefined],
+      ["instance:codex_my_proxy", "My Relay", 1, undefined],
+    ]);
+
+    expect(
+      resolveModelPickerAccountDisplay({
+        activeEntry: entries[2]!,
+        entries,
+        environmentAutoSwitch: true,
+        hasEnvironment: true,
+      }),
+    ).toBeNull();
+  });
 });

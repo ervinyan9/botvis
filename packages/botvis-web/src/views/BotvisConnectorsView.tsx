@@ -1,0 +1,1625 @@
+import { useCallback, useMemo, useRef, useState } from "react";
+import {
+  AlertTriangleIcon,
+  BotIcon,
+  CheckCircle2Icon,
+  CheckIcon,
+  CopyIcon,
+  EyeIcon,
+  KeyRoundIcon,
+  LayersIcon,
+  LockIcon,
+  PlugIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  SearchIcon,
+  ServerIcon,
+  SlidersHorizontalIcon,
+  SparklesIcon,
+  TerminalIcon,
+  Trash2Icon,
+  XIcon,
+} from "lucide-react";
+import {
+  MCP_CONNECTOR_DOMAINS,
+  type BotvisCapabilityCatalog,
+  type BotvisCapabilityConfigMap,
+  type McpConnectorDomain,
+  type McpConnectorItem,
+  type McpConnectorsInventoryResponse,
+  type McpConnectorStatus,
+  type McpConnectorTransport,
+} from "@botvis/contracts";
+
+import { Badge } from "~/components/ui/badge";
+import { Button } from "~/components/ui/button";
+import {
+  Dialog,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "~/components/ui/dialog";
+import { Input } from "~/components/ui/input";
+import {
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+} from "~/components/ui/select";
+import { Switch } from "~/components/ui/switch";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "~/components/ui/table";
+import { Textarea } from "~/components/ui/textarea";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+
+import { BotvisShell } from "../components/BotvisShell.tsx";
+import { resolveCapabilityDefaultDisplaySummary } from "../components/capabilityModelDisplay.logic.ts";
+import { McpConnectorCredentialDialog } from "../components/McpConnectorCredentialDialog.tsx";
+import { McpUpstreamServiceBadge } from "../components/McpUpstreamBrandIcon.tsx";
+import { useBotvisApi, useBotvisRefreshEffect } from "../context/BotvisContext.tsx";
+import { useBotvisLocale, useBotvisText } from "../i18n.ts";
+import {
+  buildMcpSnippetPreview,
+  collectDetectedSourceClients,
+  collectDomainCounts,
+  filterMcpConnectors,
+  getMcpDomainLabel,
+  parseKeyValueLines,
+  type ConnectorDomainFilter,
+  type ConnectorProviderFilter,
+  type ConnectorSourceFilter,
+} from "./botvisConnectors.logic.ts";
+
+function transportLabel(
+  transport: McpConnectorTransport,
+  t: (en: string, zh: string) => string,
+): string {
+  switch (transport) {
+    case "builtin":
+      return t("Built-in", "内置");
+    case "stdio":
+      return "STDIO";
+    case "http":
+      return "HTTP";
+    case "sse":
+      return "SSE";
+    case "streamable_http":
+      return "Streamable HTTP";
+  }
+}
+
+function statusMeta(
+  status: McpConnectorStatus,
+  t: (en: string, zh: string) => string,
+): {
+  readonly label: string;
+  readonly variant: "success" | "warning" | "secondary";
+} {
+  switch (status) {
+    case "ready":
+      return { label: t("Ready", "已就绪"), variant: "success" };
+    case "requires_auth":
+      return { label: t("Sign in required", "需登录"), variant: "warning" };
+    case "needs_config":
+      return { label: t("Needs setup", "待配置"), variant: "warning" };
+    case "disabled":
+      return { label: t("Disabled", "已禁用"), variant: "secondary" };
+  }
+}
+
+function localizedTitle(item: McpConnectorItem, locale: "en" | "zh"): string {
+  if (locale === "zh") {
+    return item.titleZh || item.titleEn || item.name;
+  }
+  return item.titleEn || item.titleZh || item.name;
+}
+
+function localizedDescription(item: McpConnectorItem, locale: "en" | "zh"): string {
+  if (locale === "zh") {
+    return item.descriptionZh || item.descriptionEn || "";
+  }
+  return item.descriptionEn || item.descriptionZh || "";
+}
+
+function localizedStatusReason(
+  item: McpConnectorItem,
+  t: (en: string, zh: string) => string,
+): string | null {
+  if (item.status === "ready") return null;
+  if (item.status === "requires_auth") {
+    return item.customKeyPolicy?.allowCustomKey
+      ? t(
+          "Sign in to Botvis account to activate official credits, or configure BYOK.",
+          "登录 Botvis 官方账号后自动启用，或配置自定义 BYOK。",
+        )
+      : t(
+          "Sign in to Botvis account to activate this official exclusive connector.",
+          "登录 Botvis 官方账号后自动启用（该能力为官方专属服务，暂不支持自定义密钥）。",
+        );
+  }
+  if (item.status === "needs_config") {
+    if (item.id === "official:feishu-sync") {
+      return t(
+        "Configure Feishu App credentials or OAuth in Account settings.",
+        "需先配置飞书应用凭据或 OAuth 授权。",
+      );
+    }
+    return t("BYOK endpoint or API key is incomplete.", "自定义 BYOK 地址或密钥未配置完整。");
+  }
+  if (item.id === "official:local-asset-hub") {
+    return t(
+      "Enable Local Asset Hub in Settings to expose its MCP tools.",
+      "在设置中启用本地资产库后即可激活该 MCP。",
+    );
+  }
+  return item.statusReason ?? t("Disabled in configuration.", "当前配置已禁用。");
+}
+
+function BotvisConnectorsContent({ embedded }: { readonly embedded: boolean }) {
+  const api = useBotvisApi();
+  const t = useBotvisText();
+  const locale = useBotvisLocale();
+
+  const [inventory, setInventory] = useState<McpConnectorsInventoryResponse | null>(null);
+  const [capCatalog, setCapCatalog] = useState<BotvisCapabilityCatalog | null>(null);
+  const [capConfig, setCapConfig] = useState<BotvisCapabilityConfigMap | null>(null);
+  const [credentialTarget, setCredentialTarget] = useState<McpConnectorItem | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+
+  // Filters
+  const [query, setQuery] = useState("");
+  const [providerFilter, setProviderFilter] = useState<ConnectorProviderFilter>("all");
+  const [domainFilter, setDomainFilter] = useState<ConnectorDomainFilter>("all");
+  const [sourceFilter, setSourceFilter] = useState<ConnectorSourceFilter>("all");
+
+  // Detail modal
+  const [selectedConnector, setSelectedConnector] = useState<McpConnectorItem | null>(null);
+  const [copiedSnippet, setCopiedSnippet] = useState(false);
+
+  // Add custom MCP modal
+  const [addOpen, setAddOpen] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [newDescription, setNewDescription] = useState("");
+  const [newDomain, setNewDomain] = useState<"auto" | McpConnectorDomain>("auto");
+  const [newAllowCustomKey, setNewAllowCustomKey] = useState(true);
+  const [newTransport, setNewTransport] = useState<"stdio" | "http" | "sse">("stdio");
+  const [newCommand, setNewCommand] = useState("");
+  const [newArgs, setNewArgs] = useState("");
+  const [newUrl, setNewUrl] = useState("");
+  const [newKeyValues, setNewKeyValues] = useState("");
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [addError, setAddError] = useState<string | null>(null);
+
+  const loadSeqRef = useRef(0);
+
+  const loadInventory = useCallback(
+    async (options?: { readonly silent?: boolean }) => {
+      const seq = ++loadSeqRef.current;
+      if (options?.silent) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+      }
+      setError(null);
+      try {
+        const [res, catRes] = await Promise.all([
+          api.listMcpConnectors(),
+          api.getCapabilitiesCatalog({ refresh: false }).catch(() => null),
+        ]);
+        if (seq !== loadSeqRef.current) return;
+        setInventory(res);
+        if (catRes) {
+          setCapCatalog(catRes.catalog);
+          setCapConfig(catRes.config);
+        }
+        setError(null);
+      } catch (err) {
+        if (seq !== loadSeqRef.current) return;
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (seq === loadSeqRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    },
+    [api],
+  );
+
+  const refreshLoader = useCallback(
+    (reason: "mount" | "event") => loadInventory({ silent: reason === "event" }),
+    [loadInventory],
+  );
+
+  useBotvisRefreshEffect(refreshLoader);
+
+  const connectors = inventory?.connectors ?? [];
+  const summary = inventory?.summary ?? {
+    total: 0,
+    officialCount: 0,
+    userCount: 0,
+    managedAppCount: 0,
+    readyCount: 0,
+    disabledCount: 0,
+    scannedSources: 0,
+  };
+
+  const sourceClients = useMemo(() => collectDetectedSourceClients(connectors), [connectors]);
+  const domainCounts = useMemo(() => collectDomainCounts(connectors), [connectors]);
+
+  const filteredConnectors = useMemo(
+    () =>
+      filterMcpConnectors(connectors, {
+        query,
+        providerFilter,
+        sourceFilter,
+        domainFilter,
+      }),
+    [connectors, query, providerFilter, sourceFilter, domainFilter],
+  );
+
+  const resetAddForm = () => {
+    setNewName("");
+    setNewDescription("");
+    setNewDomain("auto");
+    setNewAllowCustomKey(true);
+    setNewTransport("stdio");
+    setNewCommand("");
+    setNewArgs("");
+    setNewUrl("");
+    setNewKeyValues("");
+    setAddError(null);
+  };
+
+  const handleCreateCustom = async () => {
+    setAddError(null);
+    const name = newName.trim();
+    if (!name) {
+      setAddError(t("Please enter a connector name.", "请填写 MCP 服务名称。"));
+      return;
+    }
+    if (newTransport === "stdio" && !newCommand.trim()) {
+      setAddError(t("Please enter a launch command.", "请填写启动命令（例如 npx 或 node）。"));
+      return;
+    }
+    if (newTransport !== "stdio" && !/^https?:\/\//i.test(newUrl.trim())) {
+      setAddError(
+        t(
+          "Please enter a valid http:// or https:// URL.",
+          "请填写有效的 http:// 或 https:// 地址。",
+        ),
+      );
+      return;
+    }
+
+    setBusyId("create");
+    try {
+      const kv = parseKeyValueLines(newKeyValues);
+      await api.createCustomMcpConnector({
+        name,
+        description: newDescription.trim() || undefined,
+        ...(newDomain !== "auto" ? { domain: newDomain } : {}),
+        allowCustomKey: newAllowCustomKey,
+        transport: newTransport,
+        ...(newTransport === "stdio"
+          ? {
+              command: newCommand.trim(),
+              args: newArgs.trim().split(/\s+/u).filter(Boolean),
+              env: kv,
+            }
+          : {
+              url: newUrl.trim(),
+              headers: kv,
+            }),
+      });
+      setAddOpen(false);
+      resetAddForm();
+      setNotice({
+        kind: "ok",
+        text: t(`Added MCP connector "${name}".`, `已添加自定义 MCP 连接器「${name}」。`),
+      });
+      await loadInventory({ silent: true });
+    } catch (err) {
+      setAddError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleToggleCustom = async (item: McpConnectorItem, enabled: boolean) => {
+    setBusyId(item.id);
+    setNotice(null);
+    try {
+      await api.updateCustomMcpConnector(item.id, { enabled });
+      if (!enabled && (item.referencedByBots?.length ?? 0) > 0) {
+        const botNames = item.referencedByBots.map((r) => r.botName).join("、");
+        setNotice({
+          kind: "ok",
+          text: t(
+            `Disabled "${item.name}". Note: referenced by ${item.referencedByBots.length} Bot(s): ${botNames}.`,
+            `已禁用「${item.name}」。注意：以下 Bot 正在引用此连接器：${botNames}，建议前往 Bot 设置替换绑定。`,
+          ),
+        });
+      }
+      await loadInventory({ silent: true });
+    } catch (err) {
+      setNotice({
+        kind: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDeleteCustom = async (item: McpConnectorItem) => {
+    setBusyId(item.id);
+    setNotice(null);
+    try {
+      const impactedBots = item.referencedByBots ?? [];
+      await api.deleteCustomMcpConnector(item.id);
+      if (selectedConnector?.id === item.id) {
+        setSelectedConnector(null);
+      }
+      setNotice({
+        kind: "ok",
+        text:
+          impactedBots.length > 0
+            ? t(
+                `Removed "${item.name}". Impacted Bot(s): ${impactedBots.map((r) => r.botName).join(", ")}. Update their bindings in Bot Settings.`,
+                `已移除「${item.name}」。受影响的 Bot：${impactedBots.map((r) => r.botName).join("、")}，请前往对应 Bot 设置重新绑定连接器。`,
+              )
+            : t(
+                `Removed MCP connector "${item.name}".`,
+                `已移除自定义 MCP 连接器「${item.name}」。`,
+              ),
+      });
+      await loadInventory({ silent: true });
+    } catch (err) {
+      setNotice({
+        kind: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleCopySnippet = async (item: McpConnectorItem) => {
+    try {
+      await navigator.clipboard.writeText(buildMcpSnippetPreview(item));
+      setCopiedSnippet(true);
+      setTimeout(() => setCopiedSnippet(false), 1800);
+    } catch {
+      // Ignore clipboard permission errors
+    }
+  };
+
+  const headerActions = (
+    <div className="flex items-center gap-1.5">
+      <Button
+        size="xs"
+        variant="outline"
+        disabled={refreshing || loading}
+        onClick={() => void loadInventory({ silent: true })}
+      >
+        <RefreshCwIcon className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />
+        <span>{t("Rescan", "重新感知")}</span>
+      </Button>
+      <Button
+        size="xs"
+        onClick={() => {
+          resetAddForm();
+          setAddOpen(true);
+        }}
+      >
+        <PlusIcon className="size-3.5" />
+        <span>{t("Add MCP", "添加 MCP")}</span>
+      </Button>
+    </div>
+  );
+
+  const body = (
+    <div data-botvis-connectors-view="" className="mx-auto flex w-full max-w-6xl flex-col gap-5">
+      {/* Header Banner */}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <span className="flex size-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
+              <PlugIcon className="size-4" />
+            </span>
+            <h2 className="text-base font-semibold tracking-tight text-foreground">
+              {t("Connectors", "连接器")}
+            </h2>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {t(
+              "Unified directory of all MCP services perceived by Botvis, including Botvis Official built-in MCPs (audio, TTS, image, video) and locally installed user MCP servers across Claude Code, Codex, Cursor, Antigravity, Gemini, OpenCode, and Kiro.",
+              "统一展示 Botvis 当前已感知的全部 MCP 服务：包含官方内置 MCP（音频、配音、图片、视频等）与本机各客户端安装的 MCP 服务，支持按能力分类筛选与单独配置自定义密钥。",
+            )}
+          </p>
+        </div>
+        {embedded ? headerActions : null}
+      </div>
+
+      {/* Notice / Error Banner */}
+      {notice ? (
+        <div
+          className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+            notice.kind === "ok"
+              ? "border-emerald-500/30 bg-emerald-500/8 text-emerald-700 dark:text-emerald-300"
+              : "border-destructive/30 bg-destructive/8 text-destructive"
+          }`}
+        >
+          <span>{notice.text}</span>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            className="cursor-pointer opacity-70 hover:opacity-100"
+            aria-label={t("Dismiss", "关闭提示")}
+          >
+            <XIcon className="size-3.5" />
+          </button>
+        </div>
+      ) : null}
+
+      {error ? (
+        <div className="rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2.5 text-xs text-destructive">
+          {t(`Failed to load MCP connectors: ${error}`, `加载连接器列表失败：${error}`)}
+        </div>
+      ) : null}
+
+      {/* Summary Metric Cards */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="rounded-xl border border-border/75 bg-card p-3.5">
+          <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+            <span>{t("Total MCP Services", "已感知 MCP 总数")}</span>
+            <LayersIcon className="size-3.5 text-muted-foreground/75" />
+          </div>
+          <div className="mt-1.5 font-mono text-xl font-semibold tabular-nums text-foreground">
+            {summary.total}
+          </div>
+          <div className="mt-0.5 text-[11px] text-muted-foreground">
+            {t(
+              `${summary.scannedSources} local config source(s) scanned`,
+              `已扫描 ${summary.scannedSources} 个本机配置源`,
+            )}
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-border/75 bg-card p-3.5">
+          <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+            <span>{t("Official Built-in", "官方提供")}</span>
+            <SparklesIcon className="size-3.5 text-primary" />
+          </div>
+          <div className="mt-1.5 font-mono text-xl font-semibold tabular-nums text-foreground">
+            {summary.officialCount}
+          </div>
+          <div className="mt-0.5 text-[11px] text-muted-foreground">
+            {t("Audio, TTS, Media & Core", "音频 / 配音 / 音视频与核心")}
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-border/75 bg-card p-3.5">
+          <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+            <span>{t("User Installed MCP", "用户安装 MCP")}</span>
+            <TerminalIcon className="size-3.5 text-muted-foreground/75" />
+          </div>
+          <div className="mt-1.5 font-mono text-xl font-semibold tabular-nums text-foreground">
+            {summary.userCount}
+          </div>
+          <div className="mt-0.5 text-[11px] text-muted-foreground">
+            {t("Local CLI & Custom Registry", "本机客户端与自定义注册")}
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-border/75 bg-card p-3.5">
+          <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+            <span>{t("Ready to Use", "当前可用")}</span>
+            <CheckCircle2Icon className="size-3.5 text-emerald-500" />
+          </div>
+          <div className="mt-1.5 font-mono text-xl font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+            {summary.readyCount}
+          </div>
+          <div className="mt-0.5 text-[11px] text-muted-foreground">
+            {summary.disabledCount > 0
+              ? t(`${summary.disabledCount} disabled`, `${summary.disabledCount} 个已禁用`)
+              : t("Active & perceivable", "运行与配置正常")}
+          </div>
+        </div>
+      </div>
+
+      {/* Filter & Search Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border/75 bg-card/80 p-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              { key: "all", label: t(`All (${summary.total})`, `全部 (${summary.total})`) },
+              {
+                key: "official",
+                label: t(
+                  `Official (${summary.officialCount})`,
+                  `官方提供 (${summary.officialCount})`,
+                ),
+              },
+              {
+                key: "user",
+                label: t(`User MCP (${summary.userCount})`, `用户安装 (${summary.userCount})`),
+              },
+              ...(summary.managedAppCount > 0
+                ? [
+                    {
+                      key: "botvis_app" as const,
+                      label: t(
+                        `Apps (${summary.managedAppCount})`,
+                        `托管应用 (${summary.managedAppCount})`,
+                      ),
+                    },
+                  ]
+                : []),
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => setProviderFilter(tab.key)}
+              className={`cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                providerFilter === tab.key
+                  ? "bg-primary text-primary-foreground shadow-xs"
+                  : "bg-muted/50 text-muted-foreground hover:bg-muted hover:text-foreground"
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="w-40">
+            <Select
+              value={domainFilter}
+              onValueChange={(value) => {
+                if (value) setDomainFilter(value as ConnectorDomainFilter);
+              }}
+            >
+              <SelectTrigger size="sm">
+                <SelectValue>
+                  {domainFilter === "all"
+                    ? t("All categories", "全部能力分类")
+                    : getMcpDomainLabel(domainFilter, locale)}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end">
+                <SelectItem value="all">{t("All categories", "全部能力分类")}</SelectItem>
+                {domainCounts.map((entry) => (
+                  <SelectItem key={entry.domain} value={entry.domain}>
+                    {getMcpDomainLabel(entry.domain, locale)} ({entry.count})
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          </div>
+
+          <div className="w-40">
+            <Select
+              value={sourceFilter}
+              onValueChange={(value) => {
+                if (value) setSourceFilter(value as ConnectorSourceFilter);
+              }}
+            >
+              <SelectTrigger size="sm">
+                <SelectValue>
+                  {sourceFilter === "all"
+                    ? t("All sources", "全部感知来源")
+                    : (sourceClients.find((c) => c.client === sourceFilter)?.label ?? sourceFilter)}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end">
+                <SelectItem value="all">{t("All sources", "全部感知来源")}</SelectItem>
+                {sourceClients.map((client) => (
+                  <SelectItem key={client.client} value={client.client}>
+                    {client.label} ({client.count})
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          </div>
+
+          <div className="relative w-56">
+            <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              size="sm"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={t(
+                "Search MCP, service, protocol...",
+                "搜索 MCP、第三方服务、协议、来源...",
+              )}
+              className="pl-8 pr-7"
+            />
+            {query ? (
+              <button
+                type="button"
+                onClick={() => setQuery("")}
+                aria-label={t("Clear search", "清空搜索")}
+                className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer text-muted-foreground hover:text-foreground"
+              >
+                <XIcon className="size-3.5" />
+              </button>
+            ) : null}
+          </div>
+        </div>
+      </div>
+
+      {/* Main MCP Connectors Table */}
+      <div className="overflow-hidden rounded-xl border border-border/80 bg-card shadow-xs">
+        {loading && !inventory ? (
+          <div className="flex items-center justify-center py-16 text-xs text-muted-foreground">
+            {t("Scanning MCP connectors...", "正在扫描本机与官方 MCP 连接器...")}
+          </div>
+        ) : filteredConnectors.length === 0 ? (
+          <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
+            <PlugIcon className="size-8 text-muted-foreground/45" />
+            <div className="text-sm font-medium text-foreground">
+              {t("No matching MCP connectors", "未找到匹配的 MCP 连接器")}
+            </div>
+            <p className="max-w-md text-xs text-muted-foreground">
+              {t(
+                "Try clearing filters, or click Add MCP to register a custom MCP server.",
+                "请尝试清空筛选条件，或点击右上角「添加 MCP」注册自定义 MCP 服务。",
+              )}
+            </p>
+          </div>
+        ) : (
+          <Table>
+            <TableHeader className="bg-muted/40">
+              <TableRow className="hover:bg-transparent">
+                <TableHead className="w-[24%] pl-4">
+                  {t("Connector / MCP", "连接器 / MCP 名称")}
+                </TableHead>
+                <TableHead className="w-[18%]">
+                  {t("Services & Key Policy", "关联服务与密钥策略")}
+                </TableHead>
+                <TableHead className="w-[10%]">{t("Category", "能力分类")}</TableHead>
+                <TableHead className="w-[15%]">{t("Provider & Source", "提供方与来源")}</TableHead>
+                <TableHead className="w-[14%]">{t("Transport & Endpoint", "协议与入口")}</TableHead>
+                <TableHead className="w-[8%]">{t("Status", "状态")}</TableHead>
+                <TableHead className="w-[11%] pr-4 text-right">{t("Actions", "操作")}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {filteredConnectors.map((item) => {
+                const st = statusMeta(item.status, t);
+                const title = localizedTitle(item, locale);
+                const desc = localizedDescription(item, locale);
+                const distinctSources = item.sources.filter(
+                  (src, idx, arr) => arr.findIndex((o) => o.client === src.client) === idx,
+                );
+                const visibleSources = distinctSources.slice(0, 2);
+                const extraSourceCount = Math.max(
+                  0,
+                  distinctSources.length - visibleSources.length,
+                );
+                const upstreamServices = item.upstreamServices ?? [];
+                const visibleServices = upstreamServices.slice(0, 2);
+                const extraServiceCount = Math.max(
+                  0,
+                  upstreamServices.length - visibleServices.length,
+                );
+                const keyPolicy = item.customKeyPolicy;
+                const allowCustomKey = keyPolicy?.allowCustomKey ?? false;
+                const policyProtocolLabel = keyPolicy
+                  ? locale === "zh"
+                    ? keyPolicy.protocolLabelZh
+                    : keyPolicy.protocolLabelEn
+                  : "";
+                const policyReason = keyPolicy
+                  ? locale === "zh"
+                    ? keyPolicy.reasonZh || keyPolicy.reasonEn || ""
+                    : keyPolicy.reasonEn || keyPolicy.reasonZh || ""
+                  : "";
+                const catalogEntry = item.capabilityCode
+                  ? capCatalog?.capabilities.find((c) => c.code === item.capabilityCode)
+                  : undefined;
+                const capSummary = item.capabilityCode
+                  ? resolveCapabilityDefaultDisplaySummary({
+                      capability: item.capabilityCode,
+                      slot: capConfig?.slots?.[item.capabilityCode],
+                      catalogItem: catalogEntry,
+                      locale,
+                    })
+                  : null;
+                const displayDefaultLabel =
+                  capSummary?.compactBadgeText ??
+                  (item.modelSummary
+                    ? t(`Default: ${item.modelSummary}`, `默认：${item.modelSummary}`)
+                    : null);
+                const hasOfficialFallbackWarning = Boolean(
+                  capSummary?.isOfficialFallback || item.pricingNotice,
+                );
+                const hasSelectableGatewayModels = (catalogEntry?.models.length ?? 0) > 1;
+
+                return (
+                  <TableRow key={item.id} data-mcp-connector-row={item.name} className="group">
+                    {/* Connector Name & Summary */}
+                    <TableCell className="max-w-[300px] whitespace-normal py-3 pl-4">
+                      <div className="flex flex-col gap-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-medium text-foreground">{title}</span>
+                          {title !== item.name ? (
+                            <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                              {item.name}
+                            </code>
+                          ) : null}
+                          {item.toolNames.length > 0 ? (
+                            <span className="rounded-full bg-muted/80 px-1.5 py-0.2 font-mono text-[10px] text-muted-foreground">
+                              {item.toolNames.length} {t("tools", "工具")}
+                            </span>
+                          ) : null}
+                          {(item.referencedByBots?.length ?? 0) > 0 ? (
+                            <span
+                              data-mcp-bot-refs={item.name}
+                              className="inline-flex items-center gap-0.5 rounded-full bg-primary/10 px-1.5 py-0.2 text-[10px] font-medium text-primary"
+                            >
+                              <BotIcon className="size-2.5" />
+                              {t(
+                                `${item.referencedByBots.length} Bot(s)`,
+                                `被 ${item.referencedByBots.length} 个 Bot 引用`,
+                              )}
+                            </span>
+                          ) : null}
+                        </div>
+                        {desc ? (
+                          <p className="line-clamp-1 text-[11px] text-muted-foreground">{desc}</p>
+                        ) : null}
+                        {item.capabilityCode && displayDefaultLabel ? (
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <button
+                                    type="button"
+                                    data-connector-default-model-pill={item.capabilityCode}
+                                    onClick={() => setCredentialTarget(item)}
+                                    className="inline-flex max-w-full cursor-pointer items-center gap-1 rounded-md border border-primary/25 bg-primary/5 px-2 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:border-primary/45 hover:bg-primary/10"
+                                  >
+                                    <SlidersHorizontalIcon className="size-3 shrink-0 text-primary" />
+                                    <span className="truncate">{displayDefaultLabel}</span>
+                                  </button>
+                                }
+                              />
+                              <TooltipPopup>
+                                {t(
+                                  "Click to adjust default model or custom API key",
+                                  "点击调整全局默认模型、分辨率或自定义密钥",
+                                )}
+                              </TooltipPopup>
+                            </Tooltip>
+                            {hasOfficialFallbackWarning ? (
+                              <span className="inline-flex items-center gap-0.5 rounded-md border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-300">
+                                <AlertTriangleIcon className="size-2.5" />
+                                <span>{t("High-Cost Fallback", "官方高价兜底")}</span>
+                              </span>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </div>
+                    </TableCell>
+
+                    {/* Upstream Third-Party Services & Custom Key Policy */}
+                    <TableCell className="max-w-[230px] whitespace-normal py-3">
+                      <div className="flex flex-col gap-1">
+                        <div className="flex flex-wrap items-center gap-1">
+                          {visibleServices.map((svc) => (
+                            <McpUpstreamServiceBadge
+                              key={`${svc.brand}:${svc.name}`}
+                              service={svc}
+                              locale={locale}
+                              size="xs"
+                            />
+                          ))}
+                          {extraServiceCount > 0 ? (
+                            <span className="inline-flex items-center rounded-md bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                              +{extraServiceCount}
+                            </span>
+                          ) : null}
+                        </div>
+                        {keyPolicy ? (
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <div
+                                  data-mcp-key-policy={allowCustomKey ? "customizable" : "locked"}
+                                  className={`inline-flex items-center gap-1 text-[10px] ${
+                                    allowCustomKey
+                                      ? "text-emerald-700 dark:text-emerald-400"
+                                      : "text-muted-foreground"
+                                  }`}
+                                >
+                                  {allowCustomKey ? (
+                                    <KeyRoundIcon className="size-2.5 shrink-0" />
+                                  ) : (
+                                    <LockIcon className="size-2.5 shrink-0" />
+                                  )}
+                                  <span className="truncate">
+                                    {allowCustomKey
+                                      ? item.providerKind === "official"
+                                        ? t(
+                                            `Custom Key · ${policyProtocolLabel}`,
+                                            `可自定义密钥 · ${policyProtocolLabel}`,
+                                          )
+                                        : t("Custom Key / Env", "支持自定义密钥")
+                                      : item.capabilityCode
+                                        ? t("Official Exclusive · Fixed", "官方专属 · 不可自定义")
+                                        : item.providerKind === "official"
+                                          ? t("Built-in · No Key", "本地内置 · 无需密钥")
+                                          : policyProtocolLabel ||
+                                            t("Managed in Client Config", "由外部客户端配置管理")}
+                                  </span>
+                                </div>
+                              }
+                            />
+                            <TooltipPopup>{policyReason || policyProtocolLabel}</TooltipPopup>
+                          </Tooltip>
+                        ) : null}
+                      </div>
+                    </TableCell>
+
+                    {/* Capability Domain Category */}
+                    <TableCell className="py-3">
+                      <Badge variant="outline" size="sm" data-mcp-domain-badge={item.domain}>
+                        {getMcpDomainLabel(item.domain, locale)}
+                      </Badge>
+                    </TableCell>
+
+                    {/* Provider & Detected Sources */}
+                    <TableCell className="max-w-[200px] whitespace-normal py-3">
+                      <div className="flex flex-col gap-1">
+                        <div>
+                          {item.providerKind === "official" ? (
+                            <Badge variant="info" size="sm" className="gap-1">
+                              <SparklesIcon className="size-3" />
+                              <span>{t("Official", "官方提供")}</span>
+                            </Badge>
+                          ) : item.providerKind === "botvis_app" ? (
+                            <Badge variant="outline" size="sm" className="gap-1">
+                              <ServerIcon className="size-3" />
+                              <span>{t("Managed App", "托管应用")}</span>
+                            </Badge>
+                          ) : (
+                            <Badge variant="secondary" size="sm" className="gap-1">
+                              <PlugIcon className="size-3" />
+                              <span>{t("User", "用户安装")}</span>
+                            </Badge>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1">
+                          {visibleSources.map((src) => (
+                            <span
+                              key={`${src.client}:${src.scope}`}
+                              className="inline-flex items-center rounded-md border border-border/70 bg-background px-1.5 py-0.5 text-[10px] font-medium text-foreground/85"
+                            >
+                              {src.client === "botvis_official"
+                                ? t("Botvis Built-in", "Botvis 内置")
+                                : src.client === "botvis_custom"
+                                  ? t("Botvis Custom", "Botvis 自定义")
+                                  : src.clientLabel}
+                              {src.scope === "project" ? (
+                                <span className="ml-1 text-muted-foreground">
+                                  ({t("proj", "项目")})
+                                </span>
+                              ) : null}
+                            </span>
+                          ))}
+                          {extraSourceCount > 0 ? (
+                            <span className="inline-flex items-center rounded-md bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                              +{extraSourceCount}
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+                    </TableCell>
+
+                    {/* Transport & Endpoint */}
+                    <TableCell className="max-w-[240px] py-3">
+                      <div className="flex flex-col gap-0.5">
+                        <div className="flex items-center gap-1.5">
+                          <span className="inline-flex rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] font-medium text-foreground/80">
+                            {transportLabel(item.transport, t)}
+                          </span>
+                          {item.channelMode ? (
+                            <span className="text-[10px] text-muted-foreground">
+                              {item.channelMode === "byok"
+                                ? "BYOK"
+                                : t("Official Channel", "官方通道")}
+                            </span>
+                          ) : null}
+                        </div>
+                        {item.endpointOrCommand ? (
+                          <code className="truncate font-mono text-[11px] text-muted-foreground">
+                            {item.endpointOrCommand}
+                          </code>
+                        ) : null}
+                      </div>
+                    </TableCell>
+
+                    {/* Status */}
+                    <TableCell className="py-3">
+                      <Badge variant={st.variant} size="sm">
+                        {st.label}
+                      </Badge>
+                    </TableCell>
+
+                    {/* Actions */}
+                    <TableCell className="py-3 pr-4 text-right">
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        {item.editable ? (
+                          <>
+                            <Switch
+                              checked={item.status !== "disabled"}
+                              disabled={busyId === item.id}
+                              aria-label={t(`Toggle ${item.name}`, `启用或禁用 ${item.name}`)}
+                              onCheckedChange={(checked) => void handleToggleCustom(item, checked)}
+                            />
+                            <Button
+                              size="icon-xs"
+                              variant="ghost"
+                              disabled={busyId === item.id}
+                              aria-label={t(`Delete ${item.name}`, `删除 ${item.name}`)}
+                              onClick={() => void handleDeleteCustom(item)}
+                            >
+                              <Trash2Icon className="size-3.5 text-muted-foreground hover:text-destructive" />
+                            </Button>
+                          </>
+                        ) : item.id === "official:feishu-sync" ? (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            data-mcp-action-credential={item.name}
+                            onClick={() => {
+                              setCredentialTarget(item);
+                            }}
+                          >
+                            <KeyRoundIcon className="size-3" />
+                            <span>{t("Credentials", "凭据")}</span>
+                          </Button>
+                        ) : item.capabilityCode && allowCustomKey ? (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            data-mcp-action-credential={item.name}
+                            onClick={() => {
+                              setCredentialTarget(item);
+                            }}
+                          >
+                            <KeyRoundIcon className="size-3" />
+                            <span>{t("Model / Key", "模型 / 密钥")}</span>
+                          </Button>
+                        ) : item.capabilityCode && hasSelectableGatewayModels ? (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            data-mcp-action-model={item.name}
+                            onClick={() => {
+                              setCredentialTarget(item);
+                            }}
+                          >
+                            <SlidersHorizontalIcon className="size-3" />
+                            <span>{t("Model", "模型")}</span>
+                          </Button>
+                        ) : null}
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          onClick={() => {
+                            setCopiedSnippet(false);
+                            setSelectedConnector(item);
+                          }}
+                        >
+                          <EyeIcon className="size-3" />
+                          <span>{t("Details", "详情")}</span>
+                        </Button>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        )}
+      </div>
+
+      {/* Footer footnote */}
+      <p className="text-[11px] text-muted-foreground">
+        {t(
+          "Botvis automatically perceives MCP configurations from ~/.claude.json, ~/.codex/config.toml, ~/.cursor/mcp.json, ~/.gemini/config/mcp_config.json, ~/.gemini/settings.json, ~/.config/opencode/opencode.json, ~/.kiro/settings/mcp.json, and workspace .mcp.json files. Secret values are never displayed.",
+          "Botvis 自动感知 ~/.claude.json、~/.codex/config.toml、~/.cursor/mcp.json、~/.gemini/config/mcp_config.json、~/.gemini/settings.json、~/.config/opencode/opencode.json、~/.kiro/settings/mcp.json 以及已纳管项目中的 .mcp.json 配置；所有密钥与 Token 均已脱敏。",
+        )}
+      </p>
+
+      {/* Connector Detail Dialog */}
+      <Dialog
+        open={selectedConnector !== null}
+        onOpenChange={(open) => {
+          if (!open) setSelectedConnector(null);
+        }}
+      >
+        <DialogPopup className="max-w-xl">
+          {selectedConnector ? (
+            <>
+              <DialogHeader>
+                <DialogTitle className="flex flex-wrap items-center gap-2">
+                  <span>{localizedTitle(selectedConnector, locale)}</span>
+                  <Badge variant={statusMeta(selectedConnector.status, t).variant} size="sm">
+                    {statusMeta(selectedConnector.status, t).label}
+                  </Badge>
+                </DialogTitle>
+                <DialogDescription>
+                  {localizedDescription(selectedConnector, locale)}
+                </DialogDescription>
+              </DialogHeader>
+
+              <DialogPanel className="space-y-4">
+                {localizedStatusReason(selectedConnector, t) ? (
+                  <div className="rounded-lg border border-amber-500/30 bg-amber-500/8 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
+                    {localizedStatusReason(selectedConnector, t)}
+                  </div>
+                ) : null}
+
+                <div className="grid grid-cols-2 gap-3 rounded-lg border border-border/70 bg-muted/25 p-3 text-xs">
+                  <div>
+                    <div className="text-[11px] text-muted-foreground">
+                      {t("Server ID / Name", "服务标识")}
+                    </div>
+                    <code className="mt-0.5 block font-mono text-foreground">
+                      {selectedConnector.name}
+                    </code>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-muted-foreground">
+                      {t("Provider", "提供方")}
+                    </div>
+                    <div className="mt-0.5 font-medium text-foreground">
+                      {selectedConnector.providerKind === "official"
+                        ? t("Botvis Official", "Botvis 官方提供")
+                        : selectedConnector.providerKind === "botvis_app"
+                          ? t("Botvis Managed App", "Botvis 托管应用")
+                          : t("User Installed MCP", "用户安装 MCP")}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-muted-foreground">
+                      {t("Category", "能力分类")}
+                    </div>
+                    <div className="mt-0.5 font-medium text-foreground">
+                      {getMcpDomainLabel(selectedConnector.domain, locale)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-muted-foreground">
+                      {t("Transport", "传输协议")}
+                    </div>
+                    <div className="mt-0.5 font-mono text-foreground">
+                      {transportLabel(selectedConnector.transport, t)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-muted-foreground">
+                      {t("Endpoint / Command", "入口地址 / 启动命令")}
+                    </div>
+                    <code className="mt-0.5 block break-all font-mono text-[11px] text-foreground">
+                      {selectedConnector.endpointOrCommand ?? "-"}
+                    </code>
+                  </div>
+                </div>
+
+                {/* Upstream Third-Party Services & Custom Key Policy */}
+                {(selectedConnector.upstreamServices?.length ?? 0) > 0 ||
+                selectedConnector.customKeyPolicy ? (
+                  <div className="space-y-2.5 rounded-lg border border-border/75 bg-muted/20 p-3">
+                    {(selectedConnector.upstreamServices?.length ?? 0) > 0 ? (
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-medium text-muted-foreground">
+                          {t("Upstream Third-Party Services", "关联第三方服务")}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {selectedConnector.upstreamServices.map((svc) => (
+                            <McpUpstreamServiceBadge
+                              key={`${svc.brand}:${svc.name}`}
+                              service={svc}
+                              locale={locale}
+                              size="sm"
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
+
+                    {selectedConnector.customKeyPolicy ? (
+                      <div className="space-y-1 border-t border-border/60 pt-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] font-medium text-muted-foreground">
+                            {t("Custom API Key Policy", "自定义密钥策略")}
+                          </span>
+                          {selectedConnector.customKeyPolicy.allowCustomKey ? (
+                            <Badge variant="success" size="sm" className="gap-1">
+                              <KeyRoundIcon className="size-3" />
+                              <span>{t("Customizable (BYOK)", "允许自定义密钥")}</span>
+                            </Badge>
+                          ) : (
+                            <Badge variant="secondary" size="sm" className="gap-1">
+                              <LockIcon className="size-3" />
+                              <span>{t("Not Customizable", "不可自定义（官方专属）")}</span>
+                            </Badge>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-foreground">
+                          <span className="font-medium">
+                            {locale === "zh"
+                              ? selectedConnector.customKeyPolicy.protocolLabelZh
+                              : selectedConnector.customKeyPolicy.protocolLabelEn}
+                          </span>
+                          {selectedConnector.customKeyPolicy.defaultEndpointPath ? (
+                            <code className="rounded bg-background px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground ring-1 ring-border/60">
+                              {selectedConnector.customKeyPolicy.defaultEndpointPath}
+                            </code>
+                          ) : null}
+                        </div>
+                        {(
+                          locale === "zh"
+                            ? selectedConnector.customKeyPolicy.reasonZh ||
+                              selectedConnector.customKeyPolicy.reasonEn
+                            : selectedConnector.customKeyPolicy.reasonEn ||
+                              selectedConnector.customKeyPolicy.reasonZh
+                        ) ? (
+                          <p className="text-[11px] text-muted-foreground">
+                            {locale === "zh"
+                              ? selectedConnector.customKeyPolicy.reasonZh ||
+                                selectedConnector.customKeyPolicy.reasonEn
+                              : selectedConnector.customKeyPolicy.reasonEn ||
+                                selectedConnector.customKeyPolicy.reasonZh}
+                          </p>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                {/* Referencing Bots */}
+                {(selectedConnector.referencedByBots?.length ?? 0) > 0 ? (
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-medium text-foreground">
+                      {t("Referenced by Bots", "当前引用此连接器的 Bot")} (
+                      {selectedConnector.referencedByBots.length})
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {selectedConnector.referencedByBots.map((ref) => (
+                        <Badge
+                          key={`${ref.botId}:${ref.slotKey}`}
+                          variant="info"
+                          size="sm"
+                          className="gap-1"
+                        >
+                          <BotIcon className="size-3" />
+                          <span>{ref.botName}</span>
+                          <span className="opacity-70">({ref.slotKey})</span>
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+
+                {/* Detected Config Sources */}
+                <div className="space-y-1.5">
+                  <div className="text-xs font-medium text-foreground">
+                    {t("Detected Sources", "感知来源与配置文件")} (
+                    {selectedConnector.sources.length})
+                  </div>
+                  <div className="space-y-1.5">
+                    {selectedConnector.sources.map((src, idx) => (
+                      <div
+                        key={`${src.client}:${src.configPath ?? idx}`}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-background px-3 py-2 text-xs"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 font-medium text-foreground">
+                            <span>{src.clientLabel}</span>
+                            <Badge variant="outline" size="sm">
+                              {src.scope === "builtin"
+                                ? t("Built-in", "内置")
+                                : src.scope === "project"
+                                  ? t("Project", "项目级")
+                                  : t("User", "用户级")}
+                            </Badge>
+                          </div>
+                          {src.configPath ? (
+                            <code className="mt-0.5 block truncate font-mono text-[11px] text-muted-foreground">
+                              {src.configPath}
+                            </code>
+                          ) : null}
+                        </div>
+                        <Badge variant={src.enabled ? "success" : "secondary"} size="sm">
+                          {src.enabled ? t("Enabled", "已启用") : t("Disabled", "已禁用")}
+                        </Badge>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Tools */}
+                {selectedConnector.toolNames.length > 0 ? (
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-medium text-foreground">
+                      {t("Known Tools", "已感知工具")} ({selectedConnector.toolNames.length})
+                    </div>
+                    <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto rounded-lg border border-border/70 bg-muted/20 p-2.5">
+                      {selectedConnector.toolNames.map((tool) => (
+                        <code
+                          key={tool}
+                          className="rounded bg-background px-1.5 py-0.5 font-mono text-[11px] text-foreground shadow-2xs ring-1 ring-border/60"
+                        >
+                          {tool}
+                        </code>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+
+                {/* Env & Header Keys */}
+                {selectedConnector.envKeys.length > 0 || selectedConnector.headerKeys.length > 0 ? (
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-medium text-foreground">
+                      {t(
+                        "Credential / Environment Keys (values redacted)",
+                        "环境变量与请求头键名（值已脱敏）",
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {selectedConnector.envKeys.map((k) => (
+                        <Badge key={`env:${k}`} variant="outline" size="sm" className="font-mono">
+                          ENV: {k}
+                        </Badge>
+                      ))}
+                      {selectedConnector.headerKeys.map((k) => (
+                        <Badge key={`hdr:${k}`} variant="outline" size="sm" className="font-mono">
+                          HEADER: {k}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+
+                {/* Copyable Config Snippet */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-foreground">
+                      {t("Configuration Preview", "配置摘要预览")}
+                    </span>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => void handleCopySnippet(selectedConnector)}
+                    >
+                      {copiedSnippet ? (
+                        <>
+                          <CheckIcon className="size-3 text-emerald-500" />
+                          <span>{t("Copied", "已复制")}</span>
+                        </>
+                      ) : (
+                        <>
+                          <CopyIcon className="size-3" />
+                          <span>{t("Copy JSON", "复制 JSON")}</span>
+                        </>
+                      )}
+                    </Button>
+                  </div>
+                  <pre className="max-h-44 overflow-auto rounded-lg border border-border/70 bg-muted/35 p-3 font-mono text-[11px] text-foreground">
+                    {buildMcpSnippetPreview(selectedConnector)}
+                  </pre>
+                </div>
+              </DialogPanel>
+
+              <DialogFooter>
+                {selectedConnector.id === "official:feishu-sync" ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      const target = selectedConnector;
+                      setSelectedConnector(null);
+                      setCredentialTarget(target);
+                    }}
+                  >
+                    <KeyRoundIcon className="size-3.5" />
+                    <span>{t("Configure Credentials", "配置飞书凭据")}</span>
+                  </Button>
+                ) : selectedConnector.capabilityCode &&
+                  selectedConnector.customKeyPolicy?.allowCustomKey ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      const target = selectedConnector;
+                      setSelectedConnector(null);
+                      setCredentialTarget(target);
+                    }}
+                  >
+                    <KeyRoundIcon className="size-3.5" />
+                    <span>{t("Configure Model & Key", "配置默认模型与密钥")}</span>
+                  </Button>
+                ) : selectedConnector.capabilityCode ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      const target = selectedConnector;
+                      setSelectedConnector(null);
+                      setCredentialTarget(target);
+                    }}
+                  >
+                    <SlidersHorizontalIcon className="size-3.5" />
+                    <span>{t("View Official Model", "查看官方默认模型")}</span>
+                  </Button>
+                ) : null}
+                <Button size="sm" onClick={() => setSelectedConnector(null)}>
+                  {t("Close", "关闭")}
+                </Button>
+              </DialogFooter>
+            </>
+          ) : null}
+        </DialogPopup>
+      </Dialog>
+
+      {/* Add Custom MCP Dialog */}
+      <Dialog
+        open={addOpen}
+        onOpenChange={(open) => {
+          setAddOpen(open);
+          if (!open) setAddError(null);
+        }}
+      >
+        <DialogPopup className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{t("Add Custom MCP Connector", "添加自定义 MCP 连接器")}</DialogTitle>
+            <DialogDescription>
+              {t(
+                "Register a custom STDIO, HTTP, or SSE MCP server in Botvis. Credentials are stored locally with 0600 permissions.",
+                "在 Botvis 中登记你的自定义 STDIO / HTTP / SSE MCP 服务，凭据仅以 0600 权限保存在本机。",
+              )}
+            </DialogDescription>
+          </DialogHeader>
+
+          <DialogPanel className="space-y-3.5">
+            {addError ? (
+              <div className="rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs text-destructive">
+                {addError}
+              </div>
+            ) : null}
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-1">
+                <label className="text-[11px] font-medium text-muted-foreground">
+                  {t("Connector Name *", "MCP 服务名称 *")}
+                </label>
+                <Input
+                  size="sm"
+                  font="mono"
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  placeholder="my-mcp-server"
+                />
+              </div>
+              <div className="grid gap-1">
+                <label className="text-[11px] font-medium text-muted-foreground">
+                  {t("Transport *", "传输协议 *")}
+                </label>
+                <Select
+                  value={newTransport}
+                  onValueChange={(v) => {
+                    if (v === "stdio" || v === "http" || v === "sse") {
+                      setNewTransport(v);
+                    }
+                  }}
+                >
+                  <SelectTrigger size="sm">
+                    <SelectValue>{transportLabel(newTransport, t)}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup align="start">
+                    <SelectItem value="stdio">STDIO ({t("Local command", "本地命令")})</SelectItem>
+                    <SelectItem value="http">HTTP ({t("Remote URL", "远程接口")})</SelectItem>
+                    <SelectItem value="sse">SSE ({t("Server-Sent Events", "流式事件")})</SelectItem>
+                  </SelectPopup>
+                </Select>
+              </div>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-1">
+                <label className="text-[11px] font-medium text-muted-foreground">
+                  {t("Capability Category", "能力分类（防止替换错选）")}
+                </label>
+                <Select
+                  value={newDomain}
+                  onValueChange={(v) => {
+                    if (v) setNewDomain(v as "auto" | McpConnectorDomain);
+                  }}
+                >
+                  <SelectTrigger size="sm">
+                    <SelectValue>
+                      {newDomain === "auto"
+                        ? t("Auto-detect from name & URL", "自动识别分类")
+                        : getMcpDomainLabel(newDomain, locale)}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup align="start">
+                    <SelectItem value="auto">
+                      {t("Auto-detect from name & URL", "自动识别分类")}
+                    </SelectItem>
+                    {MCP_CONNECTOR_DOMAINS.map((d) => (
+                      <SelectItem key={d} value={d}>
+                        {getMcpDomainLabel(d, locale)}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </div>
+              <div className="grid gap-1">
+                <label className="text-[11px] font-medium text-muted-foreground">
+                  {t("Description (optional)", "简介说明（可选）")}
+                </label>
+                <Input
+                  size="sm"
+                  value={newDescription}
+                  onChange={(e) => setNewDescription(e.target.value)}
+                  placeholder={t("e.g. Internal analytics query MCP", "例如：内部数据分析查询 MCP")}
+                />
+              </div>
+            </div>
+
+            {newTransport === "stdio" ? (
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div className="grid gap-1">
+                  <label className="text-[11px] font-medium text-muted-foreground">
+                    {t("Command *", "启动命令 *")}
+                  </label>
+                  <Input
+                    size="sm"
+                    font="mono"
+                    value={newCommand}
+                    onChange={(e) => setNewCommand(e.target.value)}
+                    placeholder="npx"
+                  />
+                </div>
+                <div className="grid gap-1 sm:col-span-2">
+                  <label className="text-[11px] font-medium text-muted-foreground">
+                    {t("Arguments (space-separated)", "命令参数（空格分隔）")}
+                  </label>
+                  <Input
+                    size="sm"
+                    font="mono"
+                    value={newArgs}
+                    onChange={(e) => setNewArgs(e.target.value)}
+                    placeholder="-y @modelcontextprotocol/server-filesystem /path"
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="grid gap-1">
+                <label className="text-[11px] font-medium text-muted-foreground">
+                  {t("Endpoint URL *", "服务 URL *")}
+                </label>
+                <Input
+                  size="sm"
+                  font="mono"
+                  value={newUrl}
+                  onChange={(e) => setNewUrl(e.target.value)}
+                  placeholder="https://mcp.example.com/mcp"
+                />
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-border/70 bg-muted/20 px-3 py-2">
+              <div>
+                <div className="text-xs font-medium text-foreground">
+                  {t("Allow Custom API Key / Credentials", "允许用户自定义密钥")}
+                </div>
+                <div className="text-[11px] text-muted-foreground">
+                  {t(
+                    "Declare whether users can supply their own API key or auth headers for this MCP.",
+                    "声明该 MCP 是否基于标准协议开放用户填写自己的 API Key 或认证凭据。",
+                  )}
+                </div>
+              </div>
+              <Switch
+                checked={newAllowCustomKey}
+                onCheckedChange={setNewAllowCustomKey}
+                aria-label={t("Allow custom API key", "允许自定义密钥")}
+              />
+            </div>
+
+            <div className="grid gap-1">
+              <label className="text-[11px] font-medium text-muted-foreground">
+                {newTransport === "stdio"
+                  ? t(
+                      "Environment Variables (optional, KEY=VALUE per line)",
+                      "环境变量（可选，每行一个 KEY=VALUE）",
+                    )
+                  : t(
+                      "HTTP Headers (optional, Header=Value per line)",
+                      "HTTP 请求头（可选，每行一个 Header=Value）",
+                    )}
+              </label>
+              <Textarea
+                rows={3}
+                value={newKeyValues}
+                onChange={(e) => setNewKeyValues(e.target.value)}
+                placeholder={
+                  newTransport === "stdio" ? "API_KEY=your_key" : "Authorization=Bearer your_token"
+                }
+                className="font-mono text-xs"
+              />
+            </div>
+          </DialogPanel>
+
+          <DialogFooter>
+            <Button size="sm" variant="ghost" onClick={() => setAddOpen(false)}>
+              {t("Cancel", "取消")}
+            </Button>
+            <Button
+              size="sm"
+              disabled={busyId === "create"}
+              onClick={() => void handleCreateCustom()}
+            >
+              {busyId === "create" ? t("Saving...", "保存中...") : t("Add Connector", "确认添加")}
+            </Button>
+          </DialogFooter>
+        </DialogPopup>
+      </Dialog>
+
+      <McpConnectorCredentialDialog
+        connector={credentialTarget}
+        onClose={() => setCredentialTarget(null)}
+        onSaved={(message) => {
+          setNotice({ kind: "ok", text: message });
+          void loadInventory({ silent: true });
+        }}
+      />
+    </div>
+  );
+
+  if (embedded) return body;
+
+  return (
+    <BotvisShell section="connectors" title={t("Connectors", "连接器")} actions={headerActions}>
+      {body}
+    </BotvisShell>
+  );
+}
+
+export default function BotvisConnectorsView() {
+  return <BotvisConnectorsContent embedded={false} />;
+}
+
+export function BotvisConnectorsSettingsPage() {
+  return (
+    <div
+      className="topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto p-4 pb-8 sm:p-6 sm:pb-10"
+      data-settings-page-scroll
+    >
+      <BotvisConnectorsContent embedded />
+    </div>
+  );
+}

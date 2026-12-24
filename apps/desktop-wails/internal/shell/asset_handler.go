@@ -49,11 +49,11 @@ const (
 	maxSaveMediaBytes        = 64 * 1024 * 1024
 	maxSaveMediaIPCBodyBytes = 96 * 1024 * 1024
 	maxDroppedFileReadBytes  = 64 * 1024 * 1024
-	droppedBatchTTL         = 2 * time.Minute
-	maxDroppedBatches       = 16
-	primaryEnvironmentID    = "primary"
-	defaultAppVersion     = "0.1.0"
-	defaultTailscalePort  = 443
+	droppedBatchTTL          = 2 * time.Minute
+	maxDroppedBatches        = 16
+	primaryEnvironmentID     = "primary"
+	defaultAppVersion        = "0.1.0"
+	defaultTailscalePort     = 443
 )
 
 var (
@@ -96,29 +96,29 @@ var (
 
 // NativeShellHooks bridges desktop IPC actions to the native Wails window, dialogs, and OS tray.
 type NativeShellHooks struct {
-	PickFolder            func(ctx context.Context, initialPath string) (string, error)
-	PickProjectFavicon    func(ctx context.Context, initialPath string) (string, error)
-	PickThemeFiles        func(ctx context.Context) ([]string, error)
-	SaveFile              func(ctx context.Context, defaultFilename string, defaultDirectory string) (string, error)
-	RevealWindow          func()
-	ToggleWindowMaximise  func()
+	PickFolder                    func(ctx context.Context, initialPath string) (string, error)
+	PickProjectFavicon            func(ctx context.Context, initialPath string) (string, error)
+	PickThemeFiles                func(ctx context.Context) ([]string, error)
+	SaveFile                      func(ctx context.Context, defaultFilename string, defaultDirectory string) (string, error)
+	RevealWindow                  func()
+	ToggleWindowMaximise          func()
 	SetTheme                      func(theme string)
 	GetNotificationPermission     func() string
 	RequestNotificationPermission func() string
 	ShowNotification              func(input NativeNotificationInput) (bool, error)
 	CloseNotification             func(id string)
 	SetNotificationBadge          func(count int, image string)
-	SetTrayUnreadState    func(state TrayUnreadState)
-	SetApplicationMenuState func(state ApplicationMenuState)
-	SetRunningTasksState  func(state RunningTasksState)
-	PasteAsText           func()
-	OpenExternal          func(url string) error
-	ShowContextMenu       func(ctx context.Context, items []ContextMenuItem, position *ContextMenuPosition, source string) (string, bool, error)
-	GetWindowFullscreen   func() bool
-	GetWindowZoom         func() float64
-	RequestQuitForUpdate  func()
-	OnLocalEnvChanged     func(enabled bool)
-	OnClientSettingsSaved func(raw json.RawMessage)
+	SetTrayUnreadState            func(state TrayUnreadState)
+	SetApplicationMenuState       func(state ApplicationMenuState)
+	SetRunningTasksState          func(state RunningTasksState)
+	PasteAsText                   func()
+	OpenExternal                  func(url string) error
+	ShowContextMenu               func(ctx context.Context, items []ContextMenuItem, position *ContextMenuPosition, source string) (string, bool, error)
+	GetWindowFullscreen           func() bool
+	GetWindowZoom                 func() float64
+	RequestQuitForUpdate          func()
+	OnLocalEnvChanged             func(enabled bool)
+	OnClientSettingsSaved         func(raw json.RawMessage)
 }
 
 // ContextMenuItem matches DesktopBridge's ContextMenuItem contract.
@@ -369,18 +369,19 @@ type DesktopCLICommandState struct {
 }
 
 type desktopBridgeInitPayload struct {
-	Nonce                    string                        `json:"nonce"`
-	Branding                 DesktopAppBranding            `json:"branding"`
-	RelayTelemetryEnabled    bool                          `json:"relayTelemetryEnabled"`
-	ClientPlatform           string                        `json:"clientPlatform"`
-	SystemLocale             string                        `json:"systemLocale"`
-	PreferredSystemLanguages []string                      `json:"preferredSystemLanguages"`
-	PrimaryPasteEnabled      bool                          `json:"primaryPasteEnabled"`
+	Nonce                      string                        `json:"nonce"`
+	Branding                   DesktopAppBranding            `json:"branding"`
+	RelayTelemetryEnabled      bool                          `json:"relayTelemetryEnabled"`
+	ClientPlatform             string                        `json:"clientPlatform"`
+	SystemLocale               string                        `json:"systemLocale"`
+	PreferredSystemLanguages   []string                      `json:"preferredSystemLanguages"`
+	PrimaryPasteEnabled        bool                          `json:"primaryPasteEnabled"`
 	LocalEnvironmentBootstraps []DesktopEnvironmentBootstrap `json:"localEnvironmentBootstraps"`
-	LocalEnvironmentEnabled  bool                          `json:"localEnvironmentEnabled"`
-	Fullscreen               bool                          `json:"fullscreen"`
-	ZoomFactor               float64                       `json:"zoomFactor"`
-	AppVersion               string                        `json:"appVersion"`
+	LocalEnvironmentEnabled    bool                          `json:"localEnvironmentEnabled"`
+	Fullscreen                 bool                          `json:"fullscreen"`
+	ZoomFactor                 float64                       `json:"zoomFactor"`
+	AppVersion                 string                        `json:"appVersion"`
+	WebBundleVersion           string                        `json:"webBundleVersion,omitempty"`
 }
 
 type persistedDesktopSettings struct {
@@ -396,25 +397,29 @@ type persistedDesktopSettings struct {
 
 // AssetHandlerOptions configures the Wails asset, bridge, IPC, and gateway proxy handler.
 type AssetHandlerOptions struct {
-	BaseDir          string
-	DesktopStateDir  string
-	WebDistDir       string
-	DevURL           string
-	GatewayURL       string
-	GatewayHandler   http.Handler
-	GatewayHTTPURL   string
-	GatewayWSURL     string
-	AppVersion       string
-	BackendURL       string
-	Updater          *updater.Manager
-	UpdaterContext   context.Context
-	BridgeNonce      string
-	BootstrapToken   func() string
-	BearerToken      func(ctx context.Context) (string, error)
-	LocalSecret      string
-	NativeUI         NativeShellHooks
-	OpenExternalFunc func(url string) error
-	HTTPClient       *http.Client
+	BaseDir             string
+	DesktopStateDir     string
+	WebDistDir          string
+	WebBundleVersion    string
+	WebOTAManager       *updater.WebOTAManager
+	WebOTAInitialDelay  time.Duration
+	WebOTACheckInterval time.Duration
+	DevURL              string
+	GatewayURL          string
+	GatewayHandler      http.Handler
+	GatewayHTTPURL      string
+	GatewayWSURL        string
+	AppVersion          string
+	BackendURL          string
+	Updater             *updater.Manager
+	UpdaterContext      context.Context
+	BridgeNonce         string
+	BootstrapToken      func() string
+	BearerToken         func(ctx context.Context) (string, error)
+	LocalSecret         string
+	NativeUI            NativeShellHooks
+	OpenExternalFunc    func(url string) error
+	HTTPClient          *http.Client
 }
 
 // AssetHandler serves the SPA frontend (static dist or Vite dev proxy), injects the Wails
@@ -425,6 +430,8 @@ type AssetHandler struct {
 	baseDir          string
 	desktopStateDir  string
 	webDistDir       string
+	webBundleVersion string
+	webOTA           *updater.WebOTAManager
 	devURL           string
 	gatewayHTTPURL   string
 	gatewayWSURL     string
@@ -481,6 +488,8 @@ func NewAssetHandler(opts AssetHandlerOptions) (*AssetHandler, error) {
 		baseDir:          strings.TrimSpace(opts.BaseDir),
 		desktopStateDir:  stateDir,
 		webDistDir:       strings.TrimSpace(opts.WebDistDir),
+		webBundleVersion: strings.TrimSpace(opts.WebBundleVersion),
+		webOTA:           opts.WebOTAManager,
 		devURL:           strings.TrimSpace(opts.DevURL),
 		gatewayHTTPURL:   strings.TrimSpace(opts.GatewayHTTPURL),
 		gatewayWSURL:     strings.TrimSpace(opts.GatewayWSURL),
@@ -572,6 +581,9 @@ func NewAssetHandler(opts AssetHandlerOptions) (*AssetHandler, error) {
 	if opts.Updater != nil {
 		h.updater = opts.Updater
 		h.updaterOwned = false
+		if h.webBundleVersion != "" {
+			h.updater.SetWebOTAVersion(h.webBundleVersion)
+		}
 	} else {
 		settings := h.loadDesktopSettings()
 		autoDownload := settings.AutoDownloadUpdates
@@ -579,6 +591,7 @@ func NewAssetHandler(opts AssetHandlerOptions) (*AssetHandler, error) {
 		h.updater = updater.NewManager(updater.Options{
 			BackendURL:        opts.BackendURL,
 			CurrentVersion:    h.appVersion,
+			WebOTAVersion:     h.webBundleVersion,
 			Channel:           settings.UpdateChannel,
 			StateDir:          h.desktopStateDir,
 			HTTPClient:        opts.HTTPClient,
@@ -603,6 +616,18 @@ func NewAssetHandler(opts AssetHandlerOptions) (*AssetHandler, error) {
 		if strings.TrimSpace(opts.BackendURL) != "" {
 			h.updater.Start(updaterCtx)
 		}
+	}
+
+	if h.webOTA != nil && h.devURL == "" {
+		initialDelay := opts.WebOTAInitialDelay
+		if initialDelay <= 0 {
+			initialDelay = updater.DefaultInitialDelay
+		}
+		checkInterval := opts.WebOTACheckInterval
+		if checkInterval <= 0 {
+			checkInterval = updater.DefaultCheckInterval
+		}
+		go h.runWebOTALoop(updaterCtx, initialDelay, checkInterval)
 	}
 
 	return h, nil
@@ -648,6 +673,73 @@ func (h *AssetHandler) Updater() *updater.Manager {
 		return nil
 	}
 	return h.updater
+}
+
+// ApplyWebOTA atomically switches the served static Web UI directory to a verified Web OTA bundle
+// and notifies the desktop updater so open windows can hot-reload without interrupting backend tasks.
+func (h *AssetHandler) ApplyWebOTA(dir string, version string) bool {
+	if h == nil {
+		return false
+	}
+	trimmedDir := strings.TrimSpace(dir)
+	trimmedVer := strings.TrimSpace(version)
+	if trimmedDir == "" || trimmedVer == "" {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(trimmedDir, "index.html"))
+	if err != nil || info.IsDir() {
+		return false
+	}
+
+	h.mu.Lock()
+	h.webDistDir = trimmedDir
+	h.webBundleVersion = trimmedVer
+	h.mu.Unlock()
+
+	if h.updater != nil {
+		h.updater.SetWebOTAVersion(trimmedVer)
+	}
+	return true
+}
+
+// CheckWebOTA checks the configured WebOTAManager for a newer frontend bundle and, if applied,
+// atomically hot-swaps the active webDistDir and broadcasts the new Web OTA version.
+func (h *AssetHandler) CheckWebOTA(ctx context.Context) (bool, string, error) {
+	if h == nil || h.webOTA == nil || h.devURL != "" {
+		return false, "", nil
+	}
+	applied, ver, err := h.webOTA.CheckAndApply(ctx)
+	if err != nil || !applied {
+		return applied, ver, err
+	}
+	activeDir := updater.ResolveActiveWebOTADir(h.webOTA.BaseDir, h.webOTA.ShellVersion)
+	if activeDir == "" {
+		return false, ver, errors.New("staged web OTA directory missing index.html")
+	}
+	h.ApplyWebOTA(activeDir, ver)
+	return true, ver, nil
+}
+
+func (h *AssetHandler) runWebOTALoop(ctx context.Context, initialDelay time.Duration, checkInterval time.Duration) {
+	timer := time.NewTimer(initialDelay)
+	select {
+	case <-ctx.Done():
+		timer.Stop()
+		return
+	case <-timer.C:
+	}
+	_, _, _ = h.CheckWebOTA(ctx)
+
+	ticker := time.NewTicker(checkInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			_, _, _ = h.CheckWebOTA(ctx)
+		}
+	}
 }
 
 // SetGatewayEndpoints updates runtime gateway URLs after ephemeral port binding.
@@ -797,6 +889,7 @@ func (h *AssetHandler) buildInitPayload() desktopBridgeInitPayload {
 	hooks := h.nativeUI
 	gwHTTP := h.gatewayHTTPURL
 	gwWS := h.gatewayWSURL
+	webBundleVer := h.webBundleVersion
 	h.mu.RUnlock()
 
 	settings := h.loadDesktopSettings()
@@ -837,18 +930,19 @@ func (h *AssetHandler) buildInitPayload() desktopBridgeInitPayload {
 	}
 
 	return desktopBridgeInitPayload{
-		Nonce:                 h.nonce,
-		Branding:              DesktopAppBranding{BaseName: "Botvis", StageLabel: stageLabel, DisplayName: fmt.Sprintf("Botvis (%s)", stageLabel)},
-		RelayTelemetryEnabled: false,
-		ClientPlatform:        electronClientPlatform(),
-		SystemLocale:             locale,
-		PreferredSystemLanguages: preferredLanguages,
+		Nonce:                      h.nonce,
+		Branding:                   DesktopAppBranding{BaseName: "Botvis", StageLabel: stageLabel, DisplayName: fmt.Sprintf("Botvis (%s)", stageLabel)},
+		RelayTelemetryEnabled:      false,
+		ClientPlatform:             electronClientPlatform(),
+		SystemLocale:               locale,
+		PreferredSystemLanguages:   preferredLanguages,
 		PrimaryPasteEnabled:        true,
 		LocalEnvironmentBootstraps: bootstraps,
 		LocalEnvironmentEnabled:    settings.LocalEnvironmentEnabled,
 		Fullscreen:                 fullscreen,
 		ZoomFactor:                 zoomFactor,
 		AppVersion:                 h.appVersion,
+		WebBundleVersion:           webBundleVer,
 	}
 }
 
@@ -857,7 +951,10 @@ func (h *AssetHandler) serveWebDist(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	if h.webDistDir == "" {
+	h.mu.RLock()
+	distDir := h.webDistDir
+	h.mu.RUnlock()
+	if distDir == "" {
 		writeJSONError(w, http.StatusNotFound, "web dist directory is not configured")
 		return
 	}
@@ -868,7 +965,7 @@ func (h *AssetHandler) serveWebDist(w http.ResponseWriter, r *http.Request) {
 		rel = "index.html"
 	}
 
-	rootAbs, err := filepath.Abs(h.webDistDir)
+	rootAbs, err := filepath.Abs(distDir)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "resolve web dist path")
 		return
@@ -1567,6 +1664,11 @@ func (h *AssetHandler) serveIPC(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, h.updater.SetChannel(r.Context(), "latest"))
 
 	case "checkForUpdate":
+		if h.webOTA != nil && h.devURL == "" {
+			go func() {
+				_, _, _ = h.CheckWebOTA(h.updaterCtx)
+			}()
+		}
 		writeJSON(w, http.StatusOK, h.updater.CheckForUpdate(r.Context()))
 
 	case "downloadUpdate":
@@ -2116,11 +2218,11 @@ func (h *AssetHandler) buildAdvertisedEndpoints() []AdvertisedEndpoint {
 	exposure := h.buildExposureState(settings)
 	endpoints := []AdvertisedEndpoint{
 		{
-			ID:          "desktop-loopback:" + gwHTTP,
-			Label:       "This machine",
-			Provider:    AdvertisedEndpointProvider{ID: "desktop-core", Label: "Desktop", Kind: "core", IsAddon: false},
-			HTTPBaseURL: gwHTTP,
-			WSBaseURL:   gwWS,
+			ID:           "desktop-loopback:" + gwHTTP,
+			Label:        "This machine",
+			Provider:     AdvertisedEndpointProvider{ID: "desktop-core", Label: "Desktop", Kind: "core", IsAddon: false},
+			HTTPBaseURL:  gwHTTP,
+			WSBaseURL:    gwWS,
 			Reachability: "loopback",
 			Compatibility: AdvertisedEndpointCompatibility{
 				HostedHttpsApp: "unknown",
@@ -2135,11 +2237,11 @@ func (h *AssetHandler) buildAdvertisedEndpoints() []AdvertisedEndpoint {
 		epHTTP := *exposure.EndpointURL
 		epWS := httpToWSBaseURL(epHTTP)
 		endpoints = append(endpoints, AdvertisedEndpoint{
-			ID:          "desktop-lan:" + epHTTP,
-			Label:       "Local network",
-			Provider:    AdvertisedEndpointProvider{ID: "desktop-core", Label: "Desktop", Kind: "core", IsAddon: false},
-			HTTPBaseURL: epHTTP,
-			WSBaseURL:   strings.TrimRight(epWS, "/"),
+			ID:           "desktop-lan:" + epHTTP,
+			Label:        "Local network",
+			Provider:     AdvertisedEndpointProvider{ID: "desktop-core", Label: "Desktop", Kind: "core", IsAddon: false},
+			HTTPBaseURL:  epHTTP,
+			WSBaseURL:    strings.TrimRight(epWS, "/"),
 			Reachability: "lan",
 			Compatibility: AdvertisedEndpointCompatibility{
 				HostedHttpsApp: "unknown",

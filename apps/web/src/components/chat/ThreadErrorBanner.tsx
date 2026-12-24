@@ -1,4 +1,9 @@
-import type { OrchestrationV2ProviderFailureClass } from "@t3tools/contracts";
+import { openBotvisCreditTopupModal } from "@botvis/web";
+import {
+  ORCHESTRATION_V2_BOTVIS_INSUFFICIENT_BALANCE_FAILURE_CODE,
+  type OrchestrationV2ProviderFailureClass,
+} from "@t3tools/contracts";
+import { isBotvisInsufficientBalanceFailure } from "@t3tools/client-runtime/state/turn-item-presentation";
 import {
   CHATGPT_USAGE_LIMIT_CODE,
   CHATGPT_WORKSPACE_ADMIN_REQUEST,
@@ -11,7 +16,7 @@ import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import { Alert, AlertAction, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
-import { CircleAlertIcon, XIcon } from "lucide-react";
+import { CircleAlertIcon, CoinsIcon, XIcon } from "lucide-react";
 import { OpenAI } from "../Icons";
 import { ChatGptUsageButton } from "../settings/ChatGptUsageButton";
 import { ExpandableText } from "../settings/ExpandableText";
@@ -94,12 +99,23 @@ export const ThreadErrorBanner = memo(function ThreadErrorBanner({
   if (!error) return null;
   const workspaceLimit = errorCode === CHATGPT_WORKSPACE_USAGE_LIMIT_CODE;
   const chatGptLimit = workspaceLimit || errorCode === CHATGPT_USAGE_LIMIT_CODE;
-  const variant = errorClass === "usage_limit" || chatGptLimit ? "warning" : "error";
+  const botvisInsufficientBalance =
+    errorCode === ORCHESTRATION_V2_BOTVIS_INSUFFICIENT_BALANCE_FAILURE_CODE ||
+    isBotvisInsufficientBalanceFailure({
+      class: errorClass ?? "provider_error",
+      message: error,
+      code: errorCode ?? null,
+      retryable: true,
+    });
+  const variant =
+    errorClass === "usage_limit" || chatGptLimit || botvisInsufficientBalance ? "warning" : "error";
   return (
     <div className="pointer-events-auto mx-auto w-fit max-w-[min(48rem,calc(100%-2rem))] pt-3">
       <Alert variant={variant} surface="glass" controlAlignment="first-line" data-variant={variant}>
         {chatGptLimit ? (
           <OpenAI className="size-4 text-foreground!" aria-hidden="true" />
+        ) : botvisInsufficientBalance ? (
+          <CoinsIcon className="size-4 text-warning-foreground" aria-hidden="true" />
         ) : (
           <CircleAlertIcon />
         )}
@@ -117,11 +133,22 @@ export const ThreadErrorBanner = memo(function ThreadErrorBanner({
                 </p>
               ) : null}
             </div>
+          ) : botvisInsufficientBalance ? (
+            <div className="space-y-0.5">
+              <p className="font-medium">
+                <T>Botvis official credits balance is insufficient</T>
+              </p>
+              <p>
+                {gt(
+                  "Top up credits to continue using this official model, or switch to another model.",
+                )}
+              </p>
+            </div>
           ) : (
             <ExpandableText text={error} collapsedText={getThreadErrorBannerMessage(error)} />
           )}
         </AlertDescription>
-        {(chatGptLimit || onDismiss) && (
+        {(chatGptLimit || botvisInsufficientBalance || onDismiss) && (
           <AlertAction>
             {workspaceLimit ? (
               <Button variant="default" size="sm" onClick={copyAdminRequest}>
@@ -129,6 +156,15 @@ export const ThreadErrorBanner = memo(function ThreadErrorBanner({
               </Button>
             ) : chatGptLimit ? (
               <ChatGptUsageButton variant="default" size="sm" />
+            ) : botvisInsufficientBalance ? (
+              <Button
+                variant="default"
+                size="sm"
+                onClick={() => openBotvisCreditTopupModal({ reason: "insufficient_balance" })}
+              >
+                <CoinsIcon className="size-3.5" aria-hidden="true" />
+                <T>Top up credits</T>
+              </Button>
             ) : null}
             {onDismiss ? (
               <Button

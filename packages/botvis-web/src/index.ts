@@ -43,11 +43,27 @@ export * from "./components/sessionBackgroundTasks.logic.ts";
 export {
   bumpBotvisEventVersion,
   closeBotvisQuickCommandLogDrawer,
+  openBotvisCreditTopupModal,
   openBotvisQuickCommandLogDrawer,
   openBotvisSessionBackgroundLogDrawer,
   useBotvisApi,
   useBotvisRefreshEffect,
   useBotvisStore,
+  type BotvisCreditTopupModalOptions,
   type BotvisQuickCommandLogTarget,
 } from "./context/BotvisContext.tsx";
+export {
+  CreditUsageHistoryPanel,
+  type CreditUsageHistoryPanelProps,
+} from "./components/CreditUsageHistoryPanel.tsx";
+export {
+  UiBundleUpdateBanner,
+  type UiBundleUpdateBannerProps,
+} from "./components/UiBundleUpdateBanner.tsx";
+export {
+  FRONTEND_HOT_UPDATE_RELOAD_FLASH_MS,
+  FRONTEND_HOT_UPDATE_STORAGE_KEY,
+  markFrontendHotReloadInProgress,
+  recordFrontendAutoReload,
+} from "./components/UiBundleUpdateBanner.logic.ts";
 export { localizeBotvisError, useBotvisLocale, useBotvisText } from "./i18n.ts";

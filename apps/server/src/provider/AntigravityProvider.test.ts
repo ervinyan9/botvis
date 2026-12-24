@@ -25,6 +25,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProviderHostLive from "./ProviderHostLive.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import { AwaitingFreshUsage } from "@t3tools/provider-core/server/managedProvider";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import type { ServerProvider } from "@t3tools/contracts";
 import {
@@ -862,6 +863,62 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
       yield* harness.provider.onSessionStarted(started);
       expect((yield* republished)?.usageLimits).toEqual(failed);
     }),
+  );
+
+  it.effect(
+    "awaits a fresh quota probe before refresh returns when AwaitingFreshUsage is enabled",
+    () =>
+      Effect.gen(function* () {
+        const verificationRequiredLimits = {
+          checkedAt: "2026-10-09T12:00:00.000Z",
+          windows: [],
+          unavailable: {
+            reason: "probeFailed",
+            verificationRequired: true,
+            message: "Verify your account to continue.",
+            actionUrl: "https://accounts.google.com/verify",
+            actionLabel: "Verify account",
+          },
+        } satisfies ServerProviderUsageLimits;
+        const restoredLimits = {
+          checkedAt: "2026-10-09T12:01:00.000Z",
+          windows: [
+            { id: "gemini-5h", kind: "session", label: "Gemini · 5-hour", usedPercent: 12 },
+          ],
+        } satisfies ServerProviderUsageLimits;
+        const recheckStarted = yield* Deferred.make<void>();
+        const releaseRecheck = yield* Deferred.make<ServerProviderUsageLimits>();
+        const usage = yield* Ref.make<Effect.Effect<ServerProviderUsageLimits>>(
+          Effect.succeed(verificationRequiredLimits),
+        );
+        const harness = yield* makeHarness({ probeUsage: Ref.get(usage).pipe(Effect.flatten) });
+        const initialPublished = yield* harness.nextPublish(
+          (snapshot) => snapshot.usageLimits?.unavailable?.verificationRequired === true,
+        );
+        yield* harness.initialize;
+        expect((yield* initialPublished)?.usageLimits).toEqual(verificationRequiredLimits);
+
+        yield* Ref.set(harness.probe, Effect.succeed(initializeResult));
+        yield* Ref.set(
+          usage,
+          Deferred.succeed(recheckStarted, undefined).pipe(
+            Effect.andThen(Deferred.await(releaseRecheck)),
+          ),
+        );
+        const refreshFiber = yield* harness.provider.snapshot.refresh.pipe(
+          Effect.provideService(AwaitingFreshUsage, true),
+          Effect.forkChild,
+        );
+        yield* Deferred.await(recheckStarted);
+        expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toEqual(
+          verificationRequiredLimits,
+        );
+
+        yield* Deferred.succeed(releaseRecheck, restoredLimits);
+        const refreshed = yield* Fiber.join(refreshFiber);
+        expect(refreshed.usageLimits).toEqual(restoredLimits);
+        expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toEqual(restoredLimits);
+      }),
   );
 });
 

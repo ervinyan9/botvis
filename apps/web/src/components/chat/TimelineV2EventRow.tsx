@@ -293,6 +293,7 @@ const V2SubagentGroup = memo(function V2SubagentGroup({
     <WorkLogBlock continues={row.continuesWorkLog}>
       <ParallelSubagentRunCard
         branches={branches}
+        environmentId={ctx.activeThreadEnvironmentId}
         liveActivityById={liveActivityById}
         canStop={ctx.canOperateThread}
         stopping={stopping}
@@ -374,6 +375,7 @@ const V2CreatedThreadsGroup = memo(function V2CreatedThreadsGroup({
     <WorkLogBlock continues={row.continuesWorkLog}>
       <ParallelSubagentRunCard
         branches={branches}
+        environmentId={ctx.activeThreadEnvironmentId}
         liveActivityById={liveActivityById}
         presentation="sessions"
         canStop={ctx.canOperateThread}

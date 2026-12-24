@@ -28,6 +28,18 @@ const context: ThreadBotvisContextResponse = {
 };
 
 describe("refreshBotvisThreadContext", () => {
+  it("evicts unobserved contexts across project keys without waiting for the next refresh", async () => {
+    const api = { getThreadContext: vi.fn(async () => context) };
+    const env = EnvironmentId.make("eviction");
+    const load = (id: string) =>
+      refreshBotvisThreadContext(api, id, "p", env, { reuseWithinMs: 120_000 });
+    for (let i = 0; i < 10; i++) await load(String(i));
+    expect(api.getThreadContext).toHaveBeenCalledWith("0", "p", "timeline");
+    await load("9");
+    await load("0");
+    expect(api.getThreadContext).toHaveBeenCalledTimes(11);
+  });
+
   it("reuses a recent mount only until an event, manual refresh or expiry", async () => {
     const api = { getThreadContext: vi.fn(async () => context) };
     const env = EnvironmentId.make("local");

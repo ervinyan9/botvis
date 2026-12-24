@@ -1,6 +1,7 @@
 import type { ChatAttachment } from "@t3tools/contracts";
-import type {
-  AccountLease,
+import {
+  sanitizeBotCapabilityModelOverrides,
+  type AccountLease,
   AgentAccount,
   ApprovalRequest,
   AssetHubAsset,
@@ -29,6 +30,7 @@ import type {
   BotAssetUpdatePatch,
   BotChoiceSelectionMode,
   BotFormCard,
+  BotvisModelPricingTable,
   BotPackCapabilitySlotProbe,
   BotPackCapabilitySlotSpec,
   BotPackFileBundle,
@@ -78,6 +80,8 @@ import type {
   FeishuConnectorConfigPatch,
   FeishuSyncAssetResult,
   BotvisAccountState,
+  BotvisAccountUsageQuery,
+  BotvisAccountUsageResponse,
   BotvisBillingCatalog,
   BotvisBillingCheckoutInput,
   BotvisBillingCheckoutResult,
@@ -131,10 +135,14 @@ import type {
   ConversationMaintenanceStatus,
   ConversationMessage,
   ConversationScope,
+  CreateCustomMcpConnectorInput,
   DomainEvent,
   DynamicExecutorSpec,
   ExternalDataDirStatus,
   LocalAssetHubStatus,
+  McpConnectorItem,
+  McpConnectorsInventoryResponse,
+  UpdateCustomMcpConnectorInput,
   UpdateLocalAssetHubSettingsInput,
   HandoffRecord,
   InboxTask,
@@ -205,6 +213,17 @@ import type {
   VaultImportStrategy,
 } from "@botvis/contracts";
 
+export type {
+  BotCapabilityModelOverrides,
+  BotvisAccountState,
+  BotvisAccountUsageQuery,
+  BotvisAccountUsageResponse,
+  BotvisBillingCatalog,
+  BotvisCapabilityCatalog,
+  BotvisCapabilityConfigMap,
+  McpConnectorsInventoryResponse,
+} from "@botvis/contracts";
+
 import { BOTVIS_HTTP_BASE_PATH, BOTVIS_HTTP_ROUTES } from "./contracts.ts";
 
 import { validateCredentialRef } from "./security.ts";
@@ -265,6 +284,8 @@ export interface BotUpsertInput {
   readonly instructions?: string | undefined;
   readonly localOverride?: string | undefined;
   readonly enabledConnectorSlots?: string[] | undefined;
+  readonly connectorBindings?: BotProfile["connectorBindings"] | undefined;
+  readonly capabilityModelOverrides?: BotProfile["capabilityModelOverrides"] | undefined;
   readonly chatIntro?: string | null | undefined;
   readonly starterPrompts?: BotStarterPrompt[] | undefined;
   readonly customRoleLabel?: string | null | undefined;
@@ -896,6 +917,23 @@ function normalizeBotRosterItem(raw: Record<string, unknown>, idx = 0): BotRoste
         ? raw.publisherType
         : null,
     licenseType: typeof raw.licenseType === "string" ? raw.licenseType : null,
+    ...(Array.isArray(raw.enabledConnectorSlots)
+      ? { enabledConnectorSlots: raw.enabledConnectorSlots.map(String) }
+      : {}),
+    ...(raw.connectorBindings &&
+    typeof raw.connectorBindings === "object" &&
+    !Array.isArray(raw.connectorBindings)
+      ? {
+          connectorBindings: raw.connectorBindings as NonNullable<BotProfile["connectorBindings"]>,
+        }
+      : {}),
+    ...(sanitizeBotCapabilityModelOverrides(raw.capabilityModelOverrides)
+      ? {
+          capabilityModelOverrides: sanitizeBotCapabilityModelOverrides(
+            raw.capabilityModelOverrides,
+          ),
+        }
+      : {}),
     chatIntro:
       typeof raw.chatIntro === "string" && raw.chatIntro.trim() ? raw.chatIntro.trim() : null,
     starterPrompts: normalizeBotStarterPrompts(raw.starterPrompts),
@@ -2348,11 +2386,13 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
     async getThreadContext(
       threadId: string,
       projectId?: string | null,
+      view?: "timeline",
     ): Promise<ThreadBotvisContextResponse> {
       const basePath = fillRoute(BOTVIS_HTTP_ROUTES.threadContext, { threadId });
       const trimmedProjectId = projectId?.trim();
       const query = trimmedProjectId ? `?projectId=${encodeURIComponent(trimmedProjectId)}` : "";
-      return request<ThreadBotvisContextResponse>(`${basePath}${query}`);
+      const suffix = view ? `${query ? "&" : "?"}view=${view}` : "";
+      return request<ThreadBotvisContextResponse>(`${basePath}${query}${suffix}`);
     },
 
     async dispatchThreadMention(
@@ -4322,6 +4362,21 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
       return raw.account;
     },
 
+    async getCreditUsageHistory(
+      query?: BotvisAccountUsageQuery,
+    ): Promise<BotvisAccountUsageResponse> {
+      const sp = new URLSearchParams();
+      if (query?.days !== undefined) sp.set("days", String(query.days));
+      if (query?.page !== undefined) sp.set("page", String(query.page));
+      if (query?.pageSize !== undefined) sp.set("pageSize", String(query.pageSize));
+      if (query?.category !== undefined) sp.set("category", query.category);
+      const qs = sp.toString();
+      const raw = await request<{ usage: BotvisAccountUsageResponse }>(
+        `${BOTVIS_HTTP_ROUTES.accountUsage}${qs ? `?${qs}` : ""}`,
+      );
+      return raw.usage;
+    },
+
     async provisionCliCredentials(input?: {
       readonly forceRotate?: boolean | undefined;
       readonly deviceName?: string | undefined;
@@ -4341,9 +4396,11 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
       return raw.account;
     },
 
-    async getBillingCatalog(): Promise<BotvisBillingCatalog> {
+    async getBillingCatalog(options?: {
+      readonly refresh?: boolean | undefined;
+    }): Promise<BotvisBillingCatalog> {
       const raw = await request<{ catalog: BotvisBillingCatalog }>(
-        BOTVIS_HTTP_ROUTES.billingCatalog,
+        `${BOTVIS_HTTP_ROUTES.billingCatalog}${options?.refresh ? "?refresh=true" : ""}`,
       );
       return raw.catalog;
     },
@@ -4420,14 +4477,23 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
       return raw.status;
     },
 
-    async getCapabilitiesCatalog(): Promise<{
+    async getCapabilitiesCatalog(options?: { readonly refresh?: boolean | undefined }): Promise<{
       readonly catalog: BotvisCapabilityCatalog;
       readonly config: BotvisCapabilityConfigMap;
     }> {
       return request<{
         readonly catalog: BotvisCapabilityCatalog;
         readonly config: BotvisCapabilityConfigMap;
-      }>(BOTVIS_HTTP_ROUTES.capabilitiesCatalog);
+      }>(`${BOTVIS_HTTP_ROUTES.capabilitiesCatalog}${options?.refresh ? "?refresh=true" : ""}`);
+    },
+
+    async getModelPricingTable(options?: {
+      readonly refresh?: boolean | undefined;
+    }): Promise<BotvisModelPricingTable> {
+      const raw = await request<{ table: BotvisModelPricingTable }>(
+        `${BOTVIS_HTTP_ROUTES.modelPricingCatalog}${options?.refresh ? "?refresh=true" : ""}`,
+      );
+      return raw.table;
     },
 
     async getCapabilitiesConfig(): Promise<BotvisCapabilityConfigMap> {
@@ -4464,6 +4530,43 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         method: "POST",
         body: input,
       });
+    },
+
+    async listMcpConnectors(): Promise<McpConnectorsInventoryResponse> {
+      return request<McpConnectorsInventoryResponse>(BOTVIS_HTTP_ROUTES.mcpConnectors);
+    },
+
+    async createCustomMcpConnector(
+      input: CreateCustomMcpConnectorInput,
+    ): Promise<McpConnectorItem> {
+      const raw = await request<{ connector: McpConnectorItem }>(BOTVIS_HTTP_ROUTES.mcpConnectors, {
+        method: "POST",
+        body: input,
+      });
+      return raw.connector;
+    },
+
+    async updateCustomMcpConnector(
+      connectorId: string,
+      patch: UpdateCustomMcpConnectorInput,
+    ): Promise<McpConnectorItem> {
+      const raw = await request<{ connector: McpConnectorItem }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.mcpConnectorById, { connectorId }),
+        {
+          method: "PATCH",
+          body: patch,
+        },
+      );
+      return raw.connector;
+    },
+
+    async deleteCustomMcpConnector(connectorId: string): Promise<{ ok: boolean }> {
+      return request<{ ok: boolean }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.mcpConnectorById, { connectorId }),
+        {
+          method: "DELETE",
+        },
+      );
     },
 
     async getGetTokenStatus(): Promise<GetTokenIntegrationStatus> {
@@ -4544,6 +4647,46 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         { method: "PATCH", body: patch },
       );
       return raw.asset;
+    },
+
+    async saveAssetToPermanent(
+      assetId: string,
+      input?: { readonly title?: string | undefined },
+    ): Promise<BotAssetRecord> {
+      const raw = await request<{ asset: BotAssetRecord }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.assetSave, { assetId }),
+        { method: "POST", body: input ?? {} },
+      );
+      return raw.asset;
+    },
+
+    async batchSaveAssets(
+      assetIds: ReadonlyArray<string>,
+    ): Promise<{ readonly assets: BotAssetRecord[]; readonly savedCount: number }> {
+      return request<{ assets: BotAssetRecord[]; savedCount: number }>(
+        BOTVIS_HTTP_ROUTES.assetsBatchSave,
+        { method: "POST", body: { assetIds } },
+      );
+    },
+
+    async purgeStagingAssets(input?: {
+      readonly mode?: "expired" | "all" | undefined;
+      readonly botId?: string | undefined;
+    }): Promise<{
+      readonly ok: boolean;
+      readonly purgedCount: number;
+      readonly purgedIds: string[];
+      readonly reclaimedBytes: number;
+    }> {
+      return request<{
+        ok: boolean;
+        purgedCount: number;
+        purgedIds: string[];
+        reclaimedBytes: number;
+      }>(BOTVIS_HTTP_ROUTES.assetsPurgeStaging, {
+        method: "POST",
+        body: input ?? { mode: "expired" },
+      });
     },
 
     async deleteAsset(

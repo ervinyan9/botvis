@@ -372,4 +372,127 @@ describe("BotvisApiClient gateway, GetToken, and Asset Hub methods", () => {
     expect(qrComplete.status).toBe("success");
     expect(qrComplete.account?.connected).toBe(true);
   });
+
+  it("queries /account/usage with days, page, pageSize, and category parameters", async () => {
+    const requestedUrls: string[] = [];
+    const mockFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.includes(BOTVIS_HTTP_ROUTES.accountUsage)) {
+        return new Response(
+          JSON.stringify({
+            usage: {
+              userId: "u_1",
+              since: "2026-12-18T00:00:00Z",
+              until: "2026-12-24T02:00:00Z",
+              summary: {
+                days: 7,
+                category: "llm",
+                totalCreditsSpent: 12.35,
+                totalRequests: 3,
+                totalInputTokens: 5000,
+                totalOutputTokens: 1200,
+                totalCacheTokens: 400,
+                totalTokens: 6600,
+                daily: [
+                  { date: "2026-12-24", requests: 3, creditsSpent: 12.35, totalTokens: 6600 },
+                ],
+              },
+              items: [],
+              pagination: { page: 2, pageSize: 20, total: 25, hasMore: false },
+              orders: [],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const api = createBotvisApiClient({ baseUrl: "http://127.0.0.1:3773", fetchImpl: mockFetch });
+    const usage = await api.getCreditUsageHistory({
+      days: 7,
+      page: 2,
+      pageSize: 20,
+      category: "llm",
+    });
+    expect(usage.summary.totalCreditsSpent).toBe(12.35);
+    expect(usage.pagination.page).toBe(2);
+    expect(requestedUrls[0]).toContain("days=7");
+    expect(requestedUrls[0]).toContain("page=2");
+    expect(requestedUrls[0]).toContain("category=llm");
+  });
+
+  it("only appends ?refresh=true on explicit pricing catalog refreshes", async () => {
+    const requestedUrls: string[] = [];
+    const mockFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.includes(BOTVIS_HTTP_ROUTES.billingCatalog)) {
+        return new Response(
+          JSON.stringify({
+            catalog: {
+              fixedCreditsPerCny: 100,
+              freeTrial: { credits: 500, validityDays: 30, valueCny: 5 },
+              packages: [],
+              fetchedAt: "2026-12-24T01:00:00.000Z",
+              source: "remote",
+              error: null,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes(BOTVIS_HTTP_ROUTES.capabilitiesCatalog)) {
+        return new Response(
+          JSON.stringify({
+            catalog: {
+              gatewayUrl: "https://gateway.botvis.dev",
+              baseCreditsPerCny: 100,
+              capabilities: [],
+              fetchedAt: "2026-12-24T01:00:00.000Z",
+              error: null,
+            },
+            config: { slots: {} },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes(BOTVIS_HTTP_ROUTES.modelPricingCatalog)) {
+        return new Response(
+          JSON.stringify({
+            table: {
+              catalogVersion: "v1",
+              generatedAt: "2026-12-24T01:00:00.000Z",
+              baseCreditsPerCny: 100,
+              baselineModelCode: "gpt-5.4",
+              inputWeight: 0.75,
+              outputWeight: 0.25,
+              models: [],
+              error: null,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const api = createBotvisApiClient({ baseUrl: "http://127.0.0.1:3773", fetchImpl: mockFetch });
+    await api.getBillingCatalog();
+    await api.getBillingCatalog({ refresh: true });
+    await api.getCapabilitiesCatalog();
+    await api.getCapabilitiesCatalog({ refresh: true });
+    await api.getModelPricingTable();
+    await api.getModelPricingTable({ refresh: true });
+
+    expect(requestedUrls).toEqual([
+      `http://127.0.0.1:3773${BOTVIS_HTTP_ROUTES.billingCatalog}`,
+      `http://127.0.0.1:3773${BOTVIS_HTTP_ROUTES.billingCatalog}?refresh=true`,
+      `http://127.0.0.1:3773${BOTVIS_HTTP_ROUTES.capabilitiesCatalog}`,
+      `http://127.0.0.1:3773${BOTVIS_HTTP_ROUTES.capabilitiesCatalog}?refresh=true`,
+      `http://127.0.0.1:3773${BOTVIS_HTTP_ROUTES.modelPricingCatalog}`,
+      `http://127.0.0.1:3773${BOTVIS_HTTP_ROUTES.modelPricingCatalog}?refresh=true`,
+    ]);
+  });
 });

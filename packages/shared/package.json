@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./memoryPressure": {
+      "types": "./src/memoryPressure.ts",
+      "import": "./src/memoryPressure.ts"
+    },
     "./webhookTemplate": {
       "types": "./src/webhookTemplate.ts",
       "import": "./src/webhookTemplate.ts"

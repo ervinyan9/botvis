@@ -44,6 +44,7 @@ describe("BOTVIS_WEB_FEATURE registration shape & invariants", () => {
       "/asset-hub",
       "/assets",
       "/bot-store",
+      "/connectors",
       "/feedback",
     ]);
     for (const route of BOTVIS_WEB_FEATURE_META.routes) {
@@ -57,6 +58,7 @@ describe("BOTVIS_WEB_FEATURE registration shape & invariants", () => {
 
     expect(BOTVIS_WEB_FEATURE_META.settings.map((page) => page.path)).toEqual([
       "/settings/botvis-account",
+      "/settings/botvis-connectors",
       "/settings/botvis",
       "/settings/botvis-vault",
       "/settings/botvis-asset-hub",

@@ -7,6 +7,7 @@ import {
   BOT_TOOL_NAMES,
   BOTVIS_STORE_PROPRIETARY_LICENSE,
   DEFAULT_BOT_PACK_GUARDRAILS,
+  sanitizeBotCapabilityModelOverrides,
   type BotPackCapabilitySlotBinding,
   type BotPackCapabilitySlotCandidate,
   type BotPackCapabilitySlotProbe,
@@ -24,9 +25,15 @@ import {
   type BotPackPreflightReport,
   type BotPackProtectionMode,
   type BotPackPublisherType,
+  type BotPackQuickCommandSpec,
   type BotPackRollbackSnapshotMeta,
+  type BotPackScheduleSpec,
+  type BotPackSecretRequirement,
+  type BotPackSeedMemorySpec,
+  type BotPackSkillSpec,
   type BotPackSmokeTestResult,
   type BotPackSmokeTestStep,
+  type BotPackTopologyEdge,
   type BotPackUninstallConnectorDisposition,
   type BotPackUninstallInput,
   type BotPackUninstallPlan,
@@ -37,6 +44,7 @@ import {
   type BotProfile,
   type BotStarterPrompt,
   type BotTemplate,
+  type BotTemplateDemoVideo,
   type CloudBotStoreListing,
   type PermissionMode,
 } from "@botvis/contracts";
@@ -64,6 +72,11 @@ import {
 } from "./botPackProtection.ts";
 import { inferModelTier, modelTierRank } from "./botPackSanitizer.ts";
 import { getFeishuConnectorConfig } from "./feishuSync.ts";
+import {
+  buildMcpConnectorsInventory,
+  evaluateConnectorCompatibility,
+  inferSlotExpectedDomain,
+} from "./mcpConnectors.ts";
 import type { BotvisControlPlane } from "./runtime.ts";
 import { BOT_TEMPLATES } from "./seed.ts";
 import { checkTemplateDependencies, type DependencyCheckOptions } from "./templateDependencies.ts";
@@ -278,6 +291,343 @@ export function builtinTemplateToManifestV2(template: BotTemplate): BotPackManif
   };
 }
 
+function normalizeStringOrPromptList(raw: unknown): BotStarterPrompt[] {
+  if (!Array.isArray(raw)) return [];
+  const out: BotStarterPrompt[] = [];
+  for (const item of raw) {
+    if (typeof item === "string" && item.trim()) {
+      const text = item.trim();
+      out.push({
+        label: text.length > 28 ? `${text.slice(0, 28)}…` : text,
+        prompt: text,
+      });
+    } else if (item && typeof item === "object") {
+      const rec = item as Record<string, unknown>;
+      const prompt = typeof rec.prompt === "string" ? rec.prompt.trim() : "";
+      if (!prompt) continue;
+      const label =
+        typeof rec.label === "string" && rec.label.trim()
+          ? rec.label.trim()
+          : prompt.length > 28
+            ? `${prompt.slice(0, 28)}…`
+            : prompt;
+      out.push({ label, prompt });
+    }
+  }
+  return out;
+}
+
+function normalizeCloudCapabilitySlots(raw: unknown): BotPackCapabilitySlotSpec[] {
+  if (!Array.isArray(raw)) return [];
+  const out: BotPackCapabilitySlotSpec[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const preferred =
+      typeof rec.preferredCapabilityCode === "string" && rec.preferredCapabilityCode.trim()
+        ? rec.preferredCapabilityCode.trim()
+        : typeof rec.capability === "string" && rec.capability.trim()
+          ? rec.capability.trim()
+          : undefined;
+    const slotKey =
+      typeof rec.slotKey === "string" && rec.slotKey.trim()
+        ? rec.slotKey.trim()
+        : typeof rec.key === "string" && rec.key.trim()
+          ? rec.key.trim()
+          : (preferred ?? "");
+    if (!slotKey) continue;
+    const label =
+      typeof rec.label === "string" && rec.label.trim() ? rec.label.trim() : (preferred ?? slotKey);
+    const category =
+      typeof rec.category === "string" && rec.category.trim()
+        ? rec.category.trim()
+        : (preferred?.split(".")[0] ?? "capability");
+    out.push({
+      slotKey,
+      label,
+      category,
+      required: rec.required !== false,
+      ...(typeof rec.description === "string" && rec.description.trim()
+        ? { description: rec.description.trim() }
+        : {}),
+      ...(preferred ? { preferredCapabilityCode: preferred } : {}),
+      ...(Array.isArray(rec.toolNames)
+        ? { toolNames: rec.toolNames.filter((t): t is string => typeof t === "string") }
+        : {}),
+    });
+  }
+  return out;
+}
+
+function normalizeCloudPermissions(raw: unknown): BotPackManifestV2["permissions"] {
+  const rec =
+    raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const directories: string[] = [];
+  if (Array.isArray(rec.directories)) {
+    for (const d of rec.directories) {
+      if (typeof d === "string" && d.trim()) {
+        directories.push(d.trim());
+      } else if (d && typeof d === "object") {
+        const p = (d as Record<string, unknown>).path;
+        if (typeof p === "string" && p.trim()) directories.push(p.trim());
+      }
+    }
+  }
+  const rawDomains = Array.isArray(rec.outboundDomains)
+    ? rec.outboundDomains
+    : Array.isArray(rec.domains)
+      ? rec.domains
+      : [];
+  const outboundDomains = rawDomains.filter(
+    (d): d is string => typeof d === "string" && Boolean(d.trim()),
+  );
+  const secrets: BotPackSecretRequirement[] = [];
+  if (Array.isArray(rec.secrets)) {
+    for (const s of rec.secrets) {
+      if (typeof s === "string" && s.trim()) {
+        secrets.push({ key: s.trim(), required: false });
+      } else if (s && typeof s === "object") {
+        const sr = s as Record<string, unknown>;
+        if (typeof sr.key === "string" && sr.key.trim()) {
+          secrets.push({
+            key: sr.key.trim(),
+            ...(typeof sr.label === "string" ? { label: sr.label } : {}),
+            ...(typeof sr.description === "string" ? { description: sr.description } : {}),
+            required: Boolean(sr.required),
+          });
+        }
+      }
+    }
+  }
+  const connectors: string[] = [];
+  if (Array.isArray(rec.connectors)) {
+    for (const c of rec.connectors) {
+      if (typeof c === "string" && c.trim()) {
+        connectors.push(c.trim());
+      } else if (c && typeof c === "object") {
+        const cr = c as Record<string, unknown>;
+        const id =
+          typeof cr.id === "string" && cr.id.trim()
+            ? cr.id.trim()
+            : typeof cr.name === "string" && cr.name.trim()
+              ? cr.name.trim()
+              : "";
+        if (id) connectors.push(id);
+      }
+    }
+  }
+  return {
+    directories: directories.length > 0 ? directories : ["~/.botvis/packs/<packInstanceId>/data"],
+    outboundDomains,
+    secrets,
+    connectors,
+    defaultPermissionMode: "approval_required",
+  };
+}
+
+function normalizeCloudSkills(raw: unknown): BotPackSkillSpec[] {
+  if (!Array.isArray(raw)) return [];
+  const out: BotPackSkillSpec[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const name = typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : "";
+    if (!name) continue;
+    const slug = typeof rec.slug === "string" && rec.slug.trim() ? rec.slug.trim() : safeSlug(name);
+    out.push({
+      slug,
+      name,
+      ...(typeof rec.description === "string" && rec.description.trim()
+        ? { description: rec.description.trim() }
+        : {}),
+      content: typeof rec.content === "string" ? rec.content : "",
+    });
+  }
+  return out;
+}
+
+function normalizeCloudSeedMemories(raw: unknown): BotPackSeedMemorySpec[] {
+  if (!Array.isArray(raw)) return [];
+  const out: BotPackSeedMemorySpec[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const summary =
+      typeof rec.summary === "string" && rec.summary.trim()
+        ? rec.summary.trim()
+        : typeof rec.title === "string" && rec.title.trim()
+          ? rec.title.trim()
+          : "";
+    const content = typeof rec.content === "string" ? rec.content.trim() : "";
+    if (!summary && !content) continue;
+    out.push({
+      summary: summary || content.slice(0, 80),
+      content: content || summary,
+      ...(typeof rec.category === "string"
+        ? { category: rec.category as BotPackSeedMemorySpec["category"] }
+        : {}),
+      ...(Array.isArray(rec.topics)
+        ? { topics: rec.topics.filter((t): t is string => typeof t === "string") }
+        : {}),
+    });
+  }
+  return out;
+}
+
+function normalizeCloudSchedules(
+  raw: unknown,
+): Array<BotPackScheduleSpec & { readonly targetLogicalKey?: string | undefined }> {
+  if (!Array.isArray(raw)) return [];
+  const out: Array<BotPackScheduleSpec & { readonly targetLogicalKey?: string | undefined }> = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const name = typeof rec.name === "string" ? rec.name.trim() : "";
+    const cron = typeof rec.cron === "string" ? rec.cron.trim() : "";
+    const promptTemplate =
+      typeof rec.promptTemplate === "string"
+        ? rec.promptTemplate
+        : typeof rec.prompt === "string"
+          ? rec.prompt
+          : "";
+    if (!name || !cron) continue;
+    const logicalKey =
+      typeof rec.logicalKey === "string" && rec.logicalKey.trim()
+        ? rec.logicalKey.trim()
+        : typeof rec.id === "string" && rec.id.trim()
+          ? rec.id.trim()
+          : safeSlug(name);
+    out.push({
+      logicalKey,
+      name,
+      cron,
+      ...(typeof rec.timezone === "string" && rec.timezone.trim()
+        ? { timezone: rec.timezone.trim() }
+        : {}),
+      promptTemplate,
+      ...(typeof rec.targetLogicalKey === "string" && rec.targetLogicalKey.trim()
+        ? { targetLogicalKey: safeSlug(rec.targetLogicalKey).replace(/-/gu, "_") }
+        : {}),
+    });
+  }
+  return out;
+}
+
+function normalizeCloudQuickCommands(
+  raw: unknown,
+): Array<BotPackQuickCommandSpec & { readonly targetLogicalKey?: string | undefined }> {
+  if (!Array.isArray(raw)) return [];
+  const out: Array<BotPackQuickCommandSpec & { readonly targetLogicalKey?: string | undefined }> =
+    [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const name =
+      typeof rec.name === "string" && rec.name.trim()
+        ? rec.name.trim()
+        : typeof rec.label === "string" && rec.label.trim()
+          ? rec.label.trim()
+          : "";
+    const command = typeof rec.command === "string" ? rec.command.trim() : "";
+    if (!name || !command) continue;
+    const logicalKey =
+      typeof rec.logicalKey === "string" && rec.logicalKey.trim()
+        ? rec.logicalKey.trim()
+        : typeof rec.id === "string" && rec.id.trim()
+          ? rec.id.trim()
+          : safeSlug(name);
+    out.push({
+      logicalKey,
+      name,
+      command,
+      ...(typeof rec.description === "string" && rec.description.trim()
+        ? { description: rec.description.trim() }
+        : {}),
+      ...(typeof rec.targetLogicalKey === "string" && rec.targetLogicalKey.trim()
+        ? { targetLogicalKey: safeSlug(rec.targetLogicalKey).replace(/-/gu, "_") }
+        : {}),
+    });
+  }
+  return out;
+}
+
+function normalizeCloudTopology(raw: unknown): BotPackTopologyEdge[] | undefined {
+  const source = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === "object" && Array.isArray((raw as Record<string, unknown>).edges)
+      ? ((raw as Record<string, unknown>).edges as unknown[])
+      : null;
+  if (!source || source.length === 0) return undefined;
+  const edges: BotPackTopologyEdge[] = [];
+  for (const item of source) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.from !== "string" || typeof rec.to !== "string") continue;
+    edges.push({
+      from: safeSlug(rec.from).replace(/-/gu, "_"),
+      to: safeSlug(rec.to).replace(/-/gu, "_"),
+      ...(typeof rec.label === "string" && rec.label.trim()
+        ? { label: rec.label.trim() }
+        : typeof rec.description === "string" && rec.description.trim()
+          ? { label: rec.description.trim() }
+          : typeof rec.relation === "string" && rec.relation.trim()
+            ? { label: rec.relation.trim() }
+            : {}),
+    });
+  }
+  return edges.length > 0 ? edges : undefined;
+}
+
+function normalizeCloudDemoVideo(raw: unknown): BotTemplateDemoVideo | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const url = typeof rec.url === "string" && rec.url.trim() ? rec.url.trim() : null;
+  const chapters = Array.isArray(rec.chapters)
+    ? rec.chapters
+        .map((ch) => {
+          if (!ch || typeof ch !== "object") return null;
+          const c = ch as Record<string, unknown>;
+          const title = typeof c.title === "string" ? c.title.trim() : "";
+          const description =
+            typeof c.description === "string"
+              ? c.description.trim()
+              : typeof c.summary === "string"
+                ? c.summary.trim()
+                : "";
+          if (!title) return null;
+          const startSec =
+            typeof c.startSec === "number" && Number.isFinite(c.startSec) ? c.startSec : 0;
+          const timeLabel =
+            typeof c.timeLabel === "string" && c.timeLabel.trim()
+              ? c.timeLabel.trim()
+              : `${String(Math.floor(startSec / 60)).padStart(2, "0")}:${String(startSec % 60).padStart(2, "0")}`;
+          return {
+            timeLabel,
+            title,
+            description,
+            ...(typeof c.capability === "string"
+              ? {
+                  capability: c.capability as NonNullable<
+                    BotTemplateDemoVideo["chapters"]
+                  >[number]["capability"],
+                }
+              : {}),
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null)
+    : [];
+  if (!url && chapters.length === 0) return undefined;
+  return {
+    url,
+    posterUrl:
+      typeof rec.posterUrl === "string" && rec.posterUrl.trim() ? rec.posterUrl.trim() : null,
+    ...(typeof rec.durationSec === "number" ? { durationSec: rec.durationSec } : {}),
+    ...(typeof rec.title === "string" ? { title: rec.title } : {}),
+    ...(typeof rec.summary === "string" ? { summary: rec.summary } : {}),
+    ...(chapters.length > 0 ? { chapters } : {}),
+  };
+}
+
 /**
  * Converts a CloudBotStoreListing (either native Manifest v2 or legacy single-bot templatePayload)
  * into a canonical BotPackManifestV2.
@@ -287,6 +637,10 @@ export function cloudListingToManifestV2(listing: CloudBotStoreListing): BotPack
     listing.templatePayload && typeof listing.templatePayload === "object"
       ? (listing.templatePayload as Record<string, unknown>)
       : {};
+  const topManifest =
+    listing.manifest && typeof listing.manifest === "object" && !Array.isArray(listing.manifest)
+      ? (listing.manifest as Record<string, unknown>)
+      : null;
   const protectionMode: BotPackProtectionMode =
     listing.protectionMode === "local_share" ? "local_share" : "store_protected";
   const publisherType: BotPackPublisherType =
@@ -295,58 +649,167 @@ export function cloudListingToManifestV2(listing: CloudBotStoreListing): BotPack
       : "developer";
   const licenseType = listing.licenseType || BOTVIS_STORE_PROPRIETARY_LICENSE;
 
-  // Native Manifest v2 embedded in templatePayload or directly structured
-  const rawV2 =
-    payload.schemaVersion === 2 && Array.isArray(payload.bots)
-      ? (payload as unknown as Partial<BotPackManifestV2>)
-      : payload.manifest &&
-          typeof payload.manifest === "object" &&
-          (payload.manifest as Record<string, unknown>).schemaVersion === 2
-        ? (payload.manifest as unknown as Partial<BotPackManifestV2>)
-        : null;
+  // Native Manifest v2 from top-level listing.manifest, templatePayload, or templatePayload.manifest
+  const rawV2Record: Record<string, unknown> | null =
+    topManifest && topManifest.schemaVersion === 2 && Array.isArray(topManifest.bots)
+      ? topManifest
+      : payload.schemaVersion === 2 && Array.isArray(payload.bots)
+        ? payload
+        : payload.manifest &&
+            typeof payload.manifest === "object" &&
+            (payload.manifest as Record<string, unknown>).schemaVersion === 2 &&
+            Array.isArray((payload.manifest as Record<string, unknown>).bots)
+          ? (payload.manifest as Record<string, unknown>)
+          : null;
 
-  if (rawV2 && Array.isArray(rawV2.bots) && rawV2.bots.length > 0) {
+  if (rawV2Record && Array.isArray(rawV2Record.bots) && rawV2Record.bots.length > 0) {
+    const rawV2 = rawV2Record as unknown as Partial<BotPackManifestV2> & Record<string, unknown>;
     const osList =
       Array.isArray(rawV2.os) && rawV2.os.length > 0
         ? (rawV2.os.filter(
             (x) => x === "darwin" || x === "win32" || x === "linux",
           ) as BotPackOsTarget[])
         : (["darwin", "win32", "linux"] as BotPackOsTarget[]);
+    const capabilitySlots = normalizeCloudCapabilitySlots(rawV2.capabilitySlots);
+    const slotKeyToCapability = new Map<string, string>();
+    for (const slot of capabilitySlots) {
+      if (slot.preferredCapabilityCode) {
+        slotKeyToCapability.set(slot.slotKey, slot.preferredCapabilityCode);
+      }
+    }
+    const topSchedules = normalizeCloudSchedules(rawV2Record.schedules);
+    const topQuickCommands = normalizeCloudQuickCommands(rawV2Record.quickCommands);
+    const topSkills = normalizeCloudSkills(rawV2Record.skills);
+    const topMemories = normalizeCloudSeedMemories(
+      rawV2Record.seedMemories ?? rawV2Record.knowledgeSeeds,
+    );
+    const rawTags = Array.isArray(rawV2Record.tags)
+      ? rawV2Record.tags.filter((t): t is string => typeof t === "string" && Boolean(t.trim()))
+      : [];
+
+    const normalizedBots: BotPackMemberSpec[] = (
+      rawV2Record.bots as Array<Record<string, unknown>>
+    ).map((m, idx) => {
+      const logicalKey = safeSlug(
+        typeof m.logicalKey === "string" && m.logicalKey.trim()
+          ? m.logicalKey
+          : `member_${idx + 1}`,
+      ).replace(/-/gu, "_");
+      const memberSlotKeys = Array.isArray(m.capabilitySlotKeys)
+        ? m.capabilitySlotKeys.filter((x): x is string => typeof x === "string")
+        : Array.isArray(m.capabilitySlots)
+          ? m.capabilitySlots.filter((x): x is string => typeof x === "string")
+          : [];
+      const memberLinkedCaps = Array.isArray(m.linkedCapabilities)
+        ? m.linkedCapabilities.filter((x): x is string => typeof x === "string")
+        : memberSlotKeys
+            .map((k) => slotKeyToCapability.get(k) ?? k)
+            .filter((x, i, arr) => arr.indexOf(x) === i);
+      const memberSkills = [...normalizeCloudSkills(m.skills), ...(idx === 0 ? topSkills : [])];
+      const memberMemories = [
+        ...normalizeCloudSeedMemories(m.seedMemories ?? m.knowledgeSeeds),
+        ...(idx === 0 ? topMemories : []),
+      ];
+      const memberSchedules = [
+        ...normalizeCloudSchedules(m.schedules),
+        ...topSchedules.filter(
+          (sc) => sc.targetLogicalKey === logicalKey || (!sc.targetLogicalKey && idx === 0),
+        ),
+      ];
+      const memberQuickCommands = [
+        ...normalizeCloudQuickCommands(m.quickCommands),
+        ...topQuickCommands.filter(
+          (qc) => qc.targetLogicalKey === logicalKey || (!qc.targetLogicalKey && idx === 0),
+        ),
+      ];
+      const customRoleLabel =
+        typeof m.customRoleLabel === "string" && m.customRoleLabel.trim()
+          ? m.customRoleLabel.trim()
+          : typeof m.role === "string" && m.role.trim()
+            ? m.role.trim()
+            : listing.customRoleLabel;
+      return {
+        ...(m as unknown as BotPackMemberSpec),
+        logicalKey,
+        name: typeof m.name === "string" && m.name.trim() ? m.name.trim() : listing.name,
+        customRoleLabel,
+        avatar:
+          typeof m.avatar === "string" && m.avatar.trim()
+            ? m.avatar.trim()
+            : listing.avatar || "sparkles",
+        description:
+          typeof m.description === "string" && m.description.trim()
+            ? m.description.trim()
+            : listing.description,
+        order: typeof m.order === "number" ? m.order : idx + 1,
+        instructions: typeof m.instructions === "string" ? m.instructions : "",
+        starterPrompts: normalizeStringOrPromptList(m.starterPrompts),
+        skills: memberSkills,
+        seedMemories: memberMemories,
+        schedules: memberSchedules,
+        quickCommands: memberQuickCommands,
+        capabilitySlotKeys: memberSlotKeys,
+        linkedCapabilities: memberLinkedCaps,
+        ...(sanitizeBotCapabilityModelOverrides(m.capabilityModelOverrides)
+          ? {
+              capabilityModelOverrides: sanitizeBotCapabilityModelOverrides(
+                m.capabilityModelOverrides,
+              ),
+            }
+          : {}),
+        suggestedTags: Array.isArray(m.suggestedTags)
+          ? m.suggestedTags.filter((x): x is string => typeof x === "string")
+          : rawTags,
+        permissionMode: normalizeStorePermissionMode(
+          (m.permissionMode ?? m.defaultPermissionMode) as PermissionMode | undefined,
+        ),
+        guardrails: {
+          ...DEFAULT_BOT_PACK_GUARDRAILS,
+          ...(m.guardrails && typeof m.guardrails === "object"
+            ? (m.guardrails as Partial<BotPackMemberSpec["guardrails"]>)
+            : {}),
+        },
+      };
+    });
+
+    const highlights = Array.isArray(rawV2.highlights)
+      ? rawV2.highlights.filter((x): x is string => typeof x === "string")
+      : Array.isArray(payload.highlights)
+        ? payload.highlights.filter((x): x is string => typeof x === "string")
+        : undefined;
+
     return {
       schemaVersion: 2,
       slug: listing.slug || safeSlug(rawV2.slug ?? listing.name),
-      name: rawV2.name || listing.name,
+      name: (typeof rawV2.name === "string" && rawV2.name.trim()) || listing.name,
       version: listing.latestVersion || rawV2.version || "1.0.0",
-      description: rawV2.description || listing.description,
-      overview: rawV2.overview ?? listing.overview,
-      category: rawV2.category || listing.category || "general",
-      kind: rawV2.bots.length > 1 ? "cluster" : "single",
-      avatar: rawV2.avatar || listing.avatar || "sparkles",
-      customRoleLabel: rawV2.customRoleLabel || listing.customRoleLabel,
-      authorName: rawV2.authorName || listing.authorName,
+      description:
+        (typeof rawV2.description === "string" && rawV2.description.trim()) || listing.description,
+      overview: (typeof rawV2.overview === "string" && rawV2.overview.trim()) || listing.overview,
+      category:
+        (typeof rawV2.category === "string" && rawV2.category.trim()) ||
+        listing.category ||
+        "general",
+      kind: normalizedBots.length > 1 ? "cluster" : "single",
+      avatar:
+        (typeof rawV2.avatar === "string" && rawV2.avatar.trim()) || listing.avatar || "sparkles",
+      customRoleLabel:
+        (typeof rawV2.customRoleLabel === "string" && rawV2.customRoleLabel.trim()) ||
+        listing.customRoleLabel,
+      authorName:
+        (typeof rawV2.authorName === "string" && rawV2.authorName.trim()) || listing.authorName,
       changelog: rawV2.changelog,
-      highlights: rawV2.highlights,
+      highlights,
       os: osList.length > 0 ? osList : ["darwin", "win32", "linux"],
       recommendedModelTier: rawV2.recommendedModelTier ?? "coding",
       recommendedModelHint: rawV2.recommendedModelHint,
-      permissions: {
-        directories: rawV2.permissions?.directories ?? ["~/.botvis/packs/<packInstanceId>/data"],
-        outboundDomains: rawV2.permissions?.outboundDomains ?? [],
-        secrets: rawV2.permissions?.secrets ?? [],
-        connectors: rawV2.permissions?.connectors ?? [],
-        defaultPermissionMode: "approval_required",
-      },
-      capabilitySlots: rawV2.capabilitySlots ?? [],
-      dependencies: rawV2.dependencies ?? [],
-      bots: rawV2.bots.map((m, idx) => ({
-        ...m,
-        logicalKey: safeSlug(m.logicalKey || `member_${idx + 1}`).replace(/-/gu, "_"),
-        permissionMode: normalizeStorePermissionMode(m.permissionMode),
-        guardrails: { ...DEFAULT_BOT_PACK_GUARDRAILS, ...m.guardrails },
-      })),
-      topology: rawV2.topology,
+      permissions: normalizeCloudPermissions(rawV2Record.permissions),
+      capabilitySlots,
+      dependencies: Array.isArray(rawV2.dependencies) ? rawV2.dependencies : [],
+      bots: normalizedBots,
+      topology: normalizeCloudTopology(rawV2Record.topology),
       migrations: rawV2.migrations,
-      demoVideo: rawV2.demoVideo,
+      demoVideo: normalizeCloudDemoVideo(rawV2Record.demoVideo),
       securityAudit: rawV2.securityAudit,
       protectionMode,
       publisherType,
@@ -551,10 +1014,17 @@ export function probeLocalCapabilitySlots(
   const feishu = getFeishuConnectorConfig(cp);
   const secrets = cp.vault.listSecrets();
   const localAssetHubEnabled = cp.assetHub.isEnabled();
+  const mcpInventory = buildMcpConnectorsInventory(cp);
+  const localMcpConnectors = mcpInventory.connectors.filter(
+    (c) =>
+      (c.providerKind === "user" || c.providerKind === "botvis_app") && c.status !== "disabled",
+  );
 
   return slots.map((slot) => {
     const candidates: BotPackCapabilitySlotCandidate[] = [];
+    const crossDomainCandidates: BotPackCapabilitySlotCandidate[] = [];
     const keyLower = slot.slotKey.toLowerCase();
+    const expectedDomain = inferSlotExpectedDomain(slot);
     const prefCap = (slot.preferredCapabilityCode ?? slot.slotKey) as keyof typeof capConfig.slots;
     const capSlot = capConfig.slots[prefCap];
 
@@ -565,6 +1035,9 @@ export function probeLocalCapabilitySlots(
         id: `byok:${prefCap}`,
         label: `本机 BYOK (${capSlot.byok.model || capSlot.byok.baseUrl})`,
         detail: `已配置自定义 BYOK 端点 ${capSlot.byok.baseUrl}`,
+        domain: expectedDomain,
+        domains: [expectedDomain],
+        compatibility: "exact",
       });
     }
 
@@ -581,6 +1054,9 @@ export function probeLocalCapabilitySlots(
           prefCap === "model.standard"
             ? "使用当前 Botvis 已配置的默认模型"
             : `官方积分余额 ${account.wallet?.balanceCredits ?? 0}`,
+        domain: expectedDomain,
+        domains: [expectedDomain],
+        compatibility: "exact",
       });
     }
 
@@ -592,6 +1068,9 @@ export function probeLocalCapabilitySlots(
           id: "connector:feishu",
           label: `本机飞书连接器 (${feishu.targetType === "bitable" ? feishu.appToken : feishu.docToken})`,
           detail: `认证模式：${feishu.authMode}`,
+          domain: "docs_collab",
+          domains: ["docs_collab"],
+          compatibility: "exact",
         });
       }
     }
@@ -603,10 +1082,43 @@ export function probeLocalCapabilitySlots(
         id: "local_asset_hub",
         label: "本机内置资产库 (Local Asset Hub)",
         detail: cp.assetHub.getStatus().effectiveStorageDir,
+        domain: "social_content",
+        domains: ["social_content"],
+        compatibility: "exact",
       });
     }
 
-    // 5. Scan Secret Vault for matching provider/tool credentials
+    // 5. Scan locally perceived user & managed-app MCP servers with domain compatibility scoring
+    const exactMcpCandidates: BotPackCapabilitySlotCandidate[] = [];
+    const sameDomainMcpCandidates: BotPackCapabilitySlotCandidate[] = [];
+    for (const conn of localMcpConnectors) {
+      const compatibility = evaluateConnectorCompatibility(slot, conn);
+      const sourceLabels = [...new Set(conn.sources.map((s) => s.clientLabel))].join(" / ");
+      const candidate: BotPackCapabilitySlotCandidate = {
+        source: "mcp",
+        id: `mcp:${conn.id}`,
+        label: `${conn.name}${sourceLabels ? ` (${sourceLabels})` : ""}`,
+        detail:
+          conn.toolNames.length > 0
+            ? `${conn.transport.toUpperCase()} · ${conn.toolNames.length} 个工具 (${conn.toolNames.slice(0, 4).join(", ")})`
+            : `${conn.transport.toUpperCase()} · ${conn.endpointOrCommand ?? sourceLabels}`,
+        domain: conn.domain,
+        domains: conn.domains,
+        compatibility,
+        connectorId: conn.id,
+        toolNames: conn.toolNames,
+      };
+      if (compatibility === "exact") {
+        exactMcpCandidates.push(candidate);
+      } else if (compatibility === "same_domain") {
+        sameDomainMcpCandidates.push(candidate);
+      } else {
+        crossDomainCandidates.push(candidate);
+      }
+    }
+    candidates.push(...exactMcpCandidates, ...sameDomainMcpCandidates);
+
+    // 6. Scan Secret Vault for matching provider/tool credentials
     const keywords = keyLower
       .split(/[._-]+/u)
       .filter((k) => k.length >= 3 && !["generate", "parse", "standard", "docs"].includes(k));
@@ -619,25 +1131,56 @@ export function probeLocalCapabilitySlots(
           id: `vault:${sec.key}`,
           label: `本机密钥库 (${sec.label || sec.key})`,
           detail: `Secret Vault 已有可用凭据 ${sec.secretRef}`,
+          domain: expectedDomain,
+          domains: [expectedDomain],
+          compatibility: "same_domain",
         });
       }
     }
 
-    const hasLocalReuse = candidates.some(
+    const compatibleCandidates = candidates;
+    const allCandidates = [...compatibleCandidates, ...crossDomainCandidates];
+
+    const hasLocalReuse = compatibleCandidates.some(
       (c) =>
         c.source === "byok" ||
         c.source === "connector" ||
         c.source === "vault" ||
-        c.source === "local_asset_hub",
+        c.source === "local_asset_hub" ||
+        (c.source === "mcp" && c.compatibility === "exact"),
     );
-    const hasAnyCandidate = candidates.length > 0;
+    const hasCompatibleMcpReplacement = compatibleCandidates.some(
+      (c) => c.source === "mcp" && c.compatibility === "same_domain",
+    );
+    const hasAnyCompatibleCandidate = compatibleCandidates.length > 0;
 
     let status: BotPackCapabilitySlotProbe["status"];
     let reusableMessage: string | null = null;
     if (hasLocalReuse) {
       status = "reusable";
-      reusableMessage = `可复用本机已有能力：${candidates[0]!.label}`;
-    } else if (hasAnyCandidate) {
+      const bestLocal =
+        compatibleCandidates.find(
+          (c) =>
+            c.source === "byok" ||
+            c.source === "connector" ||
+            c.source === "local_asset_hub" ||
+            (c.source === "mcp" && c.compatibility === "exact"),
+        ) ?? compatibleCandidates[0]!;
+      reusableMessage = `可复用本机已有能力：${bestLocal.label}`;
+    } else if (!slot.required && !compatibleCandidates.some((c) => c.source === "gateway")) {
+      status = "lazy_optional";
+      if (hasCompatibleMcpReplacement) {
+        const firstMcp = compatibleCandidates.find((c) => c.source === "mcp")!;
+        reusableMessage = `可选同类本机 MCP 替代：${firstMcp.label}`;
+      }
+    } else if (
+      hasCompatibleMcpReplacement &&
+      !compatibleCandidates.some((c) => c.source === "gateway")
+    ) {
+      status = "reusable";
+      const firstMcp = compatibleCandidates.find((c) => c.source === "mcp")!;
+      reusableMessage = `可用同类本机 MCP 替代：${firstMcp.label}`;
+    } else if (hasAnyCompatibleCandidate) {
       status = "ready";
     } else if (!slot.required) {
       status = "lazy_optional";
@@ -649,13 +1192,16 @@ export function probeLocalCapabilitySlots(
       slotKey: slot.slotKey,
       label: slot.label,
       category: slot.category,
+      expectedDomain,
+      ...(slot.recommendedMcpName ? { recommendedMcpName: slot.recommendedMcpName } : {}),
+      ...(slot.installHint ? { installHint: slot.installHint } : {}),
       required: slot.required,
       description: slot.description ?? "",
       status,
-      reusable: hasLocalReuse,
+      reusable: hasLocalReuse || hasCompatibleMcpReplacement,
       reusableMessage,
-      candidates,
-      recommendedCandidateId: candidates[0]?.id ?? null,
+      candidates: allCandidates,
+      recommendedCandidateId: compatibleCandidates[0]?.id ?? null,
     };
   });
 }
@@ -863,6 +1409,19 @@ export function installBotPack(
     const enabledConnectorSlots = [
       ...new Set([...(member.capabilitySlotKeys ?? []), ...(member.linkedCapabilities ?? [])]),
     ];
+    const memberConnectorBindings: Record<string, BotPackCapabilitySlotBinding> = {};
+    for (const slotKey of enabledConnectorSlots) {
+      if (finalSlotBindings[slotKey]) {
+        memberConnectorBindings[slotKey] = finalSlotBindings[slotKey]!;
+      }
+    }
+    if (
+      Object.keys(memberConnectorBindings).length === 0 &&
+      Object.keys(finalSlotBindings).length > 0 &&
+      manifest.bots.length === 1
+    ) {
+      Object.assign(memberConnectorBindings, finalSlotBindings);
+    }
 
     const createdBot = cp.createBot({
       id: botId,
@@ -881,6 +1440,16 @@ export function installBotPack(
       publisherType: effectivePublisherType,
       licenseType: effectiveLicenseType,
       enabledConnectorSlots,
+      ...(Object.keys(memberConnectorBindings).length > 0
+        ? { connectorBindings: memberConnectorBindings }
+        : {}),
+      ...(sanitizeBotCapabilityModelOverrides(member.capabilityModelOverrides)
+        ? {
+            capabilityModelOverrides: sanitizeBotCapabilityModelOverrides(
+              member.capabilityModelOverrides,
+            ),
+          }
+        : {}),
       guardrails: memberGuardrails,
       chatIntro: resolvedChatIntro,
       starterPrompts: resolvedStarterPrompts,
@@ -2036,6 +2605,13 @@ export async function applyBotPackUpdate(
             ...(upMember.linkedCapabilities ?? []),
           ]),
         ],
+        ...(sanitizeBotCapabilityModelOverrides(upMember.capabilityModelOverrides)
+          ? {
+              capabilityModelOverrides: sanitizeBotCapabilityModelOverrides(
+                upMember.capabilityModelOverrides,
+              ),
+            }
+          : {}),
         guardrails: { ...DEFAULT_BOT_PACK_GUARDRAILS, ...upMember.guardrails },
         chatIntro: upMember.chatIntro ?? null,
         starterPrompts: resolvedUpPrompts,

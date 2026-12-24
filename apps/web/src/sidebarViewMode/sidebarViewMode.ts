@@ -47,6 +47,7 @@ const listeners = new Set<() => void>();
 const locateListeners = new Set<() => void>();
 const unreadListeners = new Set<() => void>();
 const inboxPendingListeners = new Set<() => void>();
+const feedbackUnreadListeners = new Set<() => void>();
 const assetHubEnabledListeners = new Set<() => void>();
 
 function readStoredMode(): SidebarViewMode {
@@ -65,6 +66,7 @@ let pendingProjectLocate: SidebarProjectLocateRequest | null = null;
 let nextProjectLocateNonce = 0;
 let unreadCounts: SidebarViewUnreadCounts = EMPTY_SIDEBAR_VIEW_UNREAD_COUNTS;
 let inboxPendingCount = 0;
+let feedbackUnreadCount = 0;
 let assetHubEnabled = true;
 
 function emit() {
@@ -87,6 +89,12 @@ function emitUnread() {
 
 function emitInboxPending() {
   for (const listener of inboxPendingListeners) {
+    listener();
+  }
+}
+
+function emitFeedbackUnread() {
+  for (const listener of feedbackUnreadListeners) {
     listener();
   }
 }
@@ -128,6 +136,17 @@ export function setSidebarInboxPendingCount(count: number): void {
   if (inboxPendingCount === normalized) return;
   inboxPendingCount = normalized;
   emitInboxPending();
+}
+
+export function getSidebarFeedbackUnreadCount(): number {
+  return feedbackUnreadCount;
+}
+
+export function setSidebarFeedbackUnreadCount(count: number): void {
+  const normalized = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+  if (feedbackUnreadCount === normalized) return;
+  feedbackUnreadCount = normalized;
+  emitFeedbackUnread();
 }
 
 export function getSidebarViewMode(): SidebarViewMode {
@@ -185,6 +204,7 @@ export function resetSidebarViewModeForTest(
   pendingProjectLocate = null;
   unreadCounts = EMPTY_SIDEBAR_VIEW_UNREAD_COUNTS;
   inboxPendingCount = 0;
+  feedbackUnreadCount = 0;
   if (typeof window !== "undefined") {
     try {
       window.localStorage.setItem(SIDEBAR_VIEW_MODE_STORAGE_KEY, mode);
@@ -196,6 +216,7 @@ export function resetSidebarViewModeForTest(
   emitLocate();
   emitUnread();
   emitInboxPending();
+  emitFeedbackUnread();
 }
 
 function subscribe(listener: () => void): () => void {
@@ -226,6 +247,13 @@ function subscribeInboxPending(listener: () => void): () => void {
   };
 }
 
+function subscribeFeedbackUnread(listener: () => void): () => void {
+  feedbackUnreadListeners.add(listener);
+  return () => {
+    feedbackUnreadListeners.delete(listener);
+  };
+}
+
 export function useSidebarViewMode(): readonly [SidebarViewMode, (mode: SidebarViewMode) => void] {
   const mode = useSyncExternalStore(subscribe, getSidebarViewMode, () => DEFAULT_SIDEBAR_VIEW_MODE);
   return [mode, setSidebarViewMode] as const;
@@ -245,6 +273,10 @@ export function useSidebarViewUnreadCounts(): SidebarViewUnreadCounts {
 
 export function useSidebarInboxPendingCount(): number {
   return useSyncExternalStore(subscribeInboxPending, getSidebarInboxPendingCount, () => 0);
+}
+
+export function useSidebarFeedbackUnreadCount(): number {
+  return useSyncExternalStore(subscribeFeedbackUnread, getSidebarFeedbackUnreadCount, () => 0);
 }
 
 function emitAssetHubEnabled() {

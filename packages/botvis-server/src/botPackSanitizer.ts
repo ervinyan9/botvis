@@ -2,6 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 import {
   DEFAULT_BOT_PACK_GUARDRAILS,
+  sanitizeBotCapabilityModelOverrides,
   type BotPackCapabilitySlotSpec,
   type BotPackFileBundle,
   type BotPackManifestV2,
@@ -16,6 +17,7 @@ import {
 } from "@botvis/contracts";
 import type { BotvisControlPlane } from "./runtime.ts";
 import { assertBotsExportable } from "./botPackProtection.ts";
+import { buildMcpConnectorsInventory, inferSlotExpectedDomain } from "./mcpConnectors.ts";
 
 function slugify(raw: string): string {
   const clean = raw
@@ -224,6 +226,8 @@ const CAPABILITY_TOOL_TO_SLOT: ReadonlyArray<{
       slotKey: "image.generate",
       label: "Image Generation",
       category: "image",
+      expectedDomain: "image_design",
+      recommendedMcpName: "botvis-image-gen",
       required: true,
       description: "商品主图、场景图或海报生成能力",
       preferredCapabilityCode: "image.generate",
@@ -236,6 +240,8 @@ const CAPABILITY_TOOL_TO_SLOT: ReadonlyArray<{
       slotKey: "video.generate",
       label: "Video Generation",
       category: "video",
+      expectedDomain: "video_media",
+      recommendedMcpName: "botvis-video-gen",
       required: true,
       description: "短视频/商品视频生成能力",
       preferredCapabilityCode: "video.generate",
@@ -248,10 +254,54 @@ const CAPABILITY_TOOL_TO_SLOT: ReadonlyArray<{
       slotKey: "video.parse",
       label: "Video Parse",
       category: "media_tool",
+      expectedDomain: "video_media",
+      recommendedMcpName: "botvis-video-parse",
       required: false,
       description: "抖音/YouTube 视频解析与字幕提取",
       preferredCapabilityCode: "video.parse",
       toolNames: ["botvis_parse_video"],
+    },
+  },
+  {
+    pattern: /\bbotvis_text_to_speech\b|audio\.tts/iu,
+    slot: {
+      slotKey: "audio.tts",
+      label: "Text to Speech",
+      category: "audio",
+      expectedDomain: "audio_speech",
+      recommendedMcpName: "botvis-tts",
+      required: false,
+      description: "文本转语音（AI 口播配音）",
+      preferredCapabilityCode: "audio.tts",
+      toolNames: ["botvis_text_to_speech"],
+    },
+  },
+  {
+    pattern: /\bbotvis_voice_clone\b|audio\.voice_clone/iu,
+    slot: {
+      slotKey: "audio.voice_clone",
+      label: "Voice Cloning",
+      category: "audio",
+      expectedDomain: "audio_speech",
+      recommendedMcpName: "botvis-voice-clone",
+      required: false,
+      description: "声音克隆与专属音色复刻",
+      preferredCapabilityCode: "audio.voice_clone",
+      toolNames: ["botvis_voice_clone"],
+    },
+  },
+  {
+    pattern: /\bbotvis_speech_to_text\b|audio\.asr/iu,
+    slot: {
+      slotKey: "audio.asr",
+      label: "Speech to Text",
+      category: "audio",
+      expectedDomain: "audio_speech",
+      recommendedMcpName: "botvis-asr",
+      required: false,
+      description: "语音转文字与音频听写",
+      preferredCapabilityCode: "audio.asr",
+      toolNames: ["botvis_speech_to_text"],
     },
   },
   {
@@ -260,6 +310,8 @@ const CAPABILITY_TOOL_TO_SLOT: ReadonlyArray<{
       slotKey: "audio.vocal_separate",
       label: "Vocal Separate",
       category: "audio",
+      expectedDomain: "audio_speech",
+      recommendedMcpName: "botvis-vocal-separate",
       required: false,
       description: "口播干声与伴奏分离",
       preferredCapabilityCode: "audio.vocal_separate",
@@ -272,6 +324,8 @@ const CAPABILITY_TOOL_TO_SLOT: ReadonlyArray<{
       slotKey: "docs.feishu",
       label: "Feishu Docs / Bitable",
       category: "connector",
+      expectedDomain: "docs_collab",
+      recommendedMcpName: "botvis-feishu-sync",
       required: false,
       description: "飞书多维表格或云文档同步能力",
     },
@@ -409,18 +463,92 @@ export function buildSanitizedBotPack(
             confirmBeforeRun: qc.confirmBeforeRun,
           }));
 
-    // Detect capability slots referenced by instructions / skills / enabledConnectorSlots
+    // Detect capability slots referenced by instructions / skills / enabledConnectorSlots / connectorBindings / capabilityModelOverrides
+    const sanitizedCapabilityOverrides = sanitizeBotCapabilityModelOverrides(
+      bot.capabilityModelOverrides,
+    );
     const combinedText = [
       sanitizedInstructions,
       ...skills.map((s) => s.content),
       ...(bot.enabledConnectorSlots ?? []),
+      ...Object.keys(bot.connectorBindings ?? {}),
+      ...Object.keys(sanitizedCapabilityOverrides ?? {}),
     ].join("\n");
-    const memberSlotKeys = new Set<string>(bot.enabledConnectorSlots ?? []);
+    const memberSlotKeys = new Set<string>([
+      ...(bot.enabledConnectorSlots ?? []),
+      ...Object.keys(bot.connectorBindings ?? {}),
+      ...Object.keys(sanitizedCapabilityOverrides ?? {}),
+    ]);
     for (const detector of CAPABILITY_TOOL_TO_SLOT) {
       if (detector.pattern.test(combinedText)) {
         slotsMap.set(detector.slot.slotKey, detector.slot);
         memberSlotKeys.add(detector.slot.slotKey);
       }
+    }
+
+    // Phase 2: Auto-detect locally installed user MCP servers referenced by this Bot's bindings, instructions, or skills
+    const localConnectors = buildMcpConnectorsInventory(cp).connectors.filter(
+      (c) => c.providerKind === "user",
+    );
+    const localConnectorById = new Map(localConnectors.map((c) => [c.id, c] as const));
+    for (const [slotKey, binding] of Object.entries(bot.connectorBindings ?? {})) {
+      if (slotsMap.has(slotKey)) continue;
+      const tid = binding.targetId?.startsWith("mcp:")
+        ? binding.targetId.slice("mcp:".length)
+        : binding.targetId;
+      const matchedConn = tid ? localConnectorById.get(tid) : undefined;
+      const expectedDomain =
+        binding.targetDomain ??
+        matchedConn?.domain ??
+        inferSlotExpectedDomain({
+          slotKey,
+          label: binding.targetLabel ?? slotKey,
+          category: "mcp",
+        });
+      slotsMap.set(slotKey, {
+        slotKey,
+        label: matchedConn?.name ?? binding.targetLabel ?? slotKey,
+        category: "mcp",
+        expectedDomain,
+        recommendedMcpName: matchedConn?.name ?? undefined,
+        installHint: matchedConn?.endpointOrCommand ?? undefined,
+        required: binding.mode !== "deferred_lazy",
+        description:
+          matchedConn?.descriptionZh ??
+          matchedConn?.descriptionEn ??
+          `MCP 连接器槽位（${slotKey}），可复用同名 MCP 或用同分类 MCP 替代`,
+        ...(matchedConn && matchedConn.toolNames.length > 0
+          ? { toolNames: matchedConn.toolNames.slice(0, 12) }
+          : {}),
+      });
+      memberSlotKeys.add(slotKey);
+    }
+
+    for (const conn of localConnectors) {
+      if (conn.name.length < 3) continue;
+      const nameMention = new RegExp(
+        `(?:^|[^A-Za-z0-9_-])${escapeRegExp(conn.name)}(?:$|[^A-Za-z0-9_-])`,
+        "iu",
+      );
+      const toolMention = conn.toolNames.some(
+        (toolName) => toolName.length >= 6 && combinedText.includes(toolName),
+      );
+      if (!nameMention.test(combinedText) && !toolMention) continue;
+      const slotKey = `mcp.${slugify(conn.name)}`;
+      if (!slotsMap.has(slotKey)) {
+        slotsMap.set(slotKey, {
+          slotKey,
+          label: conn.name,
+          category: "mcp",
+          expectedDomain: conn.domain,
+          recommendedMcpName: conn.name,
+          installHint: conn.endpointOrCommand ?? undefined,
+          required: false,
+          description: `外部 MCP 连接器「${conn.name}」，可安装同名 MCP 或用同分类本机 MCP 替代`,
+          ...(conn.toolNames.length > 0 ? { toolNames: conn.toolNames.slice(0, 12) } : {}),
+        });
+      }
+      memberSlotKeys.add(slotKey);
     }
 
     members.push({
@@ -439,6 +567,9 @@ export function buildSanitizedBotPack(
       quickCommands,
       capabilitySlotKeys: [...memberSlotKeys],
       linkedCapabilities: [...memberSlotKeys],
+      ...(sanitizedCapabilityOverrides
+        ? { capabilityModelOverrides: sanitizedCapabilityOverrides }
+        : {}),
       toolWhitelist: bot.toolWhitelist ?? [],
       suggestedTags: (bot.tags ?? []).filter((tag) => !tag.startsWith("host-thread:")),
       permissionMode: "approval_required",

@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off
 import * as NodeFS from "node:fs";
 import type * as NodeSqlite from "node:sqlite";
+import { sanitizeBotCapabilityModelOverrides } from "@botvis/contracts";
 import { BotAssetStore } from "./asset-store.ts";
 import { GovernanceStore } from "./governance-store.ts";
 import { id, stableProjectKey } from "./id.ts";
@@ -24,6 +25,7 @@ import {
   type AgentAccount,
   type ApprovalRequest,
   type ArtifactRecord,
+  type BotConnectorSlotBinding,
   type BotMemoryEntry,
   type BotMemoryPolicy,
   type BotUiSurfaceConfig,
@@ -235,6 +237,17 @@ function rowToBot(row: Record<string, unknown>): BotProfile {
     row.enabled_connector_slots_json.trim().length > 0
       ? parseJson<string[]>(row.enabled_connector_slots_json, [])
       : undefined;
+  const connectorBindings =
+    typeof row.connector_bindings_json === "string" && row.connector_bindings_json.trim().length > 0
+      ? parseJson<Record<string, BotConnectorSlotBinding>>(row.connector_bindings_json, {})
+      : undefined;
+  const capabilityModelOverrides =
+    typeof row.capability_model_overrides_json === "string" &&
+    row.capability_model_overrides_json.trim().length > 0
+      ? sanitizeBotCapabilityModelOverrides(
+          parseJson<unknown>(row.capability_model_overrides_json, undefined),
+        )
+      : undefined;
   const guardrails =
     typeof row.guardrails_json === "string" && row.guardrails_json.trim().length > 0
       ? parseJson<BotProfile["guardrails"]>(row.guardrails_json, undefined)
@@ -258,6 +271,8 @@ function rowToBot(row: Record<string, unknown>): BotProfile {
         : null,
     licenseType: row.license_type ? String(row.license_type) : null,
     ...(enabledConnectorSlots !== undefined ? { enabledConnectorSlots } : {}),
+    ...(connectorBindings !== undefined ? { connectorBindings } : {}),
+    ...(capabilityModelOverrides !== undefined ? { capabilityModelOverrides } : {}),
     ...(guardrails !== undefined ? { guardrails } : {}),
     chatIntro: row.chat_intro ? String(row.chat_intro) : null,
     starterPrompts,
@@ -622,8 +637,14 @@ export class BotvisProjectionsStore {
     const starterPrompts = normalizeBotStarterPrompts(bot.starterPrompts ?? []);
     const chatIntro =
       typeof bot.chatIntro === "string" && bot.chatIntro.trim() ? bot.chatIntro.trim() : null;
+    const capabilityModelOverrides = sanitizeBotCapabilityModelOverrides(
+      bot.capabilityModelOverrides,
+    );
     const stored: BotProfile = {
       ...bot,
+      ...(capabilityModelOverrides !== undefined
+        ? { capabilityModelOverrides }
+        : { capabilityModelOverrides: undefined }),
       protectionMode: bot.protectionMode === "store_protected" ? "store_protected" : "local_share",
       chatIntro,
       starterPrompts,
@@ -648,8 +669,8 @@ export class BotvisProjectionsStore {
     this.sqliteHandle
       .prepare(
         `INSERT INTO bots
-          (id, name, role, enabled, avatar, description, instructions, local_override, pack_instance_id, pack_logical_key, pack_upstream_removed, protection_mode, publisher_type, license_type, enabled_connector_slots_json, guardrails_json, chat_intro, starter_prompts, custom_role_label, project_scope_json, skill_ids, memory_policy_json, default_instance_id, default_provider, default_model, default_model_options_json, policy_ref, tags, capabilities, provider, model, allowed_root_group_ids, allowed_tags, tool_whitelist, skills, permission_mode, trigger_statuses, fallback_bot_id, tap_first_interactive, ui_surface_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          (id, name, role, enabled, avatar, description, instructions, local_override, pack_instance_id, pack_logical_key, pack_upstream_removed, protection_mode, publisher_type, license_type, enabled_connector_slots_json, connector_bindings_json, capability_model_overrides_json, guardrails_json, chat_intro, starter_prompts, custom_role_label, project_scope_json, skill_ids, memory_policy_json, default_instance_id, default_provider, default_model, default_model_options_json, policy_ref, tags, capabilities, provider, model, allowed_root_group_ids, allowed_tags, tool_whitelist, skills, permission_mode, trigger_statuses, fallback_bot_id, tap_first_interactive, ui_surface_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
           name = excluded.name,
           role = excluded.role,
@@ -665,6 +686,8 @@ export class BotvisProjectionsStore {
           publisher_type = excluded.publisher_type,
           license_type = excluded.license_type,
           enabled_connector_slots_json = excluded.enabled_connector_slots_json,
+          connector_bindings_json = excluded.connector_bindings_json,
+          capability_model_overrides_json = excluded.capability_model_overrides_json,
           guardrails_json = excluded.guardrails_json,
           chat_intro = excluded.chat_intro,
           starter_prompts = excluded.starter_prompts,
@@ -709,6 +732,10 @@ export class BotvisProjectionsStore {
         stored.licenseType ?? null,
         stored.enabledConnectorSlots !== undefined
           ? JSON.stringify(stored.enabledConnectorSlots)
+          : null,
+        stored.connectorBindings !== undefined ? JSON.stringify(stored.connectorBindings) : null,
+        stored.capabilityModelOverrides !== undefined
+          ? JSON.stringify(stored.capabilityModelOverrides)
           : null,
         stored.guardrails !== undefined ? JSON.stringify(stored.guardrails) : null,
         stored.chatIntro ?? null,
@@ -796,10 +823,15 @@ export class BotvisProjectionsStore {
         ? ((normalizeOptionalString(patch.permissionMode) as PermissionMode | undefined) ??
           undefined)
         : current.permissionMode;
+    const nextCapabilityModelOverrides =
+      patch.capabilityModelOverrides !== undefined
+        ? sanitizeBotCapabilityModelOverrides(patch.capabilityModelOverrides)
+        : current.capabilityModelOverrides;
     return this.saveBot({
       ...current,
       ...patch,
       id: current.id,
+      capabilityModelOverrides: nextCapabilityModelOverrides,
       defaultInstanceId: nextInstanceId,
       provider: nextProvider,
       model: nextModel,

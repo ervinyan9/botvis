@@ -33,6 +33,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Semaphore from "effect/Semaphore";
 
+import { AwaitingFreshUsage } from "@t3tools/provider-core/server/managedProvider";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as ModelManifest from "./ModelManifest.ts";
 import { applyProviderCompatibility } from "./providerCompatibility.ts";
@@ -63,6 +64,7 @@ export type ProviderMaintenanceActionKind = "update";
 
 export interface ProviderRefreshOptions {
   readonly clearStaleRateLimit?: boolean | undefined;
+  readonly awaitUsage?: boolean | undefined;
 }
 
 export class ProviderRegistry extends Context.Service<
@@ -878,11 +880,12 @@ export const layer = Layer.effect(
       options?: ProviderRefreshOptions,
     ) {
       const providerSource = buildSnapshotSource(instance);
+      const refresh =
+        options?.awaitUsage === true
+          ? providerSource.refresh.pipe(Effect.provideService(AwaitingFreshUsage, true))
+          : providerSource.refresh;
       // Enrichment can publish a newer snapshot before refresh returns its pre-enrichment probe.
-      const probe = yield* providerSource.refresh.pipe(
-        Effect.andThen(providerSource.getSnapshot),
-        Effect.exit,
-      );
+      const probe = yield* refresh.pipe(Effect.andThen(providerSource.getSnapshot), Effect.exit);
       // Settings can replace or remove the instance mid-probe; its late result or failure is stale.
       if (!(yield* isCurrentInstance(instance))) {
         return yield* Ref.get(providersRef);

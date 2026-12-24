@@ -300,6 +300,8 @@ export interface DesktopUpdateState {
   installPendingIdle?: boolean;
   /** Whether the downloaded update is currently being staged/installed before restarting. */
   installing?: boolean;
+  /** Active desktop Web OTA bundle version currently served by the desktop shell. */
+  webOtaVersion?: string | null;
 }
 
 export interface DesktopUpdateReleaseNote {
@@ -348,6 +350,7 @@ export const DesktopUpdateStateSchema = Schema.Struct({
   autoInstallOnIdle: Schema.optionalKey(Schema.Boolean),
   installPendingIdle: Schema.optionalKey(Schema.Boolean),
   installing: Schema.optionalKey(Schema.Boolean),
+  webOtaVersion: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 
 /** The desktop app's `up` command on PATH, managed from Settings. */
@@ -1410,6 +1413,8 @@ export interface DesktopBridge {
   }) => Promise<DesktopUpdateState>;
   scheduleInstallWhenIdle?: (scheduled: boolean) => Promise<DesktopUpdateState>;
   reportUserActivity?: () => Promise<void>;
+  /** Web OTA bundle version active when this window initially loaded, or null for the base shell bundle. */
+  getWebBundleVersion?: () => string | null;
   onUpdateState: (listener: (state: DesktopUpdateState) => void) => () => void;
   /** Settings → `up` command. */
   cliCommand: {

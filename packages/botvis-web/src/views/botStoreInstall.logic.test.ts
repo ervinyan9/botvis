@@ -14,6 +14,7 @@ import {
   findMatchingInstalledPack,
   resolveBotStoreCardAction,
   resolveSelectedSlotOptionValue,
+  summarizeSlotReadiness,
 } from "./botStoreInstall.logic.ts";
 
 function makeTemplate(overrides: Partial<BotTemplate> = {}): BotTemplate {
@@ -189,6 +190,147 @@ describe("botStoreInstall.logic", () => {
         allowIncompatibleOs: true,
       }),
     ).toBe(true);
+
+    // Connector gap gate requires explicit acknowledgment when gaps > 0
+    expect(
+      canConfirmBotPackInstall({
+        checkingDeps: false,
+        preflight: compatiblePf,
+        permissionsAccepted: true,
+        allowIncompatibleOs: false,
+        connectorGapCount: 2,
+        connectorGapsAcknowledged: false,
+      }),
+    ).toBe(false);
+
+    expect(
+      canConfirmBotPackInstall({
+        checkingDeps: false,
+        preflight: compatiblePf,
+        permissionsAccepted: true,
+        allowIncompatibleOs: false,
+        connectorGapCount: 2,
+        connectorGapsAcknowledged: true,
+      }),
+    ).toBe(true);
+  });
+
+  it("summarizes live local connector/capability readiness and gap counts accurately", () => {
+    const slots: BotPackCapabilitySlotProbe[] = [
+      {
+        slotKey: "image.generate",
+        label: "封面底图生图",
+        category: "image",
+        required: true,
+        description: "",
+        status: "reusable",
+        reusable: true,
+        reusableMessage: "可用同类本机 MCP 替代：forma",
+        candidates: [
+          {
+            source: "mcp",
+            id: "mcp:forma",
+            label: "forma (Codex)",
+            detail: "STDIO",
+            compatibility: "same_domain",
+          },
+        ],
+        recommendedCandidateId: "mcp:forma",
+      },
+      {
+        slotKey: "video.generate",
+        label: "视频生成",
+        category: "video",
+        required: true,
+        description: "",
+        status: "missing_required",
+        reusable: false,
+        reusableMessage: null,
+        candidates: [],
+        recommendedCandidateId: null,
+      },
+      {
+        slotKey: "audio.tts",
+        label: "中英文旁白配音",
+        category: "audio",
+        required: false,
+        description: "",
+        status: "lazy_optional",
+        reusable: false,
+        reusableMessage: null,
+        candidates: [],
+        recommendedCandidateId: null,
+      },
+    ];
+
+    const unloggedSummary = summarizeSlotReadiness({
+      capabilitySlots: slots,
+      slotBindings: {
+        "image.generate": {
+          slotKey: "image.generate",
+          mode: "reused_local",
+          targetSource: "mcp",
+          targetId: "mcp:forma",
+          targetLabel: "forma (Codex)",
+        },
+        "video.generate": {
+          slotKey: "video.generate",
+          mode: "official_gateway",
+          targetSource: "gateway",
+          targetId: "gateway:video.generate",
+          targetLabel: "Botvis 官方连接器",
+        },
+        "audio.tts": {
+          slotKey: "audio.tts",
+          mode: "deferred_lazy",
+        },
+      },
+      accountState: { connected: false } as never,
+      capabilityConfigs: null,
+      locale: "zh",
+    });
+
+    expect(unloggedSummary.totalCount).toBe(3);
+    expect(unloggedSummary.readyCount).toBe(1);
+    expect(unloggedSummary.gapCount).toBe(2);
+    expect(unloggedSummary.requiredGapCount).toBe(1);
+    expect(unloggedSummary.optionalGapCount).toBe(1);
+    expect(unloggedSummary.bySlotKey["image.generate"]?.ready).toBe(true);
+    expect(unloggedSummary.bySlotKey["video.generate"]?.reasonCode).toBe("not_logged_in");
+    expect(unloggedSummary.bySlotKey["audio.tts"]?.reasonCode).toBe("deferred_lazy");
+
+    // Once user logs into Botvis account, official_gateway slot becomes ready immediately
+    const loggedSummary = summarizeSlotReadiness({
+      capabilitySlots: slots,
+      slotBindings: {
+        "image.generate": {
+          slotKey: "image.generate",
+          mode: "reused_local",
+          targetSource: "mcp",
+          targetId: "mcp:forma",
+          targetLabel: "forma (Codex)",
+        },
+        "video.generate": {
+          slotKey: "video.generate",
+          mode: "official_gateway",
+          targetSource: "gateway",
+          targetId: "gateway:video.generate",
+          targetLabel: "Botvis 官方连接器",
+        },
+        "audio.tts": {
+          slotKey: "audio.tts",
+          mode: "official_gateway",
+          targetSource: "gateway",
+          targetId: "gateway:audio.tts",
+          targetLabel: "Botvis 官方连接器",
+        },
+      },
+      accountState: { connected: true } as never,
+      capabilityConfigs: null,
+      locale: "zh",
+    });
+    expect(loggedSummary.gapCount).toBe(0);
+    expect(loggedSummary.readyCount).toBe(3);
   });
 
   it("builds default and switchable capability slot bindings (local reuse, official gateway, lazy optional)", () => {
@@ -284,6 +426,61 @@ describe("botStoreInstall.logic", () => {
         feishuOptions,
       ),
     ).toBe("deferred_lazy");
+  });
+
+  it("hides cross-domain MCPs by default and flags cross-domain overrides when opted in", () => {
+    const audioSlot: BotPackCapabilitySlotProbe = {
+      slotKey: "audio.tts",
+      label: "Text to Speech",
+      category: "audio",
+      expectedDomain: "audio_speech",
+      required: true,
+      description: "Voice synthesis",
+      status: "reusable",
+      reusable: true,
+      reusableMessage: "可用同类本机 MCP 替代",
+      candidates: [
+        {
+          source: "mcp",
+          id: "mcp:external:elevenlabs",
+          label: "elevenlabs (Claude Code)",
+          detail: "STDIO",
+          domain: "audio_speech",
+          compatibility: "same_domain",
+        },
+        {
+          source: "mcp",
+          id: "mcp:external:imgto-link",
+          label: "imgto-link (Codex)",
+          detail: "HTTP",
+          domain: "image_design",
+          compatibility: "cross_domain",
+        },
+      ],
+      recommendedCandidateId: "mcp:external:elevenlabs",
+    };
+
+    const defaultOpts = buildSlotBindingOptions(audioSlot, "zh");
+    expect(defaultOpts.some((o) => o.value.includes("elevenlabs"))).toBe(true);
+    expect(defaultOpts.some((o) => o.value.includes("imgto-link"))).toBe(false);
+
+    const allOpts = buildSlotBindingOptions(audioSlot, "zh", { includeCrossDomain: true });
+    const crossOpt = allOpts.find((o) => o.value.includes("imgto-link"));
+    expect(crossOpt?.group).toBe("cross_domain");
+    expect(crossOpt?.binding.isCrossDomainOverride).toBe(true);
+    expect(crossOpt?.binding.targetDomain).toBe("image_design");
+
+    // Defaults never auto-pick a cross-domain MCP even if no compatible candidate exists
+    const missingOnlyCross: BotPackCapabilitySlotProbe = {
+      ...audioSlot,
+      status: "missing_required",
+      reusable: false,
+      reusableMessage: null,
+      candidates: [audioSlot.candidates[1]!],
+      recommendedCandidateId: null,
+    };
+    const fallbackDefaults = buildDefaultSlotBindings([missingOnlyCross], "zh");
+    expect(fallbackDefaults["audio.tts"]?.mode).toBe("deferred_lazy");
   });
 
   it("constructs unified installBotPack payloads for builtin and cloud templates with slotBindings", () => {

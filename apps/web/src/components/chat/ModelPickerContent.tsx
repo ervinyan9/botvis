@@ -25,10 +25,20 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { ChevronRightIcon } from "lucide-react";
+import { ArrowDownWideNarrowIcon, ChevronRightIcon, CoinsIcon, RefreshCwIcon } from "lucide-react";
+import { BotvisIcon, GetTokenIcon } from "../Icons";
+import {
+  BOTVIS_BALANCE_POLL_INTERVAL_MS,
+  useBotvisAccountBalance,
+} from "../../state/botvisAccountBalance";
 import { ModelListRow } from "./ModelListRow";
 import { ModelPickerAccountSwitcher } from "./ModelPickerAccountSwitcher";
 import { ModelPickerSidebar } from "./ModelPickerSidebar";
+import {
+  resolveConsumptionSpeed,
+  resolveRelayExecutionDriver,
+  sortModelsByConsumptionSpeed,
+} from "./modelVendor.logic";
 import {
   groupModelPickerInstances,
   isModelPickerGroupSelectable,
@@ -73,7 +83,7 @@ import {
 import { announce } from "~/lib/announce";
 import { cn } from "~/lib/utils";
 import { getVirtualizedScrollFadeClassName } from "../ui/scroll-area";
-import { TooltipProvider } from "../ui/tooltip";
+import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
 import { InlineButton } from "../ui/button";
 import { Badge } from "../ui/badge";
 import {
@@ -91,12 +101,18 @@ type ModelPickerItem = {
   shortName?: string;
   subProvider?: string;
   badge?: "new";
+  vendor?: string;
+  rateMultiplier?: number;
+  rateDescription?: string;
+  channelLabel?: string;
   instanceId: ProviderInstanceId;
   driverKind: ProviderDriverKind;
   instanceDisplayName: string;
   instanceAccentColor?: string | undefined;
   acpRegistryAgentId?: string | undefined;
   acpRegistryIconUrl?: string | undefined;
+  relayProvider?: string | undefined;
+  isCustomEndpoint?: boolean | undefined;
   continuationGroupKey?: string | undefined;
   isLegacy?: boolean | undefined;
   isUnavailable?: boolean | undefined;
@@ -270,7 +286,7 @@ function ModelPickerProviderNotices({
               void navigate({ to: "/settings/providers" });
             }}
           >
-            <T>Provider settings</T>
+            <T>Model setup</T>
           </InlineButton>
         </p>
       ))}
@@ -335,6 +351,147 @@ function ModelPickerList({
 }
 
 // Capture gives picker shortcuts priority over the composer.
+function BotvisRelayCreditsBar({
+  environmentId,
+  onOpenAccount,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly onOpenAccount: () => void;
+}) {
+  const gt = useGT();
+  const { account, loaded, refreshing, refresh } = useBotvisAccountBalance(environmentId, {
+    pollIntervalMs: BOTVIS_BALANCE_POLL_INTERVAL_MS,
+  });
+
+  if (!loaded && account === null) {
+    return null;
+  }
+
+  if (!account) {
+    return null;
+  }
+
+  if (!account.connected) {
+    return (
+      <button
+        type="button"
+        data-model-picker-botvis-credits="signed-out"
+        onMouseDown={(event) => event.stopPropagation()}
+        onClick={onOpenAccount}
+        className="flex w-full cursor-pointer items-center justify-between gap-1.5 rounded-md border border-primary/25 bg-primary/8 px-2 py-1 text-left transition-colors outline-none hover:bg-primary/14 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        <span className="flex min-w-0 items-center gap-1.5 text-2xs font-medium text-primary">
+          <CoinsIcon aria-hidden className="size-3 shrink-0" />
+          <span className="truncate">
+            <T>Sign in to Botvis to view credits</T>
+          </span>
+        </span>
+        <ChevronRightIcon aria-hidden className="size-3 shrink-0 text-primary/80" />
+      </button>
+    );
+  }
+
+  const balanceCredits = account.wallet?.balanceCredits ?? null;
+  const frozenCredits = account.wallet?.frozenCredits ?? 0;
+  const spentTodayCredits = account.wallet?.spentTodayCredits ?? 0;
+  const isLowBalance = balanceCredits !== null && balanceCredits <= 0;
+
+  return (
+    <div
+      data-model-picker-botvis-credits="connected"
+      onMouseDown={(event) => event.stopPropagation()}
+      className="flex items-center justify-between gap-1.5 rounded-md border border-border/60 bg-background/70 px-2 py-1"
+    >
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <button
+              type="button"
+              data-model-picker-botvis-credits-link=""
+              onClick={onOpenAccount}
+              className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            >
+              <CoinsIcon
+                aria-hidden
+                className={cn(
+                  "size-3 shrink-0",
+                  isLowBalance ? "text-destructive" : "text-warning",
+                )}
+              />
+              <span className="truncate text-2xs text-muted-foreground">
+                <T>Available credits</T>
+              </span>
+              {balanceCredits !== null ? (
+                <span
+                  data-model-picker-botvis-credits-value=""
+                  className={cn(
+                    "ml-auto shrink-0 font-mono text-xs font-semibold tabular-nums",
+                    isLowBalance ? "text-destructive" : "text-foreground",
+                  )}
+                >
+                  {balanceCredits.toLocaleString()}
+                </span>
+              ) : (
+                <span className="ml-auto shrink-0 text-2xs text-muted-foreground">
+                  <T>Syncing…</T>
+                </span>
+              )}
+            </button>
+          }
+        />
+        <TooltipPopup side="top" align="start">
+          <div className="flex flex-col gap-0.5 text-xs">
+            <span className="font-medium text-foreground">
+              {balanceCredits !== null
+                ? gt("Available credits: {credits}", {
+                    credits: balanceCredits.toLocaleString(),
+                  })
+                : gt("Syncing Botvis credits…")}
+            </span>
+            {frozenCredits > 0 ? (
+              <span className="text-muted-foreground">
+                {gt("Frozen: {credits}", { credits: frozenCredits.toLocaleString() })}
+              </span>
+            ) : null}
+            {spentTodayCredits > 0 ? (
+              <span className="text-muted-foreground">
+                {gt("Spent today: {credits}", { credits: spentTodayCredits.toLocaleString() })}
+              </span>
+            ) : null}
+            <span className="text-muted-foreground">
+              <T>Click to view credits or top up</T>
+            </span>
+          </div>
+        </TooltipPopup>
+      </Tooltip>
+
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <button
+              type="button"
+              data-model-picker-botvis-credits-refresh=""
+              disabled={refreshing}
+              aria-busy={refreshing}
+              aria-label={gt("Refresh credits")}
+              onClick={(event) => {
+                event.stopPropagation();
+                void refresh();
+              }}
+              className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-wait disabled:opacity-60"
+            >
+              <RefreshCwIcon aria-hidden className={cn("size-2.5", refreshing && "animate-spin")} />
+            </button>
+          }
+        />
+        <TooltipPopup side="top" align="end">
+          {gt("Refresh credits")}
+        </TooltipPopup>
+      </Tooltip>
+    </div>
+  );
+}
+
 function WindowKeyDownListener({ onKeyDown }: { onKeyDown: (event: KeyboardEvent) => void }) {
   const handleKeyDown = useEffectEvent(onKeyDown);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes a capture-phase window keydown listener for the picker's lifetime
@@ -407,6 +564,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   } = props;
   const navigate = useNavigate();
   const [searchQuery, setSearchQuery] = useState("");
+  const [sortBySpeed, setSortBySpeed] = useState(false);
   const [pendingAccountModeByGroup, setPendingAccountModeByGroup] = useState<
     ReadonlyMap<string, ModelPickerAccountSelectionMode>
   >(() => new Map());
@@ -615,6 +773,10 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
           ...(model.shortName ? { shortName: model.shortName } : {}),
           ...(model.subProvider ? { subProvider: model.subProvider } : {}),
           ...(model.badge ? { badge: model.badge } : {}),
+          ...(model.vendor ? { vendor: model.vendor } : {}),
+          ...(model.rateMultiplier !== undefined ? { rateMultiplier: model.rateMultiplier } : {}),
+          ...(model.rateDescription ? { rateDescription: model.rateDescription } : {}),
+          ...(model.channelLabel ? { channelLabel: model.channelLabel } : {}),
           ...(model.isLegacy ? { isLegacy: true } : {}),
           ...(model.isUnavailable ? { isUnavailable: true } : {}),
           instanceId,
@@ -623,6 +785,8 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
           ...(entry.accentColor ? { instanceAccentColor: entry.accentColor } : {}),
           ...(entry.acpRegistryAgentId ? { acpRegistryAgentId: entry.acpRegistryAgentId } : {}),
           ...(entry.acpRegistryIconUrl ? { acpRegistryIconUrl: entry.acpRegistryIconUrl } : {}),
+          ...(entry.relayProvider ? { relayProvider: entry.relayProvider } : {}),
+          ...(entry.isCustomEndpoint ? { isCustomEndpoint: true } : {}),
           ...(entry.continuationGroupKey
             ? { continuationGroupKey: entry.continuationGroupKey }
             : {}),
@@ -839,7 +1003,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
           : environmentAutoSwitch && props.environmentId !== null;
       if (isAutoActive && isAutoSwitchableDriver(entry.driverKind)) {
         const targetGroup = sidebarGroups.find((group) => group.key === targetGroupKey);
-        if (targetGroup && targetGroup.entries.length > 1) {
+        if (targetGroup && !targetGroup.relayKind && targetGroup.entries.length > 1) {
           const autoInstanceId = resolveAutoSwitchAccountInstance(targetGroup, {
             currentInstanceId: instanceId,
             model: resolvedModel,
@@ -867,6 +1031,11 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     return resolvedModel;
   };
 
+  const isRelayGroupSelected = selectedGroup?.relayKind !== undefined;
+  const selectedGroupInstanceIds = selectedGroup
+    ? new Set(selectedGroup.entries.map((entry) => entry.instanceId))
+    : null;
+
   const filteredModels = (() => {
     let result = flatModels;
 
@@ -885,23 +1054,62 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
 
     if (lockedProvider !== null) {
       result = result.filter((m) => matchesLockedProvider(m));
-      if (selectedInstanceId === "favorites") {
-        result = result.filter((m) => favoritesSet.has(providerModelKey(m.instanceId, m.slug)));
-      } else {
-        result = result.filter((m) => m.instanceId === selectedInstanceId);
-      }
-    } else if (selectedInstanceId === "favorites") {
+    }
+
+    if (selectedInstanceId === "favorites") {
       result = result.filter((m) => favoritesSet.has(providerModelKey(m.instanceId, m.slug)));
+    } else if (isRelayGroupSelected && selectedGroupInstanceIds !== null) {
+      const relayModels = result.filter((m) => selectedGroupInstanceIds.has(m.instanceId));
+      // Deduplicate identical model slugs across multi-driver relay backends:
+      // Claude models route to Claude Code; all other models default to Codex.
+      const bySlug = new Map<string, ModelPickerItem>();
+      for (const candidate of relayModels) {
+        const key = candidate.slug.toLowerCase();
+        const existing = bySlug.get(key);
+        if (!existing) {
+          bySlug.set(key, candidate);
+          continue;
+        }
+        const preferredDriver = resolveRelayExecutionDriver(candidate.slug, candidate.vendor);
+        const candidateMatchesPreferred = candidate.driverKind === preferredDriver;
+        const existingMatchesPreferred = existing.driverKind === preferredDriver;
+        const candidateHasRate = resolveConsumptionSpeed(candidate) !== null;
+        const existingHasRate = resolveConsumptionSpeed(existing) !== null;
+        const candidateIsActive = candidate.instanceId === props.activeInstanceId;
+        const existingIsActive = existing.instanceId === props.activeInstanceId;
+        if (
+          (candidateMatchesPreferred && !existingMatchesPreferred) ||
+          (candidateMatchesPreferred === existingMatchesPreferred &&
+            ((candidateHasRate && !existingHasRate) ||
+              (candidateHasRate === existingHasRate && candidateIsActive && !existingIsActive)))
+        ) {
+          bySlug.set(key, candidate);
+        }
+      }
+      result = [...bySlug.values()];
     } else {
       result = result.filter((m) => m.instanceId === selectedInstanceId);
     }
 
-    return sortProviderModelItems(result, {
+    const sorted = sortProviderModelItems(result, {
       favoriteModelKeys: favoritesSet,
       groupFavorites: selectedInstanceId !== "favorites",
       instanceOrder: selectedInstanceId === "favorites" ? instanceOrder : [],
     });
+    return sortBySpeed && selectedInstanceId !== "favorites"
+      ? sortModelsByConsumptionSpeed(sorted)
+      : sorted;
   })();
+
+  const hasAnySpeedInfo =
+    selectedInstanceId !== "favorites" &&
+    filteredModels.some((model) => resolveConsumptionSpeed(model) !== null);
+  const showRelayHeader =
+    !isSearching &&
+    selectedGroup !== null &&
+    selectedInstanceId !== "favorites" &&
+    (selectedGroup.relayKind !== undefined ||
+      (selectedGroup.isCustomEndpointGroup === true && hasAnySpeedInfo));
 
   const legacySection = (() => {
     if (isSearching || selectedInstanceId === "favorites") {
@@ -1218,7 +1426,65 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
               showSidebar && "border-l border-border/70",
             )}
           >
-            {!isSearching && selectedGroup !== null && selectedInstanceId !== "favorites" ? (
+            {showRelayHeader && selectedGroup !== null ? (
+              <div
+                data-model-picker-relay-header={selectedGroup.relayKind ?? "custom"}
+                className="flex shrink-0 flex-col gap-1.5 border-b border-border/70 px-2.5 py-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    {selectedGroup.relayKind === "botvis" ? (
+                      <BotvisIcon className="size-4 shrink-0" />
+                    ) : selectedGroup.relayKind === "gettoken" ? (
+                      <GetTokenIcon className="size-3.5 shrink-0 text-foreground" />
+                    ) : null}
+                    <span className="truncate text-xs font-medium text-foreground">
+                      {selectedGroup.label}
+                    </span>
+                    <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
+                      {gt("{count, plural, one {{count} model} other {{count} models}}", {
+                        count: filteredModels.length,
+                      })}
+                    </span>
+                  </div>
+                  {hasAnySpeedInfo ? (
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <button
+                            type="button"
+                            aria-pressed={sortBySpeed}
+                            aria-label={gt("Sort by lowest consumption rate first")}
+                            onClick={() => setSortBySpeed((prev) => !prev)}
+                            className={cn(
+                              "inline-flex h-5.5 shrink-0 cursor-pointer items-center gap-1 rounded-md border px-1.5 text-4xs font-medium transition-colors",
+                              sortBySpeed
+                                ? "border-success/35 bg-success/12 text-success-foreground"
+                                : "border-border/70 bg-background/70 text-muted-foreground hover:bg-accent hover:text-foreground",
+                            )}
+                          >
+                            <ArrowDownWideNarrowIcon className="size-2.5 shrink-0" aria-hidden />
+                            <span>{gt("Rate")}</span>
+                          </button>
+                        }
+                      />
+                      <TooltipPopup side="top" align="end">
+                        {gt("Sort by lowest consumption rate first")}
+                      </TooltipPopup>
+                    </Tooltip>
+                  ) : null}
+                </div>
+                {selectedGroup.relayKind === "botvis" && props.environmentId !== null ? (
+                  <BotvisRelayCreditsBar
+                    environmentId={props.environmentId}
+                    onOpenAccount={() => {
+                      onRequestClose?.();
+                      void navigate({ to: "/settings/botvis-account" as never });
+                    }}
+                  />
+                ) : null}
+              </div>
+            ) : !isSearching && selectedGroup !== null && selectedInstanceId !== "favorites" ? (
               <ModelPickerAccountSwitcher
                 environmentId={props.environmentId}
                 group={selectedGroup}
@@ -1404,12 +1670,30 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     slug={model.slug}
                     name={model.name}
                     subProvider={model.subProvider}
+                    vendor={model.vendor}
+                    rateMultiplier={model.rateMultiplier}
+                    rateDescription={model.rateDescription}
+                    channelLabel={model.channelLabel}
+                    useVendorIcon={
+                      !isSearching &&
+                      selectedInstanceId !== "favorites" &&
+                      (selectedGroup?.relayKind !== undefined ||
+                        selectedGroup?.isCustomEndpointGroup === true)
+                    }
+                    executionDriver={
+                      !isSearching &&
+                      selectedInstanceId !== "favorites" &&
+                      selectedGroup?.relayKind !== undefined
+                        ? model.driverKind
+                        : undefined
+                    }
                     instanceId={model.instanceId}
                     driverKind={model.driverKind}
                     providerDisplayName={model.instanceDisplayName}
                     providerAccentColor={model.instanceAccentColor}
                     acpRegistryAgentId={model.acpRegistryAgentId}
                     acpRegistryIconUrl={model.acpRegistryIconUrl}
+                    relayProvider={model.relayProvider}
                     isFavorite={favoritesSet.has(providerModelKey(model.instanceId, model.slug))}
                     isSelected={
                       selectedModelKeys !== undefined

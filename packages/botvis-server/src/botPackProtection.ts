@@ -665,9 +665,14 @@ export function sanitizeCloudListingForClient(listing: CloudBotStoreListing): Cl
   const { template_payload: _droppedSnakePayload, ...rest } = listing as CloudBotStoreListing & {
     readonly template_payload?: unknown;
   };
+  const redactedManifest =
+    listing.manifest && typeof listing.manifest === "object" && !Array.isArray(listing.manifest)
+      ? redactTemplatePayloadObject(listing.manifest)
+      : undefined;
   return {
     ...rest,
     protectionMode: "store_protected",
+    ...(redactedManifest ? { manifest: redactedManifest } : {}),
     templatePayload: redactTemplatePayloadObject(listing.templatePayload ?? {}),
   };
 }

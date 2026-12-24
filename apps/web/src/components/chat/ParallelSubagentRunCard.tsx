@@ -1,10 +1,15 @@
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   type EnvironmentId,
   type OrchestrationV2SubagentStep,
   type OrchestrationV2SubagentStepKind,
   type ThreadId,
 } from "@t3tools/contracts";
-import { formatCompactTokens, type ExtractedSubagentActivity } from "@t3tools/shared/subagentSteps";
+import {
+  extractSubagentActivityFromThread,
+  formatCompactTokens,
+  type ExtractedSubagentActivity,
+} from "@t3tools/shared/subagentSteps";
 import { useGT } from "gt-react";
 import {
   ActivityIcon,
@@ -35,16 +40,30 @@ import {
   WrenchIcon,
   XCircleIcon,
 } from "lucide-react";
-import { memo, useState } from "react";
+import { lazy, memo, Suspense, useState } from "react";
+import { ComposerHandleContext } from "../../composerHandleContext";
+import type { SideChatParentPanel } from "../../lib/sideChatPane";
 import { cn } from "~/lib/utils";
+import {
+  useQuietThreadProjection,
+  useQuietThreadShell,
+  useThreadStatus,
+} from "../../state/entities";
+import type { ChatViewBotModeConfig } from "../ChatView";
+import { SessionErrorBoundary } from "../SessionErrorBoundary";
 import { Button } from "../ui/button";
 import { Dialog, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../ui/dialog";
+import { BackgroundThreadContext } from "./backgroundThread";
 import {
   branchTiming,
   canOpenParallelBranch,
   isParallelBranchExpanded,
+  mapOrchestrationRunStatusToBranchStatus,
+  resolveBranchDialogLiveState,
+  resolveBranchEmbeddedTarget,
   stripSwarmSentinel,
   summarizeParallelRun,
+  type EmbeddedBranchThreadTarget,
   type ParallelBranchModel,
   type ParallelBranchPhase,
   type ParallelRunHeaderState,
@@ -52,6 +71,8 @@ import {
 } from "./ParallelSubagentRunCard.logic";
 import { subagentGroupTiming } from "./TimelineV2EventRow.logic";
 import { SubagentElapsed } from "./V2LifecycleRow";
+
+const EmbeddedChatView = lazy(() => import("../ChatView"));
 
 function branchLineClass(phase: ParallelBranchPhase): string {
   switch (phase) {
@@ -227,13 +248,18 @@ function HeaderStatusPill({ state }: { readonly state: ParallelRunHeaderState })
 
 function ParallelBranchDetailDialog({
   resolved,
+  environmentId,
   onClose,
   onOpenThread,
 }: {
   readonly resolved: ResolvedParallelBranch | null;
+  readonly environmentId?: EnvironmentId | undefined;
   readonly onClose: () => void;
   readonly onOpenThread?: ((threadId: ThreadId, environmentId?: EnvironmentId) => void) | undefined;
 }) {
+  const embeddedTarget =
+    resolved !== null ? resolveBranchEmbeddedTarget(resolved.branch, environmentId) : null;
+
   return (
     <Dialog
       open={resolved !== null}
@@ -241,45 +267,152 @@ function ParallelBranchDetailDialog({
         if (!open) onClose();
       }}
     >
-      <DialogPopup className="max-w-2xl">
+      <DialogPopup
+        className={
+          embeddedTarget !== null
+            ? "h-[min(86dvh,54rem)] max-h-[calc(100dvh-2rem)] w-[min(94vw,60rem)] max-w-5xl overflow-hidden"
+            : "max-h-[85dvh] max-w-3xl"
+        }
+      >
         {resolved !== null ? (
-          <ParallelBranchDetailContent
-            resolved={resolved}
-            onClose={onClose}
-            onOpenThread={onOpenThread}
-          />
+          embeddedTarget !== null ? (
+            <ParallelBranchLiveDetailContent
+              resolved={resolved}
+              target={embeddedTarget}
+              onClose={onClose}
+              onOpenThread={onOpenThread}
+            />
+          ) : (
+            <ParallelBranchStaticDetailContent
+              resolved={resolved}
+              onClose={onClose}
+              onOpenThread={onOpenThread}
+            />
+          )
         ) : null}
       </DialogPopup>
     </Dialog>
   );
 }
 
-function ParallelBranchDetailContent({
+function ParallelBranchDetailHeader({
+  branch,
+  phase,
+  timing,
+  actionCount,
+  tokenCount,
+  compact = false,
+  openSession,
+}: {
+  readonly branch: ParallelBranchModel;
+  readonly phase: ParallelBranchPhase;
+  readonly timing: ReturnType<typeof branchTiming>;
+  readonly actionCount: number;
+  readonly tokenCount: number;
+  readonly compact?: boolean | undefined;
+  readonly openSession: (() => void) | null;
+}) {
+  const gt = useGT();
+
+  return (
+    <DialogHeader>
+      <div className="flex items-start justify-between gap-3 pr-8">
+        <div className="min-w-0 space-y-1.5">
+          <div className="flex items-center gap-2">
+            <BranchStatusIcon phase={phase} />
+            <DialogTitle>
+              <span className={cn(compact && "line-clamp-1 text-base leading-snug")}>
+                {branch.title}
+              </span>
+            </DialogTitle>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
+            <span className="rounded-full border border-border/70 bg-muted/50 px-2 py-0.5 font-medium text-foreground/90">
+              {phaseLabel(phase, gt)}
+            </span>
+            {branch.targetLabel ? (
+              <span className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-muted/40 px-2 py-0.5">
+                {branch.targetKind === "bot" ? (
+                  <BotIcon aria-hidden className="size-3" />
+                ) : (
+                  <FolderGit2Icon aria-hidden className="size-3" />
+                )}
+                {branch.targetLabel}
+              </span>
+            ) : null}
+            {branch.modelLabel ? (
+              <span className="rounded-full border border-border/70 bg-muted/40 px-2 py-0.5 font-mono">
+                {branch.modelLabel}
+              </span>
+            ) : null}
+            {branch.remote ? (
+              <span>{gt("on {environment}", { environment: branch.remote.label })}</span>
+            ) : null}
+            {compact ? (
+              <span className="inline-flex flex-wrap items-center gap-2 pl-1 font-mono tabular-nums text-muted-foreground">
+                <span className="inline-flex items-center gap-1">
+                  <ClockIcon aria-hidden className="size-3" />
+                  <SubagentElapsed agent={timing} />
+                </span>
+                {actionCount > 0 ? (
+                  <span>
+                    {gt("Actions")} {actionCount}
+                  </span>
+                ) : null}
+                {tokenCount > 0 ? (
+                  <span>
+                    {gt("Tokens")} {formatCompactTokens(tokenCount)}
+                  </span>
+                ) : null}
+              </span>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          {branch.onRetry ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={branch.retrying}
+              onClick={branch.onRetry}
+            >
+              <RotateCcwIcon aria-hidden className="size-3" />
+              {branch.retrying ? gt("Retrying...") : gt("Retry")}
+            </Button>
+          ) : null}
+          {openSession ? (
+            <Button type="button" size="xs" variant="default" onClick={openSession}>
+              <ArrowUpRightIcon aria-hidden className="size-3.5" />
+              {gt("Open chat")}
+            </Button>
+          ) : null}
+        </div>
+      </div>
+    </DialogHeader>
+  );
+}
+
+function ParallelBranchStaticBody({
   resolved,
-  onClose,
-  onOpenThread,
+  phase,
+  timing,
+  actionCount,
+  tokenCount,
+  showMetrics = true,
 }: {
   readonly resolved: ResolvedParallelBranch;
-  readonly onClose: () => void;
-  readonly onOpenThread?: ((threadId: ThreadId, environmentId?: EnvironmentId) => void) | undefined;
+  readonly phase: ParallelBranchPhase;
+  readonly timing: ReturnType<typeof branchTiming>;
+  readonly actionCount: number;
+  readonly tokenCount: number;
+  readonly showMetrics?: boolean | undefined;
 }) {
   const gt = useGT();
   const [copied, setCopied] = useState(false);
 
-  const { branch, phase, steps, actionCount, tokenCount } = resolved;
-  const openTarget = onOpenThread ? canOpenParallelBranch(branch) : null;
-  const openSession = branch.onOpen
-    ? () => {
-        onClose();
-        branch.onOpen?.();
-      }
-    : openTarget && onOpenThread
-      ? () => {
-          onClose();
-          onOpenThread(openTarget.threadId, openTarget.environmentId);
-        }
-      : null;
-
+  const { branch, steps } = resolved;
   const fullResult = stripSwarmSentinel(branch.result) ?? branch.progress?.trim() ?? null;
   const promptText = branch.prompt?.trim() || null;
 
@@ -291,70 +424,14 @@ function ParallelBranchDetailContent({
   };
 
   return (
-    <>
-      <DialogHeader>
-        <div className="flex items-start justify-between gap-3 pr-7">
-          <div className="min-w-0 space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <BranchStatusIcon phase={phase} />
-              <DialogTitle>{branch.title}</DialogTitle>
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
-              <span className="rounded-full border border-border/70 bg-muted/50 px-2 py-0.5 font-medium text-foreground/90">
-                {phaseLabel(phase, gt)}
-              </span>
-              {branch.targetLabel ? (
-                <span className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-muted/40 px-2 py-0.5">
-                  {branch.targetKind === "bot" ? (
-                    <BotIcon aria-hidden className="size-3" />
-                  ) : (
-                    <FolderGit2Icon aria-hidden className="size-3" />
-                  )}
-                  {branch.targetLabel}
-                </span>
-              ) : null}
-              {branch.modelLabel ? (
-                <span className="rounded-full border border-border/70 bg-muted/40 px-2 py-0.5 font-mono">
-                  {branch.modelLabel}
-                </span>
-              ) : null}
-              {branch.remote ? (
-                <span>{gt("on {environment}", { environment: branch.remote.label })}</span>
-              ) : null}
-            </div>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-1.5">
-            {branch.onRetry ? (
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                disabled={branch.retrying}
-                onClick={branch.onRetry}
-              >
-                <RotateCcwIcon aria-hidden className="size-3" />
-                {branch.retrying ? gt("Retrying...") : gt("Retry")}
-              </Button>
-            ) : null}
-            {openSession ? (
-              <Button type="button" size="xs" variant="default" onClick={openSession}>
-                <ArrowUpRightIcon aria-hidden className="size-3.5" />
-                {gt("Open chat")}
-              </Button>
-            ) : null}
-          </div>
-        </div>
-      </DialogHeader>
-
-      <DialogPanel>
-        <div className="space-y-4">
-          {/* Compact metrics strip */}
+    <DialogPanel>
+      <div className="space-y-4">
+        {showMetrics ? (
           <div className="flex flex-wrap items-center divide-x divide-border/70 rounded-xl border border-border/60 bg-muted/30 px-3 py-2">
             <div className="pr-4">
               <div className="text-3xs text-muted-foreground">{gt("Time")}</div>
               <div className="font-mono text-xs font-medium text-foreground tabular-nums">
-                <SubagentElapsed agent={branchTiming(branch)} />
+                <SubagentElapsed agent={timing} />
               </div>
             </div>
             <div className="px-4">
@@ -372,87 +449,264 @@ function ParallelBranchDetailContent({
               </div>
             ) : null}
           </div>
+        ) : null}
 
-          {promptText ? (
-            <section className="space-y-1.5">
-              <h4 className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
-                {gt("Task prompt")}
-              </h4>
-              <div className="max-h-36 overflow-auto rounded-xl border border-border/60 bg-muted/25 p-3 text-xs leading-relaxed whitespace-pre-wrap break-words text-foreground/90 select-text">
-                {promptText}
-              </div>
-            </section>
-          ) : null}
-
-          {steps.length > 0 ? (
-            <section className="space-y-1.5">
-              <h4 className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
-                {gt("Steps")}
-              </h4>
-              <div className="space-y-1.5 rounded-xl border border-border/60 bg-background p-3">
-                {steps.map((step) => {
-                  const isAlert = step.status === "retrying" || step.status === "failed";
-                  return (
-                    <div key={step.id} className="flex items-start gap-2 text-xs">
-                      <span className="mt-0.5">
-                        <StepKindIcon kind={step.kind} status={step.status} />
-                      </span>
-                      <span
-                        className={cn(
-                          "min-w-0 flex-1 break-words leading-snug",
-                          isAlert
-                            ? "font-medium text-destructive"
-                            : step.kind === "approval"
-                              ? "font-medium text-warning"
-                              : step.status === "running"
-                                ? "text-foreground"
-                                : "text-muted-foreground",
-                        )}
-                      >
-                        {step.label}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          ) : null}
-
+        {promptText ? (
           <section className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <h4 className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
-                {phase === "failed" ? gt("Error output") : gt("Output")}
-              </h4>
-              {fullResult ? (
-                <Button type="button" size="xs" variant="ghost" onClick={copyResult}>
-                  {copied ? (
-                    <CheckIcon aria-hidden className="size-3 text-success" />
-                  ) : (
-                    <CopyIcon aria-hidden className="size-3" />
-                  )}
-                  {copied ? gt("Copied") : gt("Copy")}
-                </Button>
-              ) : null}
+            <h4 className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+              {gt("Task prompt")}
+            </h4>
+            <div className="max-h-48 overflow-auto rounded-xl border border-border/60 bg-muted/25 p-3 text-xs leading-relaxed whitespace-pre-wrap break-words text-foreground/90 select-text">
+              {promptText}
             </div>
-            {fullResult ? (
-              <div
-                className={cn(
-                  "max-h-72 overflow-auto rounded-xl border p-3 text-xs leading-relaxed whitespace-pre-wrap break-words select-text",
-                  phase === "failed"
-                    ? "border-destructive/30 bg-destructive/5 text-destructive"
-                    : "border-border/60 bg-background text-foreground",
-                )}
-              >
-                {fullResult}
-              </div>
-            ) : (
-              <p className="rounded-xl border border-dashed border-border/70 p-3 text-xs text-muted-foreground">
-                {gt("No final output recorded yet.")}
-              </p>
-            )}
           </section>
+        ) : null}
+
+        {steps.length > 0 ? (
+          <section className="space-y-1.5">
+            <h4 className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+              {gt("Steps")}
+            </h4>
+            <div className="space-y-1.5 rounded-xl border border-border/60 bg-background p-3">
+              {steps.map((step) => {
+                const isAlert = step.status === "retrying" || step.status === "failed";
+                return (
+                  <div key={step.id} className="flex items-start gap-2 text-xs">
+                    <span className="mt-0.5">
+                      <StepKindIcon kind={step.kind} status={step.status} />
+                    </span>
+                    <span
+                      className={cn(
+                        "min-w-0 flex-1 break-words leading-snug",
+                        isAlert
+                          ? "font-medium text-destructive"
+                          : step.kind === "approval"
+                            ? "font-medium text-warning"
+                            : step.status === "running"
+                              ? "text-foreground"
+                              : "text-muted-foreground",
+                      )}
+                    >
+                      {step.label}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        ) : null}
+
+        <section className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <h4 className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+              {phase === "failed" ? gt("Error output") : gt("Output")}
+            </h4>
+            {fullResult ? (
+              <Button type="button" size="xs" variant="ghost" onClick={copyResult}>
+                {copied ? (
+                  <CheckIcon aria-hidden className="size-3 text-success" />
+                ) : (
+                  <CopyIcon aria-hidden className="size-3" />
+                )}
+                {copied ? gt("Copied") : gt("Copy")}
+              </Button>
+            ) : null}
+          </div>
+          {fullResult ? (
+            <div
+              className={cn(
+                "rounded-xl border p-3.5 text-xs leading-relaxed whitespace-pre-wrap break-words select-text",
+                phase === "failed"
+                  ? "border-destructive/30 bg-destructive/5 text-destructive"
+                  : "border-border/60 bg-background text-foreground",
+              )}
+            >
+              {fullResult}
+            </div>
+          ) : (
+            <p className="rounded-xl border border-dashed border-border/70 p-3 text-xs text-muted-foreground">
+              {gt("No final output recorded yet.")}
+            </p>
+          )}
+        </section>
+      </div>
+    </DialogPanel>
+  );
+}
+
+function ParallelBranchStaticDetailContent({
+  resolved,
+  onClose,
+  onOpenThread,
+}: {
+  readonly resolved: ResolvedParallelBranch;
+  readonly onClose: () => void;
+  readonly onOpenThread?: ((threadId: ThreadId, environmentId?: EnvironmentId) => void) | undefined;
+}) {
+  const { branch, phase, actionCount, tokenCount } = resolved;
+  const openTarget = onOpenThread ? canOpenParallelBranch(branch) : null;
+  const openSession = branch.onOpen
+    ? () => {
+        onClose();
+        branch.onOpen?.();
+      }
+    : openTarget && onOpenThread
+      ? () => {
+          onClose();
+          onOpenThread(openTarget.threadId, openTarget.environmentId);
+        }
+      : null;
+
+  const timing = branchTiming(branch);
+
+  return (
+    <>
+      <ParallelBranchDetailHeader
+        branch={branch}
+        phase={phase}
+        timing={timing}
+        actionCount={actionCount}
+        tokenCount={tokenCount}
+        openSession={openSession}
+      />
+      <ParallelBranchStaticBody
+        resolved={resolved}
+        phase={phase}
+        timing={timing}
+        actionCount={actionCount}
+        tokenCount={tokenCount}
+      />
+    </>
+  );
+}
+
+function ParallelBranchLiveDetailContent({
+  resolved,
+  target,
+  onClose,
+  onOpenThread,
+}: {
+  readonly resolved: ResolvedParallelBranch;
+  readonly target: EmbeddedBranchThreadTarget;
+  readonly onClose: () => void;
+  readonly onOpenThread?: ((threadId: ThreadId, environmentId?: EnvironmentId) => void) | undefined;
+}) {
+  const gt = useGT();
+  const { branch } = resolved;
+  const targetRef = scopeThreadRef(target.environmentId, target.threadId);
+  const shell = useQuietThreadShell(targetRef);
+  const threadStructure = useQuietThreadProjection(targetRef);
+  const threadStatus = useThreadStatus(targetRef);
+
+  const openSession = branch.onOpen
+    ? () => {
+        onClose();
+        branch.onOpen?.();
+      }
+    : onOpenThread
+      ? () => {
+          onClose();
+          onOpenThread(target.threadId, target.environmentId);
+        }
+      : null;
+
+  const projection = threadStructure?.projection ?? null;
+  const latestRun = projection?.runs.at(-1);
+  const liveActivity = projection
+    ? extractSubagentActivityFromThread({
+        turnItems: projection.turnItems,
+        providerTurns: projection.providerTurns,
+        runtimeRequests: projection.runtimeRequests,
+        subagentStatus: mapOrchestrationRunStatusToBranchStatus(latestRun?.status) ?? branch.status,
+      })
+    : undefined;
+  const liveState = resolveBranchDialogLiveState({
+    resolved,
+    latestRunStatus: latestRun?.status,
+    latestRunStartedAt: latestRun?.startedAt,
+    latestRunCompletedAt: latestRun?.completedAt,
+    liveActivity,
+  });
+
+  const embeddedParentPanel: SideChatParentPanel = {
+    openToolDiff: () => {
+      openSession?.();
+    },
+    runShellCommand: () => {},
+  };
+
+  const botMode: ChatViewBotModeConfig | undefined = branch.botContext
+    ? {
+        botId: branch.botContext.botId,
+        conversationId: branch.botContext.conversationId,
+        botName: branch.botContext.botName,
+        hideHeader: true,
+        hideSingleRepoControls: true,
+      }
+    : undefined;
+
+  const threadReady = shell !== null || projection !== null;
+  const threadDeleted = !threadReady && threadStatus === "deleted";
+
+  return (
+    <>
+      <ParallelBranchDetailHeader
+        branch={branch}
+        phase={liveState.phase}
+        timing={liveState.timing}
+        actionCount={liveState.actionCount}
+        tokenCount={liveState.tokenCount}
+        compact
+        openSession={openSession}
+      />
+
+      {threadDeleted ? (
+        <ParallelBranchStaticBody
+          resolved={resolved}
+          phase={liveState.phase}
+          timing={liveState.timing}
+          actionCount={liveState.actionCount}
+          tokenCount={liveState.tokenCount}
+          showMetrics={false}
+        />
+      ) : !threadReady ? (
+        <div className="flex min-h-0 flex-1 items-center justify-center gap-2 border-t border-border/60 bg-background p-6 text-xs text-muted-foreground">
+          <Loader2Icon aria-hidden className="size-4 animate-spin motion-reduce:animate-none" />
+          <span>{gt("Loading...")}</span>
         </div>
-      </DialogPanel>
+      ) : (
+        <div
+          data-side-chat-pane={target.threadId}
+          data-branch-embedded-chat=""
+          className="flex min-h-0 flex-1 flex-col overflow-hidden border-t border-border/60 bg-background"
+        >
+          <SessionErrorBoundary resetKeys={[target.environmentId, target.threadId]} compact>
+            <BackgroundThreadContext value>
+              <ComposerHandleContext value={null}>
+                <Suspense
+                  fallback={
+                    <div className="flex min-h-0 flex-1 items-center justify-center gap-2 text-xs text-muted-foreground">
+                      <Loader2Icon
+                        aria-hidden
+                        className="size-4 animate-spin motion-reduce:animate-none"
+                      />
+                      <span>{gt("Loading...")}</span>
+                    </div>
+                  }
+                >
+                  <EmbeddedChatView
+                    environmentId={target.environmentId}
+                    threadId={target.threadId}
+                    routeKind="server"
+                    embedded={embeddedParentPanel}
+                    {...(botMode ? { botMode } : {})}
+                  />
+                </Suspense>
+              </ComposerHandleContext>
+            </BackgroundThreadContext>
+          </SessionErrorBoundary>
+        </div>
+      )}
     </>
   );
 }
@@ -712,6 +966,7 @@ const ParallelBranchItem = memo(function ParallelBranchItem({
 
 export interface ParallelSubagentRunCardProps {
   readonly branches: ReadonlyArray<ParallelBranchModel>;
+  readonly environmentId?: EnvironmentId | undefined;
   readonly liveActivityById?: ReadonlyMap<string, ExtractedSubagentActivity> | undefined;
   readonly presentation?: "agents" | "sessions" | undefined;
   readonly goalLabel?: string | null | undefined;
@@ -727,6 +982,7 @@ export interface ParallelSubagentRunCardProps {
 
 export const ParallelSubagentRunCard = memo(function ParallelSubagentRunCard({
   branches,
+  environmentId,
   liveActivityById,
   presentation = "agents",
   goalLabel,
@@ -773,7 +1029,16 @@ export const ParallelSubagentRunCard = memo(function ParallelSubagentRunCard({
     setCardCollapsed((previous) => !previous);
   };
 
-  let activeRankCursor = 0;
+  const activeRanks: number[] = [];
+  let nextActiveRank = 0;
+  for (const candidate of summary.branches) {
+    if (candidate.active) {
+      activeRanks.push(nextActiveRank);
+      nextActiveRank += 1;
+    } else {
+      activeRanks.push(-1);
+    }
+  }
 
   return (
     <section
@@ -876,7 +1141,7 @@ export const ParallelSubagentRunCard = memo(function ParallelSubagentRunCard({
             {/* Parallel branches */}
             <div>
               {summary.branches.map((resolved, index) => {
-                const activeRank = resolved.active ? activeRankCursor++ : -1;
+                const activeRank = activeRanks[index] ?? -1;
                 const expanded = isParallelBranchExpanded({
                   branchId: resolved.branch.id,
                   resolved,
@@ -981,6 +1246,7 @@ export const ParallelSubagentRunCard = memo(function ParallelSubagentRunCard({
 
       <ParallelBranchDetailDialog
         resolved={detailBranch}
+        environmentId={environmentId}
         onClose={() => setDetailBranchId(null)}
         onOpenThread={onOpenThread}
       />

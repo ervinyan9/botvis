@@ -1307,7 +1307,17 @@ describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
         senderId: bot.id,
         runId: "run-card",
         content: body,
-        metadata: { hostMessageId: "host-card", choiceCard, transcript: body },
+        metadata: {
+          hostMessageId: "host-card",
+          choiceCard,
+          transcript: body,
+          process: {
+            steps: [
+              { type: "command", detail: "large-command-result" },
+              { type: "file_change", detail: "kept-diff" },
+            ],
+          },
+        },
       });
     } finally {
       seed.close();
@@ -1319,6 +1329,21 @@ describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
     expect(ctxRes.json.mode).toBe("bot");
     expect(ctxRes.json.conversationId).toBe(convId);
     expect(ctxRes.text).toContain(body);
+    expect(ctxRes.text).toContain("large-command-result");
+    const timeline = await api(
+      BOTVIS_HTTP_ROUTES.threadContext.replace(":threadId", encodedThreadId) + "?view=timeline",
+    );
+    expect(timeline.status).toBe(200);
+    expect(timeline.text.includes("large-command-result")).toBe(false);
+    expect(timeline.json.legacyMessages).toContainEqual(
+      expect.objectContaining({
+        content: body,
+        metadata: expect.objectContaining({
+          choiceCard,
+          process: { steps: [{ type: "file_change", detail: "kept-diff" }] },
+        }),
+      }),
+    );
     const cards = await api(
       BOTVIS_HTTP_ROUTES.threadContext.replace(":threadId", encodedThreadId) + "?view=cards",
     );

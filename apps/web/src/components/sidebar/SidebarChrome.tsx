@@ -345,14 +345,14 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     void navigate({ to: "/$", params: { _splat: "bot-store" } });
   };
 
+  const handleConnectorsClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/$", params: { _splat: "connectors" } });
+  };
+
   const handleVaultClick = () => {
     closeMobileSidebar();
     void navigate({ to: "/settings/botvis-vault" as never });
-  };
-
-  const handleOntologyClick = () => {
-    closeMobileSidebar();
-    void navigate({ to: "/$", params: { _splat: "ontology" } });
   };
 
   const handleSchedulesClick = () => {
@@ -382,7 +382,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
       onNavigateAssets={handleAssetsClick}
       onNavigateLocalAssetHub={handleAssetHubClick}
       onNavigateBotStore={handleBotStoreClick}
-      onNavigateOntology={handleOntologyClick}
+      onNavigateConnectors={handleConnectorsClick}
       onNavigateSchedules={handleSchedulesClick}
       onNavigateVault={handleVaultClick}
       onNavigateUsage={handleUsageClick}
@@ -392,22 +392,13 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     />
   );
 
-  const showViews = hasBotvisFeature && !isOnUtilityPage;
+  const showViews = hasBotvisFeature;
   const inlineHost = showViews && !compact;
   return (
     <>
       {!inlineHost && <SidebarHostSwitcher />}
       <SidebarMenu className="flex-row items-center">
-        {isOnUtilityPage ? (
-          <SidebarMenuItem className="min-w-0 flex-1">
-            <SidebarMenuButton data-track="sidebar.back" onClick={handleBackClick}>
-              <ArrowLeftIcon />
-              <span>
-                <T>Back</T>
-              </span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        ) : hasBotvisFeature ? (
+        {hasBotvisFeature ? (
           <>
             {productSurface("sidebarNotifications") === "upcomputer" ? (
               <SidebarNotifications
@@ -436,6 +427,15 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
               </SidebarMenuItem>
             )}
           </>
+        ) : isOnUtilityPage ? (
+          <SidebarMenuItem className="min-w-0 flex-1">
+            <SidebarMenuButton data-track="sidebar.back" onClick={handleBackClick}>
+              <ArrowLeftIcon />
+              <span>
+                <T>Back</T>
+              </span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
         ) : (
           <>
             <SidebarUtilityItem
@@ -470,16 +470,9 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
           </>
         )}
         {/* UpComputer: the row holds only buttons; notices sit above it (SidebarFooterNotices). */}
-        {!hasBotvisFeature || isOnUtilityPage ? (
+        {!hasBotvisFeature ? (
           productSurface("sidebarNotifications") === "upcomputer" ? (
-            hasBotvisFeature ? (
-              <SidebarNotifications
-                triggerKind="more"
-                moreMenuHeader={renderBotvisMoreMenuHeader}
-              />
-            ) : (
-              <SidebarNotifications />
-            )
+            <SidebarNotifications />
           ) : (
             <>
               <SidebarThreadUndoNotice />

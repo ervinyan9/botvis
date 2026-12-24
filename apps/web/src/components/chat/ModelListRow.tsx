@@ -2,6 +2,7 @@ import { type ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contr
 import { T, useGT } from "gt-react";
 import { memo } from "react";
 import { CheckIcon, StarIcon } from "lucide-react";
+import { ClaudeAI, OpenAI } from "../Icons";
 import { getDisplayModelName } from "./providerIconUtils";
 import { ComboboxItem } from "../ui/combobox";
 import { Button } from "../ui/button";
@@ -11,18 +12,42 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "~/lib/utils";
 import { modelPickerModelKey } from "./modelPickerKeys";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
+import { ModelVendorIcon } from "./ModelVendorIcon";
+import {
+  inferModelVendor,
+  MODEL_VENDOR_LABELS,
+  resolveConsumptionSpeed,
+  type ConsumptionSpeedTier,
+} from "./modelVendor.logic";
+
+const SPEED_BADGE_CLASS_BY_TIER: Readonly<Record<ConsumptionSpeedTier, string>> = {
+  free: "border-success/35 bg-success/12 text-success-foreground",
+  low: "border-success/30 bg-success/10 text-success-foreground",
+  normal: "border-border/70 bg-muted/70 text-muted-foreground",
+  high: "border-warning/35 bg-warning/10 text-warning-foreground",
+  very_high: "border-destructive/35 bg-destructive/10 text-destructive-foreground",
+  custom: "border-border/70 bg-muted/60 text-muted-foreground",
+};
 
 export const ModelListRow = memo(function ModelListRow(props: {
   index: number;
   slug: string;
   name: string;
   subProvider?: string | undefined;
+  vendor?: string | undefined;
+  rateMultiplier?: number | undefined;
+  rateDescription?: string | undefined;
+  channelLabel?: string | undefined;
+  useVendorIcon?: boolean | undefined;
+  /** When set inside a unified relay tab, annotates the model with the underlying agent that runs it. */
+  executionDriver?: ProviderDriverKind | undefined;
   instanceId: ProviderInstanceId;
   driverKind: ProviderDriverKind;
   providerDisplayName: string;
   providerAccentColor?: string | undefined;
   acpRegistryAgentId?: string | undefined;
   acpRegistryIconUrl?: string | undefined;
+  relayProvider?: string | undefined;
   isFavorite: boolean;
   /** In Favorites every row is starred, so the star shows only on hover. */
   favoriteStarOnHover?: boolean;
@@ -41,6 +66,33 @@ export const ModelListRow = memo(function ModelListRow(props: {
     name: props.name,
     subProvider: props.subProvider,
   };
+  const resolvedVendor = inferModelVendor(props.slug, props.vendor);
+  const vendorLabel = MODEL_VENDOR_LABELS[resolvedVendor];
+  const executionAgentLabel =
+    props.executionDriver === "claudeAgent"
+      ? "Claude"
+      : props.executionDriver === "codex"
+        ? "Codex"
+        : null;
+  const consumptionSpeed = resolveConsumptionSpeed({
+    rateMultiplier: props.rateMultiplier,
+    rateDescription: props.rateDescription,
+  });
+  const speedTooltip = consumptionSpeed
+    ? [
+        consumptionSpeed.ratio !== null
+          ? gt("Consumption speed {rate} vs 1× baseline", { rate: consumptionSpeed.label })
+          : consumptionSpeed.rawDescription,
+        consumptionSpeed.ratio !== null &&
+        consumptionSpeed.rawDescription &&
+        consumptionSpeed.rawDescription !== consumptionSpeed.label
+          ? consumptionSpeed.rawDescription
+          : null,
+        props.channelLabel ? gt("Channel: {channel}", { channel: props.channelLabel }) : null,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : null;
 
   const row = (
     <ComboboxItem
@@ -55,54 +107,105 @@ export const ModelListRow = memo(function ModelListRow(props: {
           "data-disabled:pointer-events-auto data-disabled:cursor-not-allowed",
       )}
     >
-      {/* One row shape in every tab: the logo names the provider, so Favorites needs no second line. */}
-      <ProviderInstanceIcon
-        driverKind={props.driverKind}
-        displayName={props.providerDisplayName}
-        accentColor={props.providerAccentColor}
-        acpRegistryAgentId={props.acpRegistryAgentId}
-        acpRegistryIconUrl={props.acpRegistryIconUrl}
-        showBadge={props.showInstanceBadge}
-        className="size-4"
-        iconClassName="size-4"
-        indicatorBackground="var(--popover)"
-        badgeClassName="right-[-0.125rem] bottom-[-0.125rem] h-3 min-w-3 px-0.5 text-5xs"
-      />
-      <div className="flex min-w-0 flex-1 items-center gap-2 text-left">
-        <div
-          className="min-w-0 truncate text-sm font-normal leading-snug"
-          // Names the row in full on hover only when it is cut off.
-          onPointerEnter={(event) => {
-            const name = event.currentTarget;
-            name.title = name.scrollWidth > name.clientWidth ? getDisplayModelName(model) : "";
-          }}
-        >
-          {getDisplayModelName(model)}
-          {/* The logo is decorative, so name the provider for screen readers. */}
-          <span className="sr-only">, {props.providerDisplayName}</span>
-        </div>
-        {props.isSelected ? <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" /> : null}
-        {props.subProvider ? (
-          <span className="min-w-0 shrink truncate text-xs text-muted-foreground/70">
-            {props.subProvider}
-          </span>
-        ) : null}
-        {props.showNewBadge ? (
-          <span
-            className="shrink-0 rounded border border-update/35 bg-update/15 px-0.5 py-px text-3xs font-bold uppercase leading-none tracking-wide text-update-foreground"
-            aria-label={gt("New model")}
+      {/* One row shape in every tab: relay/custom lists use the model vendor logo so multi-vendor catalogs are immediately recognizable. */}
+      {props.useVendorIcon ? (
+        <ModelVendorIcon
+          vendor={resolvedVendor}
+          fallbackLabel={getDisplayModelName(model)}
+          className="size-4"
+        />
+      ) : (
+        <ProviderInstanceIcon
+          driverKind={props.driverKind}
+          displayName={props.providerDisplayName}
+          accentColor={props.providerAccentColor}
+          acpRegistryAgentId={props.acpRegistryAgentId}
+          acpRegistryIconUrl={props.acpRegistryIconUrl}
+          relayProvider={props.relayProvider}
+          showBadge={props.showInstanceBadge}
+          className="size-4"
+          iconClassName="size-4"
+          indicatorBackground="var(--popover)"
+          badgeClassName="right-[-0.125rem] bottom-[-0.125rem] h-3 min-w-3 px-0.5 text-5xs"
+        />
+      )}
+      <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5 text-left">
+        <div className="flex min-w-0 items-center gap-2">
+          <div
+            className="min-w-0 truncate text-sm font-normal leading-snug"
+            // Names the row in full on hover only when it is cut off.
+            onPointerEnter={(event) => {
+              const name = event.currentTarget;
+              name.title = name.scrollWidth > name.clientWidth ? getDisplayModelName(model) : "";
+            }}
           >
-            {gt("New", { $context: "badge on a newly added model" })}
-          </span>
-        ) : null}
-        {props.unavailable ? (
-          <Badge variant="outline" size="sm">
-            <T context="badge on a model that cannot be selected">Unavailable</T>
-          </Badge>
+            {getDisplayModelName(model)}
+            {/* The logo is decorative, so name the provider/vendor for screen readers. */}
+            <span className="sr-only">
+              , {props.useVendorIcon ? vendorLabel : props.providerDisplayName}
+              {executionAgentLabel
+                ? `, ${gt("runs on {agent}", { agent: executionAgentLabel })}`
+                : ""}
+            </span>
+          </div>
+          {props.isSelected ? <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" /> : null}
+          {props.subProvider ? (
+            <span className="min-w-0 shrink truncate text-xs text-muted-foreground/70">
+              {props.subProvider}
+            </span>
+          ) : null}
+          {props.showNewBadge ? (
+            <span
+              className="shrink-0 rounded border border-update/35 bg-update/15 px-0.5 py-px text-3xs font-bold uppercase leading-none tracking-wide text-update-foreground"
+              aria-label={gt("New model")}
+            >
+              {gt("New", { $context: "badge on a newly added model" })}
+            </span>
+          ) : null}
+          {props.unavailable ? (
+            <Badge variant="outline" size="sm">
+              <T context="badge on a model that cannot be selected">Unavailable</T>
+            </Badge>
+          ) : null}
+        </div>
+        {executionAgentLabel && props.executionDriver ? (
+          <div
+            data-model-execution-agent={props.executionDriver}
+            className="flex min-w-0 items-center gap-1 text-4xs leading-none text-muted-foreground/80"
+            aria-hidden="true"
+          >
+            {props.executionDriver === "claudeAgent" ? (
+              <ClaudeAI className="size-2.5 shrink-0" />
+            ) : (
+              <OpenAI className="size-2.5 shrink-0 text-muted-foreground" />
+            )}
+            <span className="truncate">{executionAgentLabel}</span>
+          </div>
         ) : null}
       </div>
 
       <div className="flex shrink-0 items-center gap-1.5">
+        {consumptionSpeed ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <span
+                  data-model-consumption-speed={consumptionSpeed.tier}
+                  aria-label={speedTooltip ?? consumptionSpeed.label}
+                  className={cn(
+                    "inline-flex h-4.5 min-w-9.5 shrink-0 items-center justify-center rounded border px-1 font-mono text-4xs font-medium leading-none tabular-nums",
+                    SPEED_BADGE_CLASS_BY_TIER[consumptionSpeed.tier],
+                  )}
+                >
+                  {consumptionSpeed.label}
+                </span>
+              }
+            />
+            <TooltipPopup side="top" align="center">
+              {speedTooltip ?? consumptionSpeed.label}
+            </TooltipPopup>
+          </Tooltip>
+        ) : null}
         <Tooltip>
           <TooltipTrigger
             render={

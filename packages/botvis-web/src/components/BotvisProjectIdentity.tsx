@@ -10,45 +10,11 @@ import { useProjects } from "~/state/entities";
 import { createEnvironmentFetch } from "~/state/environmentFetch";
 
 import { useBotvisApi, useBotvisEnvironment } from "../context/BotvisContext.tsx";
-import { normalizeProjectRootPath, selectCoreProjectTags } from "./projectIdentity.logic.ts";
-
-const authenticatedArtifactBlobCache = new Map<string, string>();
-const authenticatedArtifactInFlight = new Map<string, Promise<string | null>>();
-
-function loadAuthenticatedArtifactBlobUrl(
-  environmentId: EnvironmentId | null,
-  artifactUrl: string,
-): Promise<string | null> {
-  const cacheKey = `${environmentId ? String(environmentId) : ""}::${artifactUrl}`;
-  const cached = authenticatedArtifactBlobCache.get(cacheKey);
-  if (cached) {
-    return Promise.resolve(cached);
-  }
-  const existing = authenticatedArtifactInFlight.get(cacheKey);
-  if (existing) {
-    return existing;
-  }
-  const fetcher = createEnvironmentFetch(environmentId);
-  const request = fetcher(artifactUrl, { method: "GET" })
-    .then(async (response) => {
-      if (!response.ok) return null;
-      const blob = await response.blob();
-      if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
-        return null;
-      }
-      const objectUrl = URL.createObjectURL(blob);
-      authenticatedArtifactBlobCache.set(cacheKey, objectUrl);
-      return objectUrl;
-    })
-    .catch(() => null)
-    .finally(() => {
-      if (authenticatedArtifactInFlight.get(cacheKey) === request) {
-        authenticatedArtifactInFlight.delete(cacheKey);
-      }
-    });
-  authenticatedArtifactInFlight.set(cacheKey, request);
-  return request;
-}
+import {
+  acquireProjectLogo,
+  normalizeProjectRootPath,
+  selectCoreProjectTags,
+} from "./projectIdentity.logic.ts";
 
 export interface BotvisProjectIconTarget {
   readonly name: string;
@@ -119,9 +85,15 @@ export function BotvisProjectIcon({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads authenticated artifact blob URL for remote environments where <img> cannot attach Bearer/DPoP headers
   useEffect(() => {
     if (!artifactUrl || !artifactCacheKey || !artifactId) return;
-    if (authenticatedArtifactBlobCache.has(artifactCacheKey)) return;
     let cancelled = false;
-    void loadAuthenticatedArtifactBlobUrl(targetEnvironmentId, artifactUrl).then((objectUrl) => {
+    const logo = acquireProjectLogo(artifactCacheKey, async () => {
+      const response = await createEnvironmentFetch(targetEnvironmentId)(artifactUrl, {
+        method: "GET",
+      });
+      if (!response.ok || typeof URL.createObjectURL !== "function") return null;
+      return URL.createObjectURL(await response.blob());
+    });
+    void logo.url.then((objectUrl) => {
       if (cancelled) return;
       if (objectUrl === null) {
         setArtifactFailedId(artifactId);
@@ -131,6 +103,8 @@ export function BotvisProjectIcon({
     });
     return () => {
       cancelled = true;
+      logo.release();
+      setResolvedArtifactBlob(null);
     };
   }, [artifactCacheKey, artifactId, artifactUrl, targetEnvironmentId]);
 
@@ -164,8 +138,7 @@ export function BotvisProjectIcon({
 
   if (shouldPreferArtifact && artifactCacheKey) {
     const blobSrc =
-      authenticatedArtifactBlobCache.get(artifactCacheKey) ??
-      (resolvedArtifactBlob?.cacheKey === artifactCacheKey ? resolvedArtifactBlob.objectUrl : null);
+      resolvedArtifactBlob?.cacheKey === artifactCacheKey ? resolvedArtifactBlob.objectUrl : null;
     if (blobSrc) {
       return (
         <img

@@ -4,20 +4,29 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import {
   BOT_ASSET_KINDS,
+  BOT_ASSET_LIFECYCLES,
   BOT_ASSET_STATUSES,
   BOTVIS_HTTP_ROUTES,
   botConversationThreadId,
   type BotAssetKind,
+  type BotAssetLifecycle,
   type BotAssetStatus,
 } from "@botvis/contracts";
 import { HttpServerResponse } from "effect/http";
 import type { HttpRouteContribution } from "../../../apps/server/src/extensionApi.ts";
+import {
+  computeStagingExpiresAt,
+  inferMimeFromUrl,
+  syncSavedBotAssetToHub,
+  unlinkSyncedHubAsset,
+} from "./assetAutoCollect.ts";
 import { NotFoundError, ValidationError } from "./errors.ts";
 import { syncAssetToFeishu } from "./feishuSync.ts";
 import { defineBotvisRoute, jsonResponse, requireParam } from "./httpHelpers.ts";
 
 const VALID_KINDS = new Set<string>(BOT_ASSET_KINDS);
 const VALID_STATUSES = new Set<string>(BOT_ASSET_STATUSES);
+const VALID_LIFECYCLES = new Set<string>(BOT_ASSET_LIFECYCLES);
 
 function parseKind(raw: unknown): BotAssetKind | undefined {
   if (typeof raw !== "string") return undefined;
@@ -29,6 +38,16 @@ function parseStatus(raw: unknown): BotAssetStatus | undefined {
   return VALID_STATUSES.has(raw) ? (raw as BotAssetStatus) : undefined;
 }
 
+function parseLifecycle(raw: unknown): BotAssetLifecycle | undefined {
+  if (typeof raw !== "string") return undefined;
+  return VALID_LIFECYCLES.has(raw) ? (raw as BotAssetLifecycle) : undefined;
+}
+
+function parseLifecycleFilter(raw: unknown): BotAssetLifecycle | "all" | undefined {
+  if (raw === "all") return "all";
+  return parseLifecycle(raw);
+}
+
 export const BOTVIS_ASSET_ROUTES: ReadonlyArray<HttpRouteContribution> = [
   defineBotvisRoute("assets.list", "GET", BOTVIS_HTTP_ROUTES.assets, ({ cp, query }) => {
     const botId = query.get("botId")?.trim() || undefined;
@@ -36,6 +55,7 @@ export const BOTVIS_ASSET_ROUTES: ReadonlyArray<HttpRouteContribution> = [
     const parentAssetId = query.get("parentAssetId")?.trim() || undefined;
     const kind = parseKind(query.get("kind") ?? undefined);
     const status = parseStatus(query.get("status") ?? undefined);
+    const lifecycle = parseLifecycleFilter(query.get("lifecycle") ?? undefined);
     const q = query.get("q")?.trim() || undefined;
     const limitRaw = query.get("limit") ? Number(query.get("limit")) : undefined;
     const assets = cp.store.assets.listAssets({
@@ -44,6 +64,7 @@ export const BOTVIS_ASSET_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       parentAssetId,
       kind,
       status,
+      lifecycle,
       q,
       limit: Number.isFinite(limitRaw) ? limitRaw : undefined,
     });
@@ -55,6 +76,7 @@ export const BOTVIS_ASSET_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       title?: string;
       kind?: string;
       status?: string;
+      lifecycle?: string;
       mimeType?: string;
       botId?: string | null;
       conversationId?: string | null;
@@ -77,9 +99,17 @@ export const BOTVIS_ASSET_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       throw new ValidationError(`Field 'kind' must be one of: ${BOT_ASSET_KINDS.join(", ")}`);
     }
     const status = parseStatus(body.status) ?? "draft";
+    // Explicit API creation defaults to permanent ("saved") unless caller explicitly requests "staging".
+    const lifecycle: BotAssetLifecycle =
+      parseLifecycle(body.lifecycle) ??
+      (status === "starred" || status === "approved" ? "saved" : "saved");
+    const expiresAt = lifecycle === "staging" ? computeStagingExpiresAt(ctx.cp) : null;
     const assetId = `asset_${NodeCrypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
-    const mimeType = body.mimeType?.trim() || undefined;
     let localPath = body.localPath?.trim() || null;
+    const mimeType =
+      body.mimeType?.trim() ||
+      (localPath ? inferMimeFromUrl(localPath, kind) : undefined) ||
+      (body.sourceUrl ? inferMimeFromUrl(body.sourceUrl, kind) : undefined);
     let relativePath: string | null = null;
     let byteSize: number | undefined;
     let sha256: string | null = null;
@@ -92,6 +122,7 @@ export const BOTVIS_ASSET_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         kind,
         mimeType: mimeType ?? "application/octet-stream",
         data: buf,
+        lifecycle,
       });
       localPath = saved.localPath;
       relativePath = saved.relativePath;
@@ -105,6 +136,7 @@ export const BOTVIS_ASSET_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         mimeType: mimeType ?? "application/octet-stream",
         data: buf,
         originalFilename: NodePath.basename(localPath),
+        lifecycle,
       });
       localPath = saved.localPath;
       relativePath = saved.relativePath;
@@ -119,6 +151,7 @@ export const BOTVIS_ASSET_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           mimeType ??
           (kind === "markdown" ? "text/markdown; charset=utf-8" : "text/plain; charset=utf-8"),
         data: buf,
+        lifecycle,
       });
       localPath = saved.localPath;
       relativePath = saved.relativePath;
@@ -126,11 +159,13 @@ export const BOTVIS_ASSET_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       sha256 = saved.sha256;
     }
 
-    const asset = ctx.cp.store.assets.createAsset({
+    let asset = ctx.cp.store.assets.createAsset({
       id: assetId,
       title: body.title?.trim() || `Asset ${assetId.slice(-6)}`,
       kind,
       status,
+      lifecycle,
+      expiresAt,
       mimeType,
       botId: body.botId ?? null,
       conversationId: body.conversationId ?? null,
@@ -150,9 +185,58 @@ export const BOTVIS_ASSET_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       metadata: body.metadata ?? {},
     });
 
+    if (asset.lifecycle === "saved") {
+      asset = syncSavedBotAssetToHub(ctx.cp, asset);
+    }
+
     ctx.cp.publishDomainEvent("asset", asset.id, "asset.created", { asset });
     return jsonResponse({ asset }, 201);
   }),
+
+  defineBotvisRoute("assets.batch-save", "POST", BOTVIS_HTTP_ROUTES.assetsBatchSave, (ctx) => {
+    const body = ctx.readBody<{ assetIds?: string[] }>();
+    const assetIds = Array.isArray(body.assetIds)
+      ? body.assetIds.map((id) => String(id).trim()).filter(Boolean)
+      : [];
+    if (assetIds.length === 0) {
+      throw new ValidationError("Field 'assetIds' must be a non-empty array");
+    }
+    const savedAssets = [];
+    for (const assetId of assetIds) {
+      const promoted = ctx.cp.store.assets.promoteAssetToSaved(
+        ctx.cp.dataDirLayout.assetsDir,
+        assetId,
+      );
+      if (promoted) {
+        const synced = syncSavedBotAssetToHub(ctx.cp, promoted);
+        savedAssets.push(synced);
+        ctx.cp.publishDomainEvent("asset", synced.id, "asset.updated", { asset: synced });
+      }
+    }
+    return jsonResponse({ assets: savedAssets, savedCount: savedAssets.length });
+  }),
+
+  defineBotvisRoute(
+    "assets.purge-staging",
+    "POST",
+    BOTVIS_HTTP_ROUTES.assetsPurgeStaging,
+    (ctx) => {
+      const body = ctx.readBody<{ mode?: "expired" | "all"; botId?: string }>();
+      const mode = body.mode === "all" ? "all" : "expired";
+      const result = ctx.cp.store.assets.purgeStagingAssets({
+        mode,
+        botId: typeof body.botId === "string" ? body.botId.trim() || undefined : undefined,
+      });
+      if (result.purgedCount > 0) {
+        ctx.cp.publishDomainEvent("asset", "maintenance", "asset.staging_purged", {
+          mode,
+          purgedCount: result.purgedCount,
+          reclaimedBytes: result.reclaimedBytes,
+        });
+      }
+      return jsonResponse({ ok: true, ...result });
+    },
+  ),
 
   defineBotvisRoute("assets.bundle", "POST", BOTVIS_HTTP_ROUTES.assetsBundle, (ctx) => {
     const body = ctx.readBody<{ assetIds?: string[] }>();
@@ -181,32 +265,76 @@ export const BOTVIS_ASSET_ROUTES: ReadonlyArray<HttpRouteContribution> = [
     return jsonResponse({ asset });
   }),
 
+  defineBotvisRoute("assets.save", "POST", BOTVIS_HTTP_ROUTES.assetSave, (ctx) => {
+    const assetId = requireParam(ctx.params, "assetId");
+    const body = ctx.readBody<{ title?: string }>();
+    const promoted = ctx.cp.store.assets.promoteAssetToSaved(
+      ctx.cp.dataDirLayout.assetsDir,
+      assetId,
+      { title: typeof body.title === "string" ? body.title : undefined },
+    );
+    if (!promoted) throw new NotFoundError(`Asset "${assetId}" not found`);
+    const synced = syncSavedBotAssetToHub(ctx.cp, promoted);
+    ctx.cp.publishDomainEvent("asset", synced.id, "asset.updated", { asset: synced });
+    return jsonResponse({ asset: synced });
+  }),
+
   defineBotvisRoute("assets.update", "PATCH", BOTVIS_HTTP_ROUTES.assetById, (ctx) => {
     const assetId = requireParam(ctx.params, "assetId");
     const body = ctx.readBody<{
       title?: string;
       status?: string;
+      lifecycle?: string;
       tags?: string[];
       metadata?: Record<string, unknown>;
     }>();
     if (body.status !== undefined && !parseStatus(body.status)) {
       throw new ValidationError(`Invalid status "${body.status}"`);
     }
-    const updated = ctx.cp.store.assets.updateAsset(assetId, {
-      title: typeof body.title === "string" ? body.title : undefined,
-      status: parseStatus(body.status),
-      tags: Array.isArray(body.tags) ? body.tags.map(String) : undefined,
-      metadata: body.metadata,
-    });
+    if (body.lifecycle !== undefined && !parseLifecycle(body.lifecycle)) {
+      throw new ValidationError(`Invalid lifecycle "${body.lifecycle}"`);
+    }
+    const previous = ctx.cp.store.assets.getAsset(assetId);
+    if (!previous) throw new NotFoundError(`Asset "${assetId}" not found`);
+
+    const retentionDays = ctx.cp.assetHub.getSettings().stagingRetentionDays;
+    let updated = ctx.cp.store.assets.updateAsset(
+      assetId,
+      {
+        title: typeof body.title === "string" ? body.title : undefined,
+        status: parseStatus(body.status),
+        lifecycle: parseLifecycle(body.lifecycle),
+        tags: Array.isArray(body.tags) ? body.tags.map(String) : undefined,
+        metadata: body.metadata,
+      },
+      { assetsDir: ctx.cp.dataDirLayout.assetsDir, retentionDays },
+    );
     if (!updated) throw new NotFoundError(`Asset "${assetId}" not found`);
+
+    if (updated.lifecycle === "saved") {
+      updated = syncSavedBotAssetToHub(ctx.cp, updated);
+    } else if (
+      previous.lifecycle === "saved" &&
+      updated.lifecycle === "staging" &&
+      updated.hubAssetId
+    ) {
+      unlinkSyncedHubAsset(ctx.cp, updated.hubAssetId);
+      updated = ctx.cp.store.assets.updateAsset(updated.id, { hubAssetId: null }) ?? updated;
+    }
+
     ctx.cp.publishDomainEvent("asset", updated.id, "asset.updated", { asset: updated });
     return jsonResponse({ asset: updated });
   }),
 
   defineBotvisRoute("assets.delete", "DELETE", BOTVIS_HTTP_ROUTES.assetById, (ctx) => {
     const assetId = requireParam(ctx.params, "assetId");
+    const existing = ctx.cp.store.assets.getAsset(assetId);
+    if (!existing) throw new NotFoundError(`Asset "${assetId}" not found`);
     const deleted = ctx.cp.store.assets.deleteAsset(assetId);
     if (!deleted) throw new NotFoundError(`Asset "${assetId}" not found`);
+    if (existing.hubAssetId) {
+      unlinkSyncedHubAsset(ctx.cp, existing.hubAssetId);
+    }
     ctx.cp.publishDomainEvent("asset", assetId, "asset.deleted", { assetId });
     return jsonResponse({ ok: true, deletedId: assetId });
   }),

@@ -139,12 +139,12 @@ export function getProviderStatusMessage(
     ? resolve(msg("No models are available for this provider."))
     : status.status === "error"
       ? resolve(
-          msg("{provider} isn't working right now. Check it in Settings, Providers.", {
+          msg("{provider} isn't working right now. Check it in Settings, Model Setup.", {
             provider: providerName,
           }),
         )
       : resolve(
-          msg("{provider} may not work fully right now. Check it in Settings, Providers.", {
+          msg("{provider} may not work fully right now. Check it in Settings, Model Setup.", {
             provider: providerName,
           }),
         );

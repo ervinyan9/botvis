@@ -35,6 +35,8 @@ export interface ProviderInstanceEntry {
   readonly acpRegistryAgentId?: string | undefined;
   readonly acpRegistryIconUrl?: string | undefined;
   readonly continuationGroupKey?: string | undefined;
+  readonly relayProvider?: string | undefined;
+  readonly isCustomEndpoint?: boolean | undefined;
   readonly enabled: boolean;
   readonly installed: boolean;
   readonly status: ServerProviderState;
@@ -42,6 +44,82 @@ export interface ProviderInstanceEntry {
   readonly isAvailable: boolean;
   readonly snapshot: ServerProvider;
   readonly models: ReadonlyArray<ServerProviderModel>;
+}
+
+const KNOWN_BOTVIS_INSTANCE_IDS = new Set<string>([
+  "codex_botvis",
+  "codex_botvis_official",
+  "claudeAgent_botvis",
+  "claudeAgent_botvis_official",
+]);
+
+const KNOWN_GETTOKEN_INSTANCE_IDS = new Set<string>(["codex_gettoken", "claudeAgent_gettoken"]);
+
+function normalizeRelayProvider(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim().toLowerCase();
+  if (trimmed === "botvis" || trimmed === "gettoken") return trimmed;
+  return undefined;
+}
+
+function parseEndpointHostname(rawUrl: unknown): string | null {
+  if (typeof rawUrl !== "string") return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+export function detectRelayProvider(input: {
+  readonly instanceId: string;
+  readonly configRelayProvider?: unknown;
+  readonly endpointUrl?: unknown;
+}): string | undefined {
+  const explicit = normalizeRelayProvider(input.configRelayProvider);
+  if (explicit) return explicit;
+
+  const host = parseEndpointHostname(input.endpointUrl);
+  if (host) {
+    if (host === "tokenapi.youidian.com" || host === "gateway.botvis.dev") {
+      return "botvis";
+    }
+    if (
+      host === "api.clawto.link" ||
+      host === "api.gettoken.dev" ||
+      host === "gettoken.dev" ||
+      host.endsWith(".gettoken.dev")
+    ) {
+      return "gettoken";
+    }
+  }
+
+  if (KNOWN_BOTVIS_INSTANCE_IDS.has(input.instanceId)) return "botvis";
+  if (KNOWN_GETTOKEN_INSTANCE_IDS.has(input.instanceId)) return "gettoken";
+  return undefined;
+}
+
+function isCustomEndpointUrl(driverKind: ProviderDriverKind, endpointUrl: unknown): boolean {
+  if (driverKind === "openaiCompatible") return true;
+  const host = parseEndpointHostname(endpointUrl);
+  if (!host) return false;
+  if (
+    driverKind === "codex" &&
+    (host === "api.openai.com" || host === "chatgpt.com" || host.endsWith(".openai.com"))
+  ) {
+    return false;
+  }
+  if (
+    driverKind === "claudeAgent" &&
+    (host === "api.anthropic.com" || host.endsWith(".anthropic.com"))
+  ) {
+    return false;
+  }
+  return driverKind === "codex" || driverKind === "claudeAgent";
 }
 
 /** Status dots share one corner per user, so a badge on one row can't move only that row's dot. */
@@ -96,6 +174,12 @@ export function deriveProviderInstanceEntries(
     const driverKind = snapshot.driver;
     const defaultId = defaultInstanceIdForDriver(driverKind);
     const isDefault = instanceId === defaultId;
+    const relayProvider = detectRelayProvider({
+      instanceId,
+      endpointUrl: snapshot.auth.endpoint,
+    });
+    const isCustomEndpoint =
+      relayProvider !== undefined || isCustomEndpointUrl(driverKind, snapshot.auth.endpoint);
     return {
       instanceId,
       driverKind,
@@ -105,6 +189,8 @@ export function deriveProviderInstanceEntries(
         ? { acpRegistryIconUrl: snapshot.iconUrl }
         : {}),
       continuationGroupKey: snapshot.continuation?.groupKey,
+      ...(relayProvider ? { relayProvider } : {}),
+      ...(isCustomEndpoint ? { isCustomEndpoint: true } : {}),
       enabled: snapshot.enabled,
       installed: snapshot.installed,
       status: snapshot.status,
@@ -168,18 +254,41 @@ function applyProviderInstanceBranding(
   const explicitInstance = Object.hasOwn(settings.providerInstances, entry.instanceId)
     ? settings.providerInstances[entry.instanceId]
     : undefined;
-  if (entry.driverKind !== "acpRegistry" || explicitInstance === undefined) return entry;
   const config =
-    explicitInstance.config !== null && typeof explicitInstance.config === "object"
+    explicitInstance?.config !== null && typeof explicitInstance?.config === "object"
       ? (explicitInstance.config as Readonly<Record<string, unknown>>)
       : null;
+
+  const relayProvider = detectRelayProvider({
+    instanceId: entry.instanceId,
+    configRelayProvider: config?.relayProvider,
+    endpointUrl: config?.apiBaseUrl ?? entry.snapshot.auth.endpoint,
+  });
+  const isCustomEndpoint =
+    relayProvider !== undefined ||
+    entry.isCustomEndpoint === true ||
+    isCustomEndpointUrl(entry.driverKind, config?.apiBaseUrl ?? entry.snapshot.auth.endpoint);
+
+  let next = entry;
+  if (
+    relayProvider !== entry.relayProvider ||
+    isCustomEndpoint !== Boolean(entry.isCustomEndpoint)
+  ) {
+    next = {
+      ...next,
+      ...(relayProvider ? { relayProvider } : { relayProvider: undefined }),
+      ...(isCustomEndpoint ? { isCustomEndpoint: true } : { isCustomEndpoint: undefined }),
+    };
+  }
+
+  if (next.driverKind !== "acpRegistry" || explicitInstance === undefined) return next;
   if (config?.source === "local") {
-    return { ...entry, acpRegistryAgentId: undefined, acpRegistryIconUrl: undefined };
+    return { ...next, acpRegistryAgentId: undefined, acpRegistryIconUrl: undefined };
   }
   const agentId = config?.agentId;
   const iconUrl = config?.registryIconUrl;
   return {
-    ...entry,
+    ...next,
     ...(typeof agentId === "string" && agentId.trim()
       ? { acpRegistryAgentId: agentId.trim() }
       : {}),

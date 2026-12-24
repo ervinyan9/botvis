@@ -9,6 +9,10 @@ export type ModelEsque = {
   aliases?: ReadonlyArray<string> | undefined;
   isDefault?: boolean | undefined;
   badge?: "new" | undefined;
+  vendor?: string | undefined;
+  rateMultiplier?: number | undefined;
+  rateDescription?: string | undefined;
+  channelLabel?: string | undefined;
   isLegacy?: boolean | undefined;
   isUnavailable?: boolean | undefined;
 };

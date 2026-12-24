@@ -14,7 +14,6 @@ import {
 import type { Conversation } from "@botvis/contracts";
 
 import { Button } from "~/components/ui/button";
-import { SlidingTabIndicator } from "~/components/ui/motion";
 import { Popover, PopoverClose, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { observeResize } from "~/lib/observeResize";
@@ -49,18 +48,15 @@ function ConversationTabStatusDot({
   readonly label: string;
 }) {
   if (status === "running" || status === "waiting") {
-    const haloClass = status === "running" ? "bg-sky-400/75" : "bg-muted-foreground/50";
-    const dotClass = status === "running" ? "bg-sky-500" : "bg-muted-foreground";
+    const dotClass =
+      status === "running"
+        ? "bg-sky-500 ring-2 ring-sky-400/35 motion-safe:animate-pulse"
+        : "bg-muted-foreground";
     return (
       <span
         aria-label={label}
         className="relative inline-flex size-3 shrink-0 items-center justify-center"
       >
-        {status === "running" ? (
-          <span
-            className={`absolute inline-flex size-2 rounded-full opacity-75 motion-safe:animate-ping ${haloClass}`}
-          />
-        ) : null}
         <span className={`relative inline-flex size-2 rounded-full ${dotClass}`} />
       </span>
     );
@@ -467,12 +463,12 @@ export function BotConversationTabBar({
             <div
               key={tab.id}
               data-measure-tab-id={tab.id}
-              className={`inline-flex max-w-[12.5rem] shrink-0 items-center rounded-md text-xs ${
+              className={`inline-flex h-7 max-w-[12.5rem] shrink-0 items-center rounded-md border border-transparent text-xs pointer-coarse:min-h-9 ${
                 tab.active || tab.status === "unread" ? "font-medium" : ""
               }`}
             >
               <span
-                className={`inline-flex min-w-0 items-center gap-1.5 py-1 pl-2.5 pointer-coarse:min-h-9 ${
+                className={`inline-flex min-w-0 items-center gap-1.5 py-1 pl-2.5 ${
                   tab.close ? "pr-1" : "pr-2.5"
                 }`}
               >
@@ -486,7 +482,7 @@ export function BotConversationTabBar({
           ))}
           <span
             ref={measureMenuRef}
-            className="inline-flex h-7 shrink-0 items-center gap-1 border border-transparent px-[calc(--spacing(2)-1px)] text-sm font-medium sm:h-6 sm:text-xs"
+            className="inline-flex h-7 shrink-0 items-center gap-1 border border-transparent px-1.5 text-xs font-medium"
           >
             <span className="size-3.5 shrink-0" />
             <span className="tabular-nums">{menuMeasureBadgeCount}</span>
@@ -496,7 +492,7 @@ export function BotConversationTabBar({
           </span>
           <span
             ref={measureCompactMenuRef}
-            className="inline-flex h-7 shrink-0 items-center gap-1 border border-transparent px-[calc(--spacing(2)-1px)] text-sm font-medium sm:h-6 sm:text-xs"
+            className="inline-flex h-7 shrink-0 items-center gap-1 border border-transparent px-1.5 text-xs font-medium"
           >
             <span className="size-3.5 shrink-0" />
           </span>
@@ -508,27 +504,26 @@ export function BotConversationTabBar({
           <div
             ref={viewportRef}
             onScroll={syncOverflow}
-            className="overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [-webkit-app-region:no-drag]"
+            className={`${overflow.isOverflowing ? "overflow-x-auto" : "overflow-x-hidden"} overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [-webkit-app-region:no-drag]`}
           >
             <div
               ref={tablistRef}
               role="tablist"
               aria-label={gt("Bot conversations")}
-              className="relative isolate flex w-max items-center gap-1"
+              className="relative flex w-max items-center gap-1"
             >
-              <SlidingTabIndicator variant="accent" activeSelector='[data-conv-tab="active"]' />
               {tabs.map((tab) => (
                 <div
                   key={tab.id}
                   data-conv-tab-item=""
                   data-conversation-status={tab.status}
                   data-conv-tab={tab.active ? "active" : undefined}
-                  className={`relative z-1 inline-flex max-w-[12.5rem] shrink-0 items-center rounded-md text-xs transition-colors ${
+                  className={`relative inline-flex h-7 max-w-[12.5rem] shrink-0 items-center rounded-md border text-xs transition-colors pointer-coarse:min-h-9 ${
                     tab.active
-                      ? "bg-accent font-medium text-foreground after:absolute after:inset-x-2.5 after:bottom-0 after:h-0.5 after:rounded-full after:bg-primary after:pointer-events-none in-[[data-sliding-indicator-ready]]:bg-transparent"
+                      ? "border-border/80 bg-accent font-medium text-foreground after:pointer-events-none after:absolute after:inset-x-2.5 after:bottom-0 after:h-0.5 after:rounded-full after:bg-primary"
                       : tab.status === "unread"
-                        ? "font-medium text-foreground/90 hover:bg-accent/50 hover:text-foreground"
-                        : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+                        ? "border-transparent bg-muted/45 font-medium text-foreground/90 hover:border-border/60 hover:bg-accent/70 hover:text-foreground"
+                        : "border-transparent bg-muted/35 text-muted-foreground hover:border-border/60 hover:bg-accent/60 hover:text-foreground"
                   }`}
                 >
                   <button
@@ -536,7 +531,7 @@ export function BotConversationTabBar({
                     role="tab"
                     aria-selected={tab.active}
                     onClick={tab.select}
-                    className={`inline-flex min-w-0 items-center gap-1.5 py-1 pl-2.5 pointer-coarse:min-h-9 ${tab.close ? "pr-1" : "pr-2.5"}`}
+                    className={`inline-flex h-full min-w-0 items-center gap-1.5 py-1 pl-2.5 ${tab.close ? "pr-1" : "pr-2.5"}`}
                   >
                     {tab.icon}
                     <span className="truncate">{tab.title}</span>
@@ -585,7 +580,7 @@ export function BotConversationTabBar({
                 <Button
                   size="xs"
                   variant="ghost-muted"
-                  className="[-webkit-app-region:no-drag]"
+                  className="h-7 px-1.5 sm:h-7 [-webkit-app-region:no-drag]"
                   aria-label={t("All conversation tabs", "全部会话标签")}
                 >
                   <ChevronDownIcon className="size-3.5" />
@@ -720,11 +715,11 @@ export function BotConversationTabBar({
               ref={newChatRef}
               size="icon-sm"
               variant="outline"
-              className="h-8 w-9 shrink-0 rounded-lg border-primary/30 bg-primary/10 text-primary shadow-xs [--control-icon-color:currentColor] [-webkit-app-region:no-drag] sm:h-8 sm:w-9 [:hover,[data-pressed]]:border-primary/50 [:hover,[data-pressed]]:bg-primary/18 [:hover,[data-pressed]]:text-primary dark:border-primary/35 dark:bg-primary/15 dark:[:hover,[data-pressed]]:border-primary/55 dark:[:hover,[data-pressed]]:bg-primary/25"
+              className="h-7 w-8 shrink-0 rounded-md border-primary/30 bg-primary/10 text-primary shadow-xs [--control-icon-color:currentColor] [-webkit-app-region:no-drag] sm:h-7 sm:w-8 [:hover,[data-pressed]]:border-primary/50 [:hover,[data-pressed]]:bg-primary/18 [:hover,[data-pressed]]:text-primary dark:border-primary/35 dark:bg-primary/15 dark:[:hover,[data-pressed]]:border-primary/55 dark:[:hover,[data-pressed]]:bg-primary/25"
               aria-label={gt("New Chat")}
               onClick={onOpenNewChat}
             >
-              <PlusIcon className="size-4.5" strokeWidth={2.25} />
+              <PlusIcon className="size-4" strokeWidth={2.25} />
             </Button>
           }
         />

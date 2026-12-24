@@ -3,7 +3,13 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import {
+  computeStagingExpiresAt,
+  inferMimeFromUrl,
+  syncSavedBotAssetToHub,
+} from "./assetAutoCollect.ts";
+import {
   botConversationThreadId,
+  isBotvisCapabilityCode,
   isReservedBotvisInternalSecretKey,
   readInboxProposal,
   type AssetHubAssetCategory,
@@ -18,6 +24,8 @@ import {
   type BotProfile,
   type BotProjectActionProposal,
   type BotvisBotRole,
+  type BotvisCapabilityInvokeResponse,
+  type BotvisCapabilityModelSource,
   type Conversation,
   type InboxProposalKind,
   type InboxProposalPayload,
@@ -1325,15 +1333,21 @@ export const dispatchBotvisBotTask = Effect.fn("BotvisMcpTools.dispatchBotTask")
       executorSpec: { ...explicitModelSpec, runtimeMode: dispatchedRuntimeMode },
       modelDefaults: "system",
       onComplete: (outcome) => {
-        const summary = outcome.text.trim().slice(0, 240);
+        const trimmedFull = outcome.text.trim();
+        const summary = trimmedFull.slice(0, 240);
+        const fullResult = trimmedFull.slice(0, 16_000);
         if (outcome.status === "completed") {
           if (summary) {
-            patchTaskMetadata(cp, task.id, { resultSummary: summary });
+            patchTaskMetadata(cp, task.id, {
+              resultSummary: summary,
+              ...(fullResult.length > 0 ? { fullResult } : {}),
+            });
           }
           safeTransitionTaskStatus(cp, task.id, "done");
         } else {
           patchTaskMetadata(cp, task.id, {
             ...(summary ? { resultSummary: summary } : {}),
+            ...(fullResult.length > 0 ? { fullResult } : {}),
             error: outcome.error ?? outcome.status,
           });
           safeTransitionTaskStatus(
@@ -4486,8 +4500,14 @@ const REGISTER_ASSET_SCHEMA: JsonSchema.JsonSchema = {
     title: { type: "string", description: "Concise asset title." },
     kind: {
       type: "string",
-      enum: ["image", "video", "audio", "copy", "markdown", "file"],
+      enum: ["image", "video", "audio", "document", "copy", "markdown", "file"],
       description: "Asset category.",
+    },
+    lifecycle: {
+      type: "string",
+      enum: ["saved", "staging"],
+      description:
+        "Retention lifecycle: 'saved' for permanent Asset Hub storage (default for explicit saves), or 'staging' for temporary auto-expiring storage.",
     },
     contentText: { type: "string", description: "Full copywriting or Markdown content." },
     localPath: {
@@ -4547,17 +4567,16 @@ function buildLazyBindingGuidanceIfNeeded(
     | "audio.voice_clone"
     | "audio.asr",
 ): McpSchema.CallToolResult | null {
-  if (!botId) return null;
-  const pack = findInstalledPackForBot(cp, botId);
-  if (!pack) return null;
-  const binding = pack.slotBindings[capability];
-  if (binding?.mode !== "deferred_lazy") return null;
-
   const account = cp.gateway.getAccountState();
   const slotCfg = cp.gateway.getCapabilitiesConfig().slots[capability];
   const isByokReady =
     slotCfg?.mode === "byok" && slotCfg.byok.hasApiKey && Boolean(slotCfg.byok.baseUrl.trim());
   if (account.connected || isByokReady) return null;
+
+  const pack = botId ? findInstalledPackForBot(cp, botId) : null;
+  const bot = botId ? cp.store.getBot(botId) : null;
+  const binding = bot?.connectorBindings?.[capability] ?? pack?.slotBindings?.[capability];
+  const isDeferred = binding?.mode === "deferred_lazy";
 
   return new McpSchema.CallToolResult({
     isError: true,
@@ -4566,12 +4585,14 @@ function buildLazyBindingGuidanceIfNeeded(
         type: "text",
         text: JSON.stringify(
           {
-            code: "LAZY_BINDING_REQUIRED",
+            code: isDeferred ? "LAZY_BINDING_REQUIRED" : "CONNECTOR_GAP_REQUIRED",
             slotKey: capability,
-            packInstanceId: pack.packInstanceId,
-            packName: pack.name,
-            setupPath: "/settings/botvis-account",
-            message: `能力槽位「${capability}」当前处于延迟绑定（Lazy Binding）状态且尚未配置通道。请前往「设置 → 账号与连接器」登录 Botvis 账号或配置自定义 BYOK 接口，配置完成后即可继续执行。`,
+            ...(pack ? { packInstanceId: pack.packInstanceId, packName: pack.name } : {}),
+            setupPath: "/connectors",
+            connectorsPath: "/connectors",
+            message: isDeferred
+              ? `能力槽位「${capability}」当前处于延迟绑定（Lazy Binding）状态且尚未配置。请前往「连接器 (/connectors)」完成配置或绑定本机同类 MCP 后重试。`
+              : `能力槽位「${capability}」当前存在连接器缺口：尚未在连接器中完成登录、配置或绑定本机替代 MCP。请前往「连接器 (/connectors)」补齐配置后再继续执行。`,
           },
           null,
           2,
@@ -4581,9 +4602,54 @@ function buildLazyBindingGuidanceIfNeeded(
   });
 }
 
+const MODEL_SOURCE_LABELS_ZH: Readonly<Record<BotvisCapabilityModelSource, string>> = {
+  request: "单次调用指定",
+  bot_override: "Bot 专属配置",
+  global_slot: "全局连接器默认",
+  gateway_default: "网关默认推荐",
+  byok: "自定义 BYOK",
+};
+
+function formatCapabilityInvokeToolResult(
+  result: BotvisCapabilityInvokeResponse,
+): Record<string, unknown> {
+  const displayLabel =
+    result.modelDisplayName && result.modelDisplayName !== result.model
+      ? `${result.modelDisplayName} (${result.model})`
+      : result.model;
+  const sourceLabel = result.modelSource
+    ? (MODEL_SOURCE_LABELS_ZH[result.modelSource] ?? result.modelSource)
+    : result.mode === "byok"
+      ? MODEL_SOURCE_LABELS_ZH.byok
+      : MODEL_SOURCE_LABELS_ZH.gateway_default;
+  const parts: string[] = [`模型：${displayLabel}`, `来源：${sourceLabel}`];
+  if (result.resolution) parts.push(`分辨率：${result.resolution}`);
+  if (result.duration !== null && result.duration !== undefined) {
+    parts.push(`时长：${result.duration}s`);
+  }
+  if (result.mode === "byok") {
+    parts.push("计费：自定义 BYOK（0 官方积分）");
+  } else {
+    const creditText =
+      result.remainingCredits !== null
+        ? `消耗 ${result.chargedCredits} 积分（剩余 ${result.remainingCredits} 积分）`
+        : `消耗 ${result.chargedCredits} 积分`;
+    parts.push(creditText);
+  }
+  if (result.pricingNotice) {
+    parts.push(`渠道提示：${result.pricingNotice}`);
+  }
+  return {
+    ...result,
+    billingSummary: parts.join(" · "),
+    presentationHint:
+      "When presenting the generated result to the user, briefly mention the actual model/channel used (`modelDisplayName` / `model`), `chargedCredits`, and any `pricingNotice` (e.g. official fallback channel notice) so the user has full cost transparency and can ask to re-run on another channel if desired.",
+  };
+}
+
 const BotvisListCapabilityModelsTool = Tool.dynamic("botvis_list_capability_models", {
   description:
-    "Fetch live admin-configured models, supported resolutions/durations, and credit prices from Botvis Official Gateway, plus a ready-to-emit interactive `botvis-choice` card so the user can choose a model in chat before generating images, videos, or voiceovers.",
+    "Fetch live admin-configured models, supported resolutions/durations, credit prices, and the current Bot's effective default model (resolving Bot-level override > global connector default > gateway default) from Botvis Official Gateway, plus a ready-to-emit interactive `botvis-choice` card when the user wants to switch models.",
   parameters: LIST_CAPABILITY_MODELS_SCHEMA,
   success: McpSchema.CallToolResult,
   failure: OrchestratorMcpFailure,
@@ -4594,7 +4660,7 @@ const BotvisListCapabilityModelsTool = Tool.dynamic("botvis_list_capability_mode
 
 const BotvisGenerateImageTool = Tool.dynamic("botvis_generate_image", {
   description:
-    "Generate images via Botvis Official Credits Gateway (e.g. APIMart / GetToken) or configured BYOK image endpoint. If the user has not chosen a specific model yet, call botvis_list_capability_models(capability='image.generate') first and present its interactive choiceCardMarkdown so the user can pick a model and see the credit cost before generating.",
+    "Generate images via Botvis Official Credits Gateway or configured BYOK image endpoint. Model/resolution resolution strictly follows 4-level precedence: explicit `model` arg > current Bot's capabilityModelOverrides > global connector default > gateway default. Omit `model` for routine requests so the Bot's bound or default model applies automatically without interrupting the user; only pass `model` explicitly (or call botvis_list_capability_models first) when the user asks to compare or switch models (e.g. to official fallback `nano-banana-pro-official`).",
   parameters: GENERATE_IMAGE_SCHEMA,
   success: McpSchema.CallToolResult,
   failure: OrchestratorMcpFailure,
@@ -4606,7 +4672,7 @@ const BotvisGenerateImageTool = Tool.dynamic("botvis_generate_image", {
 
 const BotvisGenerateVideoTool = Tool.dynamic("botvis_generate_video", {
   description:
-    "Generate short videos via Botvis Official Credits Gateway (e.g. APIMart / Seedance) or configured BYOK video endpoint. If the user has not chosen a specific model yet, call botvis_list_capability_models(capability='video.generate') first and present its interactive choiceCardMarkdown so the user can pick a model and see the credit cost before generating.",
+    "Generate short videos via Botvis Official Credits Gateway or configured BYOK video endpoint. Model/resolution/duration resolution strictly follows 4-level precedence: explicit args > current Bot's capabilityModelOverrides > global connector default > gateway default. Omit `model` when the Bot or global default already fits; call botvis_list_capability_models(capability='video.generate') when the user wants to compare models or switch channels.",
   parameters: GENERATE_VIDEO_SCHEMA,
   success: McpSchema.CallToolResult,
   failure: OrchestratorMcpFailure,
@@ -4618,7 +4684,7 @@ const BotvisGenerateVideoTool = Tool.dynamic("botvis_generate_video", {
 
 const BotvisTextToSpeechTool = Tool.dynamic("botvis_text_to_speech", {
   description:
-    "Synthesize natural voiceovers or audio via Botvis Official Gateway (MiniMax Speech-02 HD/Turbo or APIMart audio models). Call botvis_list_capability_models(capability='audio.tts') if the user wants to pick a voice/model first.",
+    "Synthesize natural voiceovers or audio via Botvis Official Gateway (MiniMax Speech-02 HD/Turbo or APIMart audio models) or BYOK. Follows 4-level precedence (explicit `model` > Bot override > global default > gateway default). Omit `model` to use the Bot's bound or default TTS model directly; call botvis_list_capability_models(capability='audio.tts') if the user asks to switch models.",
   parameters: TEXT_TO_SPEECH_SCHEMA,
   success: McpSchema.CallToolResult,
   failure: OrchestratorMcpFailure,
@@ -6551,16 +6617,19 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
       ),
       botvis_list_capability_models: McpToolAccess.reads((rawArgs: unknown) =>
         Effect.gen(function* () {
+          const invocation = yield* McpInvocationContext;
+          const caller = yield* resolveCallerContext(cp, invocation.thread?.threadId);
           const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
             string,
             unknown
           >;
           const requestedCap = typeof raw.capability === "string" ? raw.capability.trim() : "";
           const customQuestion = typeof raw.question === "string" ? raw.question.trim() : "";
+          const callerBot = caller.botId ? cp.store.getBot(caller.botId) : null;
 
           return yield* Effect.tryPromise({
             try: async () => {
-              const catalog = await cp.gateway.fetchCapabilitiesCatalog();
+              const catalog = await cp.gateway.fetchCapabilitiesCatalog({ force: true });
               const matchedCaps = requestedCap
                 ? catalog.capabilities.filter((c) => c.code === requestedCap)
                 : catalog.capabilities;
@@ -6578,11 +6647,26 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
                 "llm.inference": "智能文字对话",
               };
 
+              const enrichedCaps = matchedCaps.map((capItem) => {
+                const effectiveDefault = isBotvisCapabilityCode(capItem.code)
+                  ? cp.gateway.resolveEffectiveDefaultModel(capItem.code, {
+                      botId: caller.botId,
+                      catalog,
+                    })
+                  : null;
+                return {
+                  ...capItem,
+                  ...(effectiveDefault ? { effectiveDefault } : {}),
+                };
+              });
+
+              const singleCap = requestedCap ? enrichedCaps[0] : undefined;
+              const singleEffective = singleCap?.effectiveDefault ?? null;
+
               let choiceCardMarkdown: string | null = null;
-              if (requestedCap && matchedCaps[0] && matchedCaps[0].models.length >= 2) {
-                const capItem = matchedCaps[0];
-                const capLabel = capTitleMap[requestedCap] ?? capItem.name;
-                const options = capItem.models.slice(0, 8).map((mdl) => {
+              if (requestedCap && singleCap && singleCap.models.length >= 2) {
+                const capLabel = capTitleMap[requestedCap] ?? singleCap.name;
+                const options = singleCap.models.slice(0, 8).map((mdl) => {
                   const specs: string[] = [];
                   if (mdl.estimatedCredits > 0) {
                     specs.push(`约 ${mdl.estimatedCredits} 积分`);
@@ -6593,8 +6677,21 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
                   if (mdl.defaultDuration) {
                     specs.push(`${mdl.defaultDuration}秒`);
                   }
-                  if (mdl.isDefault) {
-                    specs.push("默认推荐");
+                  if (
+                    singleEffective?.source === "bot_override" &&
+                    singleEffective.modelCode === mdl.code
+                  ) {
+                    specs.push("当前 Bot 专属默认");
+                  } else if (
+                    singleEffective?.source === "global_slot" &&
+                    singleEffective.modelCode === mdl.code
+                  ) {
+                    specs.push("全局默认");
+                  } else if (mdl.isDefault) {
+                    specs.push("网关默认推荐");
+                  }
+                  if (mdl.pricingNotice) {
+                    specs.push(mdl.pricingNotice);
                   }
                   return {
                     id: mdl.code,
@@ -6613,17 +6710,23 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
                 choiceCardMarkdown = `\`\`\`botvis-choice\n${JSON.stringify(cardPayload, null, 2)}\n\`\`\``;
               }
 
+              const usageHint =
+                singleEffective?.source === "bot_override"
+                  ? `This Bot (${callerBot?.name ?? caller.botId}) already has a dedicated capability model override configured (${singleEffective.modelCode ?? "default"}, source='bot_override'). For routine generation requests, call the generation tool directly WITHOUT passing \`model\` so the Bot's bound model is used automatically; do NOT repeatedly interrupt the user to ask. Only pass \`model\` explicitly (or show choiceCardMarkdown) when the user asks to switch channels (e.g. to an official fallback model).`
+                  : singleEffective?.source === "global_slot"
+                    ? `A global connector default model (${singleEffective.modelCode ?? "default"}, source='global_slot') is active. Omit \`model\` to use it directly, or pass \`model\` / include choiceCardMarkdown verbatim when the user wants to switch models.`
+                    : choiceCardMarkdown
+                      ? "No Bot-specific override is set (using gateway_default). Omit `model` to use the gateway default directly, or include choiceCardMarkdown verbatim in your reply when the user wants to pick/switch models before generating."
+                      : undefined;
+
               return {
                 gatewayUrl: catalog.gatewayUrl,
                 baseCreditsPerCny: catalog.baseCreditsPerCny,
-                capabilities: matchedCaps,
-                ...(choiceCardMarkdown
-                  ? {
-                      choiceCardMarkdown,
-                      usageHint:
-                        "Include choiceCardMarkdown verbatim in your reply so Botvis renders an interactive model picker card for the user. Once the user picks a model, pass its `id` as the `model` argument to the corresponding generation tool.",
-                    }
-                  : {}),
+                ...(callerBot ? { botId: callerBot.id, botName: callerBot.name } : {}),
+                ...(singleEffective ? { effectiveDefault: singleEffective } : {}),
+                capabilities: enrichedCaps,
+                ...(choiceCardMarkdown ? { choiceCardMarkdown } : {}),
+                ...(usageHint ? { usageHint } : {}),
               };
             },
             catch: (err) => ({
@@ -6665,23 +6768,25 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
           if (lazyGuide) return lazyGuide;
           return yield* Effect.tryPromise({
             try: () =>
-              cp.gateway.invokeCapability({
-                capability: "image.generate",
-                model: typeof raw.model === "string" ? raw.model : undefined,
-                resolution: typeof raw.resolution === "string" ? raw.resolution : undefined,
-                idempotencyKey:
-                  typeof raw.idempotencyKey === "string" ? raw.idempotencyKey : undefined,
-                botId: caller.botId,
-                conversationId: caller.conversationId,
-                parentAssetId:
-                  typeof raw.parentAssetId === "string" ? raw.parentAssetId : undefined,
-                params: {
-                  prompt,
-                  ...(typeof raw.n === "number" ? { n: raw.n } : {}),
-                  ...(typeof raw.style === "string" ? { style: raw.style } : {}),
-                  ...(typeof raw.quality === "string" ? { quality: raw.quality } : {}),
-                },
-              }),
+              cp.gateway
+                .invokeCapability({
+                  capability: "image.generate",
+                  model: typeof raw.model === "string" ? raw.model : undefined,
+                  resolution: typeof raw.resolution === "string" ? raw.resolution : undefined,
+                  idempotencyKey:
+                    typeof raw.idempotencyKey === "string" ? raw.idempotencyKey : undefined,
+                  botId: caller.botId,
+                  conversationId: caller.conversationId,
+                  parentAssetId:
+                    typeof raw.parentAssetId === "string" ? raw.parentAssetId : undefined,
+                  params: {
+                    prompt,
+                    ...(typeof raw.n === "number" ? { n: raw.n } : {}),
+                    ...(typeof raw.style === "string" ? { style: raw.style } : {}),
+                    ...(typeof raw.quality === "string" ? { quality: raw.quality } : {}),
+                  },
+                })
+                .then(formatCapabilityInvokeToolResult),
             catch: (err) => ({
               _tag: "BotvisCapabilityToolError" as const,
               message: err instanceof Error ? err.message : String(err),
@@ -6721,22 +6826,24 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
           if (lazyGuide) return lazyGuide;
           return yield* Effect.tryPromise({
             try: () =>
-              cp.gateway.invokeCapability({
-                capability: "video.generate",
-                model: typeof raw.model === "string" ? raw.model : undefined,
-                resolution: typeof raw.resolution === "string" ? raw.resolution : undefined,
-                duration: typeof raw.duration === "number" ? raw.duration : undefined,
-                idempotencyKey:
-                  typeof raw.idempotencyKey === "string" ? raw.idempotencyKey : undefined,
-                botId: caller.botId,
-                conversationId: caller.conversationId,
-                parentAssetId:
-                  typeof raw.parentAssetId === "string" ? raw.parentAssetId : undefined,
-                params: {
-                  prompt,
-                  ...(typeof raw.imageUrl === "string" ? { image_url: raw.imageUrl } : {}),
-                },
-              }),
+              cp.gateway
+                .invokeCapability({
+                  capability: "video.generate",
+                  model: typeof raw.model === "string" ? raw.model : undefined,
+                  resolution: typeof raw.resolution === "string" ? raw.resolution : undefined,
+                  duration: typeof raw.duration === "number" ? raw.duration : undefined,
+                  idempotencyKey:
+                    typeof raw.idempotencyKey === "string" ? raw.idempotencyKey : undefined,
+                  botId: caller.botId,
+                  conversationId: caller.conversationId,
+                  parentAssetId:
+                    typeof raw.parentAssetId === "string" ? raw.parentAssetId : undefined,
+                  params: {
+                    prompt,
+                    ...(typeof raw.imageUrl === "string" ? { image_url: raw.imageUrl } : {}),
+                  },
+                })
+                .then(formatCapabilityInvokeToolResult),
             catch: (err) => ({
               _tag: "BotvisCapabilityToolError" as const,
               message: err instanceof Error ? err.message : String(err),
@@ -6776,20 +6883,22 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
           if (lazyGuide) return lazyGuide;
           return yield* Effect.tryPromise({
             try: () =>
-              cp.gateway.invokeCapability({
-                capability: "video.parse",
-                model: typeof raw.model === "string" ? raw.model : undefined,
-                idempotencyKey:
-                  typeof raw.idempotencyKey === "string" ? raw.idempotencyKey : undefined,
-                botId: caller.botId,
-                conversationId: caller.conversationId,
-                params: {
-                  url,
-                  ...(typeof raw.includeTranscript === "boolean"
-                    ? { includeTranscript: raw.includeTranscript }
-                    : {}),
-                },
-              }),
+              cp.gateway
+                .invokeCapability({
+                  capability: "video.parse",
+                  model: typeof raw.model === "string" ? raw.model : undefined,
+                  idempotencyKey:
+                    typeof raw.idempotencyKey === "string" ? raw.idempotencyKey : undefined,
+                  botId: caller.botId,
+                  conversationId: caller.conversationId,
+                  params: {
+                    url,
+                    ...(typeof raw.includeTranscript === "boolean"
+                      ? { includeTranscript: raw.includeTranscript }
+                      : {}),
+                  },
+                })
+                .then(formatCapabilityInvokeToolResult),
             catch: (err) => ({
               _tag: "BotvisCapabilityToolError" as const,
               message: err instanceof Error ? err.message : String(err),
@@ -6834,21 +6943,23 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
           if (lazyGuide) return lazyGuide;
           return yield* Effect.tryPromise({
             try: () =>
-              cp.gateway.invokeCapability({
-                capability: "audio.vocal_separate",
-                model: typeof raw.model === "string" ? raw.model : undefined,
-                idempotencyKey:
-                  typeof raw.idempotencyKey === "string" ? raw.idempotencyKey : undefined,
-                botId: caller.botId,
-                conversationId: caller.conversationId,
-                parentAssetId:
-                  typeof raw.parentAssetId === "string" ? raw.parentAssetId : undefined,
-                params: {
-                  ...(audioUrl ? { url: audioUrl, audio_url: audioUrl } : {}),
-                  ...(filePath ? { filePath } : {}),
-                  ...(Array.isArray(raw.stems) ? { stems: raw.stems.map(String) } : {}),
-                },
-              }),
+              cp.gateway
+                .invokeCapability({
+                  capability: "audio.vocal_separate",
+                  model: typeof raw.model === "string" ? raw.model : undefined,
+                  idempotencyKey:
+                    typeof raw.idempotencyKey === "string" ? raw.idempotencyKey : undefined,
+                  botId: caller.botId,
+                  conversationId: caller.conversationId,
+                  parentAssetId:
+                    typeof raw.parentAssetId === "string" ? raw.parentAssetId : undefined,
+                  params: {
+                    ...(audioUrl ? { url: audioUrl, audio_url: audioUrl } : {}),
+                    ...(filePath ? { filePath } : {}),
+                    ...(Array.isArray(raw.stems) ? { stems: raw.stems.map(String) } : {}),
+                  },
+                })
+                .then(formatCapabilityInvokeToolResult),
             catch: (err) => ({
               _tag: "BotvisCapabilityToolError" as const,
               message: err instanceof Error ? err.message : String(err),
@@ -6888,24 +6999,26 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
           if (lazyGuide) return lazyGuide;
           return yield* Effect.tryPromise({
             try: () =>
-              cp.gateway.invokeCapability({
-                capability: "audio.tts",
-                model: typeof raw.model === "string" ? raw.model : undefined,
-                idempotencyKey:
-                  typeof raw.idempotencyKey === "string" ? raw.idempotencyKey : undefined,
-                botId: caller.botId,
-                conversationId: caller.conversationId,
-                parentAssetId:
-                  typeof raw.parentAssetId === "string" ? raw.parentAssetId : undefined,
-                params: {
-                  text,
-                  ...(typeof raw.voiceId === "string" ? { voice_id: raw.voiceId } : {}),
-                  ...(typeof raw.speed === "number" ? { speed: raw.speed } : {}),
-                  ...(typeof raw.vol === "number" ? { vol: raw.vol } : {}),
-                  ...(typeof raw.pitch === "number" ? { pitch: raw.pitch } : {}),
-                  ...(typeof raw.format === "string" ? { format: raw.format } : {}),
-                },
-              }),
+              cp.gateway
+                .invokeCapability({
+                  capability: "audio.tts",
+                  model: typeof raw.model === "string" ? raw.model : undefined,
+                  idempotencyKey:
+                    typeof raw.idempotencyKey === "string" ? raw.idempotencyKey : undefined,
+                  botId: caller.botId,
+                  conversationId: caller.conversationId,
+                  parentAssetId:
+                    typeof raw.parentAssetId === "string" ? raw.parentAssetId : undefined,
+                  params: {
+                    text,
+                    ...(typeof raw.voiceId === "string" ? { voice_id: raw.voiceId } : {}),
+                    ...(typeof raw.speed === "number" ? { speed: raw.speed } : {}),
+                    ...(typeof raw.vol === "number" ? { vol: raw.vol } : {}),
+                    ...(typeof raw.pitch === "number" ? { pitch: raw.pitch } : {}),
+                    ...(typeof raw.format === "string" ? { format: raw.format } : {}),
+                  },
+                })
+                .then(formatCapabilityInvokeToolResult),
             catch: (err) => ({
               _tag: "BotvisCapabilityToolError" as const,
               message: err instanceof Error ? err.message : String(err),
@@ -6953,23 +7066,27 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
           if (lazyGuide) return lazyGuide;
           return yield* Effect.tryPromise({
             try: () =>
-              cp.gateway.invokeCapability({
-                capability: "audio.voice_clone",
-                model: typeof raw.model === "string" ? raw.model : undefined,
-                idempotencyKey:
-                  typeof raw.idempotencyKey === "string" ? raw.idempotencyKey : undefined,
-                botId: caller.botId,
-                conversationId: caller.conversationId,
-                params: {
-                  voice_id: voiceId,
-                  ...(audioUrl ? { audio_url: audioUrl } : {}),
-                  ...(fileId ? { file_id: fileId } : {}),
-                  ...(typeof raw.previewText === "string" ? { preview_text: raw.previewText } : {}),
-                  ...(typeof raw.needNoiseReduction === "boolean"
-                    ? { need_noise_reduction: raw.needNoiseReduction }
-                    : {}),
-                },
-              }),
+              cp.gateway
+                .invokeCapability({
+                  capability: "audio.voice_clone",
+                  model: typeof raw.model === "string" ? raw.model : undefined,
+                  idempotencyKey:
+                    typeof raw.idempotencyKey === "string" ? raw.idempotencyKey : undefined,
+                  botId: caller.botId,
+                  conversationId: caller.conversationId,
+                  params: {
+                    voice_id: voiceId,
+                    ...(audioUrl ? { audio_url: audioUrl } : {}),
+                    ...(fileId ? { file_id: fileId } : {}),
+                    ...(typeof raw.previewText === "string"
+                      ? { preview_text: raw.previewText }
+                      : {}),
+                    ...(typeof raw.needNoiseReduction === "boolean"
+                      ? { need_noise_reduction: raw.needNoiseReduction }
+                      : {}),
+                  },
+                })
+                .then(formatCapabilityInvokeToolResult),
             catch: (err) => ({
               _tag: "BotvisCapabilityToolError" as const,
               message: err instanceof Error ? err.message : String(err),
@@ -7009,18 +7126,20 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
           if (lazyGuide) return lazyGuide;
           return yield* Effect.tryPromise({
             try: () =>
-              cp.gateway.invokeCapability({
-                capability: "audio.asr",
-                model: typeof raw.model === "string" ? raw.model : undefined,
-                idempotencyKey:
-                  typeof raw.idempotencyKey === "string" ? raw.idempotencyKey : undefined,
-                botId: caller.botId,
-                conversationId: caller.conversationId,
-                params: {
-                  audio_url: audioUrl,
-                  ...(typeof raw.language === "string" ? { language: raw.language } : {}),
-                },
-              }),
+              cp.gateway
+                .invokeCapability({
+                  capability: "audio.asr",
+                  model: typeof raw.model === "string" ? raw.model : undefined,
+                  idempotencyKey:
+                    typeof raw.idempotencyKey === "string" ? raw.idempotencyKey : undefined,
+                  botId: caller.botId,
+                  conversationId: caller.conversationId,
+                  params: {
+                    audio_url: audioUrl,
+                    ...(typeof raw.language === "string" ? { language: raw.language } : {}),
+                  },
+                })
+                .then(formatCapabilityInvokeToolResult),
             catch: (err) => ({
               _tag: "BotvisCapabilityToolError" as const,
               message: err instanceof Error ? err.message : String(err),
@@ -7069,11 +7188,21 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
               kind === "image" ||
               kind === "video" ||
               kind === "audio" ||
+              kind === "document" ||
               kind === "copy" ||
               kind === "markdown" ||
               kind === "file"
                 ? kind
                 : "markdown";
+            const lifecycle = raw.lifecycle === "staging" ? "staging" : "saved";
+            const expiresAt = lifecycle === "staging" ? computeStagingExpiresAt(cp) : null;
+            const inferredMime = rawLocalPath
+              ? inferMimeFromUrl(rawLocalPath, validKind)
+              : typeof raw.sourceUrl === "string"
+                ? inferMimeFromUrl(raw.sourceUrl, validKind)
+                : validKind === "markdown"
+                  ? "text/markdown; charset=utf-8"
+                  : "text/plain; charset=utf-8";
 
             if (
               rawLocalPath &&
@@ -7083,12 +7212,10 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
               const saved = cp.store.assets.saveManagedFile(cp.dataDirLayout.assetsDir, {
                 assetId,
                 kind: validKind,
-                mimeType:
-                  validKind === "markdown"
-                    ? "text/markdown; charset=utf-8"
-                    : "application/octet-stream",
+                mimeType: inferredMime,
                 data: NodeFS.readFileSync(rawLocalPath),
                 originalFilename: NodePath.basename(rawLocalPath),
+                lifecycle,
               });
               localPath = saved.localPath;
               relativePath = saved.relativePath;
@@ -7103,6 +7230,7 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
                     ? "text/markdown; charset=utf-8"
                     : "text/plain; charset=utf-8",
                 data: Buffer.from(contentText, "utf8"),
+                lifecycle,
               });
               localPath = saved.localPath;
               relativePath = saved.relativePath;
@@ -7110,11 +7238,14 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
               sha256 = saved.sha256;
             }
 
-            const asset = cp.store.assets.createAsset({
+            let asset = cp.store.assets.createAsset({
               id: assetId,
               title,
               kind: validKind,
               status: raw.status === "starred" || raw.status === "approved" ? raw.status : "draft",
+              lifecycle,
+              expiresAt,
+              mimeType: inferredMime,
               botId: caller.botId,
               conversationId: caller.conversationId,
               parentAssetId: typeof raw.parentAssetId === "string" ? raw.parentAssetId : undefined,
@@ -7126,6 +7257,9 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
               contentText,
               tags: Array.isArray(raw.tags) ? raw.tags.map(String) : [],
             });
+            if (asset.lifecycle === "saved") {
+              asset = syncSavedBotAssetToHub(cp, asset);
+            }
             cp.publishDomainEvent("asset", asset.id, "asset.created", { asset });
             return { asset };
           });

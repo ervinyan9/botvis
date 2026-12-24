@@ -1,9 +1,33 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  acquireProjectLogo,
   selectCoreProjectTags,
   selectWorkspaceProjectsNeedingSync,
 } from "./projectIdentity.logic.ts";
+
+it("shares project logos and revokes the URL after the last release, even before load completes", async () => {
+  const revoked: string[] = [];
+  let count = 0;
+  const load = async () => "blob:" + ++count;
+  const take = () => acquireProjectLogo("test", load, (url) => revoked.push(url));
+  const first = take();
+  const second = take();
+  first.release();
+  expect(await second.url).toBe("blob:1");
+  expect(revoked).toEqual([]);
+  second.release();
+  second.release();
+  await second.url;
+  expect(revoked).toEqual(["blob:1"]);
+  const late = take();
+  late.release();
+  const next = take();
+  await late.url;
+  expect(await next.url).toBe("blob:3");
+  expect(revoked).toEqual(["blob:1", "blob:2"]);
+  next.release();
+});
 
 describe("selectCoreProjectTags", () => {
   it("prioritizes userTags and core framework tags over generic tags", () => {

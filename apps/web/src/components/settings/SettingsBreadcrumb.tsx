@@ -9,6 +9,8 @@ import {
 import { msg, useGT, useMessages } from "gt-react";
 
 import { serverEnvironment } from "../../state/server";
+import { WEB_PRODUCT } from "../../product/productEntry";
+import { findExperimentalWebSettingsPage } from "../../product/WebProduct";
 import {
   WorkspaceBreadcrumb,
   WorkspaceBreadcrumbItem,
@@ -47,6 +49,7 @@ function settingsBreadcrumbLabel(pathname: string): string | null {
   return (
     (SETTINGS_SECTION_LABELS as Readonly<Record<string, string>>)[normalizedPathname] ??
     SETTINGS_BREADCRUMB_LABELS[normalizedPathname] ??
+    findExperimentalWebSettingsPage(WEB_PRODUCT, normalizedPathname)?.label ??
     null
   );
 }

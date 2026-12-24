@@ -8,6 +8,7 @@ import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import type { BotRosterItem } from "../api.ts";
 import {
   buildSidebarCategoryBadgeCounts,
+  buildTrayStructuralSignature,
   buildTrayUnreadState,
   resolveTrayThreadProjectRef,
 } from "./BotvisTrayUnreadCoordinator.logic.ts";
@@ -601,5 +602,58 @@ describe("BotvisTrayUnreadCoordinator.logic", () => {
       projects: { pendingApproval: 1, running: 1, unread: 1 },
       tasks: { pendingApproval: 1, running: 2, unread: 4 },
     });
+  });
+});
+
+describe("buildTrayStructuralSignature", () => {
+  it("ignores preview-only churn while detecting status, count, and item structural changes", () => {
+    const base = {
+      status: "running" as const,
+      totalUnreadCount: 0,
+      runningCount: 1,
+      failedCount: 0,
+      items: [],
+      runningItems: [
+        {
+          id: "running:bot:b1:c1",
+          kind: "bot" as const,
+          title: "Planner / Audit",
+          preview: "Step 1: reading files",
+          botId: "b1",
+          conversationId: "c1",
+        },
+      ],
+      recentItems: [],
+    };
+
+    const previewUpdated = {
+      ...base,
+      runningItems: [
+        {
+          ...base.runningItems[0]!,
+          preview: "Step 2: checking tests",
+        },
+      ],
+    };
+    expect(buildTrayStructuralSignature(previewUpdated)).toBe(buildTrayStructuralSignature(base));
+
+    const completed = {
+      ...base,
+      status: "completed" as const,
+      runningCount: 0,
+      totalUnreadCount: 1,
+      runningItems: [],
+      items: [
+        {
+          id: "bot:b1:c1",
+          kind: "bot" as const,
+          title: "Planner / Audit",
+          preview: "Done",
+          botId: "b1",
+          conversationId: "c1",
+        },
+      ],
+    };
+    expect(buildTrayStructuralSignature(completed)).not.toBe(buildTrayStructuralSignature(base));
   });
 });

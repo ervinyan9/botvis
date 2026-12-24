@@ -211,9 +211,11 @@ import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { runtimeModeConfig, runtimeModeOptions } from "../chat/runtimeModeConfig";
 import { TraitsPicker } from "../chat/TraitsPicker";
 import {
+  classifyVerificationRecheckOutcome,
   groupProviderAccountEntries,
   type ProviderDetailSection,
   type ProviderSettingsView,
+  type VerificationRecheckOutcome,
   resolveProviderAccountDescriptor,
   summarizeProviderAccounts,
 } from "./providerAccounts.logic";
@@ -806,6 +808,9 @@ export function EnvironmentProviderSettings({
   const [refreshingInstanceIds, setRefreshingInstanceIds] = useState<
     ReadonlySet<ProviderInstanceId>
   >(() => new Set());
+  const [verificationOutcomeByInstanceId, setVerificationOutcomeByInstanceId] = useState<
+    ReadonlyMap<ProviderInstanceId, VerificationRecheckOutcome>
+  >(() => new Map());
   const [quotaNow, setQuotaNow] = useState(() => Date.now());
   const refreshingRef = useRef(false);
   const refreshingInstanceIdsRef = useRef<Set<ProviderInstanceId>>(new Set());
@@ -881,9 +886,19 @@ export function EnvironmentProviderSettings({
     })();
   };
 
+  const dismissVerifiedNotice = useStableCallback((instanceId: ProviderInstanceId) => {
+    setVerificationOutcomeByInstanceId((previous) => {
+      if (!previous.has(instanceId)) return previous;
+      const next = new Map(previous);
+      next.delete(instanceId);
+      return next;
+    });
+  });
+
   const refreshProviderInstance = useStableCallback(async (instanceId: ProviderInstanceId) => {
     if (!readEnvironmentScope(environmentId, AuthOrchestrationReadScope)) return;
     if (refreshingInstanceIdsRef.current.has(instanceId)) return;
+    const beforeProvider = serverProviders.find((provider) => provider.instanceId === instanceId);
     refreshingInstanceIdsRef.current.add(instanceId);
     setRefreshingInstanceIds((previous) => new Set(previous).add(instanceId));
     setQuotaNow(Date.now());
@@ -899,7 +914,67 @@ export function EnvironmentProviderSettings({
       return next;
     });
     setQuotaNow(Date.now());
+    if (result._tag === "Success") {
+      const afterProvider = result.value?.providers?.find(
+        (provider) => provider.instanceId === instanceId,
+      );
+      const outcome = classifyVerificationRecheckOutcome(
+        beforeProvider?.usageLimits,
+        afterProvider?.usageLimits,
+      );
+      if (outcome !== null) {
+        setVerificationOutcomeByInstanceId((previous) => {
+          const next = new Map(previous);
+          next.set(instanceId, outcome);
+          return next;
+        });
+        const email = afterProvider?.auth.email ?? beforeProvider?.auth.email;
+        if (outcome === "verified") {
+          toastManager.add({
+            type: "success",
+            title: gt("Account verified"),
+            description: email
+              ? gt("{account} is verified and quota limits are restored.", { account: email })
+              : gt("Account verification succeeded and quota limits are restored."),
+          });
+        } else if (outcome === "still_required") {
+          toastManager.add({
+            type: "warning",
+            title: gt("Verification still required"),
+            description: email
+              ? gt(
+                  "Google still requires verification for {email}. Confirm you verified the same account in your browser, or try again shortly.",
+                  { email },
+                )
+              : gt(
+                  "Google still requires verification. Confirm you verified the same account in your browser, or try again shortly.",
+                ),
+          });
+        } else {
+          toastManager.add({
+            type: "warning",
+            title: gt("Could not check verification"),
+            description: gt("Unable to confirm verification status right now. Try again shortly."),
+          });
+        }
+      } else if (afterProvider?.usageLimits?.unavailable?.verificationRequired === true) {
+        dismissVerifiedNotice(instanceId);
+      }
+      return;
+    }
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      if (beforeProvider?.usageLimits?.unavailable?.verificationRequired === true) {
+        setVerificationOutcomeByInstanceId((previous) => {
+          const next = new Map(previous);
+          next.set(instanceId, "probe_failed");
+          return next;
+        });
+        toastManager.add({
+          type: "warning",
+          title: gt("Could not check verification"),
+          description: gt("Unable to confirm verification status right now. Try again shortly."),
+        });
+      }
       console.warn("Failed to refresh provider instance", {
         operation: "refresh-provider-instance",
         environmentId,
@@ -1570,6 +1645,7 @@ export function EnvironmentProviderSettings({
     selectInstance,
     selectDetailSection,
     refreshInstance: refreshProviderInstance,
+    dismissVerifiedNotice,
   };
   // resolveModelPreferences falls back to a fresh `[]`; keep it stable for the rows.
   const favorites = settings.favorites.length > 0 ? settings.favorites : NO_FAVORITES;
@@ -1600,6 +1676,7 @@ export function EnvironmentProviderSettings({
         )}
         isUpdateDispatching={updatingProviderInstanceIds.has(row.instanceId)}
         isRefreshing={isRefreshingProviders || refreshingInstanceIds.has(row.instanceId)}
+        verificationOutcome={verificationOutcomeByInstanceId.get(row.instanceId) ?? null}
         canRefresh={canRefreshProviders}
         quotaNow={effectiveQuotaNow}
         settings={settings}
@@ -1795,7 +1872,7 @@ export function EnvironmentProviderSettings({
             backLabel={
               returnDriverLabel
                 ? gt("Back to {provider}", { provider: returnDriverLabel })
-                : gt("Back to Providers")
+                : gt("Back to Model Setup")
             }
             onBack={() =>
               navigateView(
@@ -1890,7 +1967,7 @@ export function EnvironmentProviderSettings({
       return (
         <>
           <SubpageBackHeader
-            backLabel={gt("Back to Providers")}
+            backLabel={gt("Back to Model Setup")}
             onBack={() => navigateView({ kind: "overview" })}
             trailing={renderRefreshAndUpdatesAction(categoryDriver)}
           />
@@ -2068,7 +2145,7 @@ export function EnvironmentProviderSettings({
           ? gt("Back to {provider}", { provider: instanceDisplayName })
           : returnToCategoryLabel !== null
             ? gt("Back to {provider}", { provider: returnToCategoryLabel })
-            : gt("Back to Providers");
+            : gt("Back to Model Setup");
 
       return (
         <>
@@ -2096,7 +2173,7 @@ export function EnvironmentProviderSettings({
                     variant="outline"
                     onClick={() => navigateView({ kind: "overview" })}
                   >
-                    <T>Back to Providers</T>
+                    <T>Back to Model Setup</T>
                   </Button>
                 </div>
               </SettingsGroup>
@@ -2728,6 +2805,8 @@ export function EnvironmentProviderSettings({
                 const singleHasDetailedQuota =
                   singleEnabled &&
                   (isProviderRateLimited(singleLiveProvider, effectiveQuotaNow) ||
+                    (singleItem !== undefined &&
+                      verificationOutcomeByInstanceId.get(singleItem.instanceId) === "verified") ||
                     (singleLiveProvider?.usageLimits !== undefined &&
                       (singleLiveProvider.usageLimits.windows.length > 0 ||
                         singleLiveProvider.usageLimits.unavailable?.reason === "probeFailed")));
@@ -3005,6 +3084,19 @@ export function EnvironmentProviderSettings({
                           usageLimits={singleLiveProvider?.usageLimits}
                           rateLimitedUntil={singleLiveProvider?.rateLimitedUntil}
                           now={effectiveQuotaNow}
+                          accountEmail={singleLiveProvider?.auth.email}
+                          isRefreshing={isRefreshingGroup}
+                          verificationOutcome={
+                            verificationOutcomeByInstanceId.get(singleItem.instanceId) ?? null
+                          }
+                          onRecheckVerification={
+                            canRefreshProviders && singleEnabled
+                              ? () => void actions.refreshInstance(singleItem.instanceId)
+                              : undefined
+                          }
+                          onDismissVerifiedNotice={() =>
+                            actions.dismissVerifiedNotice(singleItem.instanceId)
+                          }
                         />
                       </div>
                     ) : null}
@@ -3237,6 +3329,7 @@ interface ProviderInstanceRowActions {
     section: ProviderDetailSection,
   ) => void;
   readonly refreshInstance: (instanceId: ProviderInstanceId) => Promise<void>;
+  readonly dismissVerifiedNotice: (instanceId: ProviderInstanceId) => void;
 }
 
 const NO_MODELS: ReadonlyArray<string> = [];
@@ -3257,6 +3350,7 @@ function ProviderInstanceRow({
   liveProvider,
   isUpdateDispatching,
   isRefreshing,
+  verificationOutcome,
   canRefresh,
   quotaNow,
   settings,
@@ -3283,6 +3377,7 @@ function ProviderInstanceRow({
   readonly liveProvider: ServerProvider | undefined;
   readonly isUpdateDispatching: boolean;
   readonly isRefreshing: boolean;
+  readonly verificationOutcome: VerificationRecheckOutcome | null;
   readonly canRefresh: boolean;
   readonly quotaNow: number;
   readonly settings: UnifiedSettings;
@@ -3413,6 +3508,8 @@ function ProviderInstanceRow({
       quotaNow={quotaNow}
       onRefresh={canRefresh ? () => void actions.refreshInstance(instanceId) : undefined}
       isRefreshing={isRefreshing}
+      verificationOutcome={verificationOutcome}
+      onDismissVerifiedNotice={() => actions.dismissVerifiedNotice(instanceId)}
       readOnly={readOnly}
       canWriteSettings={canWriteSettings}
       setup={

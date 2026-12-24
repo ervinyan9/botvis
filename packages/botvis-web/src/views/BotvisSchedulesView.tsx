@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import {
   ArrowLeftIcon,
@@ -257,6 +257,19 @@ export function BotvisSchedulesContent({
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [botvisEditDraft, setBotvisEditDraft] = useState<ScheduleEditDraft | null>(null);
   const [hostEditDraft, setHostEditDraft] = useState<HostTaskEditDraft | null>(null);
+  const detailPaneRef = useRef<HTMLElement | null>(null);
+  const handleSelectScheduleRow = useCallback(
+    (rowKey: string) => {
+      setSelectedScheduleKey(rowKey);
+      if (editingKey && editingKey !== rowKey) {
+        setEditingKey(null);
+        setBotvisEditDraft(null);
+        setHostEditDraft(null);
+      }
+      detailPaneRef.current?.scrollTo({ top: 0 });
+    },
+    [editingKey],
+  );
   const [aiPanelKey, setAiPanelKey] = useState<string | null>(null);
   const [batchModelDialogOpen, setBatchModelDialogOpen] = useState(false);
   const [batchModelSelection, setBatchModelSelection] = useState<ScheduleExecutorSelection | null>(
@@ -1162,8 +1175,8 @@ export function BotvisSchedulesContent({
     <div
       className={
         embedded
-          ? "mx-auto flex h-full min-h-0 w-full max-w-7xl flex-1 flex-col gap-3.5"
-          : "mx-auto flex w-full min-w-0 max-w-7xl flex-col gap-5"
+          ? "mx-auto flex w-full min-w-0 max-w-7xl flex-1 flex-col gap-3.5 lg:h-full lg:min-h-0"
+          : "mx-auto flex w-full min-w-0 max-w-7xl flex-1 flex-col gap-5 lg:h-full lg:min-h-0"
       }
     >
       {embedded ? (
@@ -1183,12 +1196,12 @@ export function BotvisSchedulesContent({
         </div>
       ) : null}
       {error ? (
-        <div className="rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs text-destructive-foreground">
+        <div className="shrink-0 rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs text-destructive-foreground">
           {error}
         </div>
       ) : null}
       {notice ? (
-        <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/8 px-3 py-2 text-xs text-foreground">
+        <div className="flex shrink-0 items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/8 px-3 py-2 text-xs text-foreground">
           <span>{notice}</span>
           <button
             type="button"
@@ -1205,7 +1218,7 @@ export function BotvisSchedulesContent({
       {showCreate ? (
         <form
           onSubmit={(e) => void handleCreateSchedule(e)}
-          className="overflow-hidden workspace-card text-xs"
+          className="max-h-[55vh] shrink-0 overflow-y-auto workspace-card text-xs"
         >
           <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
             <div className="flex items-center gap-2">
@@ -1550,21 +1563,11 @@ export function BotvisSchedulesContent({
       ) : null}
 
       {/* Split Layout: Schedule List + Occurrence History Table */}
-      <div
-        className={
-          embedded
-            ? "grid min-h-0 flex-1 workspace-card overflow-hidden bg-background lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]"
-            : "grid workspace-card overflow-hidden bg-background lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]"
-        }
-      >
+      <div className="grid workspace-card overflow-hidden bg-background lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]">
         {/* Left Pane: Hairline-Divided Schedule List */}
         <section
           aria-label={t("Schedule list", "定时任务列表")}
-          className={
-            embedded
-              ? "flex min-h-0 flex-col border-b border-border lg:border-r lg:border-b-0"
-              : "border-b border-border lg:border-r lg:border-b-0"
-          }
+          className="flex min-h-0 flex-col border-b border-border lg:border-r lg:border-b-0"
         >
           <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-4 py-3 text-sm">
             <div className="flex items-center gap-2">
@@ -1769,13 +1772,7 @@ export function BotvisSchedulesContent({
               {t("No schedules match your current filter.", "当前筛选条件下没有匹配的定时任务。")}
             </div>
           ) : (
-            <div
-              className={
-                embedded
-                  ? "min-h-0 flex-1 divide-y divide-border overflow-y-auto"
-                  : "divide-y divide-border"
-              }
-            >
+            <div className="max-h-[45vh] min-h-0 flex-1 divide-y divide-border overflow-y-auto overscroll-y-contain lg:max-h-none">
               {filteredBotvisSchedules.map((schedule) => {
                 const rowKey = `botvis:${schedule.id}`;
                 const selected = effectiveSelectedKey === rowKey;
@@ -1784,14 +1781,7 @@ export function BotvisSchedulesContent({
                 return (
                   <div
                     key={rowKey}
-                    onClick={() => {
-                      setSelectedScheduleKey(rowKey);
-                      if (editingKey && editingKey !== rowKey) {
-                        setEditingKey(null);
-                        setBotvisEditDraft(null);
-                        setHostEditDraft(null);
-                      }
-                    }}
+                    onClick={() => handleSelectScheduleRow(rowKey)}
                     className={`relative cursor-pointer space-y-2 px-3.5 py-3 text-xs transition-colors ${
                       selected
                         ? "bg-sidebar-row-selected"
@@ -1909,14 +1899,7 @@ export function BotvisSchedulesContent({
                 return (
                   <div
                     key={rowKey}
-                    onClick={() => {
-                      setSelectedScheduleKey(rowKey);
-                      if (editingKey && editingKey !== rowKey) {
-                        setEditingKey(null);
-                        setBotvisEditDraft(null);
-                        setHostEditDraft(null);
-                      }
-                    }}
+                    onClick={() => handleSelectScheduleRow(rowKey)}
                     className={`relative cursor-pointer space-y-2 px-3.5 py-3 text-xs transition-colors ${
                       selected
                         ? "bg-sidebar-row-selected"
@@ -2037,12 +2020,9 @@ export function BotvisSchedulesContent({
 
         {/* Right Pane: Schedule Detail + Hairline Occurrence History Table */}
         <section
+          ref={detailPaneRef}
           aria-label={t("Occurrence history", "执行记录")}
-          className={
-            embedded
-              ? "min-h-0 min-w-0 overflow-y-auto bg-background text-xs"
-              : "min-w-0 bg-background text-xs"
-          }
+          className="min-h-0 min-w-0 bg-background text-xs lg:overflow-y-auto lg:overscroll-y-contain"
         >
           {!selectedSchedule && !selectedHostTask ? (
             <Empty className="h-full">
@@ -3258,6 +3238,7 @@ export function BotvisSchedulesContent({
       <BotvisShell
         section="schedules"
         title={t("Schedules", "定时任务")}
+        flush
         leading={
           <div className="flex items-center gap-2">
             <Button
@@ -3287,7 +3268,9 @@ export function BotvisSchedulesContent({
         }
         actions={headerActions}
       >
-        {body}
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-5 lg:overflow-hidden">
+          {body}
+        </div>
       </BotvisShell>
       {editorModal}
     </>
@@ -3303,7 +3286,7 @@ export function BotvisSchedulesSettingsPage(props?: {
   readonly initialTaskId?: ScheduledTaskId | undefined;
 }) {
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-4 sm:p-6">
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 sm:p-6 lg:overflow-hidden">
       <BotvisSchedulesContent
         embedded
         initialEnvironmentId={props?.initialEnvironmentId}

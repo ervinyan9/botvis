@@ -93,6 +93,7 @@ describe("@botvis/contracts", () => {
     expect(BOT_ASSET_KINDS).toContain("image");
     expect(BOT_ASSET_KINDS).toContain("video");
     expect(BOT_ASSET_KINDS).toContain("audio");
+    expect(BOT_ASSET_KINDS).toContain("document");
     expect(BOT_ASSET_KINDS).toContain("copy");
     expect(BOT_ASSET_KINDS).toContain("markdown");
     expect(BOT_ASSET_STATUSES).toEqual(["draft", "starred", "approved"]);

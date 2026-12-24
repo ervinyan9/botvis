@@ -7,6 +7,7 @@ import {
   useSyncExternalStore,
   type ComponentType,
 } from "react";
+import { createIdleThreadPool } from "@t3tools/client-runtime/state/threads";
 import { useNavigate } from "@tanstack/react-router";
 import {
   BotIcon,
@@ -470,6 +471,25 @@ const contextsByKey = new Map<
 >();
 const latestContextByThread = new Map<string, ThreadBotvisContextResponse>();
 const projectHintByThread = new Map<string, string>();
+// Group all project variants under one subscription lifetime. A late HTTP response
+// with no subscribers enters the idle pool just like a tab that has been closed.
+const contextKeysByThread = new Map<string, Set<string>>();
+const idleContexts = createIdleThreadPool<string>((latestKey) => {
+  for (const key of contextKeysByThread.get(latestKey) ?? []) contextsByKey.delete(key);
+  contextKeysByThread.delete(latestKey);
+  latestContextByThread.delete(latestKey);
+  projectHintByThread.delete(latestKey);
+});
+function retainUnobservedContext(latestKey: string) {
+  if (threadContextListeners.has(latestKey)) return;
+  const keys = contextKeysByThread.get(latestKey);
+  if (keys || projectHintByThread.has(latestKey)) {
+    idleContexts.retain(
+      latestKey,
+      Array.from(keys ?? [], (key) => contextsByKey.get(key)),
+    );
+  }
+}
 const threadContextListeners = new Map<string, Set<() => void>>();
 const inFlightThreadContext = new Map<
   string,
@@ -491,6 +511,7 @@ function makeThreadLatestKey(threadId: string, environmentId?: EnvironmentId | n
 }
 
 function subscribeThreadContextStore(key: string, listener: () => void): () => void {
+  idleContexts.remove(key);
   let listeners = threadContextListeners.get(key);
   if (!listeners) {
     listeners = new Set();
@@ -499,7 +520,10 @@ function subscribeThreadContextStore(key: string, listener: () => void): () => v
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
-    if (listeners.size === 0) threadContextListeners.delete(key);
+    if (listeners.size === 0 && threadContextListeners.get(key) === listeners) {
+      threadContextListeners.delete(key);
+      retainUnobservedContext(key);
+    }
   };
 }
 
@@ -551,11 +575,15 @@ export async function refreshBotvisThreadContext(
   }
 
   const request = api
-    .getThreadContext(trimmedThreadId, effectiveProjectId)
+    .getThreadContext(trimmedThreadId, effectiveProjectId, "timeline")
     .then((response) => {
+      const keys = contextKeysByThread.get(latestKey) ?? new Set<string>();
+      keys.add(key);
+      contextKeysByThread.set(latestKey, keys);
       contextsByKey.set(key, { context: response, settledAt: Date.now(), refreshVersion });
       latestContextByThread.set(latestKey, response);
       if (effectiveProjectId !== null) projectHintByThread.set(latestKey, effectiveProjectId);
+      retainUnobservedContext(latestKey);
       // Recipient pickers follow the whole environment. Message rows follow only their thread.
       for (const listener of threadContextListeners.get(latestKey) ?? []) listener();
       const recipientKey = makeThreadLatestKey("", environmentId);
@@ -816,6 +844,7 @@ function useSyncBotvisComposerMetadata(
     if (threadId && projectId) {
       const latestKey = makeThreadLatestKey(threadId, environmentId);
       projectHintByThread.set(latestKey, projectId);
+      retainUnobservedContext(latestKey);
     }
     if (localeChanged) {
       notifySnapshotListeners();

@@ -4024,15 +4024,21 @@ export const retryBotvisTaskSession = Effect.fn("BotvisChatBridge.retryTaskSessi
     executorSpec: retryExecutorSpec,
     modelDefaults: "system",
     onComplete: (outcome) => {
-      const summary = outcome.text.trim().slice(0, 240);
+      const trimmedFull = outcome.text.trim();
+      const summary = trimmedFull.slice(0, 240);
+      const fullResult = trimmedFull.slice(0, 16_000);
       if (outcome.status === "completed") {
         if (summary) {
-          patchTaskMetadata(cp, task.id, { resultSummary: summary });
+          patchTaskMetadata(cp, task.id, {
+            resultSummary: summary,
+            ...(fullResult.length > 0 ? { fullResult } : {}),
+          });
         }
         safeTransitionTaskStatus(cp, task.id, "done");
       } else {
         patchTaskMetadata(cp, task.id, {
           ...(summary ? { resultSummary: summary } : {}),
+          ...(fullResult.length > 0 ? { fullResult } : {}),
           error: outcome.error ?? outcome.status,
         });
         safeTransitionTaskStatus(
@@ -5872,7 +5878,7 @@ interface WatchedHostRunState {
 
 interface WatchedHostThreadState {
   readonly legacyForkIds: Set<string>;
-  readonly mirroredUserMessages: Set<string>;
+  readonly settledRuns: Set<string>;
   readonly mirroredRuns: Map<string, WatchedHostRunState>;
   readonly latestRunByThread: Map<string, RunId>;
 }
@@ -5888,6 +5894,29 @@ function isThreadTrackedByActiveChatTurn(
     }
   }
   return false;
+}
+
+export function createWatchedHostThreadState(): WatchedHostThreadState {
+  return {
+    legacyForkIds: new Set(),
+    settledRuns: new Set(),
+    mirroredRuns: new Map(),
+    latestRunByThread: new Map(),
+  };
+}
+
+// Late events need only a tombstone. Older replays are checked against the persisted reply.
+function forgetSettledRun(state: WatchedHostThreadState, run: WatchedHostRunState) {
+  const key = `${run.conversationId}:${run.runId}`;
+  state.mirroredRuns.delete(key);
+  if (state.latestRunByThread.get(String(run.threadId)) === run.runId) {
+    state.latestRunByThread.delete(String(run.threadId));
+  }
+  state.settledRuns.add(key);
+  if (state.settledRuns.size > 512) {
+    const oldest = state.settledRuns.values().next();
+    if (!oldest.done) state.settledRuns.delete(oldest.value);
+  }
 }
 
 function ensureWatchedHostRun(
@@ -5906,10 +5935,7 @@ function ensureWatchedHostRun(
   const existing = state.mirroredRuns.get(key);
   if (existing) return existing;
 
-  const existingMsgs = cp.store.inbox.listRecentConversationMessages(input.conversationId, 30);
-  const existingRow = [...existingMsgs]
-    .reverse()
-    .find((m) => m.senderType !== "user" && m.runId === String(input.runId));
+  const existingRow = cp.store.inbox.findReplyForRun(input.conversationId, String(input.runId));
 
   const tracker = new BotChatProcessTracker(input.startedAt);
   let replyMessageId: string;
@@ -5956,6 +5982,10 @@ function ensureWatchedHostRun(
     status: existingTerminal ? existingStatus : input.initialStatus,
     completed: existingTerminal,
   };
+  if (existingTerminal) {
+    forgetSettledRun(state, runState);
+    return runState;
+  }
   state.mirroredRuns.set(key, runState);
   state.latestRunByThread.set(String(input.threadId), input.runId);
   return runState;
@@ -6149,7 +6179,7 @@ const processWatchedHostThreadEvent = Effect.fn("BotvisChatBridge.processWatched
         ? threadIdStr
         : null;
     if (!convId) return;
-    const conv = cp.store.inbox.listConversations().find((c) => c.id === convId);
+    const conv = cp.store.inbox.getConversation(convId);
     if (!conv) return;
 
     if (
@@ -6178,6 +6208,13 @@ const processWatchedHostThreadEvent = Effect.fn("BotvisChatBridge.processWatched
         : event.type === "message.updated" || event.type === "turn-item.updated"
           ? event.payload.runId
           : null;
+    // A user message can arrive after its run has settled and still needs mirroring.
+    if (
+      eventRunId &&
+      !(event.type === "message.updated" && event.payload.role === "user") &&
+      state.settledRuns.has(`${convId}:${eventRunId}`)
+    )
+      return;
     if (isThreadTrackedByActiveChatTurn(event.threadId, eventRunId)) {
       return;
     }
@@ -6188,28 +6225,22 @@ const processWatchedHostThreadEvent = Effect.fn("BotvisChatBridge.processWatched
     if (event.type === "message.updated" && event.payload.role === "user") {
       const msg = event.payload;
       const cleanText = msg.text.trim();
-      const msgKey = `${convId}:${String(msg.id)}`;
-      if (!state.mirroredUserMessages.has(msgKey)) {
-        const recent = cp.store.inbox.listConversationMessages(convId, 30);
-        const alreadyStored = recent.some((m) => m.metadata?.hostMessageId === String(msg.id));
-        state.mirroredUserMessages.add(msgKey);
-        if (!alreadyStored && cleanText.length > 0) {
-          const userRow = cp.store.inbox.addConversationMessage({
-            conversationId: convId,
-            senderType: "user",
-            senderId: "local-user",
-            kind: "text",
-            content: cleanText,
-            metadata: {
-              hostMessageId: String(msg.id),
-              threadId: threadIdStr,
-            },
-          });
-          cp.publishDomainEvent("conversation", convId, "conversation.message_created", {
-            conversationId: convId,
-            messageId: userRow.id,
-          });
-        }
+      if (cleanText.length > 0 && !cp.store.inbox.hasHostUserMessage(convId, String(msg.id))) {
+        const userRow = cp.store.inbox.addConversationMessage({
+          conversationId: convId,
+          senderType: "user",
+          senderId: "local-user",
+          kind: "text",
+          content: cleanText,
+          metadata: {
+            hostMessageId: String(msg.id),
+            threadId: threadIdStr,
+          },
+        });
+        cp.publishDomainEvent("conversation", convId, "conversation.message_created", {
+          conversationId: convId,
+          messageId: userRow.id,
+        });
       }
 
       const currentTitle = conv.title.trim();
@@ -6246,6 +6277,7 @@ const processWatchedHostThreadEvent = Effect.fn("BotvisChatBridge.processWatched
         initialStatus:
           run.status === "preparing" || run.status === "queued" ? "queued" : "streaming",
       });
+      if (runState.completed) return;
 
       if (
         run.status === "preparing" ||
@@ -6298,9 +6330,6 @@ const processWatchedHostThreadEvent = Effect.fn("BotvisChatBridge.processWatched
         return;
       }
 
-      if (runState.completed) return;
-      runState.completed = true;
-
       if (run.status === "failed" || run.status === "cancelled" || run.status === "interrupted") {
         const terminalStatus = run.status === "cancelled" ? "cancelled" : "failed";
         runState.status = terminalStatus;
@@ -6323,6 +6352,7 @@ const processWatchedHostThreadEvent = Effect.fn("BotvisChatBridge.processWatched
             process: finalProcess,
           },
         });
+        forgetSettledRun(state, runState);
         if (runState.syncedTaskId) {
           reconcileTaskFromSingleSession(
             cp,
@@ -6390,6 +6420,7 @@ const processWatchedHostThreadEvent = Effect.fn("BotvisChatBridge.processWatched
           content: completion.finalContent,
           metadata: completion.completionMetadata,
         });
+        forgetSettledRun(state, runState);
         const targetTaskId =
           runState.syncedTaskId !== undefined
             ? runState.syncedTaskId
@@ -6505,16 +6536,11 @@ const processWatchedHostThreadEvent = Effect.fn("BotvisChatBridge.processWatched
  */
 export const watchBotvisHostThreads = Effect.fn("BotvisChatBridge.watchHostThreads")(function* (
   cp: BotvisControlPlane,
+  state = createWatchedHostThreadState(),
 ) {
   const threadsOpt = yield* Effect.serviceOption(ThreadManagementService);
   if (Option.isNone(threadsOpt)) return;
   const threads = threadsOpt.value;
-  const state: WatchedHostThreadState = {
-    legacyForkIds: new Set<string>(),
-    mirroredUserMessages: new Set<string>(),
-    mirroredRuns: new Map<string, WatchedHostRunState>(),
-    latestRunByThread: new Map<string, RunId>(),
-  };
 
   const restoreForks = Effect.gen(function* () {
     const active = yield* threads.listProjectThreads({

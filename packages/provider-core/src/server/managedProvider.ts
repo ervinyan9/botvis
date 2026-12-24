@@ -53,6 +53,14 @@ export const DeferringFailedCheck = Context.Reference<boolean>("t3/provider/Defe
   defaultValue: () => false,
 });
 
+/**
+ * True inside an explicit user-triggered refresh that should wait for asynchronous usage probes
+ * (such as Antigravity's `agy usage --json`) and bypass stale usage caches before returning.
+ */
+export const AwaitingFreshUsage = Context.Reference<boolean>("t3/provider/AwaitingFreshUsage", {
+  defaultValue: () => false,
+});
+
 export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(function* <
   Settings,
 >(input: {
@@ -192,6 +200,9 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
 
     // A probe without usage must not erase a report published while its I/O was in flight.
     const usageBeforeProbe = (yield* Ref.get(snapshotStateRef)).snapshot.usageLimits;
+    if ((yield* AwaitingFreshUsage) && input.invalidateUsageCache) {
+      yield* input.invalidateUsageCache;
+    }
     const probedSnapshot = yield* input.checkProvider.pipe(
       Effect.provideService(DeferringFailedCheck, options?.deferFailure === true),
     );

@@ -656,3 +656,45 @@ describe("OtlpHeadersFromString", () => {
     expect(() => decode(input)).toThrow();
   });
 });
+
+it.layer(NodeServices.layer)("makeLocalFileTracer minDurationMs filtering", (it) => {
+  it.effect("drops fast successful spans while keeping failures, events, and heap spikes", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-trace-filter-" });
+      const tracePath = path.join(dir, "server.trace.ndjson");
+
+      const tracerLayer = Layer.mergeAll(
+        Layer.effect(
+          Tracer.Tracer,
+          makeLocalFileTracer({
+            filePath: tracePath,
+            maxBytes: 1024 * 1024,
+            maxFiles: 2,
+            batchWindowMs: 10_000,
+            minDurationMs: 500,
+          }),
+        ),
+        Logger.layer([Logger.tracerLogger], { mergeWithExisting: false }),
+        Layer.succeed(References.MinimumLogLevel, "Info"),
+      );
+
+      yield* Effect.gen(function* () {
+        yield* Effect.void.pipe(Effect.withSpan("fast-ok-span"));
+        yield* Effect.fail("boom").pipe(Effect.withSpan("fast-failed-span"), Effect.ignore);
+        yield* Effect.annotateCurrentSpan("memory.heap_growth_bytes", 16 * 1024 * 1024).pipe(
+          Effect.withSpan("fast-heap-spike-span"),
+        );
+        yield* Effect.logInfo("kept event").pipe(Effect.withSpan("fast-event-span"));
+      }).pipe(Effect.provide(tracerLayer));
+
+      const records = yield* readTraceRecords(tracePath);
+      const names = records.map((record) => record.name);
+      expect(names).not.toContain("fast-ok-span");
+      expect(names).toContain("fast-failed-span");
+      expect(names).toContain("fast-heap-spike-span");
+      expect(names).toContain("fast-event-span");
+    }),
+  );
+});

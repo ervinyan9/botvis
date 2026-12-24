@@ -5,7 +5,13 @@ import type {
   BotPackLockRecord,
   BotPackPreflightReport,
   BotTemplate,
+  BotvisAccountState,
+  BotvisCapabilityConfigMap,
+  McpConnectorCompatibility,
+  McpConnectorDomain,
 } from "@botvis/contracts";
+
+import { getMcpDomainLabel } from "./botvisConnectors.logic.ts";
 
 export interface BotStoreDeployOptions {
   readonly acceptPermissions: boolean;
@@ -13,9 +19,43 @@ export interface BotStoreDeployOptions {
   readonly slotBindings?: Readonly<Record<string, BotPackCapabilitySlotBinding>> | undefined;
 }
 
+export type BotStoreSlotReadinessReasonCode =
+  | "ready_local"
+  | "ready_byok"
+  | "ready_gateway"
+  | "deferred_lazy"
+  | "not_logged_in"
+  | "missing_local"
+  | "mcp_offline";
+
+export interface BotStoreSlotReadinessItem {
+  readonly slotKey: string;
+  readonly label: string;
+  readonly required: boolean;
+  readonly ready: boolean;
+  readonly reasonCode: BotStoreSlotReadinessReasonCode;
+  readonly reasonText: string;
+  readonly bindingMode?: BotPackCapabilitySlotBinding["mode"] | undefined;
+  readonly targetLabel?: string | undefined;
+}
+
+export interface BotStoreSlotReadinessSummary {
+  readonly totalCount: number;
+  readonly readyCount: number;
+  readonly gapCount: number;
+  readonly requiredGapCount: number;
+  readonly optionalGapCount: number;
+  readonly items: ReadonlyArray<BotStoreSlotReadinessItem>;
+  readonly gaps: ReadonlyArray<BotStoreSlotReadinessItem>;
+  readonly bySlotKey: Readonly<Record<string, BotStoreSlotReadinessItem>>;
+}
+
 export interface SlotBindingOption {
   readonly value: string;
   readonly label: string;
+  readonly group: "recommended" | "fallback" | "cross_domain";
+  readonly compatibility: McpConnectorCompatibility;
+  readonly domain?: McpConnectorDomain | undefined;
   readonly binding: BotPackCapabilitySlotBinding;
 }
 
@@ -63,83 +103,335 @@ export function resolveBotStoreCardAction(
 }
 
 /**
- * Determines whether the confirm-install button in BotStoreDetailModal can be enabled.
- * Blocks when preflight is still running, permissions are not accepted, or OS is incompatible
- * without an explicit user override checkbox.
+ * Determines whether the confirm-install button in Bot Store detail view can be enabled.
+ * Blocks when preflight is still running, permissions are not accepted, OS is incompatible
+ * without an explicit user override checkbox, or connector/capability gaps exist without
+ * explicit user acknowledgment.
  */
 export function canConfirmBotPackInstall(params: {
   readonly checkingDeps: boolean;
   readonly preflight: BotPackPreflightReport | null;
   readonly permissionsAccepted: boolean;
   readonly allowIncompatibleOs: boolean;
+  readonly connectorGapCount?: number | undefined;
+  readonly connectorGapsAcknowledged?: boolean | undefined;
 }): boolean {
   if (params.checkingDeps) return false;
   if (params.preflight && !params.permissionsAccepted) return false;
   if (params.preflight && !params.preflight.osCompatible && !params.allowIncompatibleOs) {
     return false;
   }
+  if ((params.connectorGapCount ?? 0) > 0 && params.connectorGapsAcknowledged === false) {
+    return false;
+  }
   return true;
+}
+
+function isLocalByokConfigured(
+  capabilityCode: string,
+  capabilityConfigs: BotvisCapabilityConfigMap | null | undefined,
+): boolean {
+  const slot =
+    capabilityConfigs?.slots?.[capabilityCode as keyof BotvisCapabilityConfigMap["slots"]];
+  return Boolean(slot && slot.mode === "byok" && slot.byok.hasApiKey && slot.byok.baseUrl.trim());
+}
+
+/**
+ * Evaluates live local readiness and gaps for every declared capability slot / connector.
+ * Combines live local probe results (MCP, BYOK, Feishu, Asset Hub, Vault), user-selected
+ * slot bindings, and Botvis Official Account login / BYOK state.
+ */
+export function summarizeSlotReadiness(params: {
+  readonly capabilitySlots?: ReadonlyArray<BotPackCapabilitySlotProbe> | undefined;
+  readonly fallbackSlotKeys?: ReadonlyArray<string> | undefined;
+  readonly slotBindings?: Readonly<Record<string, BotPackCapabilitySlotBinding>> | undefined;
+  readonly accountState?: BotvisAccountState | null | undefined;
+  readonly capabilityConfigs?: BotvisCapabilityConfigMap | null | undefined;
+  readonly locale: "zh" | "en";
+}): BotStoreSlotReadinessSummary {
+  const {
+    capabilitySlots = [],
+    fallbackSlotKeys = [],
+    slotBindings = {},
+    accountState = null,
+    capabilityConfigs = null,
+    locale,
+  } = params;
+  const isZh = locale === "zh";
+  const accountConnected = accountState?.connected === true;
+  const items: BotStoreSlotReadinessItem[] = [];
+  const bySlotKey: Record<string, BotStoreSlotReadinessItem> = {};
+
+  if (capabilitySlots.length > 0) {
+    for (const slot of capabilitySlots) {
+      const binding = slotBindings[slot.slotKey];
+      const byokReady = isLocalByokConfigured(slot.slotKey, capabilityConfigs);
+      let ready = false;
+      let reasonCode: BotStoreSlotReadinessReasonCode = "missing_local";
+      let reasonText = isZh
+        ? "本机未检测到可用连接器 / MCP，请在连接器页完成配置"
+        : "No local connector/MCP detected; configure it in Connectors";
+      let targetLabel = binding?.targetLabel;
+
+      if (binding?.mode === "reused_local") {
+        const matchedCandidate = binding.targetId
+          ? slot.candidates.find((c) => c.id === binding.targetId)
+          : undefined;
+        if (binding.targetSource === "mcp" && binding.targetId && !matchedCandidate) {
+          ready = false;
+          reasonCode = "mcp_offline";
+          reasonText = isZh
+            ? `绑定的本机 MCP「${binding.targetLabel || binding.targetId}」当前不可用或已停用`
+            : `Bound local MCP "${binding.targetLabel || binding.targetId}" is offline or disabled`;
+        } else if (binding.targetSource === "byok" && capabilityConfigs && !byokReady) {
+          ready = false;
+          reasonCode = "not_logged_in";
+          reasonText = isZh
+            ? "自定义连接器接口未填写完整密钥或地址"
+            : "Custom connector endpoint is missing an API key or base URL";
+        } else {
+          ready = true;
+          reasonCode = binding.targetSource === "byok" ? "ready_byok" : "ready_local";
+          targetLabel = matchedCandidate?.label ?? binding.targetLabel ?? binding.targetId;
+          reasonText = isZh
+            ? `已满足 · 复用本机：${targetLabel || slot.slotKey}`
+            : `Ready · Local: ${targetLabel || slot.slotKey}`;
+        }
+      } else if (binding?.mode === "official_gateway") {
+        if (slot.slotKey === "model.standard") {
+          ready = true;
+          reasonCode = "ready_gateway";
+          reasonText = isZh ? "已满足 · 本机默认智能体模型" : "Ready · Local default agent model";
+        } else if (byokReady) {
+          ready = true;
+          reasonCode = "ready_byok";
+          reasonText = isZh ? "已满足 · 自定义连接器" : "Ready · Custom Connector";
+        } else if (accountConnected) {
+          ready = true;
+          reasonCode = "ready_gateway";
+          reasonText = isZh ? "已满足 · Botvis 官方连接器" : "Ready · Botvis Official Connector";
+        } else {
+          ready = false;
+          reasonCode = "not_logged_in";
+          reasonText = isZh
+            ? "尚未登录官方连接器，也未在连接器页配置本机替代项"
+            : "Official connector not signed in and no local connector configured";
+        }
+      } else if (binding?.mode === "deferred_lazy") {
+        ready = false;
+        reasonCode = "deferred_lazy";
+        reasonText = isZh
+          ? "延迟绑定（未配置，安装后运行相关能力前需先补齐）"
+          : "Deferred lazy binding (configure before running this capability)";
+      } else if (binding?.mode === "custom") {
+        ready = Boolean(binding.targetId || binding.targetLabel);
+        reasonCode = ready ? "ready_local" : "missing_local";
+        reasonText = ready
+          ? isZh
+            ? `已满足 · 自定义连接器：${binding.targetLabel || binding.targetId}`
+            : `Ready · Custom connector: ${binding.targetLabel || binding.targetId}`
+          : reasonText;
+      } else if (slot.status === "reusable") {
+        ready = true;
+        reasonCode = byokReady ? "ready_byok" : "ready_local";
+        targetLabel = slot.candidates[0]?.label;
+        reasonText =
+          slot.reusableMessage ||
+          (isZh ? "已满足 · 可复用本机已有能力" : "Ready · Reusing local capability");
+      } else if (slot.status === "ready") {
+        if (slot.slotKey === "model.standard" || accountConnected || byokReady) {
+          ready = true;
+          reasonCode = byokReady ? "ready_byok" : "ready_gateway";
+          reasonText = byokReady
+            ? isZh
+              ? "已满足 · 自定义连接器"
+              : "Ready · Custom Connector"
+            : isZh
+              ? "已满足 · Botvis 官方连接器"
+              : "Ready · Botvis Official Connector";
+        } else {
+          ready = false;
+          reasonCode = "not_logged_in";
+          reasonText = isZh
+            ? "请前往连接器页配置或登录官方连接器"
+            : "Configure in Connectors or sign in to Official Connector";
+        }
+      } else {
+        ready = false;
+        reasonCode = slot.status === "missing_required" ? "missing_local" : "not_logged_in";
+        reasonText = isZh
+          ? "未检测到匹配本地连接器 / MCP，请前往连接器页配置"
+          : "No matching local connector/MCP detected; configure in Connectors";
+      }
+
+      const item: BotStoreSlotReadinessItem = {
+        slotKey: slot.slotKey,
+        label: slot.label,
+        required: slot.required,
+        ready,
+        reasonCode,
+        reasonText,
+        bindingMode: binding?.mode,
+        targetLabel,
+      };
+      items.push(item);
+      bySlotKey[slot.slotKey] = item;
+    }
+  } else {
+    for (const rawKey of fallbackSlotKeys) {
+      const slotKey = rawKey.trim();
+      if (!slotKey || bySlotKey[slotKey]) continue;
+      const byokReady = isLocalByokConfigured(slotKey, capabilityConfigs);
+      const ready = slotKey === "model.standard" || accountConnected || byokReady;
+      const item: BotStoreSlotReadinessItem = {
+        slotKey,
+        label: slotKey,
+        required: false,
+        ready,
+        reasonCode: ready ? (byokReady ? "ready_byok" : "ready_gateway") : "not_logged_in",
+        reasonText: ready
+          ? byokReady
+            ? isZh
+              ? "已满足 · 自定义连接器"
+              : "Ready · Custom Connector"
+            : isZh
+              ? "已满足 · 官方通道"
+              : "Ready · Official channel"
+          : isZh
+            ? "待前往连接器页配置"
+            : "Configure in Connectors",
+      };
+      items.push(item);
+      bySlotKey[slotKey] = item;
+    }
+  }
+
+  const gaps = items.filter((item) => !item.ready);
+  const requiredGapCount = gaps.filter((item) => item.required).length;
+  const optionalGapCount = gaps.length - requiredGapCount;
+
+  return {
+    totalCount: items.length,
+    readyCount: items.length - gaps.length,
+    gapCount: gaps.length,
+    requiredGapCount,
+    optionalGapCount,
+    items,
+    gaps,
+    bySlotKey,
+  };
 }
 
 /**
  * Builds selectable capability slot binding options for a preflight slot probe (B5).
+ * Groups compatible candidates (exact + same-domain) separately from cross-domain MCPs
+ * so users are protected against accidentally binding an unrelated MCP (e.g. image -> audio).
  */
 export function buildSlotBindingOptions(
   slot: BotPackCapabilitySlotProbe,
   locale: "zh" | "en",
+  optionsConfig?: { readonly includeCrossDomain?: boolean | undefined },
 ): SlotBindingOption[] {
+  const includeCrossDomain = optionsConfig?.includeCrossDomain === true;
   const options: SlotBindingOption[] = [];
   let hasGatewayCandidate = false;
 
   for (const candidate of slot.candidates) {
+    const compatibility: McpConnectorCompatibility = candidate.compatibility ?? "exact";
+    const isCrossDomain = compatibility === "cross_domain";
+    if (isCrossDomain && !includeCrossDomain) {
+      continue;
+    }
+
     const isGateway = candidate.source === "gateway";
     if (isGateway) hasGatewayCandidate = true;
     const mode: BotPackCapabilitySlotBinding["mode"] = isGateway
       ? "official_gateway"
       : "reused_local";
-    const label = isGateway
-      ? locale === "zh"
-        ? candidate.label.includes("官方") || candidate.label.includes("默认")
-          ? candidate.label
-          : `Botvis 官方连接器 · ${candidate.label}`
-        : `Botvis Official Connector · ${candidate.label}`
-      : locale === "zh"
-        ? `复用本机能力 · ${candidate.label}`
-        : `Reuse Local · ${candidate.label}`;
+
+    const domainTag = candidate.domain ? getMcpDomainLabel(candidate.domain, locale) : null;
+    let label: string;
+    if (isGateway) {
+      label =
+        locale === "zh"
+          ? candidate.label.includes("官方") || candidate.label.includes("默认")
+            ? candidate.label
+            : `Botvis 官方连接器 · ${candidate.label}`
+          : `Botvis Official Connector · ${candidate.label}`;
+    } else if (isCrossDomain) {
+      label =
+        locale === "zh"
+          ? `[${domainTag ?? "其他分类"}] 跨分类替代 · ${candidate.label}`
+          : `[${domainTag ?? "Other"}] Cross-domain · ${candidate.label}`;
+    } else if (candidate.source === "mcp") {
+      label =
+        locale === "zh"
+          ? compatibility === "exact"
+            ? `复用本机 MCP · ${candidate.label}`
+            : `同类 MCP 替代 · ${candidate.label}`
+          : compatibility === "exact"
+            ? `Reuse Local MCP · ${candidate.label}`
+            : `Compatible MCP · ${candidate.label}`;
+    } else {
+      label =
+        locale === "zh" ? `复用本机能力 · ${candidate.label}` : `Reuse Local · ${candidate.label}`;
+    }
 
     options.push({
       value: `candidate:${candidate.id}`,
       label,
+      group: isCrossDomain ? "cross_domain" : "recommended",
+      compatibility,
+      ...(candidate.domain ? { domain: candidate.domain } : {}),
       binding: {
         slotKey: slot.slotKey,
         mode,
         targetSource: candidate.source,
         targetId: candidate.id,
         targetLabel: candidate.label,
+        ...(candidate.domain ? { targetDomain: candidate.domain } : {}),
+        ...(candidate.toolNames && candidate.toolNames.length > 0
+          ? { targetToolNames: [...candidate.toolNames] }
+          : {}),
+        ...(isCrossDomain ? { isCrossDomainOverride: true } : {}),
       },
     });
   }
 
-  if (slot.candidates.length > 0 && !hasGatewayCandidate) {
+  const hasCompatibleCandidate = slot.candidates.some((c) => c.compatibility !== "cross_domain");
+  if (hasCompatibleCandidate && !hasGatewayCandidate && !slot.slotKey.startsWith("mcp.")) {
     const label = locale === "zh" ? "Botvis 官方连接器" : "Botvis Official Connector";
     options.push({
       value: "official_gateway",
       label,
+      group: "fallback",
+      compatibility: "exact",
+      ...(slot.expectedDomain ? { domain: slot.expectedDomain } : {}),
       binding: {
         slotKey: slot.slotKey,
         mode: "official_gateway",
         targetSource: "gateway",
         targetId: `gateway:${slot.slotKey}`,
         targetLabel: label,
+        ...(slot.expectedDomain ? { targetDomain: slot.expectedDomain } : {}),
       },
     });
   }
 
-  if (!slot.required) {
-    const label = locale === "zh" ? "延迟绑定 (Lazy Binding)" : "Deferred (Lazy Binding)";
+  if (!slot.required || !hasCompatibleCandidate) {
+    const label =
+      locale === "zh"
+        ? slot.required
+          ? "先跳过（安装后在连接器页补绑）"
+          : "延迟绑定 (Lazy Binding)"
+        : slot.required
+          ? "Skip for now (bind later in Connectors)"
+          : "Deferred (Lazy Binding)";
     options.push({
       value: "deferred_lazy",
       label,
+      group: "fallback",
+      compatibility: "same_domain",
       binding: {
         slotKey: slot.slotKey,
         mode: "deferred_lazy",
@@ -153,8 +445,8 @@ export function buildSlotBindingOptions(
 
 /**
  * Computes default slot bindings from a preflight probe list:
- * prefers reusing detected local capabilities, then recommended gateway candidate,
- * then deferred lazy binding for optional slots.
+ * prefers reusing compatible local capabilities (exact/same-domain, never cross-domain),
+ * then recommended gateway candidate, then deferred lazy binding.
  */
 export function buildDefaultSlotBindings(
   slots: ReadonlyArray<BotPackCapabilitySlotProbe>,
@@ -163,7 +455,7 @@ export function buildDefaultSlotBindings(
   const result: Record<string, BotPackCapabilitySlotBinding> = {};
 
   for (const slot of slots) {
-    const options = buildSlotBindingOptions(slot, locale);
+    const options = buildSlotBindingOptions(slot, locale, { includeCrossDomain: false });
     if (options.length === 0) continue;
 
     const recommendedValue = slot.recommendedCandidateId

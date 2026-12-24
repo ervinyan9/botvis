@@ -200,7 +200,7 @@ export async function orchestrateOfficialCodexSetup(
   },
 ): Promise<BotvisOfficialCodexSetupResult> {
   const autoInstall = options?.autoInstall !== false;
-  const setAsDefault = options?.setAsDefault !== false;
+  const requestedSetAsDefault = options?.setAsDefault !== false;
   const explicitModel = options?.defaultModel?.trim();
 
   const [codexResolved, installState, providerInstances, defaultModelSelection, bearerToken] =
@@ -270,6 +270,13 @@ export async function orchestrateOfficialCodexSetup(
   const gatewayLlmUrl = resolveOfficialCodexLlmUrl(deps.gatewayUrl, bearerToken);
   const existingInstance = providerInstances?.[BOTVIS_OFFICIAL_CODEX_INSTANCE_ID];
   const exists = Boolean(existingInstance);
+  const hasExistingDefault = Boolean(
+    defaultModelSelection?.instanceId?.trim() && defaultModelSelection?.model?.trim(),
+  );
+  // Only adopt `codex_botvis_official` as the global default on first-time setup when the user
+  // does not already have a default agent configured. Never overwrite an existing default or
+  // hijack the default during a re-sync.
+  const shouldSetAsDefault = requestedSetAsDefault && !exists && !hasExistingDefault;
   const instance = buildBotvisOfficialCodexInstanceConfig({
     gatewayLlmUrl,
     bearerToken,
@@ -280,7 +287,7 @@ export async function orchestrateOfficialCodexSetup(
     exists,
     instanceId: BOTVIS_OFFICIAL_CODEX_INSTANCE_ID,
     instance,
-    setAsDefault,
+    setAsDefault: shouldSetAsDefault,
     defaultModel,
   });
 
@@ -290,7 +297,7 @@ export async function orchestrateOfficialCodexSetup(
     ...providerInstances,
     [BOTVIS_OFFICIAL_CODEX_INSTANCE_ID]: instance,
   };
-  const updatedDefaultSelection: ModelSelection | null | undefined = setAsDefault
+  const updatedDefaultSelection: ModelSelection | null | undefined = shouldSetAsDefault
     ? {
         instanceId: BOTVIS_OFFICIAL_CODEX_INSTANCE_ID,
         model: defaultModel,

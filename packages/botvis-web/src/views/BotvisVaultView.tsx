@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import {
   CalendarClockIcon,
   CheckIcon,
@@ -11,10 +11,12 @@ import {
   LockIcon,
   PlusIcon,
   RefreshCwIcon,
+  SearchIcon,
   ShieldAlertIcon,
   ShieldCheckIcon,
   Trash2Icon,
   UploadIcon,
+  XIcon,
 } from "lucide-react";
 import type {
   ExternalDataDirStatus,
@@ -60,6 +62,12 @@ import {
 } from "../context/BotvisContext.tsx";
 import { BOTVIS_V02_LABELS, useBotvisText } from "../i18n.ts";
 import { formatShortTimestamp, parseCsvTokens } from "../sorting.ts";
+import {
+  describeSecretExpiration,
+  filterVaultSecrets,
+  MS_PER_DAY,
+  type SecretValueFilter,
+} from "./botvisVault.logic.ts";
 
 const SECRET_KINDS: ReadonlyArray<SecretKind> = [
   "api_key",
@@ -71,10 +79,7 @@ const SECRET_KINDS: ReadonlyArray<SecretKind> = [
 ];
 
 type SecretExpirationMode = "never" | "days" | "date";
-type SecretExpirationUiStatus = "never" | "active" | "expiring_soon" | "expired";
 
-const MS_PER_DAY = 24 * 60 * 60 * 1000;
-const EXPIRING_SOON_DAYS = 7;
 const EXPIRATION_DAY_PRESETS = [7, 30, 90, 365] as const;
 
 function defaultExpirationDateInput(): string {
@@ -87,34 +92,6 @@ function previewDateForDays(rawDays: string, nowMs: number): string | null {
   const days = Number(trimmed);
   if (!Number.isSafeInteger(days) || days <= 0 || days > 36_500) return null;
   return new Date(nowMs + days * MS_PER_DAY).toISOString().slice(0, 10);
-}
-
-function describeSecretExpiration(
-  expiresAt: string | null | undefined,
-  nowMs: number,
-): {
-  readonly status: SecretExpirationUiStatus;
-  readonly dateLabel: string | null;
-  readonly daysRemaining: number | null;
-} {
-  if (!expiresAt) {
-    return { status: "never", dateLabel: null, daysRemaining: null };
-  }
-  const ms = Date.parse(expiresAt);
-  if (!Number.isFinite(ms)) {
-    return { status: "never", dateLabel: null, daysRemaining: null };
-  }
-  const dateLabel = expiresAt.slice(0, 10);
-  const diffMs = ms - nowMs;
-  if (diffMs <= 0) {
-    return { status: "expired", dateLabel, daysRemaining: 0 };
-  }
-  const daysRemaining = Math.ceil(diffMs / MS_PER_DAY);
-  return {
-    status: daysRemaining <= EXPIRING_SOON_DAYS ? "expiring_soon" : "active",
-    dateLabel,
-    daysRemaining,
-  };
 }
 
 function triggerJsonDownload(filename: string, data: unknown) {
@@ -165,9 +142,8 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
   const [projects, setProjects] = useState<ProjectInstance[]>([]);
 
   const [scopeFilter, setScopeFilter] = useState<SecretScope | "">("");
-  const [valueFilter, setValueFilter] = useState<
-    "all" | "set" | "missing" | "expired" | "expiring_soon"
-  >("all");
+  const [valueFilter, setValueFilter] = useState<SecretValueFilter>("all");
+  const [searchQuery, setSearchQuery] = useState("");
   const [logSecretFilter, setLogSecretFilter] = useState<string>("");
   const [copiedRef, setCopiedRef] = useState<string | null>(null);
   const auditLogsSectionRef = useRef<HTMLElement | null>(null);
@@ -655,6 +631,14 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
     </div>
   );
 
+  const botNameById = useMemo(
+    () => new Map(bots.map((bot) => [bot.id, bot.name] as const)),
+    [bots],
+  );
+  const projectNameById = useMemo(
+    () => new Map(projects.map((project) => [project.id, project.name] as const)),
+    [projects],
+  );
   const missingValueCount = secrets.filter((secret) => secret.hasValue === false).length;
   const configuredValueCount = secrets.length - missingValueCount;
   const expiredCount = secrets.filter(
@@ -663,21 +647,19 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
   const expiringSoonCount = secrets.filter(
     (secret) => describeSecretExpiration(secret.expiresAt, nowMs).status === "expiring_soon",
   ).length;
-  const visibleSecrets =
-    valueFilter === "missing"
-      ? secrets.filter((secret) => secret.hasValue === false)
-      : valueFilter === "set"
-        ? secrets.filter((secret) => secret.hasValue !== false)
-        : valueFilter === "expired"
-          ? secrets.filter(
-              (secret) => describeSecretExpiration(secret.expiresAt, nowMs).status === "expired",
-            )
-          : valueFilter === "expiring_soon"
-            ? secrets.filter(
-                (secret) =>
-                  describeSecretExpiration(secret.expiresAt, nowMs).status === "expiring_soon",
-              )
-            : secrets;
+  const visibleSecrets = useMemo(
+    () =>
+      filterVaultSecrets({
+        secrets,
+        query: searchQuery,
+        valueFilter,
+        nowMs,
+        botNameById,
+        projectNameById,
+      }),
+    [botNameById, nowMs, projectNameById, searchQuery, secrets, valueFilter],
+  );
+  const hasActiveSecretFilter = searchQuery.trim().length > 0 || valueFilter !== "all";
   const expirationDaysPreview =
     expirationMode === "days" ? previewDateForDays(expirationDays, nowMs) : null;
 
@@ -976,6 +958,59 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
             )}
           </p>
 
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-[220px] flex-1">
+              <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 z-10 size-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                size="sm"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && searchQuery) {
+                    e.preventDefault();
+                    setSearchQuery("");
+                  }
+                }}
+                aria-label={t("Search secrets", "搜索密钥")}
+                placeholder={t(
+                  "Search by name, key, secret:// ref, kind, bot, or skill...",
+                  "搜索密钥名称、键名、secret:// 引用、类型、Bot 或 Skill...",
+                )}
+                className="pl-8 pr-8"
+              />
+              {searchQuery ? (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery("")}
+                  aria-label={t("Clear search", "清空搜索")}
+                  className="absolute top-1/2 right-2 z-10 -translate-y-1/2 cursor-pointer text-muted-foreground hover:text-foreground"
+                >
+                  <XIcon className="size-3.5" />
+                </button>
+              ) : null}
+            </div>
+            {hasActiveSecretFilter ? (
+              <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                <span className="tabular-nums">
+                  {t(
+                    `Showing ${visibleSecrets.length} of ${secrets.length}`,
+                    `匹配 ${visibleSecrets.length} / ${secrets.length} 条`,
+                  )}
+                </span>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => {
+                    setSearchQuery("");
+                    setValueFilter("all");
+                  }}
+                >
+                  {t("Reset", "重置")}
+                </Button>
+              </div>
+            ) : null}
+          </div>
+
           {visibleSecrets.length === 0 ? (
             <div className="flex flex-col items-center gap-2 rounded-lg border border-border bg-background py-10 text-center text-muted-foreground">
               <LockIcon className="size-5" />
@@ -986,13 +1021,28 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
                       "密钥库暂无条目。点击“新增密钥”或从 .botvis-vault.enc / .env 安全导入。",
                     )
                   : t(
-                      "No secrets match the current status filter.",
-                      "当前筛选条件下没有匹配的密钥条目。",
+                      "No secrets match the current search or filter.",
+                      "当前搜索或筛选条件下没有匹配的密钥条目。",
                     )}
               </p>
+              {secrets.length > 0 && hasActiveSecretFilter ? (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  onClick={() => {
+                    setSearchQuery("");
+                    setValueFilter("all");
+                  }}
+                >
+                  {t("Clear Search & Filters", "清空搜索与筛选")}
+                </Button>
+              ) : null}
             </div>
           ) : (
-            <div className="space-y-2">
+            <div
+              data-vault-secret-list-scroll=""
+              className="max-h-[clamp(22rem,56vh,36rem)] space-y-2 overflow-y-auto overscroll-contain rounded-lg border border-border/80 bg-muted/20 p-2.5"
+            >
               {visibleSecrets.map((secret) => {
                 const isCopied = copiedRef === secret.secretRef;
                 const isMissingValue = secret.hasValue === false;

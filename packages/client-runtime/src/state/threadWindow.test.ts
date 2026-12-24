@@ -3,8 +3,10 @@ import { describe, expect, it } from "vite-plus/test";
 import { v2Projection, v2ThreadId } from "./orchestrationV2TestFixtures.ts";
 import { EMPTY_THREAD_HISTORY_META } from "./threadHistoryMerge.ts";
 import {
+  BACKGROUND_OPEN_THREAD_WINDOW,
   exceedsThreadWindow,
   holdThreadWindowView,
+  threadWindowHasMountedView,
   threadWindowViewsAllowTrim,
   trimThreadWindow,
 } from "./threadWindow.ts";
@@ -144,8 +146,10 @@ describe("trimThreadWindow", () => {
 describe("threadWindowViewsAllowTrim", () => {
   it("trims only while a view follows the live end and none reads older rows", () => {
     const key = "environment:thread-window-views";
+    expect(threadWindowHasMountedView(key)).toBe(false);
     expect(threadWindowViewsAllowTrim(key)).toBe(false);
     const following = holdThreadWindowView(key, true);
+    expect(threadWindowHasMountedView(key)).toBe(true);
     expect(threadWindowViewsAllowTrim(key)).toBe(true);
     const reading = holdThreadWindowView(key, false);
     expect(threadWindowViewsAllowTrim(key)).toBe(false);
@@ -153,6 +157,10 @@ describe("threadWindowViewsAllowTrim", () => {
     reading();
     expect(threadWindowViewsAllowTrim(key)).toBe(true);
     following();
+    expect(threadWindowHasMountedView(key)).toBe(false);
     expect(threadWindowViewsAllowTrim(key)).toBe(false);
+    expect(BACKGROUND_OPEN_THREAD_WINDOW.keep.maxRows).toBeLessThan(
+      BACKGROUND_OPEN_THREAD_WINDOW.trimAbove.maxRows,
+    );
   });
 });

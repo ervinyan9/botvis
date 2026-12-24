@@ -18,7 +18,7 @@ export interface BotvisDatabaseOptions {
   backupsDir?: string | undefined;
 }
 
-export const PROJECTION_SCHEMA_VERSION = 10;
+export const PROJECTION_SCHEMA_VERSION = 11;
 
 const RECALL_MODE_COLUMN =
   "TEXT NOT NULL DEFAULT 'auto' CHECK (recall_mode IN ('auto', 'always', 'on_demand'))";
@@ -596,8 +596,12 @@ CREATE INDEX IF NOT EXISTS idx_botvis_thread_turn_context_thread_created
 CREATE TABLE IF NOT EXISTS bot_assets (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL,
-  kind TEXT NOT NULL CHECK (kind IN ('image', 'video', 'audio', 'copy', 'markdown', 'file')),
+  kind TEXT NOT NULL CHECK (kind IN ('image', 'video', 'audio', 'document', 'copy', 'markdown', 'file')),
   status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'starred', 'approved')),
+  lifecycle TEXT NOT NULL DEFAULT 'staging' CHECK (lifecycle IN ('staging', 'saved')),
+  expires_at TEXT,
+  saved_at TEXT,
+  hub_asset_id TEXT,
   mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
   bot_id TEXT,
   conversation_id TEXT,
@@ -853,6 +857,8 @@ export class BotvisDatabase {
     this.ensureColumn("bots", "pack_logical_key", "TEXT");
     this.ensureColumn("bots", "pack_upstream_removed", "INTEGER NOT NULL DEFAULT 0");
     this.ensureColumn("bots", "enabled_connector_slots_json", "TEXT");
+    this.ensureColumn("bots", "connector_bindings_json", "TEXT");
+    this.ensureColumn("bots", "capability_model_overrides_json", "TEXT");
     this.ensureColumn("bots", "guardrails_json", "TEXT");
     this.ensureColumn("bots", "protection_mode", "TEXT NOT NULL DEFAULT 'local_share'");
     this.ensureColumn("bots", "publisher_type", "TEXT");
@@ -989,6 +995,96 @@ export class BotvisDatabase {
     if (priorVersion > 0 && priorVersion < 8) {
       this.transaction(() => reorganizeLegacyMemories(this.handle, nowIso));
     }
+
+    // Upgrade bot_assets to v11: add 'document' kind + lifecycle ('staging' | 'saved'), expires_at, saved_at, hub_asset_id.
+    // Historical migration rule:
+    // - starred / approved -> lifecycle='saved' (permanent)
+    // - draft (including legacy auto-collected drafts) -> lifecycle='staging' with a fresh 14-day retention window
+    const assetsTableSqlRow = this.handle
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'bot_assets'")
+      .get() as { sql?: string } | undefined;
+    const assetCols = this.handle.prepare("PRAGMA table_info(bot_assets)").all() as Array<{
+      name?: string;
+    }>;
+    const assetColNames = new Set(assetCols.map((c) => c.name));
+    const needsBotAssetsRebuild =
+      !assetColNames.has("lifecycle") ||
+      (assetsTableSqlRow?.sql ? !assetsTableSqlRow.sql.includes("'document'") : false);
+
+    if (needsBotAssetsRebuild) {
+      const legacyExpiresIso = new Date(Date.now() + 14 * 86_400_000).toISOString();
+      const lifecycleExpr = assetColNames.has("lifecycle")
+        ? "COALESCE(lifecycle, CASE WHEN status IN ('starred', 'approved') THEN 'saved' ELSE 'staging' END)"
+        : "CASE WHEN status IN ('starred', 'approved') THEN 'saved' ELSE 'staging' END";
+      const expiresExpr = assetColNames.has("expires_at")
+        ? "expires_at"
+        : `CASE WHEN status IN ('starred', 'approved') THEN NULL ELSE '${legacyExpiresIso}' END`;
+      const savedAtExpr = assetColNames.has("saved_at")
+        ? "saved_at"
+        : "CASE WHEN status IN ('starred', 'approved') THEN updated_at ELSE NULL END";
+      const hubAssetIdExpr = assetColNames.has("hub_asset_id") ? "hub_asset_id" : "NULL";
+
+      this.transaction(() => {
+        this.handle.exec(`
+          CREATE TABLE bot_assets_v11 (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('image', 'video', 'audio', 'document', 'copy', 'markdown', 'file')),
+            status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'starred', 'approved')),
+            lifecycle TEXT NOT NULL DEFAULT 'staging' CHECK (lifecycle IN ('staging', 'saved')),
+            expires_at TEXT,
+            saved_at TEXT,
+            hub_asset_id TEXT,
+            mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+            bot_id TEXT,
+            conversation_id TEXT,
+            message_id TEXT,
+            run_id TEXT,
+            parent_asset_id TEXT,
+            capability_code TEXT,
+            model_code TEXT,
+            source_url TEXT,
+            local_path TEXT,
+            relative_path TEXT,
+            byte_size INTEGER NOT NULL DEFAULT 0,
+            sha256 TEXT,
+            preview_text TEXT,
+            content_text TEXT,
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            metadata_json TEXT NOT NULL DEFAULT '{}',
+            feishu_sync_json TEXT NOT NULL DEFAULT '{"status":"idle"}',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          INSERT INTO bot_assets_v11 (
+            id, title, kind, status, lifecycle, expires_at, saved_at, hub_asset_id,
+            mime_type, bot_id, conversation_id, message_id, run_id, parent_asset_id,
+            capability_code, model_code, source_url, local_path, relative_path,
+            byte_size, sha256, preview_text, content_text, tags_json, metadata_json,
+            feishu_sync_json, created_at, updated_at
+          )
+          SELECT
+            id, title, kind, status, ${lifecycleExpr}, ${expiresExpr}, ${savedAtExpr}, ${hubAssetIdExpr},
+            mime_type, bot_id, conversation_id, message_id, run_id, parent_asset_id,
+            capability_code, model_code, source_url, local_path, relative_path,
+            byte_size, sha256, preview_text, content_text, tags_json, metadata_json,
+            feishu_sync_json, created_at, updated_at
+          FROM bot_assets;
+          DROP TABLE bot_assets;
+          ALTER TABLE bot_assets_v11 RENAME TO bot_assets;
+        `);
+      });
+    } else {
+      this.ensureColumn(
+        "bot_assets",
+        "lifecycle",
+        "TEXT NOT NULL DEFAULT 'staging' CHECK (lifecycle IN ('staging', 'saved'))",
+      );
+      this.ensureColumn("bot_assets", "expires_at", "TEXT");
+      this.ensureColumn("bot_assets", "saved_at", "TEXT");
+      this.ensureColumn("bot_assets", "hub_asset_id", "TEXT");
+    }
+
     this.handle.exec(`
       CREATE INDEX IF NOT EXISTS idx_bot_memory_proposals_source ON bot_memory_proposals(source_ref) WHERE source_ref IS NOT NULL;
       CREATE INDEX IF NOT EXISTS idx_bot_memories_lookup ON bot_memories(bot_id, scope, project_id, status);
@@ -997,6 +1093,11 @@ export class BotvisDatabase {
       CREATE INDEX IF NOT EXISTS idx_bot_memories_history_rules ON bot_memories(scope, project_id, bot_id)
         WHERE status = 'active' AND (category IN ('preference', 'constraint') OR user_locked = 1);
       CREATE INDEX IF NOT EXISTS idx_conversations_bot_archive_updated ON conversations(bot_id, archived_at, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_bot_assets_bot_created ON bot_assets(bot_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_bot_assets_conv_created ON bot_assets(conversation_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_bot_assets_kind_status ON bot_assets(kind, status, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_bot_assets_parent ON bot_assets(parent_asset_id);
+      CREATE INDEX IF NOT EXISTS idx_bot_assets_lifecycle_expires ON bot_assets(lifecycle, expires_at);
     `);
 
     for (let v = 1; v <= PROJECTION_SCHEMA_VERSION; v += 1) {

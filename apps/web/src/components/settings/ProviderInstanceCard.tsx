@@ -105,6 +105,7 @@ import {
 import {
   PROVIDER_SUBSCRIPTION_PLAN_OPTIONS,
   type ProviderDetailSection,
+  type VerificationRecheckOutcome,
   findDuplicateCodexHomes,
   formatDuplicateCodexHomeConflictTooltip,
   formatProviderSubscriptionExpiryBadge,
@@ -747,6 +748,8 @@ interface ProviderInstanceCardProps {
   readonly quotaNow?: number | undefined;
   readonly onRefresh?: (() => void) | undefined;
   readonly isRefreshing?: boolean | undefined;
+  readonly verificationOutcome?: VerificationRecheckOutcome | null | undefined;
+  readonly onDismissVerifiedNotice?: (() => void) | undefined;
   readonly readOnly?: boolean | undefined;
   readonly canWriteSettings?: boolean;
   readonly onUpdate: (nextInstance: ProviderInstanceConfig) => Promise<boolean>;
@@ -828,6 +831,8 @@ export function ProviderInstanceCard({
   quotaNow,
   onRefresh,
   isRefreshing = false,
+  verificationOutcome = null,
+  onDismissVerifiedNotice,
   readOnly = false,
   canWriteSettings = true,
   onUpdate,
@@ -941,6 +946,7 @@ export function ProviderInstanceCard({
   const hasDetailedQuota =
     enabled &&
     (hasActiveRateLimit ||
+      verificationOutcome === "verified" ||
       (liveProvider?.usageLimits !== undefined &&
         (liveProvider.usageLimits.windows.length > 0 ||
           liveProvider.usageLimits.unavailable?.reason === "probeFailed")));
@@ -1512,6 +1518,11 @@ export function ProviderInstanceCard({
               usageLimits={liveProvider?.usageLimits}
               rateLimitedUntil={liveProvider?.rateLimitedUntil}
               now={effectiveQuotaNow}
+              accountEmail={liveProvider?.auth.email}
+              isRefreshing={isRefreshing}
+              verificationOutcome={verificationOutcome}
+              onRecheckVerification={onRefresh && enabled ? onRefresh : undefined}
+              onDismissVerifiedNotice={onDismissVerifiedNotice}
             />
           </div>
         ) : null}
@@ -1907,6 +1918,11 @@ export function ProviderInstanceCard({
                 rateLimitedUntil={liveProvider?.rateLimitedUntil}
                 now={effectiveQuotaNow}
                 showUnsupportedNotice={isAuthenticated}
+                accountEmail={liveProvider?.auth.email}
+                isRefreshing={isRefreshing}
+                verificationOutcome={verificationOutcome}
+                onRecheckVerification={onRefresh && enabled ? onRefresh : undefined}
+                onDismissVerifiedNotice={onDismissVerifiedNotice}
               />
             </div>
           </SettingsRow>

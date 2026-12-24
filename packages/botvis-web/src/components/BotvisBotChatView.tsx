@@ -76,6 +76,7 @@ import {
   type DefaultBotGuidedEntryId,
 } from "./defaultBotEmptyState.logic.ts";
 import { BotChatChangedFilesDrawer } from "./BotChatChangedFilesDrawer.tsx";
+import { BotConnectorGapBanner } from "./BotConnectorGapBanner.tsx";
 import { aggregateThreadChangedFiles } from "./BotChatChangedFilesDrawer.logic.ts";
 import { isThreadStatusRunning } from "./botLiveStatus.logic.ts";
 import { BotProjectActionDialog } from "./BotProjectActionDialog.tsx";
@@ -1045,6 +1046,7 @@ export function BotvisBotChatView({
     >
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <RunStreamResumeStrip progress={resumedRunProgress} />
+        <BotConnectorGapBanner bot={activeBot} />
         {resolvedSurface.hasCustomSurface && resolvedSurface.allowViewSwitch ? (
           <div
             className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/25 px-3 py-1.5 text-xs"

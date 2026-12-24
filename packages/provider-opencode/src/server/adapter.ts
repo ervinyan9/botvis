@@ -689,7 +689,7 @@ export const openCodeT3McpHeaders = (authorizationHeader: string) => ({
 });
 
 export const OPENCODE_T3_TOOL_SEARCH_INSTRUCTIONS =
-  "Up.computer's MCP server leaves a few tool groups out of your tool list. Call `tool_search` to load them, then call them by name: search `computer` for the `computer_*` tools that see and control apps on this computer (computer use), `preview` for the `preview_*` browser you share with the user, or `issue`, `pull_request`, `ci`, `device`, `environment`, `theme`, `attachment`, `worktree` or `scheduled` for those tools. Every other Up.computer tool, such as `task_create` or `t3_thread_launch`, is already listed: call it directly. After Up.computer restarts, tools you loaded earlier are not listed until you search for them again: when a tool you used before is missing, search for its exact name instead of calling another tool.";
+  "Botvis's MCP server leaves a few tool groups out of your tool list. Call `tool_search` to load them, then call them by name: search `computer` for the `computer_*` tools that see and control apps on this computer (computer use), `preview` for the `preview_*` browser you share with the user, or `issue`, `pull_request`, `ci`, `device`, `environment`, `theme`, `attachment`, `worktree` or `scheduled` for those tools. Every other Botvis tool, such as `task_create` or `t3_thread_launch`, is already listed: call it directly. After Botvis restarts, tools you loaded earlier are not listed until you search for them again: when a tool you used before is missing, search for its exact name instead of calling another tool.";
 
 function openCodeRequiresApproval(
   runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
@@ -3512,7 +3512,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 : OpenCodeRuntime.openCodeRuntimeErrorDetail(Cause.squash(exit.cause));
               const streamFailure = makeProviderCrashFailure({
                 driver: OPENCODE_PROVIDER,
-                reason: "it lost its connection to Up.computer",
+                reason: "it lost its connection to Botvis",
                 detail,
               });
               nativeStreamFailure = streamFailure;

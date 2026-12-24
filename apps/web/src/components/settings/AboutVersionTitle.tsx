@@ -2,12 +2,18 @@ import { msg, T, useGT } from "gt-react";
 
 import { APP_VERSION } from "../../branding";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
+import { useDesktopUpdateState } from "../../state/desktopUpdate";
+import { normalizeVersionString } from "../sidebar/sidebarVersionBadge.logic";
 import { InlineButton } from "../ui/button";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
 export function AboutVersionTitle() {
   const gt = useGT();
+  const updateState = useDesktopUpdateState();
+  const displayVersion = updateState?.webOtaVersion?.trim()
+    ? normalizeVersionString(updateState.webOtaVersion)
+    : APP_VERSION;
   const { copyToClipboard } = useCopyToClipboard<void>({
     target: {
       target: "version",
@@ -36,10 +42,10 @@ export function AboutVersionTitle() {
             render={
               <InlineButton
                 tone="muted"
-                aria-label={gt("Copy version {version}", { version: APP_VERSION })}
-                onClick={() => copyToClipboard(APP_VERSION, undefined)}
+                aria-label={gt("Copy version {version}", { version: displayVersion })}
+                onClick={() => copyToClipboard(displayVersion, undefined)}
               >
-                {APP_VERSION}
+                {displayVersion}
               </InlineButton>
             }
           />

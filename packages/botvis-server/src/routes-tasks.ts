@@ -179,6 +179,10 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           avatar?: string | null;
           description?: string;
           instructions?: string;
+          localOverride?: string;
+          enabledConnectorSlots?: string[];
+          connectorBindings?: BotProfile["connectorBindings"];
+          capabilityModelOverrides?: BotProfile["capabilityModelOverrides"];
           chatIntro?: string | null;
           starterPrompts?: BotProfile["starterPrompts"];
           uiSurface?: BotProfile["uiSurface"];
@@ -1984,7 +1988,9 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           ...context,
           turnEnrichments,
           legacyMessages: conversationId
-            ? cp.store.inbox.listRecentConversationMessages(conversationId, 500)
+            ? query.get("view") === "timeline"
+              ? cp.store.inbox.listRecentTimelineMessages(conversationId, 500)
+              : cp.store.inbox.listRecentConversationMessages(conversationId, 500)
             : [],
         };
         return jsonResponse(payload, 200);

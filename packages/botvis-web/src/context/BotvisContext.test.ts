@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   clearBotvisChatReturnTarget,
+  closeBotvisCreditTopupModal,
   consumeBotvisChatReturnTarget,
   getBotvisStoreSnapshot,
   loadBotvisWorkspaceLists,
@@ -12,6 +13,7 @@ import {
   openBotvisAllSessionsDialog,
   openBotvisAttentionDrawer,
   openBotvisBotSettings,
+  openBotvisCreditTopupModal,
   openBotvisScheduleDrawer,
   openBotvisTaskDrawer,
   resetBotvisNavigationStateForTest,
@@ -172,6 +174,25 @@ describe("BotvisContext navigation return target", () => {
     expect(snap.workspaceMode).toBe("bot");
     expect(snap.botSettingsOpen).toBe(false);
     expect(snap.selectedBotId).toBe("bot-1");
+  });
+
+  it("tracks credit top-up modal options and clears them when closed", () => {
+    resetBotvisNavigationStateForTest();
+    const onRetryAfterTopup = vi.fn();
+
+    openBotvisCreditTopupModal({
+      reason: "insufficient_balance",
+      onRetryAfterTopup,
+    });
+    expect(getBotvisStoreSnapshot().creditTopupModalOpen).toBe(true);
+    expect(getBotvisStoreSnapshot().creditTopupModalOptions?.reason).toBe("insufficient_balance");
+    expect(getBotvisStoreSnapshot().creditTopupModalOptions?.onRetryAfterTopup).toBe(
+      onRetryAfterTopup,
+    );
+
+    closeBotvisCreditTopupModal();
+    expect(getBotvisStoreSnapshot().creditTopupModalOpen).toBe(false);
+    expect(getBotvisStoreSnapshot().creditTopupModalOptions).toBeNull();
   });
 });
 

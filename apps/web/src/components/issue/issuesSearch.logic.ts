@@ -1,4 +1,6 @@
 import { pullRequestFilterProjects } from "@t3tools/client-runtime/pull-request-project-filter";
+import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
+import type { HeldIssuePage } from "@t3tools/client-runtime/issue-list";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
 import {
   ISSUE_LIST_MAX_EXCLUDED_PROJECTS,
@@ -102,4 +104,88 @@ export function issueListTargets(
       },
     ];
   });
+}
+
+export interface IssueProjectChipItem<Project> {
+  readonly key: string;
+  readonly project: Project;
+  readonly rowCount: number;
+  readonly visible: boolean;
+}
+
+/**
+ * Projects that participate in issue tracking: those with a supported git-host binding,
+ * or that answered scopes/entries/errors from the server (such as Linear-bound projects).
+ */
+export function issueTrackerProjectChips<
+  Project extends { readonly id: ProjectId; readonly environmentId: EnvironmentId },
+>(
+  filterProjects: ReadonlyArray<Project>,
+  rawProjectsByKey: ReadonlyMap<string, EnvironmentProject>,
+  held: ReadonlyMap<EnvironmentId, HeldIssuePage>,
+  hiddenKeys: ReadonlySet<string>,
+): ReadonlyArray<IssueProjectChipItem<Project>> {
+  const answeredKeys = new Set<string>();
+  const rowCounts = new Map<string, number>();
+
+  for (const [environmentId, page] of held) {
+    for (const scope of page.answer.scopes ?? []) {
+      answeredKeys.add(projectKey({ environmentId, id: scope.projectId }));
+    }
+    for (const entry of page.entries) {
+      const key = projectKey({ environmentId, id: entry.projectId });
+      answeredKeys.add(key);
+      rowCounts.set(key, (rowCounts.get(key) ?? 0) + 1);
+    }
+    for (const error of page.errors) {
+      answeredKeys.add(projectKey({ environmentId, id: error.projectId }));
+    }
+  }
+
+  return filterProjects.flatMap((project) => {
+    const key = projectKey(project);
+    const raw = rawProjectsByKey.get(key);
+    const hasGitBinding =
+      raw !== undefined && sourceControlClients.issueBindings(raw.repositoryIdentity).length > 0;
+    if (!hasGitBinding && !answeredKeys.has(key)) return [];
+    return [
+      {
+        key,
+        project,
+        rowCount: rowCounts.get(key) ?? 0,
+        visible: !hiddenKeys.has(key),
+      },
+    ];
+  });
+}
+
+/**
+ * Clicking a project chip focuses just that project; clicking the already solo-focused
+ * project clears the filter back to all projects.
+ */
+export function toggleSoloIssueProjectFilter(
+  filterProjects: ReadonlyArray<{ readonly id: ProjectId; readonly environmentId: EnvironmentId }>,
+  hiddenKeys: ReadonlySet<string>,
+  targetKey: string,
+): IssuesSearch["hideProjects"] {
+  const shown = filterProjects.filter((project) => !hiddenKeys.has(projectKey(project)));
+  if (shown.length === 1 && projectKey(shown[0]!) === targetKey) {
+    return undefined;
+  }
+  const hidden = filterProjects
+    .filter((project) => projectKey(project) !== targetKey)
+    .map((project) => [project.environmentId, project.id] as const)
+    .slice(0, ISSUE_LIST_MAX_EXCLUDED_PROJECTS);
+  return hidden.length > 0 ? hidden : undefined;
+}
+
+export function resolveIssueRowProjectMeta(
+  entry: { readonly projectTitle: string; readonly scope: string },
+  projectTitleOverride?: string | undefined,
+): { readonly projectTitle: string; readonly showRepoScope: boolean } {
+  const projectTitle = projectTitleOverride?.trim() || entry.projectTitle;
+  const scope = entry.scope.trim();
+  const showRepoScope =
+    scope.length > 0 && scope.toLowerCase() !== projectTitle.trim().toLowerCase();
+  return { projectTitle, showRepoScope };
 }

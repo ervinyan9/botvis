@@ -33,6 +33,8 @@ import type {
 } from "../../../apps/server/src/orchestration-v2/TurnContext.ts";
 import { buildBotProjectActionGuidance } from "./botProjectAction.ts";
 import { findInstalledPackForBot } from "./botPackEngine.ts";
+import { CONNECTOR_TOOL_TO_SLOT_KEY } from "./botToolPruning.ts";
+import { buildMcpConnectorsInventory } from "./mcpConnectors.ts";
 import {
   buildProtectedBlueprintPromptGuardrail,
   resolveRuntimeBotBlueprint,
@@ -536,6 +538,173 @@ function buildBotVaultGuidance(): string {
   ].join("\n");
 }
 
+export function buildConnectorBindingRoutingGuidance(
+  cp: BotvisControlPlane,
+  bot: BotProfile | null | undefined,
+  installedPack: ReturnType<typeof findInstalledPackForBot>,
+): string | null {
+  const merged = new Map<
+    string,
+    {
+      readonly slotKey: string;
+      readonly mode: string;
+      readonly targetSource?: string | undefined;
+      readonly targetId?: string | undefined;
+      readonly targetLabel?: string | undefined;
+      readonly targetDomain?: string | undefined;
+      readonly targetToolNames?: ReadonlyArray<string> | undefined;
+      readonly isCrossDomainOverride?: boolean | undefined;
+      readonly note?: string | undefined;
+    }
+  >();
+
+  if (installedPack?.slotBindings) {
+    for (const [key, binding] of Object.entries(installedPack.slotBindings)) {
+      merged.set(key, binding);
+    }
+  }
+  if (bot?.connectorBindings) {
+    for (const [key, binding] of Object.entries(bot.connectorBindings)) {
+      merged.set(key, binding);
+    }
+  }
+  const enabledSlots = new Set<string>(
+    (bot?.enabledConnectorSlots ?? []).map((s) => s.trim()).filter(Boolean),
+  );
+  const modelOverrideEntries = Object.entries(bot?.capabilityModelOverrides ?? {}).filter(
+    ([, ov]) => Boolean(ov && (ov.model || ov.resolution || ov.duration)),
+  );
+  if (merged.size === 0 && enabledSlots.size === 0 && modelOverrideEntries.length === 0) {
+    return null;
+  }
+
+  const replacedRules: string[] = [];
+  const deferredSlots: string[] = [];
+  const runtimeGaps: string[] = [];
+  const account = cp.gateway.getAccountState();
+  const capConfig = cp.gateway.getCapabilitiesConfig();
+  let cachedInventory: ReturnType<typeof buildMcpConnectorsInventory> | null = null;
+  const getInventory = () => {
+    cachedInventory ??= buildMcpConnectorsInventory(cp);
+    return cachedInventory;
+  };
+  const isByokReady = (slotKey: string) => {
+    const slotCfg = capConfig.slots[slotKey as keyof typeof capConfig.slots];
+    return Boolean(
+      slotCfg?.mode === "byok" && slotCfg.byok.hasApiKey && Boolean(slotCfg.byok.baseUrl.trim()),
+    );
+  };
+
+  for (const [slotKey, binding] of merged.entries()) {
+    if (binding.mode === "deferred_lazy") {
+      deferredSlots.push(slotKey);
+      if (!account.connected && !isByokReady(slotKey)) {
+        runtimeGaps.push(`"${slotKey}" (deferred lazy binding: not configured in Connectors yet)`);
+      }
+      continue;
+    }
+    if (binding.mode === "official_gateway") {
+      if (slotKey !== "model.standard" && !account.connected && !isByokReady(slotKey)) {
+        runtimeGaps.push(
+          `"${slotKey}" (bound to Botvis Official Connector, but connector is not signed in or configured)`,
+        );
+      }
+      continue;
+    }
+    if (binding.targetSource !== "mcp" && binding.mode !== "custom") {
+      continue;
+    }
+
+    const replacedBuiltinTools = Object.entries(CONNECTOR_TOOL_TO_SLOT_KEY)
+      .filter(([, mappedSlot]) => mappedSlot.toLowerCase() === slotKey.toLowerCase())
+      .map(([toolName]) => toolName);
+
+    const rawId = binding.targetId?.startsWith("mcp:")
+      ? binding.targetId.slice("mcp:".length)
+      : binding.targetId;
+    const liveConnector = rawId
+      ? getInventory().connectors.find((c) => c.id === rawId || c.name === rawId)
+      : undefined;
+    const targetName = liveConnector?.name ?? binding.targetLabel ?? rawId ?? "custom-mcp";
+    if (binding.targetSource === "mcp" && (!liveConnector || liveConnector.status === "disabled")) {
+      runtimeGaps.push(
+        `"${slotKey}" (bound local MCP "${targetName}" is currently offline or disabled)`,
+      );
+    }
+    const tools =
+      liveConnector && liveConnector.toolNames.length > 0
+        ? liveConnector.toolNames
+        : (binding.targetToolNames ?? []);
+
+    const parts = [
+      `- Slot "${slotKey}" -> bound to MCP "${targetName}"`,
+      ...(tools.length > 0 ? [`available tools: ${tools.slice(0, 15).join(", ")}`] : []),
+      ...(replacedBuiltinTools.length > 0
+        ? [
+            `replaces default tool(s): ${replacedBuiltinTools.join(", ")} (do NOT call the replaced tool; adapt arguments to "${targetName}"'s schema)`,
+          ]
+        : []),
+      ...(binding.note?.trim() ? [`user note: ${binding.note.trim()}`] : []),
+    ];
+    replacedRules.push(parts.join(" | "));
+  }
+
+  for (const slotKey of enabledSlots) {
+    if (merged.has(slotKey) || slotKey === "model.standard") continue;
+    const isGatewayCap = slotKey in capConfig.slots;
+    if (isGatewayCap && !account.connected && !isByokReady(slotKey)) {
+      runtimeGaps.push(`"${slotKey}" (enabled capability is not yet configured in Connectors)`);
+    }
+  }
+
+  if (
+    replacedRules.length === 0 &&
+    deferredSlots.length === 0 &&
+    runtimeGaps.length === 0 &&
+    modelOverrideEntries.length === 0
+  ) {
+    return null;
+  }
+
+  const lines: string[] = [];
+  if (modelOverrideEntries.length > 0) {
+    const formattedOverrides = modelOverrideEntries.map(([cap, ov]) => {
+      const details: string[] = [];
+      if (ov?.model) details.push(`model=${ov.model}`);
+      if (ov?.resolution) details.push(`resolution=${ov.resolution}`);
+      if (ov?.duration) details.push(`duration=${ov.duration}s`);
+      return `- ${cap}: ${details.join(", ")}`;
+    });
+    lines.push(
+      "[Bot Capability Model Overrides (Active for This Bot)]",
+      "This Bot has dedicated default capability models configured:",
+      ...formattedOverrides,
+      "For routine requests, call the media/capability tool directly WITHOUT passing `model` so these Bot overrides apply automatically. Pass `model` explicitly only when the user asks to switch channels/models.",
+    );
+  }
+  if (replacedRules.length > 0 || deferredSlots.length > 0) {
+    lines.push(
+      "[Bot Connector Binding Overrides (User-Configured, Takes Precedence)]",
+      "The user has explicitly configured connector bindings for this Bot's capability slots:",
+      ...replacedRules,
+    );
+    if (deferredSlots.length > 0) {
+      lines.push(
+        `- Deferred / Unbound slots: ${deferredSlots.join(", ")}. If a user request requires one of these, do not fabricate results; guide the user to bind an MCP connector in Bot Settings -> Connector Bindings or /connectors.`,
+      );
+    }
+  }
+  if (runtimeGaps.length > 0) {
+    lines.push(
+      "[Framework Connector Readiness Guardrail]",
+      `Detected ${runtimeGaps.length} unmet connector/capability gap(s) in the current environment:`,
+      ...runtimeGaps.map((gap) => `- ${gap}`),
+      "If the user asks for work requiring any unmet capability above, or if a tool call fails because a connector is missing or unconfigured, explicitly remind the user which connector is missing and direct them to Connectors (/connectors).",
+    );
+  }
+  return lines.join("\n");
+}
+
 function buildLocalAssetHubGuidance(cp: BotvisControlPlane): string {
   if (!cp.assetHub.isEnabled()) return "";
   const status = cp.assetHub.getStatus();
@@ -973,10 +1142,18 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
         ];
         if (deferredSlots.length > 0) {
           packLines.push(
-            `Optional Lazy-Binding Capability Slots (not yet configured): ${deferredSlots.join(", ")}. If the user asks to use one of these capabilities, present a clear setup prompt directing them to Settings -> Account & Connectors.`,
+            `Optional Lazy-Binding Capability Slots (not yet configured): ${deferredSlots.join(", ")}. If the user asks to use one of these capabilities, present a clear setup prompt directing them to Bot Settings -> Connector Bindings or /connectors.`,
           );
         }
         stableSections.push(packLines.join("\n"));
+      }
+      const connectorRoutingGuidance = buildConnectorBindingRoutingGuidance(
+        cp,
+        target.bot,
+        installedPack,
+      );
+      if (connectorRoutingGuidance) {
+        stableSections.push(connectorRoutingGuidance);
       }
     }
     if (runtimeBlueprint.protected) {

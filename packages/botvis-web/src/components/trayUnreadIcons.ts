@@ -18,6 +18,14 @@ import { hashAvatarKey } from "../customBotAvatar.ts";
 const TRAY_ICON_PIXEL_SIZE = 32;
 const iconDataUrlCache = new Map<string, string>();
 
+function rememberTrayIcon(key: string, dataUrl: string) {
+  iconDataUrlCache.set(key, dataUrl);
+  if (iconDataUrlCache.size > 128) {
+    const oldest = iconDataUrlCache.keys().next();
+    if (!oldest.done) iconDataUrlCache.delete(oldest.value);
+  }
+}
+
 const PROJECT_COLOR_HEX: Record<ProjectIconColor, string> = {
   gray: "#6b7280",
   red: "#dc2626",
@@ -214,7 +222,7 @@ export async function resolveBotTrayIconDataUrl(
     ? await rasterizeImageUrlToRoundedPng(bot.avatar)
     : await rasterizeSvgToPngDataUrl(buildBotAvatarSvg(bot));
   if (dataUrl) {
-    iconDataUrlCache.set(cacheKey, dataUrl);
+    rememberTrayIcon(cacheKey, dataUrl);
     return dataUrl;
   }
   return undefined;
@@ -230,7 +238,7 @@ export async function resolveProjectTrayIconDataUrl(
     const cached = iconDataUrlCache.get(key);
     if (cached) return cached;
     const dataUrl = drawProjectMonogramDataUrl(identity.monogram, identity.color);
-    if (dataUrl) iconDataUrlCache.set(key, dataUrl);
+    if (dataUrl) rememberTrayIcon(key, dataUrl);
     return dataUrl ?? undefined;
   }
 
@@ -239,7 +247,7 @@ export async function resolveProjectTrayIconDataUrl(
     const cached = iconDataUrlCache.get(key);
     if (cached) return cached;
     const dataUrl = drawProjectEmojiDataUrl(project.projectIcon.emoji);
-    if (dataUrl) iconDataUrlCache.set(key, dataUrl);
+    if (dataUrl) rememberTrayIcon(key, dataUrl);
     return dataUrl ?? undefined;
   }
 
@@ -248,7 +256,7 @@ export async function resolveProjectTrayIconDataUrl(
     const cached = iconDataUrlCache.get(key);
     if (cached) return cached;
     const dataUrl = drawProjectMonogramDataUrl(project.projectIcon.text, project.projectIcon.color);
-    if (dataUrl) iconDataUrlCache.set(key, dataUrl);
+    if (dataUrl) rememberTrayIcon(key, dataUrl);
     return dataUrl ?? undefined;
   }
 
@@ -270,7 +278,7 @@ export async function resolveProjectTrayIconDataUrl(
     if (cached) return cached;
     const dataUrl = await rasterizeImageUrlToRoundedPng(faviconUrl);
     if (dataUrl) {
-      iconDataUrlCache.set(key, dataUrl);
+      rememberTrayIcon(key, dataUrl);
       return dataUrl;
     }
   }
@@ -280,6 +288,6 @@ export async function resolveProjectTrayIconDataUrl(
   const cached = iconDataUrlCache.get(key);
   if (cached) return cached;
   const dataUrl = drawProjectMonogramDataUrl(identity.monogram, identity.color);
-  if (dataUrl) iconDataUrlCache.set(key, dataUrl);
+  if (dataUrl) rememberTrayIcon(key, dataUrl);
   return dataUrl ?? undefined;
 }

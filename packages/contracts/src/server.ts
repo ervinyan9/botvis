@@ -94,6 +94,16 @@ export const ServerProviderModel = Schema.Struct({
   subProvider: Schema.optional(TrimmedNonEmptyString),
   aliases: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   badge: Schema.optional(Schema.Literal("new")),
+  /** Upstream model vendor/family for icon display (e.g. "openai", "anthropic", "google", "deepseek"). */
+  vendor: Schema.optional(TrimmedNonEmptyString),
+  /** Relative billing/consumption multiplier (e.g. 0.4, 1, 2.5) for cost-efficiency comparison. */
+  rateMultiplier: Schema.optional(
+    Schema.Number.check(Schema.isFinite(), Schema.isGreaterThanOrEqualTo(0)),
+  ),
+  /** Optional gateway-provided consumption speed or billing rate description (e.g. "≈0.4x"). */
+  rateDescription: Schema.optional(TrimmedNonEmptyString),
+  /** Optional relay channel name when distinct from the default route. */
+  channelLabel: Schema.optional(TrimmedNonEmptyString),
   isCustom: Schema.Boolean,
   isDefault: Schema.optional(Schema.Boolean),
   isLegacy: Schema.optional(Schema.Boolean),

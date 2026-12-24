@@ -3,6 +3,7 @@ import { useNavigate } from "@tanstack/react-router";
 import {
   CheckCircle2Icon,
   CheckIcon,
+  ClockIcon,
   CopyIcon,
   ExternalLinkIcon,
   EyeIcon,
@@ -63,6 +64,7 @@ import { readLocalApi } from "~/localApi";
 import { setSidebarAssetHubEnabled } from "~/sidebarViewMode/sidebarViewMode";
 
 import { BotvisShell } from "../components/BotvisShell.tsx";
+import { BotvisAssetsContent } from "./BotvisAssetsView.tsx";
 import {
   bumpBotvisEventVersion,
   useBotvisApi,
@@ -195,6 +197,7 @@ function AssetHubSettingsPanel({
 
   const [dirDraft, setDirDraft] = useState<string | null>(null);
   const [portDraft, setPortDraft] = useState<string | null>(null);
+  const [retentionDraft, setRetentionDraft] = useState<string | null>(null);
   const [showToken, setShowToken] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -202,8 +205,10 @@ function AssetHubSettingsPanel({
 
   const dirInput = dirDraft ?? status.customStorageDir ?? "";
   const portInput = portDraft ?? String(status.apiPort);
+  const retentionInput = retentionDraft ?? String(status.stagingRetentionDays ?? 14);
   const setDirInput = (value: string) => setDirDraft(value);
   const setPortInput = (value: string) => setPortDraft(value);
+  const setRetentionInput = (value: string) => setRetentionDraft(value);
 
   const applySettings = useCallback(
     async (
@@ -218,6 +223,7 @@ function AssetHubSettingsPanel({
         const next = await api.updateAssetHubSettings(patch);
         setDirDraft(null);
         setPortDraft(null);
+        setRetentionDraft(null);
         setSidebarAssetHubEnabled(next.enabled);
         onStatusUpdated(next);
         bumpBotvisEventVersion();
@@ -287,7 +293,7 @@ function AssetHubSettingsPanel({
             <div className="flex items-center gap-2">
               <FolderArchiveIcon className="size-4 text-primary" />
               <h2 className="text-sm font-semibold text-foreground">
-                {t("Built-in Local Asset Hub", "内置本地资产库")}
+                {t("Asset Center (Local Storage & API)", "资产中心（本地存储与插件服务）")}
               </h2>
               <Badge variant={status.enabled ? "default" : "secondary"}>
                 {status.enabled
@@ -299,8 +305,8 @@ function AssetHubSettingsPanel({
             </div>
             <p className="text-xs leading-relaxed text-muted-foreground">
               {t(
-                "Stores projects, media assets, content packages, reviews, and publish records locally on your computer with a PAH-compatible API for the browser extension and AI conversations. Turning this off disables all Asset Hub UI entries, stops the API server, and removes Asset Hub tools from AI chats.",
-                "在本地管理项目、媒体素材、内容包、审核流与多平台发布记录，并提供兼容 PAH 浏览器插件的本地 API 与 AI 对话工具。关闭此开关后，侧边栏入口、本地 API 服务以及 AI 对话中的资产库工具与上下文都会全部停用。",
+                "Unified local Asset Center for permanent media, office documents, session Pending Archive, content packages, and PAH-compatible browser extension API.",
+                "统一的本地资产中心：集中管理永久保存的媒体与办公文档、会话待归档临时产物、多平台内容包，并向浏览器插件提供本地 API。",
               )}
             </p>
           </div>
@@ -310,26 +316,113 @@ function AssetHubSettingsPanel({
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() => void navigate({ to: "/$", params: { _splat: "asset-hub" } })}
+                onClick={() => void navigate({ to: "/$", params: { _splat: "assets" } })}
               >
                 <FolderArchiveIcon className="size-3.5" />
-                <span>{t("Open Asset Hub", "打开资产库")}</span>
+                <span>{t("Open Asset Center", "打开资产中心")}</span>
               </Button>
             ) : null}
             <Switch
               checked={status.enabled}
               disabled={busy !== null}
-              aria-label={t("Enable Built-in Local Asset Hub", "启用内置本地资产库")}
+              aria-label={t("Enable Asset Center local storage", "启用资产中心本地存储")}
               onCheckedChange={(checked) => {
                 void applySettings(
                   "toggle",
                   { enabled: Boolean(checked) },
                   checked
-                    ? t("Local Asset Hub enabled.", "已开启本地资产库。")
-                    : t("Local Asset Hub disabled.", "已关闭本地资产库。"),
+                    ? t("Asset Center enabled.", "已开启资产中心。")
+                    : t("Asset Center disabled.", "已关闭资产中心。"),
                 );
               }}
             />
+          </div>
+        </div>
+      </section>
+
+      {/* Pending Archive Retention Policy Card */}
+      <section className="workspace-card p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <ClockIcon className="size-4 text-amber-600 dark:text-amber-400" />
+            <h3 className="text-sm font-semibold text-foreground">
+              {t("Pending Archive Retention Policy", "待归档保留策略")}
+            </h3>
+          </div>
+          <Badge variant="outline">
+            {t(
+              `Current: ${status.stagingRetentionDays} days`,
+              `当前：${status.stagingRetentionDays} 天`,
+            )}
+          </Badge>
+        </div>
+
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          {t(
+            "Session-generated images, videos, audio, and office documents (Word, PDF, Excel, PPT) are staged in Pending Archive by default and automatically cleaned up after the retention period or when the source session is compacted. Ordinary chat replies are never auto-saved. Items explicitly saved to Assets are kept permanently.",
+            "会话产生的图片、视频、音频及 Word/PDF/Excel/PPT 办公文档默认进入「待归档」临时保留，超过设定天数或原会话被压缩后将自动清理；普通对话文本结论不会自动归集。用户主动点击「保存到资产」的内容永久保留，不受自动清理影响。",
+          )}
+        </p>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {[7, 14, 30, 90].map((days) => (
+            <Button
+              key={days}
+              type="button"
+              size="xs"
+              variant={status.stagingRetentionDays === days ? "default" : "outline"}
+              disabled={busy !== null}
+              onClick={() => {
+                setRetentionInput(String(days));
+                void applySettings(
+                  `retention-${days}`,
+                  { stagingRetentionDays: days },
+                  t(
+                    `Pending Archive retention set to ${days} days.`,
+                    `待归档默认保留天数已设为 ${days} 天。`,
+                  ),
+                );
+              }}
+            >
+              {t(`${days} days`, `${days} 天`)}
+            </Button>
+          ))}
+
+          <div className="ml-auto flex items-center gap-2">
+            <Input
+              type="number"
+              min={1}
+              max={365}
+              value={retentionInput}
+              onChange={(e) => setRetentionInput(e.target.value)}
+              className="h-8 w-24 font-mono text-xs"
+              aria-label={t("Custom retention days", "自定义保留天数")}
+            />
+            <span className="text-xs text-muted-foreground">{t("days", "天")}</span>
+            <Button
+              type="button"
+              size="xs"
+              disabled={
+                busy !== null ||
+                Number(retentionInput) === status.stagingRetentionDays ||
+                !Number.isFinite(Number(retentionInput)) ||
+                Number(retentionInput) < 1 ||
+                Number(retentionInput) > 365
+              }
+              onClick={() => {
+                const parsed = Math.min(365, Math.max(1, Math.trunc(Number(retentionInput))));
+                void applySettings(
+                  "retention-custom",
+                  { stagingRetentionDays: parsed },
+                  t(
+                    `Pending Archive retention updated to ${parsed} days.`,
+                    `待归档默认保留天数已更新为 ${parsed} 天。`,
+                  ),
+                );
+              }}
+            >
+              {t("Save Days", "保存天数")}
+            </Button>
           </div>
         </div>
       </section>
@@ -686,7 +779,7 @@ function AssetHubSettingsPanel({
   );
 }
 
-type AssetHubTab = "packages" | "assets" | "projects" | "settings";
+type AssetHubTab = "staging" | "assets" | "packages" | "projects" | "settings";
 
 function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
   const api = useBotvisApi();
@@ -697,10 +790,11 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
   const [platforms, setPlatforms] = useState<AssetHubPlatform[]>([]);
   const [assets, setAssets] = useState<AssetHubAsset[]>([]);
   const [packages, setPackages] = useState<AssetHubContentPackage[]>([]);
+  const [stagingCount, setStagingCount] = useState<number>(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<AssetHubTab>(embedded ? "settings" : "packages");
+  const [activeTab, setActiveTab] = useState<AssetHubTab>(embedded ? "settings" : "staging");
   const [filterProjectId, setFilterProjectId] = useState("");
   const [filterPlatform, setFilterPlatform] = useState("");
   const [filterPlatformPublishStatus, setFilterPlatformPublishStatus] = useState<
@@ -771,16 +865,19 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
         setLoading(false);
         return;
       }
-      const [nextProjects, nextPlatforms, nextAssets, nextPackages] = await Promise.all([
-        api.listAssetHubProjects({ includeInactive: true }),
-        api.listAssetHubPlatforms(true),
-        api.listAssetHubAssets({ limit: 200 }),
-        api.listAssetHubPackages({ limit: 200 }),
-      ]);
+      const [nextProjects, nextPlatforms, nextAssets, nextPackages, nextStaging] =
+        await Promise.all([
+          api.listAssetHubProjects({ includeInactive: true }),
+          api.listAssetHubPlatforms(true),
+          api.listAssetHubAssets({ limit: 200 }),
+          api.listAssetHubPackages({ limit: 200 }),
+          api.listAssets({ lifecycle: "staging", limit: 500 }),
+        ]);
       setProjects(nextProjects);
       setPlatforms(nextPlatforms);
       setAssets(nextAssets);
       setPackages(nextPackages);
+      setStagingCount(nextStaging.length);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1259,26 +1356,22 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
   );
 
   return (
-    <BotvisShell
-      section="asset-hub"
-      title={t("Local Asset Hub", "本地资产库")}
-      actions={headerActions}
-    >
+    <BotvisShell section="assets" title={t("Asset Center", "资产中心")} actions={headerActions}>
       {loading && !status ? (
         <div className="py-16 text-center text-xs text-muted-foreground">
-          {t("Loading Local Asset Hub...", "正在加载本地资产库...")}
+          {t("Loading Asset Center...", "正在加载资产中心...")}
         </div>
       ) : status && !status.enabled ? (
         <div className="mx-auto flex max-w-lg flex-col items-center gap-4 workspace-card p-8 text-center">
           <FolderArchiveIcon className="size-10 text-muted-foreground/60" />
           <div className="space-y-1">
             <h2 className="text-base font-semibold text-foreground">
-              {t("Local Asset Hub is disabled", "本地资产库已关闭")}
+              {t("Asset Center is disabled", "资产中心已关闭")}
             </h2>
             <p className="text-xs leading-relaxed text-muted-foreground">
               {t(
-                "Enable it to manage local media assets and content packages, expose a PAH-compatible API for the browser extension, and let AI save directly to your personal Asset Hub.",
-                "开启后可在本地管理媒体素材与内容包、向浏览器插件提供 PAH 兼容 API，并支持在 AI 对话中直接保存到你的个人资产库。",
+                "Enable it to manage permanent media & office documents, session Pending Archive, content packages, and PAH-compatible browser extension API.",
+                "开启后可统一管理正式资产（媒体与办公文档）、会话待归档临时产物、多平台内容包以及浏览器插件本地 API。",
               )}
             </p>
           </div>
@@ -1293,7 +1386,7 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
               });
             }}
           >
-            {t("Enable Local Asset Hub", "立即开启本地资产库")}
+            {t("Enable Asset Center", "立即开启资产中心")}
           </Button>
         </div>
       ) : status ? (
@@ -1306,7 +1399,44 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
 
           {/* KPI Summary Strip */}
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="workspace-card p-3.5">
+            <button
+              type="button"
+              onClick={() => setActiveTab("staging")}
+              className="workspace-card cursor-pointer p-3.5 text-left transition-colors hover:border-amber-500/45"
+            >
+              <div className="text-[11px] text-muted-foreground">
+                {t("Pending Archive", "待归档（临时）")}
+              </div>
+              <div className="mt-1 flex items-baseline justify-between">
+                <span className="text-xl font-semibold tabular-nums">{stagingCount}</span>
+                <span className="text-[11px] text-amber-600 dark:text-amber-400">
+                  {t(
+                    `${status.stagingRetentionDays}d retention`,
+                    `默认保留 ${status.stagingRetentionDays} 天`,
+                  )}
+                </span>
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("assets")}
+              className="workspace-card cursor-pointer p-3.5 text-left transition-colors hover:border-primary/40"
+            >
+              <div className="text-[11px] text-muted-foreground">
+                {t("Saved Assets", "正式资产")}
+              </div>
+              <div className="mt-1 flex items-baseline justify-between">
+                <span className="text-xl font-semibold tabular-nums">{assets.length}</span>
+                <span className="text-[11px] text-muted-foreground">
+                  {formatBytes(status.stats?.totalMediaBytes ?? 0)}
+                </span>
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("packages")}
+              className="workspace-card cursor-pointer p-3.5 text-left transition-colors hover:border-primary/40"
+            >
               <div className="text-[11px] text-muted-foreground">
                 {t("Content Packages", "内容包")}
               </div>
@@ -1317,27 +1447,7 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
                   {packages.filter((p) => p.status === "published").length} {t("published", "已发")}
                 </span>
               </div>
-            </div>
-            <div className="workspace-card p-3.5">
-              <div className="text-[11px] text-muted-foreground">
-                {t("Media Assets", "媒体素材")}
-              </div>
-              <div className="mt-1 flex items-baseline justify-between">
-                <span className="text-xl font-semibold tabular-nums">{assets.length}</span>
-                <span className="text-[11px] text-muted-foreground">
-                  {formatBytes(status.stats?.totalMediaBytes ?? 0)}
-                </span>
-              </div>
-            </div>
-            <div className="workspace-card p-3.5">
-              <div className="text-[11px] text-muted-foreground">{t("Projects", "项目")}</div>
-              <div className="mt-1 flex items-baseline justify-between">
-                <span className="text-xl font-semibold tabular-nums">{projects.length}</span>
-                <span className="truncate max-w-[140px] font-mono text-[11px] text-muted-foreground">
-                  {formatBytes(status.stats?.diskFreeBytes ?? 0)} {t("free", "剩余")}
-                </span>
-              </div>
-            </div>
+            </button>
             <div className="workspace-card p-3.5">
               <div className="flex items-center justify-between text-[11px] text-muted-foreground">
                 <span>{t("Extension API", "插件 API")}</span>
@@ -1359,15 +1469,16 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
 
           {/* Tabs */}
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-2.5">
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1">
               {(
                 [
-                  ["packages", PackageIcon, t("Content Packages", "内容包")],
-                  ["assets", ImageIcon, t("Media Assets", "素材库")],
-                  ["projects", LayersIcon, t("Projects", "项目")],
-                  ["settings", HardDriveIcon, t("Storage & API", "存储与连接")],
+                  ["staging", ClockIcon, t("Pending Archive", "待归档"), stagingCount],
+                  ["assets", ImageIcon, t("Saved Assets", "正式资产"), assets.length],
+                  ["packages", PackageIcon, t("Content Packages", "内容包"), packages.length],
+                  ["projects", LayersIcon, t("Projects", "项目"), projects.length],
+                  ["settings", HardDriveIcon, t("Storage & Settings", "存储与设置"), null],
                 ] as const
-              ).map(([id, Icon, label]) => (
+              ).map(([id, Icon, label, count]) => (
                 <Button
                   key={id}
                   type="button"
@@ -1377,6 +1488,17 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
                 >
                   <Icon className="size-3.5" />
                   <span>{label}</span>
+                  {count !== null && count > 0 ? (
+                    <span
+                      className={`ml-0.5 rounded-full px-1.5 py-0.5 font-mono text-[10px] leading-none ${
+                        id === "staging"
+                          ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                          : "bg-muted text-muted-foreground"
+                      }`}
+                    >
+                      {count}
+                    </span>
+                  ) : null}
                 </Button>
               ))}
             </div>
@@ -1425,8 +1547,8 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
             ) : null}
           </div>
 
-          {/* Global Project Filter Bar (shared across Content Packages & Media Assets) */}
-          {activeTab !== "settings" && projects.length > 0 ? (
+          {/* Global Project Filter Bar (shared across Content Packages & Saved Assets) */}
+          {(activeTab === "assets" || activeTab === "packages") && projects.length > 0 ? (
             <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-border/80 bg-card/70 px-3 py-2">
               <span className="mr-1 text-[11px] font-medium text-muted-foreground">
                 {t("Project:", "按项目筛选:")}
@@ -2660,6 +2782,17 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
                 ))
               )}
             </div>
+          ) : null}
+
+          {/* Tab: Pending Archive (Temporary Session Media & Office Documents) */}
+          {activeTab === "staging" ? (
+            <BotvisAssetsContent
+              embedded
+              lockedLifecycle="staging"
+              stagingRetentionDays={status.stagingRetentionDays}
+              onOpenRetentionSettings={() => setActiveTab("settings")}
+              onSavedToAssets={() => void loadAll()}
+            />
           ) : null}
 
           {/* Tab: Storage & Settings */}

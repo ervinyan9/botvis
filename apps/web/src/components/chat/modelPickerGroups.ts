@@ -12,25 +12,36 @@ import { isModelUnavailableOnProvider } from "@t3tools/shared/usageLimits";
 
 import { isProviderInstancePickerReady, type ProviderInstanceEntry } from "../../providerInstances";
 
+export type ModelPickerRelayKind = "botvis" | "gettoken";
+
 export interface ModelPickerProviderGroup {
   readonly key: string;
   readonly driverKind: ProviderDriverKind;
   readonly label: string;
   readonly representative: ProviderInstanceEntry;
   readonly entries: ReadonlyArray<ProviderInstanceEntry>;
+  readonly relayKind?: ModelPickerRelayKind | undefined;
+  readonly isCustomEndpointGroup?: boolean | undefined;
 }
 
 /**
  * Groups provider instances that represent accounts of the same agent under one icon.
- * Distinct ACP Registry agents and custom OpenAI-compatible endpoints stay separate.
+ * Botvis and GetToken relay instances each get their own unified provider group (using the
+ * Botvis / GetToken logo), and other custom API endpoints stay separate from native drivers.
  */
 export function modelPickerGroupKey(entry: ProviderInstanceEntry): string {
+  if (entry.relayProvider === "botvis") {
+    return "relay:botvis";
+  }
+  if (entry.relayProvider === "gettoken") {
+    return "relay:gettoken";
+  }
   if (entry.driverKind === "acpRegistry") {
     return entry.acpRegistryAgentId
       ? `acp:${entry.acpRegistryAgentId}`
       : `instance:${entry.instanceId}`;
   }
-  if (entry.driverKind === "openaiCompatible") {
+  if (entry.driverKind === "openaiCompatible" || entry.isCustomEndpoint) {
     return `instance:${entry.instanceId}`;
   }
   return `driver:${entry.driverKind}`;
@@ -57,9 +68,32 @@ export function groupModelPickerInstances(
       groupEntries.find(isProviderInstancePickerReady) ??
       groupEntries.find((entry) => entry.isDefault) ??
       groupEntries[0]!;
+    if (key === "relay:botvis") {
+      groups.push({
+        key,
+        driverKind: representative.driverKind,
+        label: "Botvis",
+        representative,
+        entries: groupEntries,
+        relayKind: "botvis",
+      });
+      continue;
+    }
+    if (key === "relay:gettoken") {
+      groups.push({
+        key,
+        driverKind: representative.driverKind,
+        label: "GetToken",
+        representative,
+        entries: groupEntries,
+        relayKind: "gettoken",
+      });
+      continue;
+    }
+    const isCustomEndpointGroup =
+      representative.driverKind === "openaiCompatible" || representative.isCustomEndpoint === true;
     const driverLabel =
-      representative.driverKind !== "acpRegistry" &&
-      representative.driverKind !== "openaiCompatible"
+      !isCustomEndpointGroup && representative.driverKind !== "acpRegistry"
         ? PROVIDER_DISPLAY_NAMES[representative.driverKind]
         : undefined;
     const label = groupEntries.length > 1 && driverLabel ? driverLabel : representative.displayName;
@@ -69,9 +103,17 @@ export function groupModelPickerInstances(
       label,
       representative,
       entries: groupEntries,
+      ...(isCustomEndpointGroup ? { isCustomEndpointGroup: true } : {}),
     });
   }
-  return groups;
+  // Surface our own Botvis relay right after Favorites, followed by GetToken, then native/custom entries.
+  const orderWeight = (group: ModelPickerProviderGroup) => {
+    if (group.relayKind === "botvis") return 0;
+    if (group.relayKind === "gettoken") return 1;
+    if (group.isCustomEndpointGroup) return 3;
+    return 2;
+  };
+  return groups.toSorted((left, right) => orderWeight(left) - orderWeight(right));
 }
 
 export function isModelPickerEntrySelectable(
@@ -287,6 +329,9 @@ export function resolveModelPickerAccountDisplay(input: {
 }): ModelPickerAccountDisplay | null {
   const { activeEntry, entries } = input;
   if (!activeEntry) return null;
+  if (activeEntry.relayProvider === "botvis" || activeEntry.relayProvider === "gettoken") {
+    return null;
+  }
 
   const groupKey = modelPickerGroupKey(activeEntry);
   let groupCount = 0;

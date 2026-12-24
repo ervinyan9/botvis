@@ -14,6 +14,11 @@ import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 
 import { render } from "../../../test/render";
+import {
+  __resetBotvisAccountBalanceStoreForTests,
+  BOTVIS_ACCOUNT_STATE_PATH,
+  BOTVIS_ACCOUNT_WALLET_REFRESH_PATH,
+} from "../../state/botvisAccountBalance";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { ProviderModelPicker } from "./ProviderModelPicker";
@@ -433,7 +438,7 @@ it("groups multiple accounts of one provider under one sidebar icon and switches
   );
   expect(providerButtons.length).toBe(3);
   await expect
-    .element(page.getByRole("button", { name: "Agent settings", exact: true }))
+    .element(page.getByRole("button", { name: "Model setup", exact: true }))
     .toBeVisible();
 
   const accountTrigger = page.getByRole("button", { name: "Switch account for Codex" });
@@ -455,7 +460,7 @@ it("groups multiple accounts of one provider under one sidebar icon and switches
     .element(page.getByRole("button", { name: /Switch account/ }))
     .not.toBeInTheDocument();
 
-  await page.getByRole("button", { name: "Agent settings", exact: true }).click();
+  await page.getByRole("button", { name: "Model setup", exact: true }).click();
   await vi.waitFor(() => {
     expect(document.querySelector("[data-model-picker-content]")).toBeNull();
   });
@@ -657,4 +662,92 @@ it("auto-switches Antigravity account by the selected model pool when picking Cl
   await page.getByRole("option", { name: /Claude Opus 5\.5/ }).click();
   expect(onInstanceModelChange).toHaveBeenCalledWith(claudeHealthyId, "claude-opus-5-5", "auto");
   await expect.element(accountButton.getByText("claude@example.com")).toBeVisible();
+});
+
+it("displays and refreshes user credits on the Botvis default agent header", async () => {
+  __resetBotvisAccountBalanceStoreForTests();
+  const envId = EnvironmentId.make("env-botvis-credits");
+  let refreshCalls = 0;
+  using _fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith(BOTVIS_ACCOUNT_STATE_PATH)) {
+      return new Response(
+        JSON.stringify({
+          account: {
+            connected: true,
+            authType: "desktop_oauth",
+            user: { id: "usr_1", name: "YangKui", email: "yk@botvis.dev", avatarUrl: null },
+            wallet: { balanceCredits: 1200, frozenCredits: 0, spentTodayCredits: 35 },
+            rechargeUrl: "https://botvis.dev/credits",
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url.endsWith(BOTVIS_ACCOUNT_WALLET_REFRESH_PATH)) {
+      refreshCalls += 1;
+      return new Response(
+        JSON.stringify({
+          account: {
+            connected: true,
+            authType: "desktop_oauth",
+            user: { id: "usr_1", name: "YangKui", email: "yk@botvis.dev", avatarUrl: null },
+            wallet: {
+              balanceCredits: refreshCalls === 1 ? 1185 : 1140,
+              frozenCredits: 0,
+              spentTodayCredits: 50,
+            },
+            rechargeUrl: "https://botvis.dev/credits",
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return new Response("not found", { status: 404 });
+  });
+
+  const botvisCodexId = ProviderInstanceId.make("codex_botvis_official");
+  const entries = deriveProviderInstanceEntries([
+    {
+      instanceId: botvisCodexId,
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Codex - Botvis 官方默认",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      models: [{ slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, capabilities: {} }],
+      slashCommands: [],
+      skills: [],
+    },
+  ]);
+  const options = new Map(entries.map((entry) => [entry.instanceId, entry.models]));
+
+  await using screen = await render(
+    <ProviderModelPicker
+      environmentId={envId}
+      activeInstanceId={botvisCodexId}
+      model="gpt-5.4"
+      lockedProvider={null}
+      instanceEntries={entries}
+      modelOptionsByInstance={options}
+      onInstanceModelChange={vi.fn()}
+    />,
+  );
+
+  await userEvent.click(
+    screen.container.querySelector<HTMLButtonElement>("[data-chat-provider-model-picker]")!,
+  );
+
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-model-picker-relay-header="botvis"]')).not.toBeNull();
+  });
+  await expect.element(page.getByText("Available credits")).toBeVisible();
+  await expect.element(page.getByText("1,185")).toBeVisible();
+
+  await userEvent.click(page.getByRole("button", { name: "Refresh credits" }));
+  await expect.element(page.getByText("1,140")).toBeVisible();
 });

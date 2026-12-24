@@ -12,13 +12,13 @@ import {
   MessageSquareHeartIcon,
   MessageSquareIcon,
   MessagesSquareIcon,
+  PlugIcon,
   PlusIcon,
   ShieldCheckIcon,
 } from "lucide-react";
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import {
-  getSidebarAssetHubEnabled,
   getSidebarViewUnreadCounts,
   setSidebarViewMode,
   subscribeSidebarAssetHubEnabled,
@@ -480,6 +480,21 @@ export function buildBotvisCommandPaletteItems(
       },
     },
     {
+      id: "botvis:page:connectors",
+      groupId: "botvis:features",
+      groupLabel: t("Botvis", "Botvis 功能"),
+      title: t("Open Connectors (MCP)", "打开连接器（MCP 服务）"),
+      description: t(
+        "View all official built-in and locally installed MCP servers",
+        "统一查看官方内置能力与本机已感知的全部 MCP 服务",
+      ),
+      searchTerms: ["connectors", "mcp", "servers", "tools", "plugins", "连接器", "服务", "工具"],
+      icon: <PlugIcon className={ICON_CLASS} />,
+      run: async ({ navigate }) => {
+        await navigate({ to: "/$", params: { _splat: "connectors" } });
+      },
+    },
+    {
       id: "botvis:page:vault",
       groupId: "botvis:features",
       groupLabel: t("Botvis", "Botvis 功能"),
@@ -490,21 +505,30 @@ export function buildBotvisCommandPaletteItems(
         await navigate({ to: "/$", params: { _splat: "vault" } });
       },
     },
-    ...(getSidebarAssetHubEnabled()
-      ? [
-          {
-            id: "botvis:page:asset-hub",
-            groupId: "botvis:features",
-            groupLabel: t("Botvis", "Botvis 功能"),
-            title: t("Open Asset Hub", "打开本地资产库"),
-            searchTerms: ["asset", "hub", "pah", "media", "packages", "资产库", "素材", "内容包"],
-            icon: <FolderArchiveIcon className={ICON_CLASS} />,
-            run: async ({ navigate }) => {
-              await navigate({ to: "/$", params: { _splat: "asset-hub" } });
-            },
-          } satisfies ExperimentalWebCommandPaletteItem,
-        ]
-      : []),
+    {
+      id: "botvis:page:asset-hub",
+      groupId: "botvis:features",
+      groupLabel: t("Botvis", "Botvis 功能"),
+      title: t("Open Asset Center", "打开资产中心"),
+      searchTerms: [
+        "asset",
+        "assets",
+        "hub",
+        "pah",
+        "media",
+        "packages",
+        "staging",
+        "资产中心",
+        "资产库",
+        "待归档",
+        "素材",
+        "内容包",
+      ],
+      icon: <FolderArchiveIcon className={ICON_CLASS} />,
+      run: async ({ navigate }) => {
+        await navigate({ to: "/$", params: { _splat: "assets" } });
+      },
+    } satisfies ExperimentalWebCommandPaletteItem,
     {
       id: "botvis:page:ontology",
       groupId: "botvis:features",

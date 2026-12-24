@@ -20,7 +20,12 @@ import {
   hasProductNotificationCard,
   ProductNotificationCard,
 } from "../../product/ProductNotificationCard";
-import { providerFailureActions } from "@t3tools/client-runtime/state/turn-item-presentation";
+import {
+  isBotvisInsufficientBalanceFailure,
+  providerFailureActions,
+} from "@t3tools/client-runtime/state/turn-item-presentation";
+import { detectRelayProvider } from "../../providerInstances";
+import { BotvisInsufficientBalanceCard } from "./BotvisInsufficientBalanceCard";
 import { ErrorDetails } from "~/components/errors/ErrorDetails";
 import {
   resolveViewedImageAsset,
@@ -401,6 +406,55 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       : undefined;
   if (pendingApproval) return <TimelinePendingApprovalRow approval={pendingApproval} />;
   if (failureItem?.type === "error" && failureItem.status === "failed") {
+    const failedRun =
+      failureItem.runId === null
+        ? undefined
+        : ctx.runs.find((entry) => entry.id === failureItem.runId);
+    const failedProviderEntry =
+      failedRun?.providerInstanceId !== undefined
+        ? ctx.providerInstanceEntries?.find(
+            (entry) => entry.instanceId === failedRun.providerInstanceId,
+          )
+        : undefined;
+    const isBotvisProvider =
+      failedProviderEntry?.relayProvider === "botvis" ||
+      (failedRun?.providerInstanceId !== undefined &&
+        detectRelayProvider({ instanceId: failedRun.providerInstanceId }) === "botvis");
+    const isBotvisInsufficientBalance = isBotvisInsufficientBalanceFailure(failureItem.failure, {
+      isBotvisProvider,
+    });
+    if (isBotvisInsufficientBalance) {
+      const modelSlug = failedRun?.modelSelection?.model;
+      const modelLabel =
+        (modelSlug
+          ? (failedProviderEntry?.models.find((entry) => entry.slug === modelSlug)?.name ??
+            modelSlug)
+          : null) ?? null;
+      const technicalDetail = [
+        failureItem.failure.detail ?? failureItem.failure.message,
+        failureItem.failure.code ? `Code: ${failureItem.failure.code}` : null,
+      ]
+        .filter(Boolean)
+        .join("\n");
+      const canRetry =
+        ctx.onProviderFailureAction !== null &&
+        failureItem.failure.retryable !== false &&
+        failureItem.runId === ctx.retryableFailedRunId;
+      return (
+        <BotvisInsufficientBalanceCard
+          createdAt={workEntry.createdAt}
+          timestampFormat={timestampFormat}
+          modelLabel={modelLabel}
+          technicalDetail={technicalDetail}
+          visibility={workEntry.projectedItem?.visibility}
+          canRetry={canRetry}
+          hasActions={ctx.onProviderFailureAction !== null}
+          onTopUpCredits={() => ctx.onProviderFailureAction?.("top_up_credits", failureItem.runId)}
+          onSwitchModel={() => ctx.onProviderFailureAction?.("switch_model", failureItem.runId)}
+          onRetry={() => ctx.onProviderFailureAction?.("retry", failureItem.runId)}
+        />
+      );
+    }
     const isVerificationRequired = failureItem.failure.code === "VALIDATION_REQUIRED";
     const warning = failureItem.failure.class === "usage_limit" || isVerificationRequired;
     const resetAt = failureItem.failure.resetAt;

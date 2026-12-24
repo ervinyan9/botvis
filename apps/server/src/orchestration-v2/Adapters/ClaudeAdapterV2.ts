@@ -229,6 +229,9 @@ import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import {
+  isBotvisInsufficientBalanceError,
+  isBotvisOfficialProviderConfig,
+  makeBotvisInsufficientBalanceFailure,
   makeProviderCrashFailure,
   makeProviderFailure,
   makeProviderRetryTurnItem,
@@ -2634,8 +2637,10 @@ export const CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
   "mcp__t3-code__t3_thread_wait",
   "mcp__t3-code__t3_worktree_status",
   "mcp__t3-code__t3_worktree_list",
+  "mcp__t3-code__t3_project_discover_external",
   "mcp__t3-code__t3_project_list",
   "mcp__t3-code__t3_project_read",
+  "mcp__t3-code__t3_project_scan_directory",
   "mcp__t3-code__t3_thread_search",
   "mcp__t3-code__t3_preview_list",
   "mcp__t3-code__t3_environment_read",
@@ -5009,8 +5014,33 @@ function providerFailureFromResult(
   receivedAt: DateTime.Utc,
   failureHint?: string,
   usageLimited = false,
-  extra?: { readonly detail?: string | undefined; readonly permissionCode?: string | undefined },
+  extra?: {
+    readonly detail?: string | undefined;
+    readonly permissionCode?: string | undefined;
+    readonly isBotvisOfficial?: boolean | undefined;
+  },
 ): OrchestrationV2ProviderFailure | null {
+  const isErrorResult =
+    message.subtype !== "success" ||
+    message.is_error ||
+    failureHint !== undefined ||
+    isOverloadedResult(message) ||
+    message.api_error_status === 429;
+  if (isErrorResult) {
+    const rawBalanceDetail =
+      extra?.detail ?? (message.subtype === "success" ? message.result : message.errors.join("\n"));
+    if (
+      isBotvisInsufficientBalanceError({
+        text: rawBalanceDetail,
+        isBotvisOfficial: extra?.isBotvisOfficial,
+      })
+    ) {
+      return makeBotvisInsufficientBalanceFailure({
+        driver: CLAUDE_PROVIDER,
+        detail: rawBalanceDetail,
+      });
+    }
+  }
   const gatewayResetAt =
     failureHint === undefined &&
     message.subtype === "success" &&
@@ -5896,6 +5926,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
   const { attachmentsDir, fileSystem, path, random, idAllocator, queryRunner } = adapterOptions;
+  const isBotvisOfficialInstance = isBotvisOfficialProviderConfig({
+    instanceId: adapterOptions.instanceId,
+    relayProvider: adapterOptions.settings.relayProvider,
+    apiBaseUrl: adapterOptions.settings.apiBaseUrl || adapterOptions.environment.ANTHROPIC_BASE_URL,
+  });
   const loadModelCatalog = (
     adapterOptions.modelCatalog ?? Effect.succeed(BUNDLED_CLAUDE_MODEL_CATALOG)
   ).pipe(
@@ -12379,6 +12414,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                           : permissionDenied
                             ? message.result
                             : context.authenticationFailureMessage,
+                      isBotvisOfficial: isBotvisOfficialInstance,
                     },
                   );
             const resetTimes = Array.from(context.rateLimitResetTimes.values());

@@ -2485,6 +2485,40 @@ describe("EnvironmentThreads", () => {
       }),
   );
 
+  it.effect(
+    "trims a background thread with no mounted view to the tighter background budget when a run settles",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness();
+        const long = settledTurnsProjection(BASE_PROJECTION, 250);
+        yield* Queue.offer(harness.inputs, snapshot(long, 4));
+        yield* awaitThreadState(
+          harness.observed,
+          (value) => Option.isSome(value.data) && value.data.value.visibleTurnItems.length === 500,
+        );
+        yield* Queue.offer(harness.inputs, {
+          kind: "event",
+          sequence: 5,
+          event: {
+            id: EventId.make("event-background-run-settled"),
+            type: "run.updated",
+            threadId: THREAD_ID,
+            occurredAt: v2Now,
+            payload: long.runs.at(-1)!,
+          },
+        });
+        const trimmed = yield* awaitThreadState(
+          harness.observed,
+          (value) => Option.isSome(value.data) && value.data.value.visibleTurnItems.length < 500,
+        );
+        const rows = Option.getOrThrow(trimmed.data).visibleTurnItems;
+        expect(rows).toHaveLength(200);
+        expect(rows[0]?.sourceItemId).toBe("user-151");
+        expect(trimmed.history).toMatchObject({ hasMoreHistory: true, expanded: false });
+        expect(trimmed.history.historyCursor).not.toBeNull();
+      }),
+  );
+
   it.effect("does not trim while older history is loading, so the load still finishes", () =>
     Effect.gen(function* () {
       const asked = yield* Deferred.make<void>();

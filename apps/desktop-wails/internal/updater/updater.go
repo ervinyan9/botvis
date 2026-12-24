@@ -102,6 +102,7 @@ type State struct {
 	AutoInstallOnIdle            bool          `json:"autoInstallOnIdle"`
 	InstallPendingIdle           bool          `json:"installPendingIdle"`
 	Installing                   bool          `json:"installing"`
+	WebOTAVersion                *string       `json:"webOtaVersion,omitempty"`
 }
 
 // CheckResult matches @t3tools/contracts DesktopUpdateCheckResult.
@@ -168,6 +169,7 @@ type Options struct {
 	AutoDownload                 *bool
 	AutoInstallOnIdle            *bool
 	AutoUpdateDisabled           *bool
+	WebOTAVersion                string
 	Now                          func() time.Time
 }
 
@@ -334,6 +336,11 @@ func NewManager(opts Options) *Manager {
 		autoInstallOnIdle = *opts.AutoInstallOnIdle
 	}
 
+	var initialWebOTAVersion *string
+	if trimmedOTA := strings.TrimSpace(opts.WebOTAVersion); trimmedOTA != "" {
+		initialWebOTAVersion = &trimmedOTA
+	}
+
 	initialState := State{
 		Enabled:                      enabled,
 		Status:                       "idle",
@@ -348,6 +355,7 @@ func NewManager(opts Options) *Manager {
 		AutoDownload:                 autoDownload,
 		AutoInstallOnIdle:            autoInstallOnIdle,
 		InstallPendingIdle:           false,
+		WebOTAVersion:                initialWebOTAVersion,
 	}
 	if !enabled {
 		initialState.Status = "disabled"
@@ -640,6 +648,33 @@ func (m *Manager) maybeAutoInstallIdle(ctx context.Context) {
 	m.mu.Unlock()
 
 	m.InstallUpdate(ctx, downloadedVer)
+}
+
+// SetWebOTAVersion records the currently active desktop Web OTA bundle version and broadcasts
+// the updated state to subscribers so open windows can hot-reload seamlessly.
+func (m *Manager) SetWebOTAVersion(version string) State {
+	trimmed := strings.TrimSpace(version)
+	m.mu.Lock()
+	var current string
+	if m.state.WebOTAVersion != nil {
+		current = *m.state.WebOTAVersion
+	}
+	changed := current != trimmed
+	if changed {
+		if trimmed == "" {
+			m.state.WebOTAVersion = nil
+		} else {
+			v := trimmed
+			m.state.WebOTAVersion = &v
+		}
+	}
+	snap := cloneState(m.state)
+	m.mu.Unlock()
+
+	if changed {
+		m.publish(snap)
+	}
+	return snap
 }
 
 // State returns a deep copy of the current DesktopUpdateState.
@@ -1553,6 +1588,7 @@ func cloneState(s State) State {
 		AutoInstallOnIdle:            s.AutoInstallOnIdle,
 		InstallPendingIdle:           s.InstallPendingIdle,
 		Installing:                   s.Installing,
+		WebOTAVersion:                cloneStrPtr(s.WebOTAVersion),
 	}
 }
 

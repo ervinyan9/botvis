@@ -48,6 +48,7 @@ import {
   retryBotvisChatMessage,
   retryBotvisTaskSession,
   syncBotReadWatermarkToHostThreads,
+  createWatchedHostThreadState,
   watchBotvisHostThreads,
   watchBotvisRestartContinuations,
 } from "./chatBridge.ts";
@@ -3602,7 +3603,8 @@ describe("Botvis chatBridge", () => {
               } as never),
           });
 
-          const watchFiber = yield* watchBotvisHostThreads(cp).pipe(
+          const watched = createWatchedHostThreadState();
+          const watchFiber = yield* watchBotvisHostThreads(cp, watched).pipe(
             Effect.ensuring(Deferred.succeed(watcherFinished, undefined)),
             Effect.provide(fakeThreads),
             Effect.forkDetach,
@@ -3708,6 +3710,8 @@ describe("Botvis chatBridge", () => {
           void watchFiber;
           unsubCtx();
 
+          expect(watched.mirroredRuns.size).toBe(0);
+          expect(watched.latestRunByThread.size).toBe(0);
           const updatedConv = cp.store.inbox.listConversations().find((c) => c.id === conv.id);
           expect(updatedConv?.title).toBe("Audit uptime scripts and ask before releasing");
 

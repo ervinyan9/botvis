@@ -36,6 +36,7 @@ import { createEnvironmentThreadDetailAtoms } from "./threadDetail.ts";
 import { v2Projection, v2ThreadId } from "./orchestrationV2TestFixtures.ts";
 import * as ThreadHistoryController from "./threadHistoryController.ts";
 import { createEnvironmentThreadStateAtoms, type EnvironmentThreadState } from "./threads.ts";
+import { updateThreadMemoryBudget } from "./threadRetention.ts";
 import * as ThreadSnapshotLoader from "./threadSnapshotHttp.ts";
 
 const TARGET = new PrimaryConnectionTarget({
@@ -258,6 +259,7 @@ function currentThread(
 
 describe("createEnvironmentThreadStateAtoms", () => {
   afterEach(() => {
+    updateThreadMemoryBudget(null);
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
@@ -291,6 +293,28 @@ describe("createEnvironmentThreadStateAtoms", () => {
       remount();
       yield* Deferred.await(next.closed);
     }),
+  );
+
+  it.effect(
+    "pressure evicts only unmounted snapshots and a cold return reloads persisted data",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness();
+        const unmount = h.registry.mount(h.stateAtom);
+        const first = yield* Queue.take(h.subscriptions);
+        yield* Queue.offer(first.events, { kind: "synchronized" });
+        yield* observeState(h.registry, h.stateAtom, (state) => state.status === "live");
+        const live = currentThread(h.registry, h.stateAtom);
+        updateThreadMemoryBudget({ totalMemoryBytes: 8 * 1024 ** 3, availableMemoryBytes: 0 });
+        expect(currentThread(h.registry, h.stateAtom)).toBe(live);
+        unmount();
+        yield* Deferred.await(first.closed);
+        const remount = h.registry.mount(h.stateAtom);
+        const next = yield* Queue.take(h.subscriptions);
+        expect(h.counts().diskLoads).toBe(2);
+        remount();
+        yield* Deferred.await(next.closed);
+      }),
   );
 
   it.effect("cancels older-page work on unmount and permits it again on a warm return", () =>

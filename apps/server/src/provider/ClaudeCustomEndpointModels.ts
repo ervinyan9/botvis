@@ -11,9 +11,15 @@ import { HttpClient, HttpClientRequest } from "effect/http";
 
 import { customClaudeApiEndpointHost } from "./Drivers/ClaudeSkills.ts";
 import {
+  applyModelPlazaMetadata,
+  extractCustomModelPricingMetadata,
   matchesCustomEndpointModelFilter,
   parseGetTokenModelChannelsPayload,
+  parseModelPlazaMetadata,
+  parseModelPricingTableMetadata,
   resolveGetTokenModelChannelsUrl,
+  resolveModelPlazaUrl,
+  resolveModelPricingUrl,
   stripModelChannelPrefix,
 } from "./GetTokenModelCatalog.ts";
 
@@ -139,11 +145,16 @@ export function parseClaudeCustomEndpointModelsResponse(
       builtInByKey.get(slug.toLowerCase()) ?? builtInByKey.get(baseModel.toLowerCase());
     const displayName = nonEmptyString(item.display_name) ?? nonEmptyString(item.name);
     const name = formatEndpointModelName(slug, displayName, builtIn?.name);
+    const meta = extractCustomModelPricingMetadata(item);
 
     models.push({
       slug,
       name,
       isCustom: false,
+      ...(meta.vendor ? { vendor: meta.vendor } : {}),
+      ...(meta.rateMultiplier !== undefined ? { rateMultiplier: meta.rateMultiplier } : {}),
+      ...(meta.rateDescription ? { rateDescription: meta.rateDescription } : {}),
+      ...(meta.channelLabel ? { channelLabel: meta.channelLabel } : {}),
       ...(builtIn?.isDefault && baseModel === slug ? { isDefault: true } : {}),
       capabilities: builtIn?.capabilities ?? DEFAULT_CUSTOM_MODEL_CAPABILITIES,
     });
@@ -172,6 +183,10 @@ function parseClaudeGetTokenModelChannelsResponse(
       slug: item.slug,
       name: item.isDefaultChannel ? (builtIn?.name ?? item.name) : item.name,
       isCustom: false,
+      ...(item.vendor ? { vendor: item.vendor } : {}),
+      ...(item.rateMultiplier !== undefined ? { rateMultiplier: item.rateMultiplier } : {}),
+      ...(item.rateDescription ? { rateDescription: item.rateDescription } : {}),
+      ...(!item.isDefaultChannel && item.channel ? { channelLabel: item.channel } : {}),
       ...(item.isDefaultChannel && builtIn?.isDefault ? { isDefault: true } : {}),
       capabilities: builtIn?.capabilities ?? DEFAULT_CUSTOM_MODEL_CAPABILITIES,
     });
@@ -282,7 +297,38 @@ export const discoverClaudeCustomEndpointModels = Effect.fn("discoverClaudeCusto
         );
 
         if (models && models.length > 0) {
-          return models;
+          const needsMeta =
+            input.relayProvider?.trim().toLowerCase() === "botvis" &&
+            models.some(
+              (model) =>
+                (model.rateMultiplier === undefined && !model.rateDescription) || !model.vendor,
+            );
+          if (!needsMeta) {
+            return models;
+          }
+          const fetchMeta = (
+            targetUrl: string | undefined,
+            parser: (payload: unknown) => ReturnType<typeof parseModelPlazaMetadata>,
+          ) => {
+            if (!targetUrl) return Effect.undefined;
+            let req = HttpClientRequest.get(targetUrl);
+            for (const [key, value] of Object.entries(headers)) {
+              req = HttpClientRequest.setHeader(req, key, value);
+            }
+            return http.execute(req).pipe(
+              Effect.flatMap((response) =>
+                response.status === 200 ? response.json.pipe(Effect.map(parser)) : Effect.undefined,
+              ),
+              Effect.catch(() => Effect.undefined),
+            );
+          };
+          const pricingMeta =
+            (yield* fetchMeta(
+              resolveModelPricingUrl(input.baseUrl ?? url),
+              parseModelPricingTableMetadata,
+            )) ??
+            (yield* fetchMeta(resolveModelPlazaUrl(input.baseUrl ?? url), parseModelPlazaMetadata));
+          return pricingMeta ? applyModelPlazaMetadata(models, pricingMeta) : models;
         }
       }
       return undefined;
